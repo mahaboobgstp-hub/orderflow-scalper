@@ -7,6 +7,7 @@ from scripts.stage3_live_certification import (
     baseline_counters,
     collect,
     validate_continuity,
+    minimum_samples,
     validate_ready,
 )
 
@@ -68,6 +69,16 @@ def continuity_args(sample, current_time):
 
 
 class Stage3LiveCertificationTests(unittest.TestCase):
+    def test_minimum_sample_count_is_derived_from_maximum_sample_gap(self):
+        self.assertEqual(minimum_samples(600), 241)
+        self.assertEqual(minimum_samples(30), 13)
+
+    def test_minimum_sample_count_rejects_nonpositive_inputs(self):
+        with self.assertRaises(ValueError):
+            minimum_samples(0)
+        with self.assertRaises(ValueError):
+            minimum_samples(600, 0)
+
     def test_ready_sample_accepts_three_fresh_non_crossed_books(self):
         self.assertEqual(validate_ready(make_sample()), [])
 

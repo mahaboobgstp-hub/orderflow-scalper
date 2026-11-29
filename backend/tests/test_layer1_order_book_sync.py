@@ -2,7 +2,10 @@ import asyncio
 import time
 import unittest
 
-from app.market_data.backend_stream import BinanceOrderBookStream
+from app.market_data.backend_stream import (
+    BinanceOrderBookStream,
+    _discard_depth_events_covered_by_snapshot,
+)
 
 
 class BinanceOrderBookSynchronizationTests(unittest.TestCase):
@@ -47,12 +50,16 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
         stream._emit_book_snapshot()
         self.assertEqual(published, [])
 
-    def test_snapshot_refresh_discards_obsolete_buffered_depth_events(self):
+    def test_snapshot_refresh_discards_only_covered_events(self):
         queue = asyncio.Queue()
-        queue.put_nowait(self.event(101, 102))
-        queue.put_nowait(self.event(103, 104))
-        from app.market_data.backend_stream import _discard_buffered_depth_events
-        self.assertEqual(_discard_buffered_depth_events(queue), 2)
+        queue.put_nowait(self.event(90, 99))
+        queue.put_nowait(self.event(100, 101))
+        queue.put_nowait(self.event(102, 103))
+        discarded, retained = _discard_depth_events_covered_by_snapshot(queue, 100)
+        self.assertEqual(discarded, 1)
+        self.assertEqual(retained, 2)
+        self.assertEqual(queue.get_nowait()["u"], 101)
+        self.assertEqual(queue.get_nowait()["u"], 103)
         self.assertTrue(queue.empty())
 
     def test_event_covered_by_snapshot_is_not_bridge(self):
@@ -61,8 +68,8 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
     def test_bridge_event_with_next_update_id_is_accepted(self):
         self.assertTrue(self.stream._event_bridges_snapshot(self.event(100, 101)))
 
-    def test_event_starting_at_next_update_id_is_valid_bridge(self):
-        self.assertTrue(self.stream._event_bridges_snapshot(self.event(101, 101)))
+    def test_event_starting_after_snapshot_is_not_bridge(self):
+        self.assertFalse(self.stream._event_bridges_snapshot(self.event(101, 101)))
 
     def test_event_ending_at_snapshot_id_is_already_covered(self):
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(100, 100)))
@@ -73,11 +80,12 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
     def test_event_final_id_before_snapshot_is_rejected(self):
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(95, 99)))
 
-    def test_binance_futures_bridge_requires_snapshot_plus_one(self):
-        # Snapshot update 100: the first event must cover update 101.
+    def test_binance_futures_bridge_requires_snapshot_overlap(self):
+        # USD-M Futures: the first applied event must overlap the snapshot ID
+        # and advance it, not merely begin at snapshot ID + 1.
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(100, 100)))
         self.assertTrue(self.stream._event_bridges_snapshot(self.event(100, 101)))
-        self.assertTrue(self.stream._event_bridges_snapshot(self.event(101, 101)))
+        self.assertFalse(self.stream._event_bridges_snapshot(self.event(101, 101)))
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(102, 103)))
 
     def test_snapshot_missing_update_id_rejects_bridge(self):

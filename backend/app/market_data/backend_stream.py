@@ -21,25 +21,32 @@ import websockets
 logger = logging.getLogger(__name__)
 
 
-def _discard_buffered_depth_events(event_queue: asyncio.Queue) -> int:
-    """Drop depth events buffered against an obsolete REST snapshot.
+def _discard_depth_events_covered_by_snapshot(event_queue: asyncio.Queue, snapshot_id: int):
+    """Discard only buffered depth events already represented by a REST snapshot.
 
-    Trade events are handled by the collector independently. Once a REST
-    snapshot is being refreshed because it fell behind the stream, queued depth
-    events are no longer useful for bridging that snapshot and can create a
-    refresh storm while the collector outpaces REST. Clear that stale backlog
-    before requesting the replacement snapshot; events received during the REST
-    request remain available to bridge the new snapshot.
+    Keep newer events in arrival order so they can bridge the replacement
+    snapshot. Clearing the entire queue can discard a valid bridge and force
+    repeated REST refreshes.
     """
     discarded = 0
+    retained = []
     while True:
         try:
-            event_queue.get_nowait()
+            event = event_queue.get_nowait()
         except asyncio.QueueEmpty:
             break
-        else:
+        try:
+            final_update_id = int(event["u"])
+        except (KeyError, TypeError, ValueError):
+            retained.append(event)
+            continue
+        if final_update_id <= snapshot_id:
             discarded += 1
-    return discarded
+        else:
+            retained.append(event)
+    for event in retained:
+        event_queue.put_nowait(event)
+    return discarded, len(retained)
 
 REST_BASE_URL = "https://demo-fapi.binance.com"
 WEBSOCKET_BASE_URL = "wss://demo-fstream.binance.com"
@@ -279,8 +286,15 @@ class BinanceOrderBookStream:
                 )
 
                 # Apply buffered events until the book is synchronized.
+                # A stale trigger is held separately so its original order is
+                # preserved while a replacement REST snapshot is fetched.
+                pending_event = None
                 while not self.synchronized:
-                    event = await event_queue.get()
+                    if pending_event is not None:
+                        event = pending_event
+                        pending_event = None
+                    else:
+                        event = await event_queue.get()
 
                     if self._event_bridges_snapshot(event):
                         async with self._lock:
@@ -310,36 +324,44 @@ class BinanceOrderBookStream:
                         if (
                             snapshot_id is not None
                             and final_update_id > snapshot_id
-                            and first_update_id > snapshot_id + 1
+                            and first_update_id > snapshot_id
                         ):
                             self.last_error = (
                                 "REST snapshot behind WebSocket stream; refreshing snapshot on current connection"
                             )
                             logger.warning(
-                                "Snapshot too old for bridge; refreshing REST snapshot without WebSocket reconnect: %s snapshot_id=%s U=%s u=%s",
+                                "Snapshot too old for bridge; refreshing snapshot with buffered events retained: %s snapshot_id=%s U=%s u=%s pu=%s queued=%s",
                                 self.symbol,
                                 snapshot_id,
                                 first_update_id,
                                 final_update_id,
+                                event.get("pu"),
+                                event_queue.qsize(),
                             )
-                            # The WebSocket is already collecting events. Reconnects
-                            # repeatedly reset the buffer and can recreate this race.
-                            # Remove the obsolete queue backlog before fetching a
-                            # replacement snapshot. Events arriving during the REST
-                            # request are retained and can bridge the new snapshot.
-                            discarded = _discard_buffered_depth_events(event_queue)
+                            # Preserve events that may overlap the replacement snapshot.
+                            # Only remove events already covered by the current snapshot.
+                            pending_event = event
+                            discarded_before, retained_before = _discard_depth_events_covered_by_snapshot(
+                                event_queue, snapshot_id
+                            )
                             logger.info(
-                                "Discarded buffered depth backlog before snapshot refresh: %s count=%s",
+                                "Filtered buffered depth events before snapshot refresh: %s discarded_covered=%s retained=%s",
                                 self.symbol,
-                                discarded,
+                                discarded_before,
+                                retained_before,
                             )
                             snapshot = await self._fetch_snapshot()
                             async with self._lock:
                                 self._load_snapshot(snapshot)
+                            discarded_after, retained_after = _discard_depth_events_covered_by_snapshot(
+                                event_queue, self.last_update_id
+                            )
                             logger.info(
-                                "REST snapshot refreshed on existing WebSocket: %s snapshot_id=%s",
+                                "REST snapshot refreshed on existing WebSocket: %s snapshot_id=%s discarded_covered=%s retained=%s",
                                 self.symbol,
                                 self.last_update_id,
+                                discarded_after,
+                                retained_after,
                             )
                             continue
                         logger.debug(
@@ -470,8 +492,8 @@ class BinanceOrderBookStream:
         # the snapshot's update ID, and must advance beyond it. Events whose
         # final ID is at/below the snapshot are already represented by REST.
         return (
-            first_update_id <= self.last_update_id + 1
-            and final_update_id >= self.last_update_id + 1
+            first_update_id <= self.last_update_id
+            and final_update_id > self.last_update_id
         )
 
     def _apply_event(

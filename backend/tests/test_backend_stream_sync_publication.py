@@ -1,6 +1,10 @@
+import asyncio
 import unittest
 
-from app.market_data.backend_stream import BinanceOrderBookStream
+from app.market_data.backend_stream import (
+    BinanceOrderBookStream,
+    _discard_depth_events_covered_by_snapshot,
+)
 
 
 class BinanceSnapshotBridgePublicationTests(unittest.TestCase):
@@ -19,7 +23,7 @@ class BinanceSnapshotBridgePublicationTests(unittest.TestCase):
             "asks": [["2001", "3"]],
         })
         event = {
-            "U": 101,
+            "U": 99,
             "u": 101,
             "b": [["2000", "1.5"]],
             "a": [],
@@ -46,6 +50,29 @@ class BinanceSnapshotBridgePublicationTests(unittest.TestCase):
         self.assertFalse(self.stream.synchronized)
         self.assertEqual(self.published, [])
 
+    def test_futures_bridge_requires_overlap_and_advancement(self):
+        self.stream._load_snapshot({
+            "lastUpdateId": 100,
+            "bids": [["2000", "2"]],
+            "asks": [["2001", "3"]],
+        })
+        self.assertTrue(self.stream._event_bridges_snapshot({"U": 99, "u": 101}))
+        self.assertTrue(self.stream._event_bridges_snapshot({"U": 100, "u": 101}))
+        self.assertFalse(self.stream._event_bridges_snapshot({"U": 101, "u": 102}))
+        self.assertFalse(self.stream._event_bridges_snapshot({"U": 99, "u": 100}))
+
+    def test_snapshot_filter_discards_covered_events_and_retains_future_order(self):
+        queue = asyncio.Queue()
+        queue.put_nowait({"U": 90, "u": 99})
+        queue.put_nowait({"U": 100, "u": 101})
+        queue.put_nowait({"U": 102, "u": 103})
+        discarded, retained = _discard_depth_events_covered_by_snapshot(queue, 100)
+        self.assertEqual(discarded, 1)
+        self.assertEqual(retained, 2)
+        self.assertEqual(queue.get_nowait()["u"], 101)
+        self.assertEqual(queue.get_nowait()["u"], 103)
+        self.assertTrue(queue.empty())
+
     def test_reconnect_bridge_publishes_and_counts_recovery(self):
         self.stream._record_connection_success(now=1.0)
         self.stream._record_disconnect("test_disconnect")
@@ -55,7 +82,7 @@ class BinanceSnapshotBridgePublicationTests(unittest.TestCase):
             "bids": [["2000", "2"]],
             "asks": [["2001", "3"]],
         })
-        event = {"U": 201, "u": 201, "b": [], "a": []}
+        event = {"U": 199, "u": 201, "b": [], "a": []}
 
         self.assertTrue(self.stream._apply_snapshot_bridge(event))
         self.assertEqual(self.stream.recovery_count, 1)
