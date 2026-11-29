@@ -21,9 +21,27 @@ class CoinMarketScanner:
         self.last_scan:dict[str,Any]|None=None
         self.last_scan_at:float|None=None
     async def _get(self,client,path,params=None):
-        response=await client.get(self.BASE_URL+path,params=params)
-        response.raise_for_status()
-        return response.json()
+        # Retry transient public API failures to reduce intermittent scanner 502s.
+        # Do not retry permanent client errors (except rate-limit responses).
+        last_error=None
+        for attempt in range(3):
+            try:
+                response=await client.get(self.BASE_URL+path,params=params)
+                status=getattr(response,"status_code",200)
+                if status==429 or status>=500:
+                    response.raise_for_status()
+                response.raise_for_status()
+                return response.json()
+            except httpx.HTTPStatusError as exc:
+                last_error=exc
+                status=exc.response.status_code
+                if status!=429 and status<500:
+                    raise
+            except httpx.RequestError as exc:
+                last_error=exc
+            if attempt<2:
+                await asyncio.sleep(0.05*(attempt+1))
+        raise last_error
     @staticmethod
     def _number(value,default=0.0):
         try: return float(value)
