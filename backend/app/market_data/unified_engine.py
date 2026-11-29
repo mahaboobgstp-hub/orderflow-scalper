@@ -65,7 +65,10 @@ class UnifiedMarketDataEngine:
                 typ=str(raw.get("type","")).lower()
                 if typ=="snapshot":
                     b.bids.clear(); b.asks.clear(); self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
-                    b.synchronized=bool(b.bids and b.asks); b.error=None if b.synchronized else "Empty snapshot"
+                    bid=max(b.bids) if b.bids else None; ask=min(b.asks) if b.asks else None
+                    crossed=bid is not None and ask is not None and bid>=ask
+                    b.synchronized=bool(b.bids and b.asks) and not crossed
+                    b.error=("Crossed order book: best bid >= best ask" if crossed else (None if b.synchronized else "Empty snapshot"))
                 elif typ=="delta":
                     self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
                     b.synchronized=b.synchronized and b.error is None
