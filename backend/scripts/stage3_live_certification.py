@@ -6,12 +6,13 @@ import argparse
 import json
 import time
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from urllib.request import urlopen
 
 REQUIRED = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 STABILITY_SECONDS = 600
 SAMPLE_INTERVAL_SECONDS = 1.0
-MAX_SAMPLE_GAP_SECONDS = 2.5
+MAX_SAMPLE_GAP_SECONDS = 1.8
 MIN_SAMPLES = 570
 STABILITY_FIELDS = (
     "connection_attempt_count",
@@ -38,8 +39,14 @@ def fetch_json(url: str, timeout: float = 15.0):
 
 
 def collect(base_url: str):
-    feed = fetch_json(base_url.rstrip("/") + "/api/market-data/status")
-    unified = fetch_json(base_url.rstrip("/") + "/api/market-data/unified/status")
+    root = base_url.rstrip("/")
+    # Fetch both independent status endpoints concurrently to keep the observation
+    # cadence close to one second instead of adding two network latencies.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        feed_future = pool.submit(fetch_json, root + "/api/market-data/status")
+        unified_future = pool.submit(fetch_json, root + "/api/market-data/unified/status")
+        feed = feed_future.result()
+        unified = unified_future.result()
     return {"timestamp": utc_now(), "feed": feed, "unified": unified}
 
 
