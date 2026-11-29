@@ -1,14 +1,86 @@
 import unittest
+from unittest.mock import patch
 from app.services.coin_scanner import CoinMarketScanner
+
 class ScannerTests(unittest.TestCase):
- def test_numeric_and_score_helpers(self):
-  self.assertEqual(CoinMarketScanner._number("12.5"),12.5)
-  self.assertEqual(CoinMarketScanner._number("bad"),0.0)
-  self.assertEqual(CoinMarketScanner._clamp(150),100)
-  self.assertEqual(CoinMarketScanner._clamp(-2),0)
- def test_scanner_config_bounds(self):
-  s=CoinMarketScanner(shortlist_for_activity=999)
-  self.assertEqual(s.shortlist_for_activity,50)
-  s=CoinMarketScanner(shortlist_for_activity=-1)
-  self.assertEqual(s.shortlist_for_activity,0)
-if __name__=="__main__": unittest.main()
+    def test_numeric_and_score_helpers(self):
+        self.assertEqual(CoinMarketScanner._number("12.5"), 12.5)
+        self.assertEqual(CoinMarketScanner._number("bad"), 0.0)
+        self.assertEqual(CoinMarketScanner._clamp(150), 100)
+        self.assertEqual(CoinMarketScanner._clamp(-2), 0)
+
+    def test_scanner_config_bounds(self):
+        scanner = CoinMarketScanner(shortlist_for_activity=999)
+        self.assertEqual(scanner.shortlist_for_activity, 50)
+        scanner = CoinMarketScanner(shortlist_for_activity=-1)
+        self.assertEqual(scanner.shortlist_for_activity, 0)
+
+    def test_scan_filters_unlisted_non_perpetual_and_bad_ticker_rows(self):
+        class Response:
+            def __init__(self, data):
+                self.data = data
+            def raise_for_status(self):
+                pass
+            def json(self):
+                return self.data
+
+        exchange_info = {"symbols": [
+            {"symbol": "GOODUSDT", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+            {"symbol": "BADUSDT", "status": "BREAK", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+            {"symbol": "NONPERPUSDT", "status": "TRADING", "contractType": "CURRENT_QUARTER", "quoteAsset": "USDT"},
+        ]}
+        ticker_rows = [
+            {"symbol": "GOODUSDT", "lastPrice": "100", "bidPrice": "99.95", "askPrice": "100.05",
+             "highPrice": "110", "lowPrice": "90", "quoteVolume": "8000000", "count": "15000",
+             "priceChangePercent": "3"},
+            {"symbol": "BADUSDT", "lastPrice": "100", "bidPrice": "99.9", "askPrice": "100.1",
+             "highPrice": "110", "lowPrice": "90", "quoteVolume": "8000000", "count": "15000",
+             "priceChangePercent": "3"},
+            {"symbol": "NONPERPUSDT", "lastPrice": "100", "bidPrice": "99.9", "askPrice": "100.1",
+             "highPrice": "110", "lowPrice": "90", "quoteVolume": "8000000", "count": "15000",
+             "priceChangePercent": "3"},
+            {"symbol": "INVALIDUSDT", "lastPrice": "0", "bidPrice": "0", "askPrice": "0",
+             "highPrice": "0", "lowPrice": "0", "quoteVolume": "1", "count": "0",
+             "priceChangePercent": "0"},
+        ]
+        kline_rows = [
+            [0, "100", "101", "99", "100", "1", 0, "100"],
+            [0, "100", "101", "99", "100", "1", 0, "150"],
+            [0, "100", "101", "99", "100", "1", 0, "200"],
+        ]
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def get(self, url, params=None):
+                if url.endswith("/fapi/v1/exchangeInfo"):
+                    return Response(exchange_info)
+                if url.endswith("/fapi/v1/ticker/24hr"):
+                    return Response(ticker_rows)
+                if url.endswith("/fapi/v1/klines"):
+                    return Response(kline_rows)
+                raise AssertionError("Unexpected URL: " + url)
+
+        scanner = CoinMarketScanner()
+        with patch("app.services.coin_scanner.httpx.AsyncClient", FakeClient):
+            result = __import__("asyncio").run(scanner.scan(limit=10, include_rejected=True))
+
+        symbols = [m["symbol"] for m in result["markets"]]
+        self.assertIn("GOODUSDT", symbols)
+        self.assertNotIn("BADUSDT", symbols)
+        self.assertNotIn("NONPERPUSDT", symbols)
+        self.assertEqual(result["total_symbols_scanned"], 1)
+        self.assertEqual(result["candidate_count"], 1)
+        good = next(m for m in result["markets"] if m["symbol"] == "GOODUSDT")
+        self.assertEqual(good["status"], "CANDIDATE")
+        self.assertEqual(good["volume_acceleration_ratio_5m"], 1.5)
+        self.assertEqual(good["activity_acceleration_label"], "Accelerating")
+        self.assertGreater(good["suitability_score"], 0)
+        self.assertEqual(scanner.last_scan, result)
+
+if __name__ == "__main__":
+    unittest.main()
