@@ -6,7 +6,6 @@ import argparse
 import json
 import time
 from datetime import datetime, timezone
-from concurrent.futures import ThreadPoolExecutor
 from urllib.request import urlopen
 
 REQUIRED = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
@@ -39,15 +38,19 @@ def fetch_json(url: str, timeout: float = 15.0):
 
 
 def collect(base_url: str):
-    root = base_url.rstrip("/")
-    # Fetch both independent status endpoints concurrently to keep the observation
-    # cadence close to one second instead of adding two network latencies.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        feed_future = pool.submit(fetch_json, root + "/api/market-data/status")
-        unified_future = pool.submit(fetch_json, root + "/api/market-data/unified/status")
-        feed = feed_future.result()
-        unified = unified_future.result()
-    return {"timestamp": utc_now(), "feed": feed, "unified": unified}
+    # One consolidated endpoint avoids cross-request sequence races and provides
+    # feeder + unified-book status from the same request.
+    observability = fetch_json(base_url.rstrip("/") + "/api/market-data/observability")
+    feed = observability.get("primary_binance_demo_feeder")
+    unified = observability.get("unified_market_data")
+    if not isinstance(feed, dict) or not isinstance(unified, dict):
+        raise RuntimeError("Consolidated observability response is missing feeder or unified-book status.")
+    return {
+        "timestamp": observability.get("timestamp") or utc_now(),
+        "feed": feed,
+        "unified": unified,
+        "observability": observability,
+    }
 
 
 def _finite_number(value):
@@ -62,6 +65,11 @@ def validate_ready(sample, required=REQUIRED):
     errors = []
     feed = sample.get("feed", {})
     unified = sample.get("unified", {})
+    observability = sample.get("observability", {})
+    if observability.get("mode") != "PUBLIC_MARKET_DATA_PAPER_ONLY":
+        errors.append("observability mode is not explicitly PUBLIC_MARKET_DATA_PAPER_ONLY")
+    if observability.get("live_execution_enabled") is not False:
+        errors.append("live execution is not explicitly disabled")
     active = set(feed.get("active_symbols", []))
     symbols = feed.get("symbol_status", {})
     books = unified.get("books", {})
