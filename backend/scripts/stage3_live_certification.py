@@ -73,10 +73,12 @@ def validate_ready(sample, required=REQUIRED):
         update_id = state.get("last_update_id")
         if not isinstance(update_id, int) or isinstance(update_id, bool):
             errors.append(f"{symbol}: missing/invalid last_update_id")
-        if state.get("messages_received", 0) <= 0:
-            errors.append(f"{symbol}: no received messages")
-        if state.get("sequence_gaps") != 0:
-            errors.append(f"{symbol}: sequence_gaps is not zero")
+        messages = state.get("messages_received")
+        if not isinstance(messages, int) or isinstance(messages, bool) or messages <= 0:
+            errors.append(f"{symbol}: no received messages or invalid message counter")
+        gaps = state.get("sequence_gaps")
+        if not isinstance(gaps, int) or isinstance(gaps, bool) or gaps != 0:
+            errors.append(f"{symbol}: sequence_gaps is not a valid zero counter")
         age = _finite_number(state.get("last_book_update_age_seconds"))
         if age is None or age > 3.0:
             errors.append(f"{symbol}: stream book age {age!r} exceeds 3s or unavailable")
@@ -125,10 +127,10 @@ def validate_continuity(sample, required, baseline, previous_ids, previous_messa
             if state.get(field) != baseline[symbol].get(field):
                 errors.append(f"{symbol}: {field} changed during stability window")
         current_id = state.get("last_update_id")
-        if not isinstance(current_id, int) or current_id <= previous_ids[symbol]:
+        if not isinstance(current_id, int) or isinstance(current_id, bool) or current_id <= previous_ids[symbol]:
             errors.append(f"{symbol}: update ID did not advance ({previous_ids[symbol]} -> {current_id})")
         messages = state.get("messages_received")
-        if not isinstance(messages, int) or messages <= previous_messages[symbol]:
+        if not isinstance(messages, int) or isinstance(messages, bool) or messages <= previous_messages[symbol]:
             errors.append(f"{symbol}: message count did not advance")
         next_ids[symbol] = current_id if isinstance(current_id, int) else previous_ids[symbol]
         next_messages[symbol] = messages if isinstance(messages, int) else previous_messages[symbol]
@@ -200,9 +202,9 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
             sample, REQUIRED, baseline, previous_ids, previous_messages, last_sample, current
         )
         for symbol in REQUIRED:
-            stream_age = sample["feed"]["symbol_status"][symbol]["last_book_update_age_seconds"]
-            unified_age = sample["unified"]["books"]["binance:" + symbol]["age_seconds"]
-            if stream_age > 2.0 or unified_age > 2.0:
+            stream_age = _finite_number(sample["feed"]["symbol_status"][symbol].get("last_book_update_age_seconds"))
+            unified_age = _finite_number(sample["unified"]["books"]["binance:" + symbol].get("age_seconds"))
+            if stream_age is None or unified_age is None or stream_age > 2.0 or unified_age > 2.0:
                 errors.append(f"{symbol}: conservative certification age guard exceeded (stream={stream_age}, unified={unified_age}; maximum 2.0s)")
         if errors:
             print("CERT_FAIL " + json.dumps({"ts": sample["timestamp"], "elapsed_s": round(elapsed, 3), "errors": errors}, separators=(",", ":"), sort_keys=True), flush=True)
