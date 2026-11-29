@@ -3,6 +3,7 @@ Public REST only; no trading or private endpoints.
 """
 from __future__ import annotations
 import asyncio
+import math
 import time
 from typing import Any
 import httpx
@@ -44,7 +45,9 @@ class CoinMarketScanner:
         raise last_error
     @staticmethod
     def _number(value,default=0.0):
-        try: return float(value)
+        try:
+            number=float(value)
+            return number if math.isfinite(number) else default
         except (ValueError,TypeError): return default
     @staticmethod
     def _clamp(x,lo=0,hi=100): return max(lo,min(hi,x))
@@ -59,14 +62,18 @@ class CoinMarketScanner:
                    and s.get("quoteAsset")=="USDT" and s.get("symbol") not in {"USDCUSDT"}}
             markets=[]
             for t in tickers:
+                if not isinstance(t, dict): continue
                 symbol=t.get("symbol")
                 if symbol not in valid: continue
                 last=self._number(t.get("lastPrice")); bid=self._number(t.get("bidPrice")); ask=self._number(t.get("askPrice"))
                 high=self._number(t.get("highPrice")); low=self._number(t.get("lowPrice"))
                 qv=self._number(t.get("quoteVolume")); trades=self._number(t.get("count"))
-                if min(last,bid,ask,high,low)<=0 or ask<bid: continue
+                if min(last,bid,ask,high,low)<=0 or ask<bid or high<low: continue
+                qv=self._number(t.get("quoteVolume")); trades=self._number(t.get("count"))
+                if qv<0 or trades<0: continue
                 spread_pct=((ask-bid)/last)*100 if last else 100
                 range_pct=((high-low)/last)*100 if last else 0
+                if not math.isfinite(spread_pct) or not math.isfinite(range_pct): continue
                 # Score inputs are proxies, not probabilities or trading signals.
                 liquidity_score=self._clamp((qv/self.min_quote_volume_usdt)*35)
                 spread_score=self._clamp((self.max_spread_pct/max(spread_pct,0.0001))*15) if spread_pct>0 else 15
@@ -93,9 +100,11 @@ class CoinMarketScanner:
             async def kline(symbol):
                 try:
                     rows=await self._get(client,"/fapi/v1/klines",{"symbol":symbol,"interval":"5m","limit":3})
-                    if len(rows)>=3:
+                    if isinstance(rows,list) and len(rows)>=3 and all(isinstance(c,(list,tuple)) and len(c)>7 for c in rows[-3:]):
                         prev=self._number(rows[-3][7]); recent=self._number(rows[-2][7])
-                        if prev>0: return symbol,round(recent/prev,3)
+                        if prev>0 and recent>=0:
+                            ratio=recent/prev
+                            if math.isfinite(ratio): return symbol,round(ratio,3)
                 except Exception:
                     return symbol,None
                 return symbol,None
