@@ -12,7 +12,7 @@ import json
 import logging
 import time
 from collections import deque
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 import websockets
@@ -30,11 +30,13 @@ class BinanceOrderBookStream:
         symbol: str = "BTCUSDT",
         snapshot_limit: int = 1000,
         stale_after_seconds: float = 3.0,
+        on_book: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.symbol = symbol.upper()
         self.stream_symbol = symbol.lower()
         self.snapshot_limit = snapshot_limit
         self.stale_after_seconds = max(0.1, float(stale_after_seconds))
+        self.on_book = on_book
 
         self.bids: dict[float, float] = {}
         self.asks: dict[float, float] = {}
@@ -249,6 +251,7 @@ class BinanceOrderBookStream:
                                 "Order-book sequence gap detected"
                             )
                             return
+                        self._emit_book_snapshot()
 
             finally:
                 collector_task.cancel()
@@ -257,6 +260,21 @@ class BinanceOrderBookStream:
                     await collector_task
                 except asyncio.CancelledError:
                     pass
+
+    def _emit_book_snapshot(self):
+        """Publish only a synchronized snapshot to the normalized engine."""
+        if not self.on_book or not self.synchronized or self.last_update_id is None:
+            return
+        try:
+            self.on_book({
+                "symbol": self.symbol,
+                "bids": [[p, q] for p, q in sorted(self.bids.items(), reverse=True)[:200]],
+                "asks": [[p, q] for p, q in sorted(self.asks.items())[:200]],
+                "last_update_id": self.last_update_id,
+                "received_at_ms": int(time.time() * 1000),
+            })
+        except Exception as exc:
+            logger.warning("Unified book callback failed: %s", exc)
 
     # --------------------------------------------------
     # REST snapshot
