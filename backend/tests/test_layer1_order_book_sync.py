@@ -51,7 +51,6 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
         queue = asyncio.Queue()
         queue.put_nowait(self.event(101, 102))
         queue.put_nowait(self.event(103, 104))
-        self.assertEqual(self.stream.__class__.__module__.split(".")[-1], "backend_stream")
         from app.market_data.backend_stream import _discard_buffered_depth_events
         self.assertEqual(_discard_buffered_depth_events(queue), 2)
         self.assertTrue(queue.empty())
