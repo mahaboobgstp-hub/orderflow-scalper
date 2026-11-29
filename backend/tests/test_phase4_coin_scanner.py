@@ -82,5 +82,49 @@ class ScannerTests(unittest.TestCase):
         self.assertGreater(good["suitability_score"], 0)
         self.assertEqual(scanner.last_scan, result)
 
+    def test_get_retries_transient_5xx_and_succeeds(self):
+        class Response:
+            def __init__(self, status_code, data):
+                self.status_code = status_code
+                self.data = data
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    request = __import__("httpx").Request("GET", "https://test.invalid")
+                    response = __import__("httpx").Response(self.status_code, request=request)
+                    raise __import__("httpx").HTTPStatusError("HTTP failure", request=request, response=response)
+            def json(self):
+                return self.data
+
+        class Client:
+            def __init__(self):
+                self.calls = 0
+            async def get(self, url, params=None):
+                self.calls += 1
+                if self.calls < 3:
+                    return Response(503, {})
+                return Response(200, {"ok": True})
+
+        scanner = CoinMarketScanner()
+        client = Client()
+        result = __import__("asyncio").run(scanner._get(client, "/test"))
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(client.calls, 3)
+
+    def test_get_does_not_retry_permanent_4xx(self):
+        class Client:
+            def __init__(self):
+                self.calls = 0
+            async def get(self, url, params=None):
+                self.calls += 1
+                request = __import__("httpx").Request("GET", url)
+                response = __import__("httpx").Response(400, request=request)
+                raise __import__("httpx").HTTPStatusError("bad request", request=request, response=response)
+
+        scanner = CoinMarketScanner()
+        client = Client()
+        with self.assertRaises(__import__("httpx").HTTPStatusError):
+            __import__("asyncio").run(scanner._get(client, "/test"))
+        self.assertEqual(client.calls, 1)
+
 if __name__ == "__main__":
     unittest.main()
