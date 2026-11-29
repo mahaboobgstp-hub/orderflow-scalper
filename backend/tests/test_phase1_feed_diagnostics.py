@@ -126,11 +126,11 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.stream.last_update_id, 100)
         self.assertFalse(self.stream.synchronized)
 
-    def test_snapshot_bridge_requires_next_futures_update_id(self):
+    def test_snapshot_bridge_requires_overlap_and_update_progress(self):
         self.stream.last_update_id = 100
         self.assertFalse(self.stream._event_bridges_snapshot({"U": 100, "u": 100}))
         self.assertTrue(self.stream._event_bridges_snapshot({"U": 100, "u": 101}))
-        self.assertTrue(self.stream._event_bridges_snapshot({"U": 101, "u": 102}))
+        self.assertFalse(self.stream._event_bridges_snapshot({"U": 101, "u": 102}))
         self.assertFalse(self.stream._event_bridges_snapshot({"U": 98, "u": 99}))
         self.assertFalse(self.stream._event_bridges_snapshot({"U": 102, "u": 103}))
 
