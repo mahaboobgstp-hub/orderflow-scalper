@@ -3,19 +3,16 @@ from unittest.mock import patch
 
 from scripts.stage3_live_certification import (
     REQUIRED,
+    STABILITY_FIELDS,
     baseline_counters,
+    collect,
     validate_continuity,
     validate_ready,
-    collect,
-    STABILITY_FIELDS,
 )
 
 
 def make_sample():
-    feed = {
-        "active_symbols": list(REQUIRED),
-        "symbol_status": {},
-    }
+    feed = {"active_symbols": list(REQUIRED), "symbol_status": {}}
     unified = {"books": {}}
     for i, symbol in enumerate(REQUIRED):
         feed["symbol_status"][symbol] = {
@@ -30,7 +27,16 @@ def make_sample():
             "messages_received": 50,
             "sequence_gaps": 0,
             "error": None,
-            **{field: (None if field.endswith("_at") or field.endswith("_reason") or field == "synchronized_since" or field == "connected_at" else 1) for field in STABILITY_FIELDS},
+            **{
+                field: (
+                    None
+                    if field.endswith("_at")
+                    or field.endswith("_reason")
+                    or field in ("synchronized_since", "connected_at")
+                    else 1
+                )
+                for field in STABILITY_FIELDS
+            },
         }
         unified["books"]["binance:" + symbol] = {
             "synchronized": True,
@@ -41,26 +47,39 @@ def make_sample():
             "best_ask": 101.0,
             "sequence": 1000 + i,
         }
-    return {"timestamp": "2026-11-29T00:00:00+00:00", "feed": feed, "unified": unified}
+    return {
+        "timestamp": "2026-11-29T00:00:00+00:00",
+        "feed": feed,
+        "unified": unified,
+        "observability": {
+            "mode": "PUBLIC_MARKET_DATA_PAPER_ONLY",
+            "live_execution_enabled": False,
+        },
+    }
+
+
+def continuity_args(sample, current_time):
+    baseline = baseline_counters(sample)
+    previous_ids = {s: sample["feed"]["symbol_status"][s]["last_update_id"] for s in REQUIRED}
+    previous_messages = {s: sample["feed"]["symbol_status"][s]["messages_received"] for s in REQUIRED}
+    previous_unified = {s: sample["unified"]["books"]["binance:" + s]["sequence"] for s in REQUIRED}
+    progress = {s: 10.0 for s in REQUIRED}
+    return (sample, REQUIRED, baseline, previous_ids, previous_messages, previous_unified, progress, 10.0, current_time)
 
 
 class Stage3LiveCertificationTests(unittest.TestCase):
     def test_ready_sample_accepts_three_fresh_non_crossed_books(self):
-        sample = make_sample()
-        sample["observability"] = {"mode": "PUBLIC_MARKET_DATA_PAPER_ONLY", "live_execution_enabled": False}
-        self.assertEqual(validate_ready(sample), [])
+        self.assertEqual(validate_ready(make_sample()), [])
 
     @patch("scripts.stage3_live_certification.fetch_json")
     def test_collect_uses_consolidated_observability_endpoint(self, fetch):
         sample = make_sample()
-        payload = {
+        fetch.return_value = {
             "timestamp": sample["timestamp"],
-            "mode": "PUBLIC_MARKET_DATA_PAPER_ONLY",
-            "live_execution_enabled": False,
+            **sample["observability"],
             "primary_binance_demo_feeder": sample["feed"],
             "unified_market_data": sample["unified"],
         }
-        fetch.return_value = payload
         collected = collect("https://example.invalid")
         self.assertEqual(collected["feed"], sample["feed"])
         self.assertEqual(collected["unified"], sample["unified"])
@@ -69,75 +88,80 @@ class Stage3LiveCertificationTests(unittest.TestCase):
     def test_crossed_book_fails_readiness(self):
         sample = make_sample()
         sample["unified"]["books"]["binance:BTCUSDT"]["best_ask"] = 99.0
-        errors = validate_ready(sample)
-        sample["observability"] = {"mode": "PUBLIC_MARKET_DATA_PAPER_ONLY", "live_execution_enabled": False}
-        self.assertTrue(any("invalid or crossed" in error for error in errors))
+        self.assertTrue(any("invalid or crossed" in e for e in validate_ready(sample)))
 
     def test_stale_book_fails_readiness(self):
         sample = make_sample()
         sample["feed"]["symbol_status"]["ETHUSDT"]["last_book_update_age_seconds"] = 3.2
-        sample["observability"] = {"mode": "PUBLIC_MARKET_DATA_PAPER_ONLY", "live_execution_enabled": False}
-        self.assertTrue(any("exceeds 3s" in error for error in validate_ready(sample)))
+        self.assertTrue(any("exceeds 3s" in e for e in validate_ready(sample)))
 
     def test_unified_sequence_behind_feeder_fails_readiness(self):
         sample = make_sample()
         sample["unified"]["books"]["binance:SOLUSDT"]["sequence"] = 1
-        sample["observability"] = {"mode": "PUBLIC_MARKET_DATA_PAPER_ONLY", "live_execution_enabled": False}
-        self.assertTrue(any("sequence missing or behind" in error for error in validate_ready(sample)))
+        self.assertTrue(any("sequence missing or behind" in e for e in validate_ready(sample)))
 
-    def test_malformed_message_counter_is_rejected_without_crashing(self):
+    def test_malformed_message_counter_is_rejected(self):
         sample = make_sample()
         sample["feed"]["symbol_status"]["BTCUSDT"]["messages_received"] = "bad"
-        sample["observability"] = {"mode": "PUBLIC_MARKET_DATA_PAPER_ONLY", "live_execution_enabled": False}
-        self.assertTrue(any("invalid message counter" in error for error in validate_ready(sample)))
+        self.assertTrue(any("invalid message counter" in e for e in validate_ready(sample)))
 
-    def test_nan_age_is_rejected(self):
+    def test_nan_book_age_is_rejected(self):
         sample = make_sample()
         sample["feed"]["symbol_status"]["SOLUSDT"]["last_book_update_age_seconds"] = float("nan")
-        sample["observability"] = {"mode": "PUBLIC_MARKET_DATA_PAPER_ONLY", "live_execution_enabled": False}
-        self.assertTrue(any("exceeds 3s or unavailable" in error for error in validate_ready(sample)))
+        self.assertTrue(any("exceeds 3s or unavailable" in e for e in validate_ready(sample)))
 
     def test_stale_websocket_event_age_fails_readiness(self):
         sample = make_sample()
         sample["feed"]["symbol_status"]["BTCUSDT"]["last_event_age_seconds"] = 3.1
-        sample["observability"] = {"mode": "PUBLIC_MARKET_DATA_PAPER_ONLY", "live_execution_enabled": False}
-        self.assertTrue(any("WebSocket event age" in error for error in validate_ready(sample)))
+        self.assertTrue(any("WebSocket event age" in e for e in validate_ready(sample)))
 
-    def test_continuity_rejects_nonadvancing_update_id(self):
+    def test_live_execution_enabled_fails_readiness(self):
         sample = make_sample()
-        sample["observability"] = {"mode": "PUBLIC_MARKET_DATA_PAPER_ONLY", "live_execution_enabled": False}
-        baseline = baseline_counters(sample)
-        previous_ids = {symbol: sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
-        previous_messages = {symbol: 50 for symbol in REQUIRED}
-        errors, _, _, _ = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, 10.0, 11.0)
-        self.assertTrue(any("update ID did not advance" in error for error in errors))
+        sample["observability"]["live_execution_enabled"] = True
+        self.assertTrue(any("live execution is not explicitly disabled" in e for e in validate_ready(sample)))
+
+    def test_continuity_allows_short_update_id_pause(self):
+        sample = make_sample()
+        errors, _, _, _, _, _ = validate_continuity(*continuity_args(sample, 11.0))
+        self.assertEqual(errors, [])
+
+    def test_continuity_rejects_update_id_stall_over_three_seconds(self):
+        sample = make_sample()
+        errors, _, _, _, _, _ = validate_continuity(*continuity_args(sample, 13.1))
+        self.assertTrue(any("update ID stalled" in e for e in errors))
 
     def test_continuity_rejects_reconnect_and_snapshot_refresh(self):
         sample = make_sample()
-        baseline = baseline_counters(sample)
-        previous_ids = {symbol: sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
-        previous_messages = {symbol: 50 for symbol in REQUIRED}
-        for symbol in REQUIRED:
-            sample["feed"]["symbol_status"][symbol]["last_update_id"] += 1
-            sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
-        sample["feed"]["symbol_status"]["BTCUSDT"]["reconnect_count"] = 2
-        sample["feed"]["symbol_status"]["ETHUSDT"]["snapshot_count"] = 2
-        errors, _, _, _ = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, 10.0, 11.0)
-        self.assertTrue(any("reconnect_count changed" in error for error in errors))
-        self.assertTrue(any("snapshot_count changed" in error for error in errors))
-
-    def test_continuity_rejects_long_observation_gap(self):
-        sample = make_sample()
-        baseline = baseline_counters(sample)
-        previous_ids = {symbol: sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
-        previous_messages = {symbol: 50 for symbol in REQUIRED}
+        args = list(continuity_args(sample, 11.0))
         for symbol in REQUIRED:
             sample["feed"]["symbol_status"][symbol]["last_update_id"] += 1
             sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
             sample["unified"]["books"]["binance:" + symbol]["sequence"] += 1
-        errors, _, _, gap = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, 10.0, 15.5)
+        sample["feed"]["symbol_status"]["BTCUSDT"]["reconnect_count"] = 2
+        sample["feed"]["symbol_status"]["ETHUSDT"]["snapshot_count"] = 2
+        errors, _, _, _, _, _ = validate_continuity(*args)
+        self.assertTrue(any("reconnect_count changed" in e for e in errors))
+        self.assertTrue(any("snapshot_count changed" in e for e in errors))
+
+    def test_continuity_rejects_message_counter_regression(self):
+        sample = make_sample()
+        args = list(continuity_args(sample, 11.0))
+        sample["feed"]["symbol_status"]["BTCUSDT"]["last_update_id"] += 1
+        sample["feed"]["symbol_status"]["BTCUSDT"]["messages_received"] = 49
+        sample["unified"]["books"]["binance:BTCUSDT"]["sequence"] += 1
+        errors, _, _, _, _, _ = validate_continuity(*args)
+        self.assertTrue(any("message counter invalid or regressed" in e for e in errors))
+
+    def test_continuity_rejects_long_observation_gap(self):
+        sample = make_sample()
+        args = list(continuity_args(sample, 15.5))
+        for symbol in REQUIRED:
+            sample["feed"]["symbol_status"][symbol]["last_update_id"] += 1
+            sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
+            sample["unified"]["books"]["binance:" + symbol]["sequence"] += 1
+        errors, _, _, _, _, gap = validate_continuity(*args)
         self.assertEqual(gap, 5.5)
-        self.assertTrue(any("sampling gap" in error for error in errors))
+        self.assertTrue(any("sampling gap" in e for e in errors))
 
 
 if __name__ == "__main__":
