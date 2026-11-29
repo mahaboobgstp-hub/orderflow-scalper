@@ -1,6 +1,10 @@
 name: Stage 3 and 4 Live Runtime Smoke Certification
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/stage3-stage4-live-smoke.yml"
   pull_request:
     branches: [main]
     paths:
