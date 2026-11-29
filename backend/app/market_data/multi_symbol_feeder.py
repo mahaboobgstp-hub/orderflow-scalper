@@ -13,8 +13,9 @@ from app.market_data.backend_stream import BinanceOrderBookStream
 
 
 class MultiSymbolOrderBookFeeder:
-    def __init__(self, on_book: Callable[[dict[str, Any]], None], max_symbols: int = 20):
+    def __init__(self, on_book: Callable[[dict[str, Any]], None], on_trade: Callable[[dict[str, Any]], None] | None = None, max_symbols: int = 20):
         self.on_book = on_book
+        self.on_trade = on_trade
         self.max_symbols = max(1, min(int(max_symbols), 50))
         self.streams: dict[str, BinanceOrderBookStream] = {}
         self._lock = asyncio.Lock()
@@ -37,7 +38,7 @@ class MultiSymbolOrderBookFeeder:
                 stream = self.streams.pop(symbol)
                 await stream.stop()
             for symbol in to_start:
-                stream = BinanceOrderBookStream(symbol=symbol, on_book=self.on_book)
+                stream = BinanceOrderBookStream(symbol=symbol, on_book=self.on_book, on_trade=self.on_trade)
                 self.streams[symbol] = stream
                 await stream.start()
         return {"requested": requested, "started": to_start, "stopped": to_stop, "active": sorted(self.streams)}
