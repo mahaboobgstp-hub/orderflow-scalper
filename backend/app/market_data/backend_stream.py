@@ -211,6 +211,7 @@ class BinanceOrderBookStream:
 
             # Buffer events while the REST snapshot loads.
             event_queue: asyncio.Queue = asyncio.Queue()
+            first_depth_event_logged = False
 
             async def collect_events():
                 async for message in websocket:
@@ -226,6 +227,16 @@ class BinanceOrderBookStream:
                             except Exception as exc:
                                 logger.warning("Trade callback failed for %s: %s", self.symbol, exc)
                         continue
+                    nonlocal first_depth_event_logged
+                    if not first_depth_event_logged and isinstance(event, dict) and ("U" in event or "u" in event):
+                        first_depth_event_logged = True
+                        logger.info(
+                            "First depth event received: %s snapshot_pending=%s U=%s u=%s",
+                            self.symbol,
+                            self.last_update_id,
+                            event.get("U"),
+                            event.get("u"),
+                        )
                     await event_queue.put(event)
 
             collector_task = asyncio.create_task(
@@ -237,6 +248,14 @@ class BinanceOrderBookStream:
 
                 async with self._lock:
                     self._load_snapshot(snapshot)
+
+                logger.info(
+                    "REST depth snapshot loaded: %s snapshot_id=%s bid_levels=%s ask_levels=%s",
+                    self.symbol,
+                    self.last_update_id,
+                    len(self.bids),
+                    len(self.asks),
+                )
 
                 # Apply buffered events until the book is synchronized.
                 while not self.synchronized:
@@ -250,7 +269,22 @@ class BinanceOrderBookStream:
                                     "Snapshot bridge event failed continuity validation; "
                                     "reconnecting for a fresh snapshot"
                                 )
+                                logger.warning(
+                                    "Snapshot bridge validation failed: %s snapshot_id=%s U=%s u=%s",
+                                    self.symbol,
+                                    self.last_update_id,
+                                    event.get("U"),
+                                    event.get("u"),
+                                )
                                 return
+                    else:
+                        logger.debug(
+                            "Depth event did not bridge snapshot: %s snapshot_id=%s U=%s u=%s",
+                            self.symbol,
+                            self.last_update_id,
+                            event.get("U"),
+                            event.get("u"),
+                        )
 
                 logger.info(
                     "Order book synchronized: %s update_id=%s",
