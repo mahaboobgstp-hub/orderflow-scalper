@@ -235,10 +235,10 @@ async def get_order_book():
 async def market_data_observability():
     """Read-only consolidated feed diagnostics for the monitoring UI."""
     unified=app.state.unified_market_data.get_status()
-    primary=app.state.market_stream.get_status()
+    primary=await app.state.market_stream.get_status()
     exchanges=await app.state.exchange_manager.status()
     return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY",
-        "live_execution_enabled":False,"primary_binance_demo_feeder":primary,
+        "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
         "unified_market_data":unified,"exchange_connections":exchanges,
         "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
           "unified_book_count":len(unified.get("books",{})),
