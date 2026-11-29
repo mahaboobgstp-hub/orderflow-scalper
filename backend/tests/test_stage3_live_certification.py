@@ -133,7 +133,7 @@ class Stage3LiveCertificationTests(unittest.TestCase):
             sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
             sample["unified"]["books"]["binance:" + symbol]["sequence"] += 1
         errors, _, _, _, _, gap = validate_continuity(*args)
-        self.assertEqual(gap, 1.9)
+        self.assertAlmostEqual(gap, 1.9)
         self.assertEqual(errors, [])
 
     def test_continuity_rejects_update_id_stall_over_three_seconds(self):
