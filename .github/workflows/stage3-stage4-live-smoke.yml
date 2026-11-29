@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/stage3-stage4-live-smoke.yml"
+      - "backend/app/main.py"
       - "backend/app/market_data/multi_symbol_feeder.py"
       - "backend/scripts/stage3_live_certification.py"
   workflow_dispatch:
