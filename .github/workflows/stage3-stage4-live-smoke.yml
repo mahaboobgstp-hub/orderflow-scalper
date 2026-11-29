@@ -5,54 +5,22 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/stage3-stage4-live-smoke.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - ".github/workflows/stage3-stage4-live-smoke.yml"
+      - "backend/app/market_data/multi_symbol_feeder.py"
+      - "backend/scripts/stage3_live_certification.py"
   workflow_dispatch:
 
 jobs:
   live-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
-      - name: Poll Stage 3 live feed until all watchlist books are fresh and synchronized
-        env:
-          BASE_URL: https://orderflow-scalper.onrender.com
-        run: |
-          python - <<'PY'
-          import json, time, urllib.request, urllib.error
-          base = "https://orderflow-scalper.onrender.com"
-          required = {"BTCUSDT", "ETHUSDT", "SOLUSDT"}
-          last = None
-          for attempt in range(12):
-              try:
-                  with urllib.request.urlopen(base + "/api/market-data/status", timeout=20) as r:
-                      last = json.load(r)
-                  symbols = last.get("symbol_status", {})
-                  active = set(last.get("active_symbols", []))
-                  checks = {s: symbols.get(s, {}) for s in required}
-                  ready = required <= active and all(
-                      checks[s].get("connected") is True
-                      and checks[s].get("synchronized") is True
-                      and checks[s].get("stale") is False
-                      and checks[s].get("messages_received", 0) > 0
-                      for s in required
-                  )
-                  if ready:
-                      print("Stage 3 feed smoke test PASS:", json.dumps(checks, sort_keys=True))
-                      break
-                  print(f"Attempt {attempt+1}/12 feed not yet ready:", json.dumps(last, sort_keys=True))
-              except Exception as e:
-                  print(f"Attempt {attempt+1}/12 feed request error:", repr(e))
-              time.sleep(5)
-          else:
-              raise SystemExit("Stage 3 feed did not reach fresh/synchronized state for BTC, ETH, SOL within polling window.")
-          PY
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Poll Stage 4 scanner endpoint and validate read-only ranked response
-        env:
-          BASE_URL: https://orderflow-scalper.onrender.com
+      - name: Run full 10-minute Stage 3 live synchronization certification
+        run: python backend/scripts/stage3_live_certification.py --base-url https://orderflow-scalper.onrender.com --duration-seconds 600 --startup-timeout 240
+
+      - name: Validate Stage 4 scanner remains read-only
         run: |
           python - <<'PY'
           import json, time, urllib.request
