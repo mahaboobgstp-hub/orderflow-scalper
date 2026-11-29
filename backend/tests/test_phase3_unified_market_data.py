@@ -45,4 +45,11 @@ class Tests(unittest.TestCase):
   self.assertEqual(book["best_ask"],101.0)
   self.assertEqual(book["spread"],1.0)
   self.assertEqual(book["sequence"],7)
+ def test_crossed_snapshot_is_rejected(self):
+  s={"topic":"orderbook.50.BTCUSDT","type":"snapshot","data":{"s":"BTCUSDT","b":[["102","2"]],"a":[["101","3"]],"u":8}}
+  self.e.process("bybit",s)
+  book=self.e.get_book("bybit","BTCUSDT")
+  self.assertFalse(book["synchronized"])
+  self.assertEqual(book["spread"],-1.0)
+  self.assertEqual(book["error"],"Crossed order book: best bid >= best ask")
 if __name__=="__main__":unittest.main()
