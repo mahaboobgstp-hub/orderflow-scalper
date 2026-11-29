@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from datetime import datetime, timezone
 from urllib.request import urlopen
@@ -13,7 +14,6 @@ STABILITY_SECONDS = 600
 SAMPLE_INTERVAL_SECONDS = 1.0
 MAX_SAMPLE_GAP_SECONDS = 2.5
 MAX_UPDATE_ID_STALL_SECONDS = 3.0
-MIN_SAMPLES = 570
 STABILITY_FIELDS = (
     "connection_attempt_count",
     "successful_connection_count",
@@ -55,6 +55,14 @@ def collect(base_url: str):
         "unified": unified,
         "observability": observability,
     }
+
+
+def minimum_samples(duration, max_gap=MAX_SAMPLE_GAP_SECONDS):
+    """Minimum samples needed to cover duration without exceeding max_gap between samples."""
+    if duration <= 0 or max_gap <= 0:
+        raise ValueError("duration and max_gap must be positive")
+    return math.ceil(duration / max_gap) + 1
+
 
 
 def _finite_number(value):
@@ -309,8 +317,9 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
             break
 
     coverage = time.monotonic() - start
-    if coverage < duration or samples < MIN_SAMPLES:
-        raise SystemExit(f"Stage 3 certification failed: coverage={coverage:.2f}s, samples={samples}, required={duration}s and >={MIN_SAMPLES} samples.")
+    required_samples = minimum_samples(duration)
+    if coverage < duration or samples < required_samples:
+        raise SystemExit(f"Stage 3 certification failed: coverage={coverage:.2f}s, samples={samples}, required={duration}s and >={required_samples} samples (max {MAX_SAMPLE_GAP_SECONDS:.1f}s sample gap).")
     print("STAGE3_CERTIFIED " + json.dumps({
         "start_utc": ready_sample["timestamp"],
         "end_utc": sample["timestamp"],
