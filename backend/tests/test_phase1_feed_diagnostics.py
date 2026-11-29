@@ -88,7 +88,7 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
 
     def test_snapshot_bridge_rejects_non_overlapping_event(self):
         self.stream.last_update_id = 100
-        event = {"U": 102, "u": 103, "pu": 100, "b": [["100", "1"]], "a": []}
+        event = {"U": 102, "u": 103, "pu": 99, "b": [["100", "1"]], "a": []}
         self.assertFalse(self.stream._event_bridges_snapshot(event))
         self.assertFalse(self.stream._apply_snapshot_bridge(event))
         self.assertFalse(self.stream.synchronized)
