@@ -1,0 +1,85 @@
+name: Stage 3 and 4 Live Runtime Smoke Certification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/stage3-stage4-live-smoke.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/stage3-stage4-live-smoke.yml"
+  workflow_dispatch:
+
+jobs:
+  live-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Poll Stage 3 live feed until all watchlist books are fresh and synchronized
+        env:
+          BASE_URL: https://orderflow-scalper.onrender.com
+        run: |
+          python - <<'PY'
+          import json, time, urllib.request, urllib.error
+          base = "https://orderflow-scalper.onrender.com"
+          required = {"BTCUSDT", "ETHUSDT", "SOLUSDT"}
+          last = None
+          for attempt in range(12):
+              try:
+                  with urllib.request.urlopen(base + "/api/market-data/status", timeout=20) as r:
+                      last = json.load(r)
+                  symbols = last.get("symbol_status", {})
+                  active = set(last.get("active_symbols", []))
+                  checks = {s: symbols.get(s, {}) for s in required}
+                  ready = required <= active and all(
+                      checks[s].get("connected") is True
+                      and checks[s].get("synchronized") is True
+                      and checks[s].get("stale") is False
+                      and checks[s].get("messages_received", 0) > 0
+                      for s in required
+                  )
+                  if ready:
+                      print("Stage 3 feed smoke test PASS:", json.dumps(checks, sort_keys=True))
+                      break
+                  print(f"Attempt {attempt+1}/12 feed not yet ready:", json.dumps(last, sort_keys=True))
+              except Exception as e:
+                  print(f"Attempt {attempt+1}/12 feed request error:", repr(e))
+              time.sleep(5)
+          else:
+              raise SystemExit("Stage 3 feed did not reach fresh/synchronized state for BTC, ETH, SOL within polling window.")
+          PY
+
+      - name: Poll Stage 4 scanner endpoint and validate read-only ranked response
+        env:
+          BASE_URL: https://orderflow-scalper.onrender.com
+        run: |
+          python - <<'PY'
+          import json, time, urllib.request
+          base = "https://orderflow-scalper.onrender.com"
+          last_error = None
+          for attempt in range(5):
+              try:
+                  with urllib.request.urlopen(base + "/api/scanner/opportunities?limit=20&include_filtered=true", timeout=45) as r:
+                      result = json.load(r)
+                  assert result.get("mode") == "READ_ONLY_PUBLIC_MARKET_DATA", result
+                  assert result.get("trade_signal") is False, result
+                  assert result.get("execution_enabled") is False, result
+                  assert isinstance(result.get("markets"), list), result
+                  assert result.get("ranked_count", 0) > 0, result
+                  print("Stage 4 scanner smoke test PASS:", json.dumps({
+                      "ranked_count": result.get("ranked_count"),
+                      "candidate_count": result.get("candidate_count"),
+                      "top_symbols": [m.get("symbol") for m in result.get("markets", [])[:5]],
+                      "mode": result.get("mode"),
+                      "trade_signal": result.get("trade_signal"),
+                      "execution_enabled": result.get("execution_enabled"),
+                  }, sort_keys=True))
+                  break
+              except Exception as e:
+                  last_error = e
+                  print(f"Attempt {attempt+1}/5 scanner error:", repr(e))
+                  time.sleep(8)
+          else:
+              raise SystemExit(f"Stage 4 scanner smoke test failed after retries: {last_error!r}")
+          PY
