@@ -55,6 +55,19 @@ class UnifiedMarketDataEngine:
         ts=self.as_int(raw.get("ts") or raw.get("E") or raw.get("timestamp") or data.get("ts"))
         b=self.book(ex,symbol)
         try:
+            # The feeder emits a normalized Binance REST snapshot only after its
+            # REST/WebSocket sequence bridge has been validated. The unified engine
+            # must recognize this explicitly; otherwise it drops the snapshot and
+            # remains empty/unsynchronized while live trade messages continue.
+            if ex=="binance" and str(raw.get("type","")).lower()=="snapshot" and ("b" in data or "a" in data):
+                b.bids.clear(); b.asks.clear()
+                self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
+                b.sequence=self.as_int(data.get("u")) or b.sequence
+                valid=bool(b.bids and b.asks and b.best_bid() < b.best_ask())
+                b.synchronized=valid
+                b.error=None if valid else "Invalid or crossed Binance snapshot"
+                self.touch(ex,b,ts)
+                return {"type":"book_snapshot","synchronized":valid,"sequence":b.sequence}
             # Binance depth diffs lack the snapshot bridge here: mark unusable for strategies.
             if ex=="binance" and str(raw.get("type","")).lower() != "snapshot" and ("b" in data or "a" in data) and ("U" in data or "u" in data):
                 u=self.as_int(data.get("u")); b.sequence=u if u is not None else b.sequence
