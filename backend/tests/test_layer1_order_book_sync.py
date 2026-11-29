@@ -2,7 +2,10 @@ import asyncio
 import time
 import unittest
 
-from app.market_data.backend_stream import (\n    BinanceOrderBookStream,\n    _discard_depth_events_covered_by_snapshot,\n)
+from app.market_data.backend_stream import (
+    BinanceOrderBookStream,
+    _discard_depth_events_covered_by_snapshot,
+)
 
 
 class BinanceOrderBookSynchronizationTests(unittest.TestCase):
