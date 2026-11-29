@@ -42,8 +42,12 @@ async def lifespan(app: FastAPI):
     app.state.monitoring_service=MonitoringService()
     app.state.database=database
     await database.start()
-    stream=BinanceOrderBookStream(symbol="BTCUSDT"); app.state.market_stream=stream
     engine=UnifiedMarketDataEngine(); app.state.unified_market_data=engine
+    def publish_synced_demo_book(book):
+        # The demo-stream bridge emits only a fully synchronized REST+WebSocket book.
+        engine.process("binance", {"topic":"orderbook.BTCUSDT","type":"snapshot","data":{
+            "s":book.get("symbol","BTCUSDT"),"b":book.get("bids",[]),"a":book.get("asks",[]),"u":book.get("last_update_id")}})
+    stream=BinanceOrderBookStream(symbol="BTCUSDT",on_book=publish_synced_demo_book); app.state.market_stream=stream
     app.state.coin_scanner=CoinMarketScanner()
     app.state.opportunity_ranker=OpportunityRanker()
     app.state.imbalance_detector=OrderBookImbalanceDetector()
