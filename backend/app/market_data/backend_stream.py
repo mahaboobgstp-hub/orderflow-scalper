@@ -289,7 +289,7 @@ class BinanceOrderBookStream:
                         if (
                             snapshot_id is not None
                             and final_update_id > snapshot_id
-                            and first_update_id > snapshot_id
+                            and first_update_id > snapshot_id + 1
                         ):
                             self.last_error = (
                                 "REST snapshot behind WebSocket stream; reconnecting for fresh snapshot"
@@ -430,8 +430,8 @@ class BinanceOrderBookStream:
         # the snapshot's update ID, and must advance beyond it. Events whose
         # final ID is at/below the snapshot are already represented by REST.
         return (
-            first_update_id <= self.last_update_id
-            and final_update_id > self.last_update_id
+            first_update_id <= self.last_update_id + 1
+            and final_update_id >= self.last_update_id + 1
         )
 
     def _apply_event(
