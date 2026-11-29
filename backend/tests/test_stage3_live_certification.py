@@ -72,6 +72,11 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         sample["feed"]["symbol_status"]["SOLUSDT"]["last_book_update_age_seconds"] = float("nan")
         self.assertTrue(any("exceeds 3s or unavailable" in error for error in validate_ready(sample)))
 
+    def test_stale_websocket_event_age_fails_readiness(self):
+        sample = make_sample()
+        sample["feed"]["symbol_status"]["BTCUSDT"]["last_event_age_seconds"] = 3.1
+        self.assertTrue(any("WebSocket event age" in error for error in validate_ready(sample)))
+
     def test_continuity_rejects_nonadvancing_update_id(self):
         sample = make_sample()
         baseline = baseline_counters(sample)
