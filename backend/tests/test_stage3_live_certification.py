@@ -125,6 +125,17 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         errors, _, _, _, _, _ = validate_continuity(*continuity_args(sample, 11.0))
         self.assertEqual(errors, [])
 
+    def test_continuity_allows_sample_gap_under_two_point_five_seconds(self):
+        sample = make_sample()
+        args = list(continuity_args(sample, 11.9))
+        for symbol in REQUIRED:
+            sample["feed"]["symbol_status"][symbol]["last_update_id"] += 1
+            sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
+            sample["unified"]["books"]["binance:" + symbol]["sequence"] += 1
+        errors, _, _, _, _, gap = validate_continuity(*args)
+        self.assertAlmostEqual(gap, 1.9)
+        self.assertEqual(errors, [])
+
     def test_continuity_rejects_update_id_stall_over_three_seconds(self):
         sample = make_sample()
         errors, _, _, _, _, _ = validate_continuity(*continuity_args(sample, 13.1))
