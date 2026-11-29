@@ -31,10 +31,16 @@ class OrderFlowRepository:
     async def engine_state(self, *, mode: str = "DEMO_PAPER_ONLY", status: str = "running",
                           execution_enabled: bool = False, config_version: int | None = None,
                           state: dict[str, Any] | None = None) -> bool:
+        # The database check constraint accepts only paper/demo/live.
+        # This runtime is intentionally paper-only: normalize legacy labels and
+        # prevent persistence from ever advertising live execution.
+        normalized_mode = str(mode or "demo").strip().lower()
+        if normalized_mode not in {"paper", "demo"}:
+            normalized_mode = "demo"
         payload = {
-            "mode": mode,
+            "mode": normalized_mode,
             "status": status,
-            "execution_enabled": bool(execution_enabled),
+            "execution_enabled": False,
             "active_config_version": config_version,
             "last_heartbeat_at": datetime.now(timezone.utc).isoformat(),
             "updated_at": datetime.now(timezone.utc).isoformat(),
