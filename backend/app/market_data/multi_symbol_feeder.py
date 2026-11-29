@@ -6,6 +6,7 @@ implementation. This module manages symbol streams only; it never places orders.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Callable, Any
 
 from app.market_data.backend_stream import BinanceOrderBookStream
@@ -60,7 +61,7 @@ class MultiSymbolOrderBookFeeder:
                     "connected": stream.connected,
                     "synchronized": stream.synchronized,
                     "stale": stream.last_book_update_at is None or
-                        (asyncio.get_event_loop().time() - stream.last_book_update_at) > stream.stale_after_seconds,
+                        (time.time() - stream.last_book_update_at) > stream.stale_after_seconds,
                     "messages_received": stream.messages_received,
                     "last_update_id": stream.last_update_id,
                     "sequence_gaps": stream.sequence_gap_count,
