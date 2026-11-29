@@ -61,6 +61,29 @@ class BinanceSnapshotBridgePublicationTests(unittest.TestCase):
         self.assertFalse(self.stream._event_bridges_snapshot({"U": 101, "u": 102}))
         self.assertFalse(self.stream._event_bridges_snapshot({"U": 99, "u": 100}))
 
+    def test_futures_bridge_accepts_direct_pu_snapshot_continuation(self):
+        self.stream._load_snapshot({
+            "lastUpdateId": 100,
+            "bids": [["2000", "2"]],
+            "asks": [["2001", "3"]],
+        })
+        self.assertTrue(self.stream._event_bridges_snapshot({"U": 101, "u": 102, "pu": 100}))
+        self.assertFalse(self.stream._event_bridges_snapshot({"U": 101, "u": 102, "pu": 99}))
+
+    def test_direct_pu_bridge_applies_and_publishes_book(self):
+        self.stream._record_connection_success(now=1.0)
+        self.stream._load_snapshot({
+            "lastUpdateId": 100,
+            "bids": [["2000", "2"]],
+            "asks": [["2001", "3"]],
+        })
+        event = {"U": 101, "u": 102, "pu": 100, "b": [["2000", "1.5"]], "a": []}
+        self.assertTrue(self.stream._apply_snapshot_bridge(event))
+        self.assertTrue(self.stream.synchronized)
+        self.assertEqual(self.stream.last_update_id, 102)
+        self.assertEqual(self.stream.bids[2000.0], 1.5)
+        self.assertEqual(len(self.published), 1)
+
     def test_snapshot_filter_discards_covered_events_and_retains_future_order(self):
         queue = asyncio.Queue()
         queue.put_nowait({"U": 90, "u": 99})

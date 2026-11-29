@@ -178,11 +178,12 @@ class BinanceOrderBookStream:
         # after a successful REST/WebSocket bridge.
         self._emit_book_snapshot()
         logger.info(
-            "Snapshot bridge synchronized: %s snapshot_id=%s bridge_U=%s bridge_u=%s",
+            "Snapshot bridge synchronized: %s snapshot_id=%s bridge_U=%s bridge_u=%s bridge_pu=%s",
             self.symbol,
             self.last_update_id,
             event.get("U"),
             event.get("u"),
+            event.get("pu"),
         )
         return True
 
@@ -488,13 +489,21 @@ class BinanceOrderBookStream:
         first_update_id = int(event["U"])
         final_update_id = int(event["u"])
 
-        # Binance USD-M Futures bridge: the first applied event must overlap
-        # the snapshot's update ID, and must advance beyond it. Events whose
-        # final ID is at/below the snapshot are already represented by REST.
-        return (
+        # USD-M Futures: accept the documented overlap (U <= snapshot < u)
+        # or a direct continuation whose previous final ID equals the snapshot.
+        # Events with u <= snapshot are already represented by REST.
+        overlap = (
             first_update_id <= self.last_update_id
             and final_update_id > self.last_update_id
         )
+        previous_final_id = event.get("pu")
+        direct_continuation = False
+        if previous_final_id is not None and final_update_id > self.last_update_id:
+            try:
+                direct_continuation = int(previous_final_id) == self.last_update_id
+            except (TypeError, ValueError):
+                direct_continuation = False
+        return overlap or direct_continuation
 
     def _apply_event(
         self,

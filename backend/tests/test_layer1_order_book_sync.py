@@ -80,12 +80,13 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
     def test_event_final_id_before_snapshot_is_rejected(self):
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(95, 99)))
 
-    def test_binance_futures_bridge_requires_snapshot_overlap(self):
-        # USD-M Futures: the first applied event must overlap the snapshot ID
-        # and advance it, not merely begin at snapshot ID + 1.
+    def test_binance_futures_bridge_requires_snapshot_overlap_or_direct_pu(self):
+        # USD-M Futures: overlap the snapshot ID and advance, or continue directly via pu.
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(100, 100)))
         self.assertTrue(self.stream._event_bridges_snapshot(self.event(100, 101)))
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(101, 101)))
+        self.assertTrue(self.stream._event_bridges_snapshot(self.event(101, 102, previous=100)))
+        self.assertFalse(self.stream._event_bridges_snapshot(self.event(101, 102, previous=99)))
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(102, 103)))
 
     def test_snapshot_missing_update_id_rejects_bridge(self):
