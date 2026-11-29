@@ -224,20 +224,21 @@ async def monitoring_events(limit:int=Query(default=100,ge=1,le=500)):
 @app.get("/api/exchanges/status")
 async def exchange_connectivity_status(): return await app.state.exchange_manager.status()
 @app.get("/api/market-data/status")
-async def market_data_status(): return await app.state.market_stream.get_status()
+async def market_data_status(): return app.state.multi_symbol_feeder.status()
 @app.get("/api/market-data/order-book")
 async def get_order_book():
-    book=await app.state.market_stream.get_order_book()
-    if book is None: raise HTTPException(status_code=503,detail="Order book is not synchronized yet.")
+    book=app.state.unified_market_data.get_book("binance","BTCUSDT")
+    if book is None or not book.get("synchronized") or book.get("stale"):
+        raise HTTPException(status_code=503,detail="BTCUSDT demo order book is not synchronized and fresh yet.")
     return {"symbol":"BTCUSDT","order_book":book}
 @app.get("/api/market-data/observability")
 async def market_data_observability():
     """Read-only consolidated feed diagnostics for the monitoring UI."""
     unified=app.state.unified_market_data.get_status()
-    primary=await app.state.market_stream.get_status()
+    primary=app.state.multi_symbol_feeder.status()
     exchanges=await app.state.exchange_manager.status()
     return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY",
-        "live_execution_enabled":False,"primary_binance_demo_stream":primary,
+        "live_execution_enabled":False,"primary_binance_demo_feeder":primary,
         "unified_market_data":unified,"exchange_connections":exchanges,
         "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
           "unified_book_count":len(unified.get("books",{})),
@@ -527,7 +528,7 @@ async def infrastructure_status():
         "components": diagnostics,
         "database": database_status,
         "market_data": {
-            "primary_stream": await app.state.market_stream.get_status(),
+            "primary_stream": app.state.multi_symbol_feeder.status(),
             "unified_data": app.state.unified_market_data.get_status(),
             "exchange_connections": await app.state.exchange_manager.status(),
         },
