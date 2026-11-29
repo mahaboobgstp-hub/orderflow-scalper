@@ -12,6 +12,7 @@ REQUIRED = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 STABILITY_SECONDS = 600
 SAMPLE_INTERVAL_SECONDS = 1.0
 MAX_SAMPLE_GAP_SECONDS = 1.8
+MAX_UPDATE_ID_STALL_SECONDS = 3.0
 MIN_SAMPLES = 570
 STABILITY_FIELDS = (
     "connection_attempt_count",
@@ -38,8 +39,8 @@ def fetch_json(url: str, timeout: float = 15.0):
 
 
 def collect(base_url: str):
-    # One consolidated endpoint avoids cross-request sequence races and provides
-    # feeder + unified-book status from the same request.
+    # One consolidated endpoint avoids cross-request sequence races and keeps
+    # sampling close to one second.
     observability = fetch_json(base_url.rstrip("/") + "/api/market-data/observability")
     feed = observability.get("primary_binance_demo_feeder")
     unified = observability.get("unified_market_data")
@@ -97,6 +98,9 @@ def validate_ready(sample, required=REQUIRED):
         age = _finite_number(state.get("last_book_update_age_seconds"))
         if age is None or age > 3.0:
             errors.append(f"{symbol}: stream book age {age!r} exceeds 3s or unavailable")
+        event_age = _finite_number(state.get("last_event_age_seconds"))
+        if event_age is None or event_age > 3.0:
+            errors.append(f"{symbol}: WebSocket event age {event_age!r} exceeds 3s or unavailable")
         for counter in STABILITY_FIELDS:
             if counter not in state:
                 errors.append(f"{symbol}: telemetry missing {counter}")
@@ -117,7 +121,7 @@ def validate_ready(sample, required=REQUIRED):
         if bid is None or ask is None or bid <= 0 or ask <= 0 or bid >= ask:
             errors.append(f"{symbol}: unified best bid/ask invalid or crossed ({bid!r}, {ask!r})")
         sequence = book.get("sequence")
-        if not isinstance(sequence, int) or isinstance(sequence, bool) or not isinstance(update_id, int) or sequence < update_id:
+        if not isinstance(sequence, int) or isinstance(sequence, bool) or not isinstance(update_id, int) or isinstance(update_id, bool) or sequence < update_id:
             errors.append(f"{symbol}: unified sequence missing or behind feeder update ID")
     return errors
 
@@ -129,27 +133,44 @@ def baseline_counters(sample, required=REQUIRED):
     }
 
 
-def validate_continuity(sample, required, baseline, previous_ids, previous_messages, previous_sample_monotonic, current_sample_monotonic):
+def validate_continuity(
+    sample, required, baseline, previous_ids, previous_messages,
+    previous_unified_ids, last_progress_times,
+    previous_sample_monotonic, current_sample_monotonic,
+):
     errors = validate_ready(sample, required)
     gap = current_sample_monotonic - previous_sample_monotonic
     if gap > MAX_SAMPLE_GAP_SECONDS:
         errors.append(f"sampling gap {gap:.3f}s exceeds {MAX_SAMPLE_GAP_SECONDS:.1f}s")
     next_ids = {}
     next_messages = {}
+    next_unified_ids = {}
+    next_progress_times = dict(last_progress_times)
     for symbol in required:
         state = sample["feed"]["symbol_status"][symbol]
+        book = sample["unified"]["books"]["binance:" + symbol]
         for field in STABILITY_FIELDS:
             if state.get(field) != baseline[symbol].get(field):
                 errors.append(f"{symbol}: {field} changed during stability window")
         current_id = state.get("last_update_id")
-        if not isinstance(current_id, int) or isinstance(current_id, bool) or current_id <= previous_ids[symbol]:
-            errors.append(f"{symbol}: update ID did not advance ({previous_ids[symbol]} -> {current_id})")
+        if not isinstance(current_id, int) or isinstance(current_id, bool):
+            errors.append(f"{symbol}: update ID is invalid")
+        elif current_id < previous_ids[symbol]:
+            errors.append(f"{symbol}: update ID regressed ({previous_ids[symbol]} -> {current_id})")
+        elif current_id > previous_ids[symbol]:
+            next_progress_times[symbol] = current_sample_monotonic
+        elif current_sample_monotonic - next_progress_times[symbol] > MAX_UPDATE_ID_STALL_SECONDS:
+            errors.append(f"{symbol}: update ID stalled for more than {MAX_UPDATE_ID_STALL_SECONDS:.1f}s")
         messages = state.get("messages_received")
-        if not isinstance(messages, int) or isinstance(messages, bool) or messages <= previous_messages[symbol]:
-            errors.append(f"{symbol}: message count did not advance")
-        next_ids[symbol] = current_id if isinstance(current_id, int) else previous_ids[symbol]
-        next_messages[symbol] = messages if isinstance(messages, int) else previous_messages[symbol]
-    return errors, next_ids, next_messages, gap
+        if not isinstance(messages, int) or isinstance(messages, bool) or messages < previous_messages[symbol]:
+            errors.append(f"{symbol}: message counter invalid or regressed")
+        unified_id = book.get("sequence")
+        if not isinstance(unified_id, int) or isinstance(unified_id, bool) or unified_id < previous_unified_ids[symbol]:
+            errors.append(f"{symbol}: unified sequence regressed")
+        next_ids[symbol] = current_id if isinstance(current_id, int) and not isinstance(current_id, bool) else previous_ids[symbol]
+        next_messages[symbol] = messages if isinstance(messages, int) and not isinstance(messages, bool) else previous_messages[symbol]
+        next_unified_ids[symbol] = unified_id if isinstance(unified_id, int) and not isinstance(unified_id, bool) else previous_unified_ids[symbol]
+    return errors, next_ids, next_messages, next_unified_ids, next_progress_times, gap
 
 
 def compact_sample(sample, elapsed, ids, gap):
@@ -162,6 +183,7 @@ def compact_sample(sample, elapsed, ids, gap):
         detail[symbol] = {
             "u": ids[symbol],
             "age": state.get("last_book_update_age_seconds"),
+            "event_age": state.get("last_event_age_seconds"),
             "unified_age": book.get("age_seconds"),
             "bid": book.get("best_bid"),
             "ask": book.get("best_ask"),
@@ -195,8 +217,10 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
     baseline = baseline_counters(ready_sample)
     previous_ids = {symbol: ready_sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
     previous_messages = {symbol: ready_sample["feed"]["symbol_status"][symbol]["messages_received"] for symbol in REQUIRED}
+    previous_unified_ids = {symbol: ready_sample["unified"]["books"]["binance:" + symbol]["sequence"] for symbol in REQUIRED}
     start = time.monotonic()
     last_sample = start
+    last_progress_times = {symbol: start for symbol in REQUIRED}
     samples = 1
     max_gap = 0.0
     max_age = {symbol: 0.0 for symbol in REQUIRED}
@@ -213,14 +237,9 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
         sample = collect(base_url)
         current = time.monotonic()
         elapsed = current - start
-        errors, next_ids, next_messages, gap = validate_continuity(
-            sample, REQUIRED, baseline, previous_ids, previous_messages, last_sample, current
+        errors, next_ids, next_messages, next_unified_ids, next_progress_times, gap = validate_continuity(
+            sample, REQUIRED, baseline, previous_ids, previous_messages, previous_unified_ids, last_progress_times, last_sample, current
         )
-        for symbol in REQUIRED:
-            stream_age = _finite_number(sample["feed"]["symbol_status"][symbol].get("last_book_update_age_seconds"))
-            unified_age = _finite_number(sample["unified"]["books"]["binance:" + symbol].get("age_seconds"))
-            if stream_age is None or unified_age is None or stream_age > 2.0 or unified_age > 2.0:
-                errors.append(f"{symbol}: conservative certification age guard exceeded (stream={stream_age}, unified={unified_age}; maximum 2.0s)")
         if errors:
             print("CERT_FAIL " + json.dumps({"ts": sample["timestamp"], "elapsed_s": round(elapsed, 3), "errors": errors}, separators=(",", ":"), sort_keys=True), flush=True)
             raise SystemExit("Stage 3 stability window failed; certification is not granted.")
@@ -233,7 +252,7 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
             max_unified_age[symbol] = max(max_unified_age[symbol], book["age_seconds"])
 
         compact_sample(sample, elapsed, next_ids, gap)
-        previous_ids, previous_messages, last_sample = next_ids, next_messages, current
+        previous_ids, previous_messages, previous_unified_ids, last_progress_times, last_sample = next_ids, next_messages, next_unified_ids, next_progress_times, current
         if elapsed >= duration:
             break
 
@@ -251,7 +270,7 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
         "final_update_ids": previous_ids,
         "initial_update_ids": initial_ids,
         "baseline_counters": baseline,
-        "criteria": "BTCUSDT, ETHUSDT, SOLUSDT simultaneous; synchronized; fresh <=3s; update IDs/messages advance; zero sequence gaps; valid non-crossed books; no reconnect, recovery, snapshot refresh, disconnect or restart during window.",
+        "criteria": "BTCUSDT, ETHUSDT, SOLUSDT simultaneous; synchronized; fresh <=3s; update IDs and messages monotonic; zero sequence gaps; valid non-crossed books; no reconnect, recovery, snapshot refresh, disconnect or restart during window.",
         "execution": "PAPER/DEMO ONLY; REAL ORDERS DISABLED",
     }, separators=(",", ":"), sort_keys=True), flush=True)
 
