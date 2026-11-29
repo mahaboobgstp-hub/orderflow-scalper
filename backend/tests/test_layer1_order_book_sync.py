@@ -53,17 +53,23 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
     def test_bridge_event_with_next_update_id_is_accepted(self):
         self.assertTrue(self.stream._event_bridges_snapshot(self.event(100, 101)))
 
-    def test_event_starting_after_snapshot_id_is_rejected(self):
-        self.assertFalse(self.stream._event_bridges_snapshot(self.event(101, 101)))
+    def test_event_starting_at_next_update_id_is_valid_bridge(self):
+        self.assertTrue(self.stream._event_bridges_snapshot(self.event(101, 101)))
 
-    def test_snapshot_id_boundary_is_valid_bridge(self):
-        self.assertTrue(self.stream._event_bridges_snapshot(self.event(100, 100)))
+    def test_event_ending_at_snapshot_id_is_already_covered(self):
+        self.assertFalse(self.stream._event_bridges_snapshot(self.event(100, 100)))
 
     def test_event_starting_after_required_next_id_is_rejected(self):
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(102, 103)))
 
     def test_event_final_id_before_snapshot_is_rejected(self):
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(95, 99)))
+
+    def test_binance_futures_bridge_requires_snapshot_plus_one(self):
+        # Snapshot update 100: the first event must cover update 101.
+        self.assertTrue(self.stream._event_bridges_snapshot(self.event(100, 101)))
+        self.assertTrue(self.stream._event_bridges_snapshot(self.event(101, 101)))
+        self.assertFalse(self.stream._event_bridges_snapshot(self.event(102, 103)))
 
     def test_snapshot_missing_update_id_rejects_bridge(self):
         self.stream.last_update_id = None
