@@ -160,17 +160,20 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
         class FakePrimary:
             def status(self):
                 return {
-                    "symbol": "BTCUSDT", "connected": True, "synchronized": True,
-                    "stale": False, "fresh": True, "healthy": True,
-                    "stale_after_seconds": 3.0, "last_update_id": 101,
-                    "connected_duration_seconds": 40.0, "synchronized_duration_seconds": 35.0,
-                    "last_event_age_seconds": 0.25, "last_sync_age_seconds": 5.0,
-                    "last_disconnect_at": None, "last_disconnect_reason": None,
-                    "connection_attempt_count": 1, "successful_connection_count": 1,
-                    "reconnect_count": 0, "recovery_count": 0,
-                    "last_reconnect_at": None, "last_recovery_at": None,
-                    "last_recovery_age_seconds": None, "messages_received": 12,
-                    "snapshot_count": 1, "sequence_gap_count": 0,
+                    "active_symbols": ["BTCUSDT"],
+                    "symbol_status": {"BTCUSDT": {
+                        "symbol": "BTCUSDT", "connected": True, "synchronized": True,
+                        "stale": False, "fresh": True, "healthy": True,
+                        "stale_after_seconds": 3.0, "last_update_id": 101,
+                        "connected_duration_seconds": 40.0, "synchronized_duration_seconds": 35.0,
+                        "last_event_age_seconds": 0.25, "last_sync_age_seconds": 5.0,
+                        "last_disconnect_at": None, "last_disconnect_reason": None,
+                        "connection_attempt_count": 1, "successful_connection_count": 1,
+                        "reconnect_count": 0, "recovery_count": 0,
+                        "last_reconnect_at": None, "last_recovery_at": None,
+                        "last_recovery_age_seconds": None, "messages_received": 12,
+                        "snapshot_count": 1, "sequence_gap_count": 0,
+                    }},
                 }
 
         class FakeExchanges:
