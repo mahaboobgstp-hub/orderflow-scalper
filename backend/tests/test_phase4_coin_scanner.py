@@ -30,18 +30,24 @@ class ScannerTests(unittest.TestCase):
             {"symbol": "NONPERPUSDT", "status": "TRADING", "contractType": "CURRENT_QUARTER", "quoteAsset": "USDT"},
         ]}
         ticker_rows = [
-            {"symbol": "GOODUSDT", "lastPrice": "100", "bidPrice": "99.95", "askPrice": "100.05",
+            {"symbol": "GOODUSDT", "lastPrice": "100",
              "highPrice": "110", "lowPrice": "90", "quoteVolume": "8000000", "count": "15000",
              "priceChangePercent": "3"},
-            {"symbol": "BADUSDT", "lastPrice": "100", "bidPrice": "99.9", "askPrice": "100.1",
+            {"symbol": "BADUSDT", "lastPrice": "100",
              "highPrice": "110", "lowPrice": "90", "quoteVolume": "8000000", "count": "15000",
              "priceChangePercent": "3"},
-            {"symbol": "NONPERPUSDT", "lastPrice": "100", "bidPrice": "99.9", "askPrice": "100.1",
+            {"symbol": "NONPERPUSDT", "lastPrice": "100",
              "highPrice": "110", "lowPrice": "90", "quoteVolume": "8000000", "count": "15000",
              "priceChangePercent": "3"},
-            {"symbol": "INVALIDUSDT", "lastPrice": "0", "bidPrice": "0", "askPrice": "0",
+            {"symbol": "INVALIDUSDT", "lastPrice": "0",
              "highPrice": "0", "lowPrice": "0", "quoteVolume": "1", "count": "0",
              "priceChangePercent": "0"},
+        ]
+        book_ticker_rows = [
+            {"symbol": "GOODUSDT", "bidPrice": "99.95", "askPrice": "100.05"},
+            {"symbol": "BADUSDT", "bidPrice": "99.9", "askPrice": "100.1"},
+            {"symbol": "NONPERPUSDT", "bidPrice": "99.9", "askPrice": "100.1"},
+            {"symbol": "INVALIDUSDT", "bidPrice": "0", "askPrice": "0"},
         ]
         kline_rows = [
             [0, "100", "101", "99", "100", "1", 0, "100"],
@@ -61,6 +67,8 @@ class ScannerTests(unittest.TestCase):
                     return Response(exchange_info)
                 if url.endswith("/fapi/v1/ticker/24hr"):
                     return Response(ticker_rows)
+                if url.endswith("/fapi/v1/ticker/bookTicker"):
+                    return Response(book_ticker_rows)
                 if url.endswith("/fapi/v1/klines"):
                     return Response(kline_rows)
                 raise AssertionError("Unexpected URL: " + url)
