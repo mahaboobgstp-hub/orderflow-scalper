@@ -31,7 +31,7 @@ class MonitoringService:
         }
 
     def diagnostics(self, app: Any):
-        state_keys=("market_stream","unified_market_data","exchange_manager","paper_trading_engine","backtesting_engine","coin_scanner","risk_management_engine")
+        state_keys=("multi_symbol_feeder","unified_market_data","exchange_manager","paper_trading_engine","backtesting_engine","coin_scanner","risk_management_engine")
         states={k:hasattr(app.state,k) for k in state_keys}
         db=getattr(app.state,"database",None)
         db_status={
