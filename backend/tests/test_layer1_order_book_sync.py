@@ -67,6 +67,7 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
 
     def test_binance_futures_bridge_requires_snapshot_plus_one(self):
         # Snapshot update 100: the first event must cover update 101.
+        self.assertFalse(self.stream._event_bridges_snapshot(self.event(100, 100)))
         self.assertTrue(self.stream._event_bridges_snapshot(self.event(100, 101)))
         self.assertTrue(self.stream._event_bridges_snapshot(self.event(101, 101)))
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(102, 103)))

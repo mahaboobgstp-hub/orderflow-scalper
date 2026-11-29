@@ -278,6 +278,30 @@ class BinanceOrderBookStream:
                                 )
                                 return
                     else:
+                        # Events already covered by the snapshot can be discarded.
+                        # If the stream has advanced beyond the snapshot, the REST
+                        # snapshot is stale relative to this stream: restart the
+                        # connection and fetch a fresh snapshot instead of waiting
+                        # forever for an overlap that may never arrive.
+                        snapshot_id = self.last_update_id
+                        final_update_id = int(event.get("u", 0))
+                        first_update_id = int(event.get("U", 0))
+                        if (
+                            snapshot_id is not None
+                            and final_update_id > snapshot_id
+                            and first_update_id > snapshot_id + 1
+                        ):
+                            self.last_error = (
+                                "REST snapshot behind WebSocket stream; reconnecting for fresh snapshot"
+                            )
+                            logger.warning(
+                                "Snapshot too old for bridge; resynchronizing: %s snapshot_id=%s U=%s u=%s",
+                                self.symbol,
+                                snapshot_id,
+                                first_update_id,
+                                final_update_id,
+                            )
+                            return
                         logger.debug(
                             "Depth event did not bridge snapshot: %s snapshot_id=%s U=%s u=%s",
                             self.symbol,
@@ -402,13 +426,12 @@ class BinanceOrderBookStream:
         first_update_id = int(event["U"])
         final_update_id = int(event["u"])
 
-        # Binance USD-M Futures requires the first event to bridge the next
-        # update after the REST snapshot: U <= lastUpdateId + 1 <= u.
-        # Events ending at the snapshot ID are already covered.
-        required_update_id = self.last_update_id + 1
+        # Binance USD-M Futures bridge: the first applied event must overlap
+        # the snapshot's update ID, and must advance beyond it. Events whose
+        # final ID is at/below the snapshot are already represented by REST.
         return (
-            first_update_id <= required_update_id
-            <= final_update_id
+            first_update_id <= self.last_update_id + 1
+            and final_update_id >= self.last_update_id + 1
         )
 
     def _apply_event(
