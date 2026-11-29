@@ -11,8 +11,8 @@ from urllib.request import urlopen
 REQUIRED = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 STABILITY_SECONDS = 600
 SAMPLE_INTERVAL_SECONDS = 1.0
-MAX_SAMPLE_GAP_SECONDS = 4.0
-MIN_SAMPLES = 540
+MAX_SAMPLE_GAP_SECONDS = 2.5
+MIN_SAMPLES = 570
 STABILITY_FIELDS = (
     "connection_attempt_count",
     "successful_connection_count",
@@ -184,7 +184,7 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
     max_gap = 0.0
     max_age = {symbol: 0.0 for symbol in REQUIRED}
     max_unified_age = {symbol: 0.0 for symbol in REQUIRED}
-    min_ids = previous_ids.copy()
+    initial_ids = previous_ids.copy()
     print("CERT_WINDOW_START " + json.dumps({"ts": ready_sample["timestamp"], "duration_seconds": duration, "baseline": baseline, "initial_update_ids": previous_ids}, separators=(",", ":"), sort_keys=True), flush=True)
     compact_sample(ready_sample, 0.0, previous_ids, 0.0)
 
@@ -199,6 +199,11 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
         errors, next_ids, next_messages, gap = validate_continuity(
             sample, REQUIRED, baseline, previous_ids, previous_messages, last_sample, current
         )
+        for symbol in REQUIRED:
+            stream_age = sample["feed"]["symbol_status"][symbol]["last_book_update_age_seconds"]
+            unified_age = sample["unified"]["books"]["binance:" + symbol]["age_seconds"]
+            if stream_age > 2.0 or unified_age > 2.0:
+                errors.append(f"{symbol}: conservative certification age guard exceeded (stream={stream_age}, unified={unified_age}; maximum 2.0s)")
         if errors:
             print("CERT_FAIL " + json.dumps({"ts": sample["timestamp"], "elapsed_s": round(elapsed, 3), "errors": errors}, separators=(",", ":"), sort_keys=True), flush=True)
             raise SystemExit("Stage 3 stability window failed; certification is not granted.")
@@ -209,7 +214,7 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
             book = sample["unified"]["books"]["binance:" + symbol]
             max_age[symbol] = max(max_age[symbol], state["last_book_update_age_seconds"])
             max_unified_age[symbol] = max(max_unified_age[symbol], book["age_seconds"])
-            min_ids[symbol] = min(min_ids[symbol], next_ids[symbol])
+
         compact_sample(sample, elapsed, next_ids, gap)
         previous_ids, previous_messages, last_sample = next_ids, next_messages, current
         if elapsed >= duration:
@@ -227,7 +232,7 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
         "max_stream_book_age_seconds": max_age,
         "max_unified_book_age_seconds": max_unified_age,
         "final_update_ids": previous_ids,
-        "initial_update_ids": min_ids,
+        "initial_update_ids": initial_ids,
         "baseline_counters": baseline,
         "criteria": "BTCUSDT, ETHUSDT, SOLUSDT simultaneous; synchronized; fresh <=3s; update IDs/messages advance; zero sequence gaps; valid non-crossed books; no reconnect, recovery, snapshot refresh, disconnect or restart during window.",
         "execution": "PAPER/DEMO ONLY; REAL ORDERS DISABLED",
