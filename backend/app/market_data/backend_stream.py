@@ -356,10 +356,12 @@ class BinanceOrderBookStream:
         first_update_id = int(event["U"])
         final_update_id = int(event["u"])
 
-        # USD-M Futures differs from Spot: the first accepted event must
-        # overlap the REST snapshot's update ID itself (U <= lastUpdateId <= u).
+        # Binance USD-M Futures requires the first event to bridge the next
+        # update after the REST snapshot: U <= lastUpdateId + 1 <= u.
+        # Events ending at the snapshot ID are already covered.
+        required_update_id = self.last_update_id + 1
         return (
-            first_update_id <= self.last_update_id
+            first_update_id <= required_update_id
             <= final_update_id
         )
 
