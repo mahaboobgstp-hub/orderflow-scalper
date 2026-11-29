@@ -163,6 +163,17 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         errors, _, _, _, _, _ = validate_continuity(*args)
         self.assertTrue(any("message counter invalid or regressed" in e for e in errors))
 
+    def test_continuity_rejects_connected_timestamp_change_restart(self):
+        sample = make_sample()
+        args = list(continuity_args(sample, 11.0))
+        for symbol in REQUIRED:
+            sample["feed"]["symbol_status"][symbol]["last_update_id"] += 1
+            sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
+            sample["unified"]["books"]["binance:" + symbol]["sequence"] += 1
+        sample["feed"]["symbol_status"]["SOLUSDT"]["connected_at"] = 999.0
+        errors, _, _, _, _, _ = validate_continuity(*args)
+        self.assertTrue(any("connected_at changed" in e for e in errors))
+
     def test_continuity_rejects_long_observation_gap(self):
         sample = make_sample()
         args = list(continuity_args(sample, 15.5))
