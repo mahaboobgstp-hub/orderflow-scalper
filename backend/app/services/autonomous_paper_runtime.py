@@ -9,7 +9,7 @@ class AutonomousPaperRuntime:
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
                  feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT"):
         self.scanner=scanner; self.paper_engine=paper_engine
-        self.market_data=market_data; self.imbalance=imbalance; self.absorption=absorption
+        self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
         self.decision_engine=decision_engine; self.repository=repository; self.validation_session=validation_session
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
