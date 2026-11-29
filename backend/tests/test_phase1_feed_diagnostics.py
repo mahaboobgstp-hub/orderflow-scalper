@@ -158,19 +158,22 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
                 }
 
         class FakePrimary:
-            async def get_status(self):
+            def status(self):
                 return {
-                    "symbol": "BTCUSDT", "connected": True, "synchronized": True,
-                    "stale": False, "fresh": True, "healthy": True,
-                    "stale_after_seconds": 3.0, "last_update_id": 101,
-                    "connected_duration_seconds": 40.0, "synchronized_duration_seconds": 35.0,
-                    "last_event_age_seconds": 0.25, "last_sync_age_seconds": 5.0,
-                    "last_disconnect_at": None, "last_disconnect_reason": None,
-                    "connection_attempt_count": 1, "successful_connection_count": 1,
-                    "reconnect_count": 0, "recovery_count": 0,
-                    "last_reconnect_at": None, "last_recovery_at": None,
-                    "last_recovery_age_seconds": None, "messages_received": 12,
-                    "snapshot_count": 1, "sequence_gap_count": 0,
+                    "active_symbols": ["BTCUSDT"],
+                    "symbol_status": {"BTCUSDT": {
+                        "symbol": "BTCUSDT", "connected": True, "synchronized": True,
+                        "stale": False, "fresh": True, "healthy": True,
+                        "stale_after_seconds": 3.0, "last_update_id": 101,
+                        "connected_duration_seconds": 40.0, "synchronized_duration_seconds": 35.0,
+                        "last_event_age_seconds": 0.25, "last_sync_age_seconds": 5.0,
+                        "last_disconnect_at": None, "last_disconnect_reason": None,
+                        "connection_attempt_count": 1, "successful_connection_count": 1,
+                        "reconnect_count": 0, "recovery_count": 0,
+                        "last_reconnect_at": None, "last_recovery_at": None,
+                        "last_recovery_age_seconds": None, "messages_received": 12,
+                        "snapshot_count": 1, "sequence_gap_count": 0,
+                    }},
                 }
 
         class FakeExchanges:
@@ -181,10 +184,10 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
                 }]}
 
         state = main.app.state
-        names = ("market_stream", "unified_market_data", "exchange_manager")
+        names = ("multi_symbol_feeder", "unified_market_data", "exchange_manager")
         originals = {name: getattr(state, name, None) for name in names}
         missing = {name: not hasattr(state, name) for name in names}
-        state.market_stream = FakePrimary()
+        state.multi_symbol_feeder = FakePrimary()
         state.unified_market_data = FakeUnified()
         state.exchange_manager = FakeExchanges()
         try:
@@ -197,6 +200,7 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
                     setattr(state, name, originals[name])
 
         primary = payload["primary_binance_demo_stream"]
+        primary = primary.get("symbol_status", {}).get("BTCUSDT", primary)
         for field in (
             "stale", "fresh", "healthy", "stale_after_seconds",
             "connected_duration_seconds", "synchronized_duration_seconds",
