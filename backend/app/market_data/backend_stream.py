@@ -292,16 +292,28 @@ class BinanceOrderBookStream:
                             and first_update_id > snapshot_id + 1
                         ):
                             self.last_error = (
-                                "REST snapshot behind WebSocket stream; reconnecting for fresh snapshot"
+                                "REST snapshot behind WebSocket stream; refreshing snapshot on current connection"
                             )
                             logger.warning(
-                                "Snapshot too old for bridge; resynchronizing: %s snapshot_id=%s U=%s u=%s",
+                                "Snapshot too old for bridge; refreshing REST snapshot without WebSocket reconnect: %s snapshot_id=%s U=%s u=%s",
                                 self.symbol,
                                 snapshot_id,
                                 first_update_id,
                                 final_update_id,
                             )
-                            return
+                            # The WebSocket is already collecting events. Reconnects
+                            # repeatedly reset the buffer and can recreate this race.
+                            # Refresh the REST snapshot in-place, then let queued
+                            # events covered by it be discarded until a bridge appears.
+                            snapshot = await self._fetch_snapshot()
+                            async with self._lock:
+                                self._load_snapshot(snapshot)
+                            logger.info(
+                                "REST snapshot refreshed on existing WebSocket: %s snapshot_id=%s",
+                                self.symbol,
+                                self.last_update_id,
+                            )
+                            continue
                         logger.debug(
                             "Depth event did not bridge snapshot: %s snapshot_id=%s U=%s u=%s",
                             self.symbol,
