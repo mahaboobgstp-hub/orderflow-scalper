@@ -177,8 +177,8 @@ class BinanceOrderBookStream:
         """
 
         stream_url = (
-            f"{WEBSOCKET_BASE_URL}/ws/"
-            f"{self.stream_symbol}@depth@100ms"
+            f"{WEBSOCKET_BASE_URL}/stream?streams="
+            f"{self.stream_symbol}@depth@100ms/{self.stream_symbol}@aggTrade"
         )
 
         self._record_connection_attempt()
