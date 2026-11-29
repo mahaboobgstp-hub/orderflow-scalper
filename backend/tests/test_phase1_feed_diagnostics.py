@@ -158,7 +158,7 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
                 }
 
         class FakePrimary:
-            async def get_status(self):
+            def status(self):
                 return {
                     "symbol": "BTCUSDT", "connected": True, "synchronized": True,
                     "stale": False, "fresh": True, "healthy": True,
@@ -181,10 +181,10 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
                 }]}
 
         state = main.app.state
-        names = ("market_stream", "unified_market_data", "exchange_manager")
+        names = ("multi_symbol_feeder", "unified_market_data", "exchange_manager")
         originals = {name: getattr(state, name, None) for name in names}
         missing = {name: not hasattr(state, name) for name in names}
-        state.market_stream = FakePrimary()
+        state.multi_symbol_feeder = FakePrimary()
         state.unified_market_data = FakeUnified()
         state.exchange_manager = FakeExchanges()
         try:
@@ -197,6 +197,7 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
                     setattr(state, name, originals[name])
 
         primary = payload["primary_binance_demo_stream"]
+        primary = primary.get("symbol_status", {}).get("BTCUSDT", primary)
         for field in (
             "stale", "fresh", "healthy", "stale_after_seconds",
             "connected_duration_seconds", "synchronized_duration_seconds",
