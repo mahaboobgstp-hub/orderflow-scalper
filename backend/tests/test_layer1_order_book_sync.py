@@ -20,6 +20,33 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
             event["pu"] = previous
         return event
 
+    def test_synchronized_book_callback_publishes_normalized_snapshot(self):
+        published = []
+        stream = BinanceOrderBookStream("BTCUSDT", on_book=published.append)
+        stream._load_snapshot({
+            "lastUpdateId": 100,
+            "bids": [["100.0", "2.0"]],
+            "asks": [["101.0", "3.0"]],
+        })
+        stream.synchronized = True
+        stream._emit_book_snapshot()
+        self.assertEqual(len(published), 1)
+        self.assertEqual(published[0]["symbol"], "BTCUSDT")
+        self.assertEqual(published[0]["last_update_id"], 100)
+        self.assertEqual(published[0]["bids"], [[100.0, 2.0]])
+        self.assertEqual(published[0]["asks"], [[101.0, 3.0]])
+
+    def test_callback_not_called_for_unsynchronized_book(self):
+        published = []
+        stream = BinanceOrderBookStream("BTCUSDT", on_book=published.append)
+        stream._load_snapshot({
+            "lastUpdateId": 100,
+            "bids": [["100.0", "2.0"]],
+            "asks": [["101.0", "3.0"]],
+        })
+        stream._emit_book_snapshot()
+        self.assertEqual(published, [])
+
     def test_event_covered_by_snapshot_is_not_bridge(self):
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(98, 99)))
 
