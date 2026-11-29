@@ -286,8 +286,15 @@ class BinanceOrderBookStream:
                 )
 
                 # Apply buffered events until the book is synchronized.
+                # A stale trigger is held separately so its original order is
+                # preserved while a replacement REST snapshot is fetched.
+                pending_event = None
                 while not self.synchronized:
-                    event = await event_queue.get()
+                    if pending_event is not None:
+                        event = pending_event
+                        pending_event = None
+                    else:
+                        event = await event_queue.get()
 
                     if self._event_bridges_snapshot(event):
                         async with self._lock:
@@ -333,7 +340,7 @@ class BinanceOrderBookStream:
                             )
                             # Preserve events that may overlap the replacement snapshot.
                             # Only remove events already covered by the current snapshot.
-                            event_queue.put_nowait(event)
+                            pending_event = event
                             discarded_before, retained_before = _discard_depth_events_covered_by_snapshot(
                                 event_queue, snapshot_id
                             )
