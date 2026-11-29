@@ -7,9 +7,9 @@ from typing import Any
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT"):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT"):
         self.scanner=scanner; self.paper_engine=paper_engine
-        self.market_data=market_data; self.imbalance=imbalance; self.absorption=absorption
+        self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
         self.decision_engine=decision_engine; self.repository=repository; self.validation_session=validation_session
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
@@ -23,7 +23,7 @@ class AutonomousPaperRuntime:
             "last_scan_time":self._last_scan_time,"last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
-            "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
+            "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
             "risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},"guardrails":["No exchange orders","Paper simulator only","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     def apply_config(self,config):
@@ -181,6 +181,12 @@ class AutonomousPaperRuntime:
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
                     filtered=[m for m in markets if float(m.get("suitability_score",0))>=min_score]
+                    # Maintain bounded synchronized order-book streams for the top scan
+                    # shortlist plus the operator watchlist. Streams need time to sync;
+                    # entries are blocked until each selected book is synchronized and fresh.
+                    feed_symbols=list(dict.fromkeys(self.watchlist + [m.get("symbol") for m in filtered[:min(20, int(self.config.get("multi_symbol_feed_limit", 20)))] if m.get("symbol")]))
+                    if self.feeder:
+                        await self.feeder.set_symbols(feed_symbols)
                     for market in markets:
                         symbol=market.get("symbol"); price=market.get("last_price")
                         if symbol and price:

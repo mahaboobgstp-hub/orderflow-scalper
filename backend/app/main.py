@@ -9,7 +9,7 @@ from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
-from app.market_data.backend_stream import BinanceOrderBookStream
+from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.market_data.unified_engine import UnifiedMarketDataEngine
 from app.exchanges.manager import ExchangeConnectionManager, BinancePublicAdapter, BybitPublicAdapter, DeltaPublicAdapter
 from app.services.coin_scanner import CoinMarketScanner
@@ -42,8 +42,13 @@ async def lifespan(app: FastAPI):
     app.state.monitoring_service=MonitoringService()
     app.state.database=database
     await database.start()
-    stream=BinanceOrderBookStream(symbol="BTCUSDT"); app.state.market_stream=stream
     engine=UnifiedMarketDataEngine(); app.state.unified_market_data=engine
+    def publish_synced_demo_book(book):
+        # Per-symbol feeder publishes only synchronized, fresh sequence books.
+        symbol=book.get("symbol","BTCUSDT")
+        engine.process("binance", {"topic":f"orderbook.{symbol}","type":"snapshot","data":{
+            "s":symbol,"b":book.get("bids",[]),"a":book.get("asks",[]),"u":book.get("last_update_id")}})
+    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=lambda trade: engine.process('binance',trade),max_symbols=20); app.state.multi_symbol_feeder=feeder
     app.state.coin_scanner=CoinMarketScanner()
     app.state.opportunity_ranker=OpportunityRanker()
     app.state.imbalance_detector=OrderBookImbalanceDetector()
@@ -67,7 +72,7 @@ async def lifespan(app: FastAPI):
     app.state.backtesting_engine=BacktestEngine()
     validation_session=ControlledPaperSession({"enabled":False}); app.state.controlled_paper_session=validation_session
     decision_engine=NineLayerDecisionEngine(operator_control_state["config"]); app.state.nine_layer_decision_engine=decision_engine
-    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session); app.state.autonomous_paper_runtime=runtime
+    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session); app.state.autonomous_paper_runtime=runtime
     set_runtime(runtime)
     callback=lambda exchange,payload: engine.process(exchange,payload)
     manager=ExchangeConnectionManager([
@@ -77,7 +82,7 @@ async def lifespan(app: FastAPI):
     ])
     app.state.exchange_manager=manager
     try:
-        await stream.start(); await manager.start()
+        await feeder.start(operator_control_state["watchlist"]); await manager.start()
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':3,'supabase_connected':database.connected})
         await repository.engine_state(mode='DEMO_PAPER_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'PAPER_ONLY'})
@@ -101,8 +106,8 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception("Autonomous runtime shutdown error")
         try: await manager.stop()
         except Exception: logger.exception('Exchange manager shutdown error')
-        try: await stream.stop()
-        except Exception: logger.exception('Market stream shutdown error')
+        try: await feeder.stop()
+        except Exception: logger.exception('Multi-symbol feeder shutdown error')
 
 app=FastAPI(title="OrderFlow Scalper API",description="Multi-exchange public market-data and Binance demo execution backend",version="0.5.0",lifespan=lifespan)
 allowed_origins=[origin.strip() for origin in os.getenv("FRONTEND_ORIGINS","https://orderflow-scalper-ivory.vercel.app").split(",") if origin.strip()]
@@ -219,11 +224,12 @@ async def monitoring_events(limit:int=Query(default=100,ge=1,le=500)):
 @app.get("/api/exchanges/status")
 async def exchange_connectivity_status(): return await app.state.exchange_manager.status()
 @app.get("/api/market-data/status")
-async def market_data_status(): return await app.state.market_stream.get_status()
+async def market_data_status(): return app.state.multi_symbol_feeder.status()
 @app.get("/api/market-data/order-book")
 async def get_order_book():
-    book=await app.state.market_stream.get_order_book()
-    if book is None: raise HTTPException(status_code=503,detail="Order book is not synchronized yet.")
+    book=app.state.unified_market_data.get_book("binance","BTCUSDT")
+    if book is None or not book.get("synchronized") or book.get("stale"):
+        raise HTTPException(status_code=503,detail="BTCUSDT demo order book is not synchronized and fresh yet.")
     return {"symbol":"BTCUSDT","order_book":book}
 @app.get("/api/market-data/observability")
 async def market_data_observability():
@@ -232,7 +238,7 @@ async def market_data_observability():
     primary=await app.state.market_stream.get_status()
     exchanges=await app.state.exchange_manager.status()
     return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY",
-        "live_execution_enabled":False,"primary_binance_demo_stream":primary,
+        "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
         "unified_market_data":unified,"exchange_connections":exchanges,
         "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
           "unified_book_count":len(unified.get("books",{})),
@@ -522,7 +528,7 @@ async def infrastructure_status():
         "components": diagnostics,
         "database": database_status,
         "market_data": {
-            "primary_stream": await app.state.market_stream.get_status(),
+            "primary_stream": app.state.multi_symbol_feeder.status(),
             "unified_data": app.state.unified_market_data.get_status(),
             "exchange_connections": await app.state.exchange_manager.status(),
         },
