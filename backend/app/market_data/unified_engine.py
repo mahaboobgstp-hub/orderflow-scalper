@@ -56,7 +56,7 @@ class UnifiedMarketDataEngine:
         b=self.book(ex,symbol)
         try:
             # Binance depth diffs lack the snapshot bridge here: mark unusable for strategies.
-            if ex=="binance" and ("b" in data or "a" in data) and ("U" in data or "u" in data):
+            if ex=="binance" and str(raw.get("type","")).lower() != "snapshot" and ("b" in data or "a" in data) and ("U" in data or "u" in data):
                 u=self.as_int(data.get("u")); b.sequence=u if u is not None else b.sequence
                 self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
                 b.synchronized=False; b.error="Needs REST snapshot synchronization"
