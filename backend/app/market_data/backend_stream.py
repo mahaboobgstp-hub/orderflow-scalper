@@ -31,12 +31,14 @@ class BinanceOrderBookStream:
         snapshot_limit: int = 1000,
         stale_after_seconds: float = 3.0,
         on_book: Callable[[dict[str, Any]], None] | None = None,
+        on_trade: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.symbol = symbol.upper()
         self.stream_symbol = symbol.lower()
         self.snapshot_limit = snapshot_limit
         self.stale_after_seconds = max(0.1, float(stale_after_seconds))
         self.on_book = on_book
+        self.on_trade = on_trade
 
         self.bids: dict[float, float] = {}
         self.asks: dict[float, float] = {}
@@ -200,9 +202,18 @@ class BinanceOrderBookStream:
 
             async def collect_events():
                 async for message in websocket:
-                    event = json.loads(message)
+                    payload = json.loads(message)
                     self.messages_received += 1
                     self.last_event_at = time.time()
+                    event = payload.get("data", payload) if isinstance(payload, dict) else payload
+                    stream_name = payload.get("stream", "") if isinstance(payload, dict) else ""
+                    if stream_name.endswith("@aggTrade") or (isinstance(event, dict) and event.get("e") == "aggTrade"):
+                        if self.on_trade:
+                            try:
+                                self.on_trade(event)
+                            except Exception as exc:
+                                logger.warning("Trade callback failed for %s: %s", self.symbol, exc)
+                        continue
                     await event_queue.put(event)
 
             collector_task = asyncio.create_task(
