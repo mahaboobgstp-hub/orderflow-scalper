@@ -20,6 +20,27 @@ import websockets
 
 logger = logging.getLogger(__name__)
 
+
+def _discard_buffered_depth_events(event_queue: asyncio.Queue) -> int:
+    """Drop depth events buffered against an obsolete REST snapshot.
+
+    Trade events are handled by the collector independently. Once a REST
+    snapshot is being refreshed because it fell behind the stream, queued depth
+    events are no longer useful for bridging that snapshot and can create a
+    refresh storm while the collector outpaces REST. Clear that stale backlog
+    before requesting the replacement snapshot; events received during the REST
+    request remain available to bridge the new snapshot.
+    """
+    discarded = 0
+    while True:
+        try:
+            event_queue.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        else:
+            discarded += 1
+    return discarded
+
 REST_BASE_URL = "https://demo-fapi.binance.com"
 WEBSOCKET_BASE_URL = "wss://demo-fstream.binance.com"
 
@@ -303,8 +324,15 @@ class BinanceOrderBookStream:
                             )
                             # The WebSocket is already collecting events. Reconnects
                             # repeatedly reset the buffer and can recreate this race.
-                            # Refresh the REST snapshot in-place, then let queued
-                            # events covered by it be discarded until a bridge appears.
+                            # Remove the obsolete queue backlog before fetching a
+                            # replacement snapshot. Events arriving during the REST
+                            # request are retained and can bridge the new snapshot.
+                            discarded = _discard_buffered_depth_events(event_queue)
+                            logger.info(
+                                "Discarded buffered depth backlog before snapshot refresh: %s count=%s",
+                                self.symbol,
+                                discarded,
+                            )
                             snapshot = await self._fetch_snapshot()
                             async with self._lock:
                                 self._load_snapshot(snapshot)

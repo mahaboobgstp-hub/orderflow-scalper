@@ -47,6 +47,14 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
         stream._emit_book_snapshot()
         self.assertEqual(published, [])
 
+    def test_snapshot_refresh_discards_obsolete_buffered_depth_events(self):
+        queue = asyncio.Queue()
+        queue.put_nowait(self.event(101, 102))
+        queue.put_nowait(self.event(103, 104))
+        from app.market_data.backend_stream import _discard_buffered_depth_events
+        self.assertEqual(_discard_buffered_depth_events(queue), 2)
+        self.assertTrue(queue.empty())
+
     def test_event_covered_by_snapshot_is_not_bridge(self):
         self.assertFalse(self.stream._event_bridges_snapshot(self.event(98, 99)))
 
