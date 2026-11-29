@@ -40,7 +40,7 @@ class EngineStatePersistenceTests(unittest.TestCase):
         self.assertTrue(result)
         _, payload = db.inserted[0]
         self.assertEqual(payload["mode"], "demo")
-        self.assertFalse(payload["execution_enabled])
+        self.assertFalse(payload["execution_enabled"])
 
 
 if __name__ == "__main__":
