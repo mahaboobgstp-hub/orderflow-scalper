@@ -51,9 +51,13 @@ class CoinMarketScanner:
     async def scan(self,limit:int=20,include_rejected:bool=False):
         limit=max(1,min(int(limit),100))
         async with httpx.AsyncClient(timeout=self.request_timeout) as client:
-            info,tickers=await __import__("asyncio").gather(
+            info,tickers,book_tickers=await __import__("asyncio").gather(
                 self._get(client,"/fapi/v1/exchangeInfo"),
-                self._get(client,"/fapi/v1/ticker/24hr"))
+                self._get(client,"/fapi/v1/ticker/24hr"),
+                self._get(client,"/fapi/v1/ticker/bookTicker"))
+            # Binance 24hr ticker does not include best bid/ask. Join the
+            # dedicated bookTicker feed by symbol so spread checks use real quotes.
+            book_by_symbol={q.get("symbol"):q for q in book_tickers if q.get("symbol")}
             valid={s["symbol"] for s in info.get("symbols",[])
                    if s.get("status")=="TRADING" and s.get("contractType")=="PERPETUAL"
                    and s.get("quoteAsset")=="USDT" and s.get("symbol") not in {"USDCUSDT"}}
@@ -61,7 +65,8 @@ class CoinMarketScanner:
             for t in tickers:
                 symbol=t.get("symbol")
                 if symbol not in valid: continue
-                last=self._number(t.get("lastPrice")); bid=self._number(t.get("bidPrice")); ask=self._number(t.get("askPrice"))
+                quote=book_by_symbol.get(symbol,{})
+                last=self._number(t.get("lastPrice")); bid=self._number(quote.get("bidPrice")); ask=self._number(quote.get("askPrice"))
                 high=self._number(t.get("highPrice")); low=self._number(t.get("lowPrice"))
                 qv=self._number(t.get("quoteVolume")); trades=self._number(t.get("count"))
                 if min(last,bid,ask,high,low)<=0 or ask<bid: continue
