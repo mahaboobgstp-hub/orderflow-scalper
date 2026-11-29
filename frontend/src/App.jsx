@@ -60,6 +60,9 @@ export default function App() {
   const [symbolInput, setSymbolInput] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refreshingEvidence, setRefreshingEvidence] = useState(false);
+  const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
+  const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
   const [activityFilter, setActivityFilter] = useState("ALL");
   const base = apiBase.trim().replace(/\/$/, "");
 
@@ -75,28 +78,46 @@ export default function App() {
   }
 
   async function refreshAll() {
-    if (!base) { setConnected(false); return; }
-    const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,validation,orders,decision,persist,risk,feed] = await Promise.allSettled([
-      api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
-      api("/api/paper/account"), api("/api/control/status"), api("/api/control/events"),
-      api("/api/paper/history?limit=50"), api("/api/monitoring/events?limit=100"),
-      api("/api/paper/validation/status"), api("/api/paper/orders"), api("/api/decision-engine/status"), api("/api/paper/persistence/status"), api("/api/risk/status"), api("/api/market-data/observability")
-    ]);
-    if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
-    setDiagnostics(d.status==="fulfilled" ? d.value : null);
-    setExchanges(x.status==="fulfilled" ? x.value : null);
-    setPaper(p.status==="fulfilled" ? p.value : null);
-    if (controlStatus.status==="fulfilled") { setControl(controlStatus.value); setConfigDraft(prev => Object.keys(prev).length ? prev : (controlStatus.value.config || {})); }
-    const controlEvents=controlLog.status==="fulfilled" ? controlLog.value.events || [] : [];
-    const monitoringEvents=monitorLog.status==="fulfilled" ? (monitorLog.value.events || []).filter(evt=>evt.event!=="http_request") : [];
-    setEvents([...controlEvents,...monitoringEvents].sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)).slice(0,100));
-    setHistory(tradeHistory.status==="fulfilled" ? tradeHistory.value : null);
-    setTestSession(validation.status==="fulfilled" ? validation.value : null);
-    setTestOrders(orders.status==="fulfilled" ? orders.value : null);
-    setDecisionStatus(decision.status==="fulfilled" ? decision.value : null);
-    setPersistenceStatus(persist.status==="fulfilled" ? persist.value : null);
-    setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
-    setMarketObs(feed.status==="fulfilled" ? feed.value : null);
+    if (!base) {
+      setConnected(false);
+      setEvidenceRefreshSummary({ ok: false, message: "Refresh not completed: backend API URL is missing.", errors: ["Backend API URL is not configured."] });
+      setEvidenceLastUpdated(new Date());
+      return;
+    }
+    setRefreshingEvidence(true);
+    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Paper account", "Control status", "Control event log", "Trade history", "Monitoring event log", "Validation session", "Simulated orders", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability"];
+    try {
+      const results = await Promise.allSettled([
+        api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
+        api("/api/paper/account"), api("/api/control/status"), api("/api/control/events"),
+        api("/api/paper/history?limit=50"), api("/api/monitoring/events?limit=100"),
+        api("/api/paper/validation/status"), api("/api/paper/orders"), api("/api/decision-engine/status"), api("/api/paper/persistence/status"), api("/api/risk/status"), api("/api/market-data/observability")
+      ]);
+      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,validation,orders,decision,persist,risk,feed] = results;
+      if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
+      setDiagnostics(d.status==="fulfilled" ? d.value : null);
+      setExchanges(x.status==="fulfilled" ? x.value : null);
+      setPaper(p.status==="fulfilled" ? p.value : null);
+      if (controlStatus.status==="fulfilled") { setControl(controlStatus.value); setConfigDraft(prev => Object.keys(prev).length ? prev : (controlStatus.value.config || {})); }
+      const controlEvents=controlLog.status==="fulfilled" ? controlLog.value.events || [] : [];
+      const monitoringEvents=monitorLog.status==="fulfilled" ? (monitorLog.value.events || []).filter(evt=>evt.event!=="http_request") : [];
+      setEvents([...controlEvents,...monitoringEvents].sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)).slice(0,100));
+      setHistory(tradeHistory.status==="fulfilled" ? tradeHistory.value : null);
+      setTestSession(validation.status==="fulfilled" ? validation.value : null);
+      setTestOrders(orders.status==="fulfilled" ? orders.value : null);
+      setDecisionStatus(decision.status==="fulfilled" ? decision.value : null);
+      setPersistenceStatus(persist.status==="fulfilled" ? persist.value : null);
+      setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
+      setMarketObs(feed.status==="fulfilled" ? feed.value : null);
+      const failed = results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null).filter(Boolean);
+      setEvidenceLastUpdated(new Date());
+      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 14 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
+    } catch (error) {
+      setEvidenceLastUpdated(new Date());
+      setEvidenceRefreshSummary({ ok: false, message: "Refresh failed: " + (error?.message || "unexpected error"), errors: [error?.message || "Unexpected error"] });
+    } finally {
+      setRefreshingEvidence(false);
+    }
   }
 
   async function refreshScanner() {
@@ -206,7 +227,13 @@ export default function App() {
           <button className="btn warn" onClick={()=>validationCommand("PAUSE")} disabled={busy||testSession?.state!=="ACTIVE"}>Pause</button>
           <button className="btn secondary" onClick={()=>validationCommand("RESUME")} disabled={busy||testSession?.state!=="PAUSED"}>Resume</button>
           <button className="btn danger" onClick={()=>validationCommand("STOP")} disabled={busy||!["ACTIVE","PAUSED"].includes(testSession?.state)}>Stop Session</button>
-          <button className="btn secondary" onClick={refreshAll} disabled={busy}>Refresh Evidence</button>
+          <button className="btn secondary" onClick={refreshAll} disabled={busy||refreshingEvidence}>{refreshingEvidence ? "Refreshing Evidence…" : "Refresh Evidence"}</button>
+        </div>
+        <div className="evidence-refresh-feedback" style={{marginTop:12,padding:12,borderRadius:10,border:"1px solid var(--border, #334155)",background:"var(--panel-soft, #0f1c2d)"}} role="status" aria-live="polite">
+          <strong>{refreshingEvidence ? "Refresh in progress" : evidenceRefreshSummary ? (evidenceRefreshSummary.ok ? "Refresh successful" : "Refresh completed with issues") : "Refresh evidence status"}</strong>
+          <div style={{marginTop:6}}>{refreshingEvidence ? "Requesting live evidence from backend endpoints…" : evidenceRefreshSummary?.message || "Tap Refresh Evidence to fetch and verify the latest test evidence."}</div>
+          {evidenceLastUpdated && <div style={{marginTop:6,opacity:.8}}>Last refresh attempt: {evidenceLastUpdated.toLocaleString()}</div>}
+          {evidenceRefreshSummary?.errors?.length > 0 && <ul style={{marginTop:8,marginBottom:0,paddingLeft:20}}>{evidenceRefreshSummary.errors.map((err,i)=><li key={i}>{err}</li>)}</ul>}
         </div>
         <div className="notice warning">Starting a session enables the controlled paper-validation runtime. This is not live trading. Do not start until we explicitly begin the test phase.</div>
         <div className="diagnostic">{JSON.stringify(testSession?.config || {},null,2)}</div>
