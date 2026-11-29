@@ -73,10 +73,10 @@ class CoinMarketScanner:
                 spread_pct=((ask-bid)/last)*100 if last else 100
                 range_pct=((high-low)/last)*100 if last else 0
                 # Score inputs are proxies, not probabilities or trading signals.
-                liquidity_score=self._clamp((qv/self.min_quote_volume_usdt)*35)
-                spread_score=self._clamp((self.max_spread_pct/max(spread_pct,0.0001))*15) if spread_pct>0 else 15
-                volatility_score=self._clamp((range_pct/max(self.min_24h_range_pct,0.1))*10)
-                activity_score=self._clamp((trades/10000)*20)
+                liquidity_score=self._clamp((qv/self.min_quote_volume_usdt)*35,0,35)
+                spread_score=self._clamp((self.max_spread_pct/max(spread_pct,0.0001))*15,0,15) if spread_pct>0 else 15
+                volatility_score=self._clamp((range_pct/max(self.min_24h_range_pct,0.1))*10,0,10)
+                activity_score=self._clamp((trades/10000)*20,0,20)
                 momentum_score=self._clamp((self._number(t.get("priceChangePercent"))+10)*0.75,0,15)
                 score=round(liquidity_score+spread_score+volatility_score+activity_score+momentum_score,2)
                 reasons=[]; rejects=[]
@@ -110,7 +110,7 @@ class CoinMarketScanner:
                 ratio=activity.get(m["symbol"])
                 m["volume_acceleration_ratio_5m"]=ratio
                 if ratio is not None:
-                    m["activity_acceleration_score"]=self._clamp(ratio*10,0,20)
+                    m["activity_acceleration_score"]=self._clamp(max(ratio-1.0,0.0)*20,0,20)
                     m["suitability_score"]=round(m["suitability_score"]+m["activity_acceleration_score"],2)
                     m["activity_acceleration_label"]="Accelerating" if ratio>=1.25 else "Cooling" if ratio<=0.8 else "Stable"
                 else:
