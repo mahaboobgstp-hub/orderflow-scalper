@@ -72,25 +72,40 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         sample["feed"]["symbol_status"]["SOLUSDT"]["last_book_update_age_seconds"] = float("nan")
         self.assertTrue(any("exceeds 3s or unavailable" in error for error in validate_ready(sample)))
 
-    def test_continuity_rejects_nonadvancing_update_id(self):
+    def test_continuity_allows_short_update_id_pause(self):
         sample = make_sample()
         baseline = baseline_counters(sample)
         previous_ids = {symbol: sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
         previous_messages = {symbol: 50 for symbol in REQUIRED}
-        errors, _, _, _ = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, 10.0, 11.0)
-        self.assertTrue(any("update ID did not advance" in error for error in errors))
+        previous_unified = {symbol: sample["unified"]["books"]["binance:" + symbol]["sequence"] for symbol in REQUIRED}
+        progress = {symbol: 10.0 for symbol in REQUIRED}
+        errors, _, _, _, _, _ = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, previous_unified, progress, 10.0, 11.0)
+        self.assertEqual(errors, [])
+
+    def test_continuity_rejects_update_id_stall_over_three_seconds(self):
+        sample = make_sample()
+        baseline = baseline_counters(sample)
+        previous_ids = {symbol: sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
+        previous_messages = {symbol: 50 for symbol in REQUIRED}
+        previous_unified = {symbol: sample["unified"]["books"]["binance:" + symbol]["sequence"] for symbol in REQUIRED}
+        progress = {symbol: 10.0 for symbol in REQUIRED}
+        errors, _, _, _, _, _ = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, previous_unified, progress, 10.0, 13.1)
+        self.assertTrue(any("update ID stalled" in error for error in errors))
 
     def test_continuity_rejects_reconnect_and_snapshot_refresh(self):
         sample = make_sample()
         baseline = baseline_counters(sample)
         previous_ids = {symbol: sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
         previous_messages = {symbol: 50 for symbol in REQUIRED}
+        previous_unified = {symbol: sample["unified"]["books"]["binance:" + symbol]["sequence"] for symbol in REQUIRED}
+        progress = {symbol: 10.0 for symbol in REQUIRED}
         for symbol in REQUIRED:
             sample["feed"]["symbol_status"][symbol]["last_update_id"] += 1
             sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
+            sample["unified"]["books"]["binance:" + symbol]["sequence"] += 1
         sample["feed"]["symbol_status"]["BTCUSDT"]["reconnect_count"] = 2
         sample["feed"]["symbol_status"]["ETHUSDT"]["snapshot_count"] = 2
-        errors, _, _, _ = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, 10.0, 11.0)
+        errors, _, _, _, _, _ = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, previous_unified, progress, 10.0, 11.0)
         self.assertTrue(any("reconnect_count changed" in error for error in errors))
         self.assertTrue(any("snapshot_count changed" in error for error in errors))
 
@@ -99,11 +114,13 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         baseline = baseline_counters(sample)
         previous_ids = {symbol: sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
         previous_messages = {symbol: 50 for symbol in REQUIRED}
+        previous_unified = {symbol: sample["unified"]["books"]["binance:" + symbol]["sequence"] for symbol in REQUIRED}
+        progress = {symbol: 10.0 for symbol in REQUIRED}
         for symbol in REQUIRED:
             sample["feed"]["symbol_status"][symbol]["last_update_id"] += 1
             sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
             sample["unified"]["books"]["binance:" + symbol]["sequence"] += 1
-        errors, _, _, gap = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, 10.0, 15.5)
+        errors, _, _, _, _, gap = validate_continuity(sample, REQUIRED, baseline, previous_ids, previous_messages, previous_unified, progress, 10.0, 15.5)
         self.assertEqual(gap, 5.5)
         self.assertTrue(any("sampling gap" in error for error in errors))
 
