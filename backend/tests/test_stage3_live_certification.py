@@ -62,6 +62,16 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         sample["unified"]["books"]["binance:SOLUSDT"]["sequence"] = 1
         self.assertTrue(any("sequence missing or behind" in error for error in validate_ready(sample)))
 
+    def test_malformed_message_counter_is_rejected_without_crashing(self):
+        sample = make_sample()
+        sample["feed"]["symbol_status"]["BTCUSDT"]["messages_received"] = "bad"
+        self.assertTrue(any("invalid message counter" in error for error in validate_ready(sample)))
+
+    def test_nan_age_is_rejected(self):
+        sample = make_sample()
+        sample["feed"]["symbol_status"]["SOLUSDT"]["last_book_update_age_seconds"] = float("nan")
+        self.assertTrue(any("exceeds 3s or unavailable" in error for error in validate_ready(sample)))
+
     def test_continuity_rejects_nonadvancing_update_id(self):
         sample = make_sample()
         baseline = baseline_counters(sample)
