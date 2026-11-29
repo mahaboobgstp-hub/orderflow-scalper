@@ -144,6 +144,18 @@ class BinanceOrderBookStream:
         if not self._apply_event(event, validate_previous_sequence=False):
             return False
         self._record_synchronized()
+        # Publish the initial synchronized snapshot immediately. Previously the
+        # normalized engine only received a book after a subsequent live depth
+        # event, leaving the downstream book empty during quiet intervals and
+        # after a successful REST/WebSocket bridge.
+        self._emit_book_snapshot()
+        logger.info(
+            "Snapshot bridge synchronized: %s snapshot_id=%s bridge_U=%s bridge_u=%s",
+            self.symbol,
+            self.last_update_id,
+            event.get("U"),
+            event.get("u"),
+        )
         return True
 
     # --------------------------------------------------
