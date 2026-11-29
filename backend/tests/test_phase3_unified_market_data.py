@@ -36,4 +36,13 @@ class Tests(unittest.TestCase):
  def test_stale(self):
   self.e.process("bybit",{"topic":"orderbook.50.BTCUSDT","type":"snapshot","data":{"s":"BTCUSDT","b":[["10","1"]],"a":[["11","1"]]}})
   self.e.stale_after_seconds=0; self.assertTrue(self.e.get_book("bybit","BTCUSDT")["stale"])
+ def test_binance_normalized_snapshot_is_synchronized(self):
+  s={"topic":"orderbook.BTCUSDT","type":"snapshot","data":{"s":"BTCUSDT","b":[["100","2"],["99","1"]],"a":[["101","3"],["102","2"]],"u":7}}
+  self.e.process("binance",s)
+  book=self.e.get_book("binance","BTCUSDT")
+  self.assertTrue(book["synchronized"])
+  self.assertEqual(book["best_bid"],100.0)
+  self.assertEqual(book["best_ask"],101.0)
+  self.assertEqual(book["spread"],1.0)
+  self.assertEqual(book["sequence"],7)
 if __name__=="__main__":unittest.main()
