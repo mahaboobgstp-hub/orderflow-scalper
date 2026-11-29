@@ -46,8 +46,11 @@ def collect(base_url: str):
     unified = observability.get("unified_market_data")
     if not isinstance(feed, dict) or not isinstance(unified, dict):
         raise RuntimeError("Consolidated observability response is missing feeder or unified-book status.")
+    observed = observability.get("timestamp")
+    if isinstance(observed, (int, float)):
+        observed = datetime.fromtimestamp(observed, timezone.utc).isoformat()
     return {
-        "timestamp": observability.get("timestamp") or utc_now(),
+        "timestamp": observed or utc_now(),
         "feed": feed,
         "unified": unified,
         "observability": observability,
@@ -196,31 +199,80 @@ def compact_sample(sample, elapsed, ids, gap):
     print("CERT_SAMPLE " + json.dumps({"ts": sample["timestamp"], "elapsed_s": round(elapsed, 2), "gap_s": round(gap, 2), "books": detail}, separators=(",", ":"), sort_keys=True), flush=True)
 
 
-def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240):
-    print(f"Stage 3: waiting up to {startup_timeout}s for simultaneous BTC/ETH/SOL readiness.", flush=True)
-    startup = time.monotonic()
-    ready_sample = None
-    while time.monotonic() - startup < startup_timeout:
+def _start_window_state(sample, now):
+    baseline = baseline_counters(sample)
+    previous_ids = {symbol: sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
+    previous_messages = {symbol: sample["feed"]["symbol_status"][symbol]["messages_received"] for symbol in REQUIRED}
+    previous_unified_ids = {symbol: sample["unified"]["books"]["binance:" + symbol]["sequence"] for symbol in REQUIRED}
+    progress = {symbol: now for symbol in REQUIRED}
+    return baseline, previous_ids, previous_messages, previous_unified_ids, progress
+
+
+def wait_for_warmup(base_url, warmup_seconds=30, startup_timeout=240):
+    """Require a stable pre-certification warmup so deployment restarts don't enter the 10m window."""
+    deadline = time.monotonic() + startup_timeout
+    warmup_start = None
+    last_sample = None
+    baseline = previous_ids = previous_messages = previous_unified_ids = progress = None
+    samples = 0
+    while time.monotonic() < deadline:
         try:
             sample = collect(base_url)
             errors = validate_ready(sample)
-            if not errors:
-                ready_sample = sample
-                break
-            print("WAIT " + json.dumps({"ts": sample["timestamp"], "errors": errors[:8]}, separators=(",", ":")), flush=True)
+            current = time.monotonic()
+            if errors:
+                if warmup_start is not None:
+                    print("WARMUP_RESET " + json.dumps({"ts": sample["timestamp"], "reason": errors[:8]}, separators=(",", ":")), flush=True)
+                warmup_start = None
+                last_sample = None
+                samples = 0
+                print("WAIT " + json.dumps({"ts": sample["timestamp"], "errors": errors[:8]}, separators=(",", ":")), flush=True)
+            elif warmup_start is None:
+                warmup_start = current
+                baseline, previous_ids, previous_messages, previous_unified_ids, progress = _start_window_state(sample, current)
+                last_sample = current
+                samples = 1
+                print("WARMUP_START " + json.dumps({"ts": sample["timestamp"], "seconds_required": warmup_seconds, "baseline": baseline}, separators=(",", ":"), sort_keys=True), flush=True)
+                compact_sample(sample, 0.0, previous_ids, 0.0)
+            else:
+                elapsed = current - warmup_start
+                continuity_errors, next_ids, next_messages, next_unified_ids, next_progress, gap = validate_continuity(
+                    sample, REQUIRED, baseline, previous_ids, previous_messages, previous_unified_ids, progress, last_sample, current
+                )
+                if continuity_errors:
+                    print("WARMUP_RESET " + json.dumps({"ts": sample["timestamp"], "elapsed_s": round(elapsed, 2), "reason": continuity_errors[:8]}, separators=(",", ":")), flush=True)
+                    warmup_start = current
+                    baseline, previous_ids, previous_messages, previous_unified_ids, progress = _start_window_state(sample, current)
+                    last_sample = current
+                    samples = 1
+                    compact_sample(sample, 0.0, previous_ids, 0.0)
+                else:
+                    samples += 1
+                    compact_sample(sample, elapsed, next_ids, gap)
+                    previous_ids, previous_messages, previous_unified_ids, progress, last_sample = next_ids, next_messages, next_unified_ids, next_progress, current
+                    if elapsed >= warmup_seconds:
+                        print("WARMUP_PASS " + json.dumps({"ts": sample["timestamp"], "seconds": round(elapsed, 3), "samples": samples}, separators=(",", ":")), flush=True)
+                        return sample
         except Exception as exc:
+            if warmup_start is not None:
+                print("WARMUP_RESET " + json.dumps({"ts": utc_now(), "reason": repr(exc)}, separators=(",", ":")), flush=True)
+            warmup_start = None
+            last_sample = None
+            samples = 0
             print("WAIT_REQUEST_ERROR " + json.dumps({"ts": utc_now(), "error": repr(exc)}, separators=(",", ":")), flush=True)
-        time.sleep(5)
-    if ready_sample is None:
-        raise SystemExit("Stage 3 readiness failed: three synchronized fresh, valid books with complete telemetry not achieved before timeout.")
+        time.sleep(SAMPLE_INTERVAL_SECONDS)
+    raise SystemExit("Stage 3 readiness/warmup failed: simultaneous healthy books could not remain stable for the required warmup window within timeout.")
 
-    baseline = baseline_counters(ready_sample)
-    previous_ids = {symbol: ready_sample["feed"]["symbol_status"][symbol]["last_update_id"] for symbol in REQUIRED}
-    previous_messages = {symbol: ready_sample["feed"]["symbol_status"][symbol]["messages_received"] for symbol in REQUIRED}
-    previous_unified_ids = {symbol: ready_sample["unified"]["books"]["binance:" + symbol]["sequence"] for symbol in REQUIRED}
+
+def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240):
+    print(f"Stage 3: waiting up to {startup_timeout}s for readiness plus {30}s stable warmup.", flush=True)
+    ready_sample = wait_for_warmup(base_url, warmup_seconds=30, startup_timeout=startup_timeout)
+
+    baseline, previous_ids, previous_messages, previous_unified_ids, last_progress_times = _start_window_state(
+        ready_sample, time.monotonic()
+    )
     start = time.monotonic()
     last_sample = start
-    last_progress_times = {symbol: start for symbol in REQUIRED}
     samples = 1
     max_gap = 0.0
     max_age = {symbol: 0.0 for symbol in REQUIRED}
@@ -270,7 +322,7 @@ def run_certification(base_url, duration=STABILITY_SECONDS, startup_timeout=240)
         "final_update_ids": previous_ids,
         "initial_update_ids": initial_ids,
         "baseline_counters": baseline,
-        "criteria": "BTCUSDT, ETHUSDT, SOLUSDT simultaneous; synchronized; fresh <=3s; update IDs and messages monotonic; zero sequence gaps; valid non-crossed books; no reconnect, recovery, snapshot refresh, disconnect or restart during window.",
+        "criteria": "BTCUSDT, ETHUSDT, SOLUSDT simultaneous; synchronized; fresh <=3s; update IDs and messages monotonic; zero sequence gaps; valid non-crossed books; no reconnect, recovery, snapshot refresh, disconnect or restart during 10-minute window.",
         "execution": "PAPER/DEMO ONLY; REAL ORDERS DISABLED",
     }, separators=(",", ":"), sort_keys=True), flush=True)
 
