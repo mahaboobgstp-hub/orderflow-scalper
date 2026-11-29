@@ -134,6 +134,11 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.stream._event_bridges_snapshot({"U": 98, "u": 99}))
         self.assertFalse(self.stream._event_bridges_snapshot({"U": 102, "u": 103}))
 
+    def test_snapshot_bridge_accepts_direct_pu_continuation(self):
+        self.stream.last_update_id = 100
+        self.assertTrue(self.stream._event_bridges_snapshot({"U": 101, "u": 102, "pu": 100}))
+        self.assertFalse(self.stream._event_bridges_snapshot({"U": 101, "u": 102, "pu": 99}))
+
     def test_sequence_gap_is_rejected_by_book_update(self):
         self.stream.last_update_id = 100
         self.assertFalse(self.stream._apply_event({
