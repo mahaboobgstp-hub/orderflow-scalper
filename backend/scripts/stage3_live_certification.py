@@ -11,7 +11,7 @@ from urllib.request import urlopen
 
 REQUIRED = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 STABILITY_SECONDS = 600
-SAMPLE_INTERVAL_SECONDS = 1.0
+SAMPLE_INTERVAL_SECONDS = 0.5  # Faster polling provides margin against one slow observability request.
 MAX_SAMPLE_GAP_SECONDS = 2.5
 MAX_UPDATE_ID_STALL_SECONDS = 3.0
 STABILITY_FIELDS = (
