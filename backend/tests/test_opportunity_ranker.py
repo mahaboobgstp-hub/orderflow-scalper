@@ -55,3 +55,46 @@ def test_invalid_numeric_inputs_are_safely_defaulted():
     assert market["phase_c_score"] >= 0
     assert market["phase_c_review_status"] == "FILTERED"
     assert market["phase_c_quality_flags"]
+
+
+def test_score_is_bounded_and_component_weights_sum_to_100():
+    maximum = row("MAX", 30_000_000, 0.02, 8, 10_000, 10, 2.0)
+    result = OpportunityRanker().rank([maximum])
+    market = result["markets"][0]
+    assert result["score_maximum"] == 100
+    assert sum(result["score_weights"].values()) == 100
+    assert market["phase_c_score"] == 100
+    assert sum(market["phase_c_score_components"].values()) == 100
+
+
+def test_acceleration_only_rewards_increase_above_baseline():
+    rows = [
+        row("COOL", 5_000_000, 0.12, 8, 10_000, 0, 0.5),
+        row("STABLE", 5_000_000, 0.12, 8, 10_000, 0, 1.0),
+        row("FAST", 5_000_000, 0.12, 8, 10_000, 0, 2.0),
+    ]
+    markets = {m["symbol"]: m for m in OpportunityRanker().rank(rows)["markets"]}
+    assert markets["COOL"]["phase_c_score_components"]["activity_acceleration"] == 0
+    assert markets["STABLE"]["phase_c_score_components"]["activity_acceleration"] == 0
+    assert markets["FAST"]["phase_c_score_components"]["activity_acceleration"] == 5
+
+
+def test_scanner_volume_field_name_is_recognized_and_components_are_capped():
+    result = OpportunityRanker().rank([{
+        "symbol": "FIELD",
+        "quote_volume_24h": 20_000_000,
+        "spread_pct": 0.01,
+        "range_24h_pct": 50,
+        "trade_count_24h": 100_000,
+        "price_change_24h_pct": 100,
+        "volume_acceleration_ratio_5m": 100,
+    }])
+    market = result["markets"][0]
+    components = market["phase_c_score_components"]
+    assert components["volume"] == 25
+    assert components["spread"] == 20
+    assert components["range"] == 15
+    assert components["trade_activity"] == 20
+    assert components["momentum_proxy"] == 15
+    assert components["activity_acceleration"] == 5
+    assert market["phase_c_score"] <= 100

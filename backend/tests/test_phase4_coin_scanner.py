@@ -6,6 +6,8 @@ class ScannerTests(unittest.TestCase):
     def test_numeric_and_score_helpers(self):
         self.assertEqual(CoinMarketScanner._number("12.5"), 12.5)
         self.assertEqual(CoinMarketScanner._number("bad"), 0.0)
+        self.assertEqual(CoinMarketScanner._number("NaN"), 0.0)
+        self.assertEqual(CoinMarketScanner._number("Infinity"), 0.0)
         self.assertEqual(CoinMarketScanner._clamp(150), 100)
         self.assertEqual(CoinMarketScanner._clamp(-2), 0)
 
@@ -80,6 +82,10 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(good["volume_acceleration_ratio_5m"], 1.5)
         self.assertEqual(good["activity_acceleration_label"], "Accelerating")
         self.assertGreater(good["suitability_score"], 0)
+        self.assertLessEqual(good["suitability_score"], result["score_maximum"])
+        self.assertEqual(result["score_maximum"], 100)
+        self.assertEqual(sum(result["score_weights"].values()), 100)
+        self.assertLessEqual(good["activity_acceleration_score"], 5)
         self.assertEqual(scanner.last_scan, result)
 
     def test_get_retries_transient_5xx_and_succeeds(self):
