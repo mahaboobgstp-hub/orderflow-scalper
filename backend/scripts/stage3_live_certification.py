@@ -46,8 +46,11 @@ def collect(base_url: str):
     unified = observability.get("unified_market_data")
     if not isinstance(feed, dict) or not isinstance(unified, dict):
         raise RuntimeError("Consolidated observability response is missing feeder or unified-book status.")
+    observed = observability.get("timestamp")
+    if isinstance(observed, (int, float)):
+        observed = datetime.fromtimestamp(observed, timezone.utc).isoformat()
     return {
-        "timestamp": observability.get("timestamp") or utc_now(),
+        "timestamp": observed or utc_now(),
         "feed": feed,
         "unified": unified,
         "observability": observability,
