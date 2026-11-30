@@ -581,3 +581,15 @@ def test_rejected_protection_is_recorded_as_failed_not_canceled(ledger):
     assert ledger.kill_switch_status()["active"] is True
     with pytest.raises(ReservationRejected, match="CANCELED or EXPIRED"):
         ledger.cancel_protection_confirmed("protect-rejected:STOP_LOSS", exchange_status="REJECTED", now_ms=NOW + 4)
+
+
+def test_fresh_schema_version_includes_protection_tables(tmp_path):
+    import sqlite3
+    path=tmp_path / "versioned-risk.sqlite3"
+    SQLiteRiskLedger(str(path))
+    with sqlite3.connect(path) as conn:
+        version=conn.execute("PRAGMA user_version").fetchone()[0]
+        tables={row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    assert version == 4
+    assert "risk_protective_orders" in tables
+    assert "risk_protection_reconciliation_events" in tables
