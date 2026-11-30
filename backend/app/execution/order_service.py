@@ -209,6 +209,27 @@ class DemoOrderService:
     def close_position_confirmed(self, idempotency_key: str, *, net_pnl: float, now_ms: int | None = None) -> dict:
         return self._risk_action("record_close", idempotency_key, net_pnl=net_pnl, now_ms=now_ms)
 
+    def register_protection(self, idempotency_key: str, *, role: str, side: str, trigger_price: float, client_order_id: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("register_protection", idempotency_key, role=role, side=side, trigger_price=trigger_price, client_order_id=client_order_id, now_ms=now_ms)
+
+    def mark_protection_submitted(self, protection_id: str, exchange_order_id: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_protection_submitted", protection_id, exchange_order_id, now_ms=now_ms)
+
+    def confirm_protection(self, protection_id: str, *, exchange_order_id: str, exchange_status: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("confirm_protection", protection_id, exchange_order_id=exchange_order_id, exchange_status=exchange_status, now_ms=now_ms)
+
+    def mark_protection_unknown(self, protection_id: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_protection_unknown", protection_id, now_ms=now_ms)
+
+    def mark_protection_failed(self, protection_id: str, *, reason: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_protection_failed", protection_id, reason=reason, now_ms=now_ms)
+
+    def cancel_protection_confirmed(self, protection_id: str, *, exchange_status: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("cancel_protection_confirmed", protection_id, exchange_status=exchange_status, now_ms=now_ms)
+
+    def protection_status(self, idempotency_key: str) -> dict:
+        return self._risk_action("protection_status", idempotency_key)
+
     async def place_market_order(self, *, symbol: str, side: str, quantity: float) -> dict:
         # Intentionally fail closed. Order submission stays disabled until the
         # full risk reservation, fill, protective-order, and reconciliation
