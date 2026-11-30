@@ -146,7 +146,7 @@ class SQLiteRiskLedger:
     def set_kill_switch(self, active: bool, reason: str = "OPERATOR_HALT", now_ms: int | None = None) -> dict[str, Any]:
         ts = int(now_ms if now_ms is not None else self._now_ms())
         clean_reason = (str(reason)[:160] if active else None)
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "UPDATE risk_control_state SET kill_switch_active=?,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",
@@ -156,7 +156,7 @@ class SQLiteRiskLedger:
         return {"active": bool(active), "reason": clean_reason, "updated_ms": ts}
 
     def kill_switch_status(self) -> dict[str, Any]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             row = conn.execute("SELECT kill_switch_active,kill_switch_reason,updated_ms FROM risk_control_state WHERE singleton_id=1").fetchone()
         if row is None:
             raise RiskLedgerError("Risk control state missing; fail closed.")
@@ -205,7 +205,7 @@ class SQLiteRiskLedger:
         if lev > limits.max_leverage:
             raise ReservationRejected("MAX_LEVERAGE_EXCEEDED")
 
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             kill = conn.execute("SELECT kill_switch_active,kill_switch_reason FROM risk_control_state WHERE singleton_id=1").fetchone()
             if kill is None or bool(kill["kill_switch_active"]):
@@ -283,7 +283,7 @@ class SQLiteRiskLedger:
 
     def _transition(self, key: str, allowed: tuple[str, ...], target: str, *, order_id: str | None = None, now_ms: int | None = None, quantity: float | None = None, notional: float | None = None, risk_cash: float | None = None) -> dict[str, Any]:
         ts = int(now_ms if now_ms is not None else self._now_ms())
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
             if row is None or row["status"] not in allowed:
@@ -330,7 +330,7 @@ class SQLiteRiskLedger:
         if not math.isfinite(pnl):
             raise ReservationRejected("net_pnl must be finite.")
         ts = int(now_ms if now_ms is not None else self._now_ms())
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
             if row is None or row["status"] != "OPEN":
@@ -342,14 +342,14 @@ class SQLiteRiskLedger:
         return {"idempotency_key":key,"symbol":row["symbol"],"net_pnl":pnl,"closed_ms":ts,"status":"CLOSED"}
 
     def get_reservation(self, key: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
         return dict(row) if row else None
 
     def status(self, now_ms: int | None = None) -> dict[str, Any]:
         ts = int(now_ms if now_ms is not None else self._now_ms())
         day_start = self._utc_day_start_ms(ts)
-        with self._connect() as conn:
+        with self._connection() as conn:
             active = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','OPEN')").fetchall()
             closed = conn.execute("SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",(day_start,ts)).fetchall()
         controls = conn.execute("SELECT * FROM risk_control_state WHERE singleton_id=1").fetchone()
