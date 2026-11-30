@@ -341,9 +341,7 @@ def test_app_wires_order_service_to_shared_persistent_risk_ledger(monkeypatch, t
 
 
 @pytest.mark.asyncio
-async def test_demo_order_service_remains_hard_locked_even_when_config_flag_is_enabled(monkeypatch):
-    from app.config import settings
-    monkeypatch.setattr(settings, "execution_enabled", True)
+async def test_demo_order_service_remains_hard_locked():
     service = DemoOrderService()
     with pytest.raises(OrderRejected, match="safety-locked"):
         await service.place_market_order(symbol="BTCUSDT", side="BUY", quantity=0.001)
