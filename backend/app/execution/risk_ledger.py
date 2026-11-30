@@ -362,17 +362,16 @@ class SQLiteRiskLedger:
     def mark_unknown(self, key: str, now_ms: int | None = None) -> dict[str, Any]:
         return self._transition(key,("RESERVED","SUBMITTED","PARTIAL"),"UNKNOWN",now_ms=now_ms)
 
-    def confirm_fill(self, key: str, *, quantity: float, notional: float, risk_cash: float, order_id: str | None = None, now_ms: int | None = None, fill_id: str | None = None) -> dict[str, Any]:
+    def confirm_fill(self, key: str, *, quantity: float, notional: float, order_id: str | None = None, now_ms: int | None = None, fill_id: str | None = None) -> dict[str, Any]:
         # Compatibility wrapper for a single complete fill. Multi-fill orders call record_fill.
-        return self.record_fill(key, fill_id=fill_id or f"FULL:{key}", quantity=quantity, notional=notional, risk_cash=risk_cash, order_id=order_id, now_ms=now_ms)
+        return self.record_fill(key, fill_id=fill_id or f"FULL:{key}", quantity=quantity, notional=notional, order_id=order_id, now_ms=now_ms)
 
-    def record_fill(self, key: str, *, fill_id: str, quantity: float, notional: float, risk_cash: float, order_id: str | None = None, now_ms: int | None = None) -> dict[str, Any]:
+    def record_fill(self, key: str, *, fill_id: str, quantity: float, notional: float, order_id: str | None = None, now_ms: int | None = None) -> dict[str, Any]:
         fill_key = str(fill_id or "").strip()
         if not fill_key or len(fill_key) > 128:
             raise ReservationRejected("A 1-128 character fill ID is required.")
         fill_qty = _finite_positive(quantity, "fill quantity")
         fill_notional = _finite_positive(notional, "fill notional")
-        fill_risk = _finite_positive(risk_cash, "fill risk")
         ts = int(now_ms if now_ms is not None else self._now_ms())
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -380,6 +379,11 @@ class SQLiteRiskLedger:
             if row is None:
                 conn.rollback()
                 raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
+            fill_price = fill_notional / fill_qty
+            if (row["side"] == "BUY" and float(row["stop_loss_price"]) >= fill_price) or (row["side"] == "SELL" and float(row["stop_loss_price"]) <= fill_price):
+                conn.rollback()
+                raise ReservationRejected("FILL_PRICE_CROSSED_PROTECTIVE_STOP")
+            fill_risk = fill_qty * abs(fill_price - float(row["stop_loss_price"])) + fill_qty * (fill_price + float(row["stop_loss_price"])) * float(row["fee_rate"])
             existing = conn.execute("SELECT * FROM risk_fill_events WHERE fill_id=?", (fill_key,)).fetchone()
             if existing is not None:
                 same = (existing["idempotency_key"] == key and math.isclose(existing["quantity"],fill_qty) and math.isclose(existing["notional"],fill_notional) and math.isclose(existing["risk_cash"],fill_risk))
@@ -400,7 +404,7 @@ class SQLiteRiskLedger:
             is_complete = total_qty >= float(row["quantity"]) - tolerance
             new_status = "OPEN" if is_complete else "PARTIAL"
             conn.execute("INSERT INTO risk_fill_events(fill_id,idempotency_key,quantity,notional,risk_cash,created_ms) VALUES(?,?,?,?,?,?)",(fill_key,key,fill_qty,fill_notional,fill_risk,ts))
-            updates = {"filled_quantity":total_qty,"filled_notional":total_notional,"filled_risk_cash":total_risk,"status":new_status,"updated_ms":ts}
+            updates = {"filled_quantity":total_qty,"filled_notional":total_notional,"filled_risk_cash":total_risk,"entry_price":total_notional / total_qty,"status":new_status,"updated_ms":ts}
             if is_complete:
                 updates.update({"notional":total_notional,"risk_cash":total_risk})
             if order_id is not None:
@@ -423,13 +427,13 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("INVALID_CONFIRMED_RELEASE_STATE")
             if row["status"] == "PARTIAL":
-                conn.execute("UPDATE risk_reservations SET quantity=filled_quantity,notional=filled_notional,risk_cash=filled_risk_cash,status='OPEN',updated_ms=? WHERE idempotency_key=?",(ts,key))
+                conn.execute("UPDATE risk_reservations SET quantity=filled_quantity,entry_price=CASE WHEN filled_quantity>0 THEN filled_notional/filled_quantity ELSE entry_price END,notional=filled_notional,risk_cash=filled_risk_cash,status='OPEN',updated_ms=? WHERE idempotency_key=?",(ts,key))
             else:
                 conn.execute("UPDATE risk_reservations SET status='RELEASED',updated_ms=? WHERE idempotency_key=?",(ts,key))
             conn.commit()
             return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
 
-    def resolve_unknown(self, key: str, *, reconciliation_id: str, exchange_status: str, order_id: str, filled_quantity: float, filled_notional: float, filled_risk_cash: float, now_ms: int | None = None) -> dict[str, Any]:
+    def resolve_unknown(self, key: str, *, reconciliation_id: str, exchange_status: str, order_id: str, filled_quantity: float, filled_notional: float, now_ms: int | None = None) -> dict[str, Any]:
         """Resolve an UNKNOWN order only from an authoritative exchange terminal status."""
         recon_key = str(reconciliation_id or "").strip()
         status = str(exchange_status or "").strip().upper()
@@ -442,11 +446,6 @@ class SQLiteRiskLedger:
             raise ReservationRejected("Exchange order ID is required for reconciliation.")
         qty = _finite_positive(filled_quantity, "cumulative filled quantity", allow_zero=True)
         notional = _finite_positive(filled_notional, "cumulative filled notional", allow_zero=True)
-        risk = _finite_positive(filled_risk_cash, "cumulative filled risk", allow_zero=True)
-        if qty == 0 and (notional != 0 or risk != 0):
-            raise ReservationRejected("ZERO_FILL_MUST_HAVE_ZERO_NOTIONAL_AND_RISK")
-        if qty > 0 and (notional <= 0 or risk <= 0):
-            raise ReservationRejected("FILLED_QUANTITY_REQUIRES_POSITIVE_NOTIONAL_AND_RISK")
         ts = int(now_ms if now_ms is not None else self._now_ms())
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -456,7 +455,7 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
             previous = conn.execute("SELECT * FROM risk_reconciliation_events WHERE reconciliation_id=?", (recon_key,)).fetchone()
             if previous is not None:
-                same = (previous["idempotency_key"] == key and previous["exchange_status"] == status and previous["order_id"] == oid and math.isclose(previous["filled_quantity"],qty) and math.isclose(previous["filled_notional"],notional) and math.isclose(previous["filled_risk_cash"],risk))
+                same = (previous["idempotency_key"] == key and previous["exchange_status"] == status and previous["order_id"] == oid and math.isclose(previous["filled_quantity"],qty) and math.isclose(previous["filled_notional"],notional))
                 conn.rollback()
                 if same:
                     return dict(row)
@@ -474,15 +473,31 @@ class SQLiteRiskLedger:
             if qty + tolerance < float(row["filled_quantity"]):
                 conn.rollback()
                 raise ReservationRejected("RECONCILIATION_WOULD_DISCARD_KNOWN_FILLS")
-            if notional + 1e-8 < float(row["filled_notional"]) or risk + 1e-8 < float(row["filled_risk_cash"]):
+            if notional + 1e-8 < float(row["filled_notional"]):
                 conn.rollback()
                 raise ReservationRejected("RECONCILIATION_WOULD_REDUCE_KNOWN_FILL_VALUES")
+            if qty == 0 and notional != 0:
+                conn.rollback()
+                raise ReservationRejected("ZERO_FILL_MUST_HAVE_ZERO_NOTIONAL")
+            if qty > 0:
+                average_price = notional / qty
+                stop = float(row["stop_loss_price"])
+                if (row["side"] == "BUY" and stop >= average_price) or (row["side"] == "SELL" and stop <= average_price):
+                    conn.rollback()
+                    raise ReservationRejected("RECONCILED_FILL_PRICE_CROSSED_PROTECTIVE_STOP")
+                risk = qty * abs(average_price - stop) + qty * (average_price + stop) * float(row["fee_rate"])
+            else:
+                average_price = float(row["entry_price"])
+                risk = 0.0
+            if risk + 1e-8 < float(row["filled_risk_cash"]):
+                conn.rollback()
+                raise ReservationRejected("RECONCILIATION_WOULD_REDUCE_KNOWN_FILL_RISK")
             if status == "FILLED" and abs(qty - float(row["quantity"])) > tolerance:
                 conn.rollback()
                 raise ReservationRejected("FILLED_STATUS_REQUIRES_FULL_RESERVED_QUANTITY")
             new_state = "OPEN" if qty > 0 else "RELEASED"
             conn.execute("INSERT INTO risk_reconciliation_events(reconciliation_id,idempotency_key,exchange_status,order_id,filled_quantity,filled_notional,filled_risk_cash,created_ms) VALUES(?,?,?,?,?,?,?,?)",(recon_key,key,status,oid,qty,notional,risk,ts))
-            conn.execute("UPDATE risk_reservations SET quantity=?,notional=?,risk_cash=?,filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,exchange_order_id=?,updated_ms=? WHERE idempotency_key=?",(qty,notional,risk,qty,notional,risk,new_state,oid,ts,key))
+            conn.execute("UPDATE risk_reservations SET quantity=?,entry_price=?,notional=?,risk_cash=?,filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,exchange_order_id=?,updated_ms=? WHERE idempotency_key=?",(qty,average_price,notional,risk,qty,notional,risk,new_state,oid,ts,key))
             conn.commit()
             return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
 
