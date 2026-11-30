@@ -9,6 +9,7 @@ from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
+from app.execution.risk_ledger import SQLiteRiskLedger, ReservationRejected
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.market_data.unified_engine import UnifiedMarketDataEngine
 from app.exchanges.manager import ExchangeConnectionManager, BinancePublicAdapter, BybitPublicAdapter, DeltaPublicAdapter
@@ -58,6 +59,8 @@ async def lifespan(app: FastAPI):
     app.state.market_context_dummy_api=DummyMarketContextAPI()
     app.state.market_regime_context_engine=MarketRegimeContextEngine()
     app.state.risk_management_engine=RiskManagementEngine()
+    # Durable demo risk ledger is safe-by-default (kill switch active).
+    app.state.demo_risk_ledger=SQLiteRiskLedger()
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
     persistence_worker=PaperPersistenceWorker(repository)
@@ -67,6 +70,7 @@ async def lifespan(app: FastAPI):
     persisted_halt=persistence_worker.risk_control_state
     if persisted_halt.get("active"):
         app.state.risk_management_engine.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
+        app.state.demo_risk_ledger.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
     set_persistence_enqueue(persistence_worker.enqueue)
     await persistence_worker.start()
     app.state.backtesting_engine=BacktestEngine()
@@ -195,6 +199,11 @@ class DemoOrderRequest(BaseModel):
     symbol:str=Field(default="BTCUSDT",min_length=3,max_length=20)
     side:str
     quantity:float=Field(gt=0)
+class DemoRiskKillSwitchRequest(BaseModel):
+    active:bool
+    reason:str=Field(default="OPERATOR_DEMO_RISK_HALT",max_length=160)
+class DemoRiskResetRequest(BaseModel):
+    confirm_reset:bool=False
 
 @app.get("/")
 async def root():
@@ -406,6 +415,45 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         return {"mode":"BINANCE_FUTURES_DEMO","order":result}
     except OrderRejected as exc: raise HTTPException(status_code=400,detail=str(exc))
     except BinanceDemoError as exc: raise HTTPException(status_code=502,detail=str(exc))
+
+@app.get("/api/demo/risk-ledger/status")
+async def demo_risk_ledger_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.demo_risk_ledger.status()
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Durable demo risk ledger unavailable; execution remains blocked.") from exc
+
+@app.post("/api/demo/risk-ledger/kill-switch")
+async def demo_risk_ledger_kill_switch(request:DemoRiskKillSwitchRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if not request.active:
+        raise HTTPException(status_code=400,detail="This endpoint only activates the demo kill switch. Use the guarded reset endpoint to deactivate it.")
+    try:
+        result=app.state.demo_risk_ledger.set_kill_switch(True,request.reason)
+        app.state.risk_management_engine.set_kill_switch(True,request.reason)
+        return {"activated":True,"kill_switch":result,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Could not persist demo kill switch; execution remains blocked.") from exc
+
+@app.post("/api/demo/risk-ledger/reset")
+async def demo_risk_ledger_reset(request:DemoRiskResetRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if not request.confirm_reset:
+        raise HTTPException(status_code=400,detail="Explicit confirm_reset=true is required.")
+    runtime=app.state.autonomous_paper_runtime
+    if runtime.status().get("state") != "STOPPED":
+        raise HTTPException(status_code=409,detail="Stop the paper runtime before resetting the demo risk kill switch.")
+    try:
+        status=app.state.demo_risk_ledger.status()
+        if status["active_reservations"]:
+            raise HTTPException(status_code=409,detail="Cannot reset while active reservations exist.")
+        result=app.state.demo_risk_ledger.set_kill_switch(False,"OPERATOR_GUARDED_RESET")
+        return {"reset":True,"kill_switch":result,"execution_still_locked":True,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Risk ledger unavailable; kill switch remains active.") from exc
 
 # Phase 9 — Dummy market context endpoints (explicitly non-live)
 @app.get("/api/market-context/status")
