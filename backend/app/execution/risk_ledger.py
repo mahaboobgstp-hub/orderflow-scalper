@@ -1,0 +1,329 @@
+"""Durable, atomic risk reservations for Binance Futures Demo execution.
+
+The ledger is fail-closed: every mutating operation is a SQLite transaction,
+and any database error must be treated by callers as a rejected trade.
+"""
+from __future__ import annotations
+
+import math
+import os
+import sqlite3
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ACTIVE_STATES = ("RESERVED", "SUBMITTED", "UNKNOWN", "OPEN")
+
+
+class RiskLedgerError(RuntimeError):
+    """Base class for risk-ledger failures."""
+
+
+class ReservationRejected(RiskLedgerError):
+    """A reservation was denied by risk policy or state."""
+
+
+@dataclass(frozen=True)
+class RiskLimits:
+    max_daily_loss_pct: float = 2.0
+    max_total_exposure_pct: float = 25.0
+    max_position_notional_pct: float = 25.0
+    max_total_open_risk_pct: float = 3.0
+    max_trades_per_day: int = 20
+    max_open_positions: int = 3
+    max_consecutive_losses: int = 3
+    max_leverage: float = 5.0
+    max_risk_per_trade_pct: float = 0.5
+
+
+def _finite_positive(value: Any, label: str, allow_zero: bool = False) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ReservationRejected(f"{label} must be numeric and finite.") from exc
+    if not math.isfinite(parsed) or (parsed < 0 if allow_zero else parsed <= 0):
+        raise ReservationRejected(f"{label} must be {'non-negative' if allow_zero else 'positive'} and finite.")
+    return parsed
+
+
+class SQLiteRiskLedger:
+    """SQLite risk ledger with BEGIN IMMEDIATE atomic exposure reservations.
+
+    Use a database path on a persistent mounted volume in deployment. A path on
+    ephemeral container storage survives process restart but not instance loss.
+    """
+
+    def __init__(self, db_path: str | Path | None = None):
+        self.db_path = str(db_path or os.getenv("ORDERFLOW_RISK_DB", "data/orderflow-risk.sqlite3"))
+        if self.db_path != ":memory:":
+            Path(self.db_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        if self.db_path != ":memory:":
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+        return conn
+
+    def _initialize(self) -> None:
+        with self._connect() as conn:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS risk_reservations (
+                    idempotency_key TEXT PRIMARYPRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    quantity REAL NOT NULL,
+                    notional REAL NOT NULL,
+                    risk_cash REAL NOT NULL,
+                    leverage REAL NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('RESERVED','SUBMITTED','UNKNOWN','OPEN','RELEASED','CLOSED')),
+                    exchange_order_id TEXT UNIQUE,
+                    created_ms INTEGER NOT NULL,
+                    updated_ms INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS risk_closed_trades (
+                    idempotency_key TEXT PRIMARYPRIMARYKEY,
+                    symbol TEXT NOT NULL,
+                    net_pnl REAL NOT NULL,
+                    closed_ms INTEGER NOT NULL,
+                    FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
+                );
+                CREATE TABLE IF NOT EXISTS risk_control_state (
+                    singleton_id INTEGER PRIMARY KEY CHECK(singleton_id=1),
+                    kill_switch_active INTEGER NOT NULL DEFAULT 1,
+                    kill_switch_reason TEXT,
+                    updated_ms INTEGER NOT NULL
+                );
+                INSERT OR IGNORE INTO risk_control_state(singleton_id,kill_switch_active,kill_switch_reason,updated_ms)
+                VALUES(1,1,'SAFE_DEFAULT_UNINITIALIZED',0);
+            """)
+
+    @staticmethod
+    def _utc_day_start_ms(now_ms: int) -> int:
+        dt = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
+        start = datetime(dt.year, dt.month, dt.day, tzinfo=timezone.utc)
+        return int(start.timestamp() * 1000)
+
+    def _now_ms(self) -> int:
+        return int(time.time() * 1000)
+
+    def set_kill_switch(self, active: bool, reason: str = "OPERATOR_HALT", now_ms: int | None = None) -> dict[str, Any]:
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        clean_reason = (str(reason)[:160] if active else None)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE risk_control_state SET kill_switch_active=?,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",
+                (int(bool(active)), clean_reason, ts),
+            )
+            conn.commit()
+        return {"active": bool(active), "reason": clean_reason, "updated_ms": ts}
+
+    def kill_switch_status(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT kill_switch_active,kill_switch_reason,updated_ms FROM risk_control_state WHERE singleton_id=1").fetchone()
+        if row is None:
+            raise RiskLedgerError("Risk control state missing; fail closed.")
+        return {"active": bool(row["kill_switch_active"]), "reason": row["kill_switch_reason"], "updated_ms": row["updated_ms"]}
+
+    def reserve_entry(
+        self,
+        *,
+        idempotency_key: str,
+        symbol: str,
+        side: str,
+        quantity: float,
+        notional: float,
+        risk_cash: float,
+        leverage: float,
+        equity: float,
+        limits: RiskLimits = RiskLimits(),
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        key = str(idempotency_key or "").strip()
+        sym = str(symbol or "").strip().upper()
+        direction = str(side or "").strip().upper()
+        if not key or len(key) > 128:
+            raise ReservationRejected("A 1-128 character idempotency key is required.")
+        if not sym or not sym.isalnum() or len(sym) > 30:
+            raise ReservationRejected("Invalid symbol.")
+        if direction not in {"BUY", "SELL"}:
+            raise ReservationRejected("Side must be BUY or SELL.")
+        qty = _finite_positive(quantity, "quantity")
+        exposure = _finite_positive(notional, "notional")
+        risk = _finite_positive(risk_cash, "risk_cash", allow_zero=True)
+        lev = _finite_positive(leverage, "leverage")
+        account_equity = _finite_positive(equity, "equity")
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        day_start = self._utc_day_start_ms(ts)
+        daily_limit = account_equity * limits.max_daily_loss_pct / 100
+        single_notional_limit = account_equity * limits.max_position_notional_pct / 100
+        total_exposure_limit = account_equity * limits.max_total_exposure_pct / 100
+        open_risk_limit = account_equity * limits.max_total_open_risk_pct / 100
+        per_trade_risk_limit = account_equity * limits.max_risk_per_trade_pct / 100
+
+        if risk > per_trade_risk_limit:
+            raise ReservationRejected("PER_TRADE_RISK_LIMIT_EXCEEDED")
+        if exposure > single_notional_limit:
+            raise ReservationRejected("SINGLE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
+        if lev > limits.max_leverage:
+            raise ReservationRejected("MAX_LEVERAGE_EXCEEDED")
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            kill = conn.execute("SELECT kill_switch_active,kill_switch_reason FROM risk_control_state WHERE singleton_id=1").fetchone()
+            if kill is None or bool(kill["kill_switch_active"]):
+                conn.rollback()
+                raise ReservationRejected("RISK_KILL_SWITCH_ACTIVE_OR_UNINITIALIZED")
+            existing = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            if existing is not None:
+                same = (existing["symbol"] == sym and existing["side"] == direction and
+                         math.isclose(existing["quantity"], qty) and math.isclose(existing["notional"], exposure) and
+                         math.isclose(existing["risk_cash"], risk) and math.isclose(existing["leverage"], lev))
+                conn.rollback()
+                if same:
+                    return dict(existing)
+                raise ReservationRejected("IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_ORDER")
+
+            active = conn.execute(
+                "SELECT symbol,notional,risk_cash,status,created_ms FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','OPEN')"
+            ).fetchall()
+            if any(row["symbol"] == sym for row in active):
+                conn.rollback()
+                raise ReservationRejected("DUPLICATE_SYMBOL_ACTIVE_RESERVATION")
+            active_notional = sum(float(row["notional"]) for row in active)
+            active_risk = sum(float(row["risk_cash"]) for row in active)
+            active_symbols = {row["symbol"] for row in active}
+            if active_notional + exposure > total_exposure_limit:
+                conn.rollback()
+                raise ReservationRejected("TOTAL_EXPOSURE_LIMIT_EXCEEDED")
+            if active_risk + risk > open_risk_limit:
+                conn.rollback()
+                raise ReservationRejected("TOTAL_OPEN_RISK_LIMIT_EXCEEDED")
+            if len(active_symbols) + 1 > limits.max_open_positions:
+                conn.rollback()
+                raise ReservationRejected("MAX_OPEN_POSITIONS_REACHED")
+
+            closed_today = conn.execute(
+                "SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",
+                (day_start, ts),
+            ).fetchall()
+            daily_net = sum(float(row["net_pnl"]) for row in closed_today)
+            daily_loss = max(0.0, -daily_net)
+            if daily_loss >= daily_limit or daily_loss + risk > daily_limit:
+                conn.rollback()
+                raise ReservationRejected("DAILY_LOSS_RISK_BUDGET_EXCEEDED")
+
+            daily_entries = conn.execute(
+                "SELECT COUNT(*) FROM risk_reservations WHERE created_ms>=? AND created_ms<=? AND status!='RELEASED'",
+                (day_start, ts),
+            ).fetchone()[0]
+            if daily_entries >= limits.max_trades_per_day:
+                conn.rollback()
+                raise ReservationRejected("DAILY_TRADE_LIMIT_REACHED")
+
+            losses = conn.execute(
+                "SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=? ORDER BY closed_ms DESC",
+                (day_start, ts),
+            ).fetchall()
+            consecutive = 0
+            for row in losses:
+                if float(row["net_pnl"]) < 0:
+                    consecutive += 1
+                else:
+                    break
+            if consecutive >= limits.max_consecutive_losses:
+                conn.rollback()
+                raise ReservationRejected("CONSECUTIVE_LOSS_LIMIT_REACHED")
+
+            conn.execute(
+                """INSERT INTO risk_reservations
+                (idempotency_key,symbol,side,quantity,notional,risk_cash,leverage,status,created_ms,updated_ms)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (key,sym,direction,qty,exposure,risk,lev,"RESERVED",ts,ts),
+            )
+            conn.commit()
+            return {"idempotency_key":key,"symbol":sym,"side":direction,"quantity":qty,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
+
+    def _transition(self, key: str, allowed: tuple[str, ...], target: str, *, order_id: str | None = None, now_ms: int | None = None, quantity: float | None = None, notional: float | None = None, risk_cash: float | None = None) -> dict[str, Any]:
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            if row is None or row["status"] not in allowed:
+                conn.rollback()
+                raise ReservationRejected(f"INVALID_RESERVATION_TRANSITION_TO_{target}")
+            updates = {"status":target,"updated_ms":ts}
+            if order_id is not None:
+                updates["exchange_order_id"] = order_id
+            if quantity is not None:
+                updates["quantity"] = _finite_positive(quantity,"fill quantity")
+            if notional is not None:
+                updates["notional"] = _finite_positive(notional,"fill notional")
+            if risk_cash is not None:
+                updates["risk_cash"] = _finite_positive(risk_cash,"fill risk",allow_zero=True)
+            fields = ",".join(f"{name}=?" for name in updates)
+            try:
+                conn.execute(f"UPDATE risk_reservations SET {fields} WHERE idempotency_key=?",(*updates.values(),key))
+                conn.commit()
+            except sqlite3.IntegrityError as exc:
+                conn.rollback()
+                raise ReservationRejected("EXCHANGE_ORDER_ID_ALREADY_USED") from exc
+            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
+
+    def mark_submitted(self, key: str, order_id: str, now_ms: int | None = None) -> dict[str, Any]:
+        if not str(order_id or "").strip():
+            raise ReservationRejected("Exchange order ID is required.")
+        return self._transition(key,("RESERVED",),"SUBMITTED",order_id=str(order_id),now_ms=now_ms)
+
+    def mark_unknown(self, key: str, now_ms: int | None = None) -> dict[str, Any]:
+        return self._transition(key,("RESERVED","SUBMITTED"),"UNKNOWN",now_ms=now_ms)
+
+    def confirm_fill(self, key: str, *, quantity: float, notional: float, risk_cash: float, order_id: str | None = None, now_ms: int | None = None) -> dict[str, Any]:
+        return self._transition(key,("RESERVED","SUBMITTED","UNKNOWN"),"OPEN",order_id=order_id,now_ms=now_ms,quantity=quantity,notional=notional,risk_cash=risk_cash)
+
+    def release_confirmed(self, key: str, *, reason: str, now_ms: int | None = None) -> dict[str, Any]:
+        # Only confirmed rejects/cancellations may release capacity. Never use this
+        # for network timeouts or uncertain exchange outcomes.
+        if not str(reason or "").strip():
+            raise ReservationRejected("A confirmed release reason is required.")
+        return self._transition(key,("RESERVED","SUBMITTED"),"RELEASED",now_ms=now_ms)
+
+    def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None) -> dict[str, Any]:
+        pnl = float(net_pnl)
+        if not math.isfinite(pnl):
+            raise ReservationRejected("net_pnl must be finite.")
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            if row is None or row["status"] != "OPEN":
+                conn.rollback()
+                raise ReservationRejected("ONLY_CONFIRMED_OPEN_RESERVATIONS_CAN_CLOSE")
+            conn.execute("INSERT INTO risk_closed_trades(idempotency_key,symbol,net_pnl,closed_ms) VALUES(?,?,?,?)",(key,row["symbol"],pnl,ts))
+            conn.execute("UPDATE risk_reservations SET status='CLOSED',updated_ms=? WHERE idempotency_key=?",(ts,key))
+            conn.commit()
+        return {"idempotency_key":key,"symbol":row["symbol"],"net_pnl":pnl,"closed_ms":ts,"status":"CLOSED"}
+
+    def get_reservation(self, key: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+        return dict(row) if row else None
+
+    def status(self, now_ms: int | None = None) -> dict[str, Any]:
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        day_start = self._utc_day_start_ms(ts)
+        with self._connect() as conn:
+            active = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','OPEN')").fetchall()
+            closed = conn.execute("SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",(day_start,ts)).fetchall()
+        controls = conn.execute("SELECT * FROM risk_control_state WHERE singleton_id=1").fetchone()
+        if controls is None:
+            raise RiskLedgerError("Risk control state missing; fail closed.")
+        daily_net=sum(float(r["net_pnl"]) for r in closed)
+        return {"active_reservations":len(active),"active_symbols":sorted({r["symbol"] for r in active}),"reserved_notional":round(sum(float(r["notional"]) for r in active),8),"reserved_stop_risk":round(sum(float(r["risk_cash"]) for r in active),8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(max(0.0,-daily_net),8),"daily_closed_trades":len(closed),"kill_switch":{"active":bool(controls["kill_switch_active"]),"reason":controls["kill_switch_reason"]},"database_path":self.db_path,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
