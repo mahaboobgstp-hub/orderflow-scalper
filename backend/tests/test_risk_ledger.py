@@ -282,3 +282,21 @@ def test_unknown_order_reconciliation_requires_terminal_and_matching_order_id(le
         ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-status", exchange_status="NEW", order_id="order-valid", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 3)
     with pytest.raises(ReservationRejected, match="ORDER_ID_MISMATCH"):
         ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-id", exchange_status="CANCELED", order_id="wrong-order", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 4)
+
+
+def test_notional_and_stop_risk_are_derived_from_price_inputs(ledger):
+    result = reserve(ledger, key="price-derived", quantity=0.01, entry_price=100000, stop_loss_price=95100, fee_rate=0.0001)
+    assert result["notional"] == pytest.approx(1000)
+    assert result["risk_cash"] == pytest.approx(49.1951)
+
+
+def test_wrong_side_stop_is_rejected_for_long_and_short(ledger):
+    with pytest.raises(ReservationRejected, match="protective side"):
+        reserve(ledger, key="bad-long-stop", entry_price=100000, stop_loss_price=101000)
+    with pytest.raises(ReservationRejected, match="protective side"):
+        reserve(ledger, key="bad-short-stop", side="SELL", entry_price=100000, stop_loss_price=99000)
+
+
+def test_caller_cannot_override_calculated_notional_or_risk(ledger):
+    with pytest.raises(TypeError):
+        ledger.reserve_entry(idempotency_key="untrusted", symbol="BTCUSDT", side="BUY", quantity=0.01, notional=1, risk_cash=1, leverage=1, equity=10000)
