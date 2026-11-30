@@ -105,7 +105,7 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS risk_reservations (
-                    idempotency_key TEXT PRIMARYPRIMARY KEY,
+                    idempotency_key TEXT PRIMARY KEY,
                     symbol TEXT NOT NULL,
                     side TEXT NOT NULL,
                     quantity REAL NOT NULL,
