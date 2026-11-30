@@ -777,8 +777,8 @@ class SQLiteRiskLedger:
 
     def cancel_protection_confirmed(self, protection_id: str, *, exchange_status: str, now_ms: int | None = None) -> dict:
         status=str(exchange_status or "").strip().upper()
-        if status not in {"CANCELED","EXPIRED","REJECTED"}:
-            raise ReservationRejected("Protection cancellation requires a terminal exchange status.")
+        if status not in {"CANCELED","EXPIRED"}:
+            raise ReservationRejected("Protection cancellation requires CANCELED or EXPIRED status; REJECTED must be reconciled as a failure.")
         ts=int(now_ms if now_ms is not None else self._now_ms())
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
