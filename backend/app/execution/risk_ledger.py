@@ -596,8 +596,29 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("ONLY_CONFIRMED_OPEN_RESERVATIONS_CAN_CLOSE")
             conn.execute("INSERT INTO risk_closed_trades(idempotency_key,symbol,net_pnl,closed_ms) VALUES(?,?,?,?)",(key,row["symbol"],pnl,ts))
             conn.execute("UPDATE risk_reservations SET status='CLOSED',updated_ms=? WHERE idempotency_key=?",(ts,key))
+            day_start=self._utc_day_start_ms(ts)
+            closed=conn.execute("SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=? ORDER BY closed_ms DESC,idempotency_key DESC",(day_start,ts)).fetchall()
+            daily_net=sum(float(item["net_pnl"]) for item in closed)
+            daily_loss=max(0.0,-daily_net)
+            active=conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')").fetchall()
+            active_risk=sum(self._active_totals(item)[1] for item in active)
+            consecutive=0
+            for item in closed:
+                if float(item["net_pnl"]) < 0:
+                    consecutive += 1
+                else:
+                    break
+            halt_reasons=[]
+            if daily_loss >= float(row["max_daily_loss_cash"]):
+                halt_reasons.append("DAILY_REALIZED_LOSS_LIMIT_REACHED")
+            if daily_loss + active_risk > float(row["max_daily_loss_cash"]):
+                halt_reasons.append("DAILY_LOSS_PLUS_OPEN_RISK_LIMIT_REACHED")
+            if consecutive >= int(row["max_consecutive_losses"]):
+                halt_reasons.append("MAX_CONSECUTIVE_LOSSES_REACHED")
+            if halt_reasons:
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",("CLOSED_TRADE_RISK_HALT:"+",".join(halt_reasons)[:150],ts))
             conn.commit()
-        return {"idempotency_key":key,"symbol":row["symbol"],"net_pnl":pnl,"closed_ms":ts,"status":"CLOSED"}
+        return {"idempotency_key":key,"symbol":row["symbol"],"net_pnl":pnl,"closed_ms":ts,"status":"CLOSED","risk_halt":bool(halt_reasons),"risk_halt_reasons":halt_reasons}
 
     def get_reservation(self, key: str) -> dict[str, Any] | None:
         with self._connection() as conn:
