@@ -517,5 +517,6 @@ def test_protection_filled_status_requires_position_reconciliation(ledger):
     triggered=ledger.reconcile_protection("protect-triggered:STOP_LOSS", reconciliation_id="protect-triggered-event", client_order_id="triggered-stop", exchange_status="FILLED", exchange_order_id="triggered-stop-id", now_ms=NOW + 3)
     assert triggered["status"]=="TRIGGERED"
     assert ledger.kill_switch_status()["active"] is True
-    with pytest.raises(ReservationRejected, match="PROTECTIVE_ORDERS_NOT_CANCELED"):
-        ledger.record_close("protect-triggered", net_pnl=0, now_ms=NOW + 4)
+    assert ledger.protection_status("protect-triggered")["protected"] is False
+    closed=ledger.record_close("protect-triggered", net_pnl=-50, now_ms=NOW + 4)
+    assert closed["status"]=="CLOSED"
