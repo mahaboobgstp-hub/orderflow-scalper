@@ -138,6 +138,7 @@ class SQLiteRiskLedger:
                     max_position_notional_cash REAL NOT NULL,
                     max_risk_per_trade_cash REAL NOT NULL,
                     max_consecutive_losses INTEGER NOT NULL,
+                    risk_breach_reason TEXT,
                     notional REAL NOT NULL,
                     risk_cash REAL NOT NULL,
                     filled_quantity REAL NOT NULL DEFAULT 0,
@@ -405,7 +406,9 @@ class SQLiteRiskLedger:
                 same = (existing["idempotency_key"] == key and math.isclose(existing["quantity"],fill_qty) and math.isclose(existing["notional"],fill_notional) and math.isclose(existing["risk_cash"],fill_risk))
                 conn.rollback()
                 if same:
-                    return dict(row)
+                    replay = dict(row)
+                    replay["risk_breach"] = (row["risk_breach_reason"] or "").split(",") if row["risk_breach_reason"] else []
+                    return replay
                 raise ReservationRejected("FILL_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
             if row["status"] not in ("RESERVED","SUBMITTED","UNKNOWN","PARTIAL"):
                 conn.rollback()
@@ -453,8 +456,9 @@ class SQLiteRiskLedger:
             if daily_loss + active_risk > min(float(r["max_daily_loss_cash"]) for r in active_rows):
                 breaches.append("DAILY_LOSS_RISK_BUDGET_BREACHED_AFTER_FILL")
             if breaches:
-                reason = "POST_FILL_RISK_BREACH:" + ",".join(breaches)[:150]
-                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(reason,ts))
+                reason = ",".join(breaches)[:150]
+                conn.execute("UPDATE risk_reservations SET risk_breach_reason=? WHERE idempotency_key=?",(reason,key))
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",("POST_FILL_RISK_BREACH:"+reason,ts))
             conn.commit()
             result = dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
             result["risk_breach"] = breaches
@@ -504,7 +508,9 @@ class SQLiteRiskLedger:
                 same = (previous["idempotency_key"] == key and previous["exchange_status"] == status and previous["order_id"] == oid and math.isclose(previous["filled_quantity"],qty) and math.isclose(previous["filled_notional"],notional))
                 conn.rollback()
                 if same:
-                    return dict(row)
+                    replay = dict(row)
+                    replay["risk_breach"] = (row["risk_breach_reason"] or "").split(",") if row["risk_breach_reason"] else []
+                    return replay
                 raise ReservationRejected("RECONCILIATION_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
             if row["status"] != "UNKNOWN":
                 conn.rollback()
@@ -513,9 +519,6 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("EXCHANGE_ORDER_ID_MISMATCH")
             tolerance = max(1e-12, float(row["quantity"]) * 1e-9)
-            if qty > float(row["quantity"]) + tolerance:
-                conn.rollback()
-                raise ReservationRejected("RECONCILED_FILL_EXCEEDS_RESERVED_QUANTITY")
             if qty + tolerance < float(row["filled_quantity"]):
                 conn.rollback()
                 raise ReservationRejected("RECONCILIATION_WOULD_DISCARD_KNOWN_FILLS")
@@ -528,24 +531,54 @@ class SQLiteRiskLedger:
             if qty > 0:
                 average_price = notional / qty
                 stop = float(row["stop_loss_price"])
-                if (row["side"] == "BUY" and stop >= average_price) or (row["side"] == "SELL" and stop <= average_price):
-                    conn.rollback()
-                    raise ReservationRejected("RECONCILED_FILL_PRICE_CROSSED_PROTECTIVE_STOP")
+                crossed_stop = (row["side"]=="BUY" and average_price <= stop) or (row["side"]=="SELL" and average_price >= stop)
                 risk = qty * abs(average_price - stop) + qty * (average_price + stop) * float(row["fee_rate"])
             else:
                 average_price = float(row["entry_price"])
                 risk = 0.0
+                crossed_stop = False
             if risk + 1e-8 < float(row["filled_risk_cash"]):
                 conn.rollback()
                 raise ReservationRejected("RECONCILIATION_WOULD_REDUCE_KNOWN_FILL_RISK")
-            if status == "FILLED" and abs(qty - float(row["quantity"])) > tolerance:
+            if status == "FILLED" and qty + tolerance < float(row["quantity"]):
                 conn.rollback()
                 raise ReservationRejected("FILLED_STATUS_REQUIRES_FULL_RESERVED_QUANTITY")
+            overfill = qty > float(row["quantity"]) + tolerance
             new_state = "OPEN" if qty > 0 else "RELEASED"
             conn.execute("INSERT INTO risk_reconciliation_events(reconciliation_id,idempotency_key,exchange_status,order_id,filled_quantity,filled_notional,filled_risk_cash,created_ms) VALUES(?,?,?,?,?,?,?,?)",(recon_key,key,status,oid,qty,notional,risk,ts))
             conn.execute("UPDATE risk_reservations SET quantity=?,entry_price=?,notional=?,risk_cash=?,filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,exchange_order_id=?,updated_ms=? WHERE idempotency_key=?",(qty,average_price,notional,risk,qty,notional,risk,new_state,oid,ts,key))
+            updated = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
+            active_rows = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')").fetchall()
+            active_totals = [self._active_totals(r) for r in active_rows]
+            active_exposure = sum(v[0] for v in active_totals)
+            active_risk = sum(v[1] for v in active_totals)
+            daily_start = self._utc_day_start_ms(ts)
+            closed_today = conn.execute("SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",(daily_start,ts)).fetchall()
+            daily_loss = max(0.0,-sum(float(r["net_pnl"]) for r in closed_today))
+            breaches = []
+            if overfill:
+                breaches.append("RECONCILED_OVERFILL_EXCEEDS_RESERVED_QUANTITY")
+            if crossed_stop:
+                breaches.append("RECONCILED_FILL_CROSSED_PROTECTIVE_STOP")
+            if qty > 0 and risk > float(row["max_risk_per_trade_cash"]):
+                breaches.append("RECONCILED_PER_TRADE_RISK_LIMIT_BREACHED")
+            if qty > 0 and notional > float(row["max_position_notional_cash"]):
+                breaches.append("RECONCILED_POSITION_NOTIONAL_LIMIT_BREACHED")
+            if active_rows:
+                if active_exposure > min(float(r["max_total_exposure_cash"]) for r in active_rows):
+                    breaches.append("RECONCILED_TOTAL_EXPOSURE_LIMIT_BREACHED")
+                if active_risk > min(float(r["max_total_open_risk_cash"]) for r in active_rows):
+                    breaches.append("RECONCILED_TOTAL_OPEN_RISK_LIMIT_BREACHED")
+                if daily_loss + active_risk > min(float(r["max_daily_loss_cash"]) for r in active_rows):
+                    breaches.append("RECONCILED_DAILY_LOSS_LIMIT_BREACHED")
+            if breaches:
+                reason=",".join(breaches)[:150]
+                conn.execute("UPDATE risk_reservations SET risk_breach_reason=? WHERE idempotency_key=?",(reason,key))
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",("RECONCILIATION_RISK_BREACH:"+reason,ts))
             conn.commit()
-            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
+            result = dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
+            result["risk_breach"] = breaches
+            return result
 
     def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None) -> dict[str, Any]:
         try:
