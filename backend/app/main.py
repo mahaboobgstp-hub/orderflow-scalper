@@ -9,7 +9,7 @@ from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
-from app.execution.risk_ledger import SQLiteRiskLedger, ReservationRejected
+from app.execution.risk_ledger import SQLiteRiskLedger
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.market_data.unified_engine import UnifiedMarketDataEngine
 from app.exchanges.manager import ExchangeConnectionManager, BinancePublicAdapter, BybitPublicAdapter, DeltaPublicAdapter
@@ -410,6 +410,14 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
     control_auth(x_control_token)
     if app.state.risk_management_engine.kill_switch_status()["active"]:
         raise HTTPException(status_code=423,detail="Emergency risk kill switch is active; demo orders are blocked.")
+    try:
+        ledger_state=app.state.demo_risk_ledger.kill_switch_status()
+        if ledger_state["active"]:
+            raise HTTPException(status_code=423,detail="Durable demo risk kill switch is active; demo orders are blocked.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Durable risk ledger unavailable; demo execution fails closed.") from exc
     try:
         result=await DemoOrderService().place_market_order(symbol=request.symbol,side=request.side,quantity=request.quantity)
         return {"mode":"BINANCE_FUTURES_DEMO","order":result}
