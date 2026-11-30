@@ -141,5 +141,80 @@ class ScannerTests(unittest.TestCase):
             __import__("asyncio").run(scanner._get(client, "/test"))
         self.assertEqual(client.calls, 1)
 
+    def test_candidate_qualification_and_rejection_threshold_boundaries(self):
+        class Response:
+            def __init__(self, data):
+                self.data = data
+            def raise_for_status(self):
+                pass
+            def json(self):
+                return self.data
+
+        symbols = ["BOUNDARYUSDT", "LOWVOLUSDT", "WIDEUSDT", "LOWRANGEUSDT", "EXTREMEUSDT"]
+        exchange_info = {"symbols": [
+            {"symbol": s, "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"}
+            for s in symbols
+        ]}
+        ticker_rows = [
+            {"symbol": "BOUNDARYUSDT", "lastPrice": "100", "highPrice": "100.5", "lowPrice": "99.5",
+             "quoteVolume": "5000000", "count": "15000", "priceChangePercent": "2"},
+            {"symbol": "LOWVOLUSDT", "lastPrice": "100", "highPrice": "102", "lowPrice": "98",
+             "quoteVolume": "4999999", "count": "15000", "priceChangePercent": "2"},
+            {"symbol": "WIDEUSDT", "lastPrice": "100", "highPrice": "102", "lowPrice": "98",
+             "quoteVolume": "5100000", "count": "15000", "priceChangePercent": "2"},
+            {"symbol": "LOWRANGEUSDT", "lastPrice": "100", "highPrice": "100.4", "lowPrice": "99.6",
+             "quoteVolume": "5100000", "count": "15000", "priceChangePercent": "2"},
+            {"symbol": "EXTREMEUSDT", "lastPrice": "100", "highPrice": "120", "lowPrice": "80",
+             "quoteVolume": "5100000", "count": "15000", "priceChangePercent": "2"},
+        ]
+        books = [
+            {"symbol": "BOUNDARYUSDT", "bidPrice": "99.94", "askPrice": "100.06"},
+            {"symbol": "LOWVOLUSDT", "bidPrice": "99.975", "askPrice": "100.025"},
+            {"symbol": "WIDEUSDT", "bidPrice": "99.935", "askPrice": "100.065"},
+            {"symbol": "LOWRANGEUSDT", "bidPrice": "99.975", "askPrice": "100.025"},
+            {"symbol": "EXTREMEUSDT", "bidPrice": "99.975", "askPrice": "100.025"},
+        ]
+        klines = [
+            [0, "100", "101", "99", "100", "1", 0, "100"],
+            [0, "100", "101", "99", "100", "1", 0, "150"],
+            [0, "100", "101", "99", "100", "1", 0, "200"],
+        ]
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def get(self, url, params=None):
+                if url.endswith("/fapi/v1/exchangeInfo"):
+                    return Response(exchange_info)
+                if url.endswith("/fapi/v1/ticker/24hr"):
+                    return Response(ticker_rows)
+                if url.endswith("/fapi/v1/ticker/bookTicker"):
+                    return Response(books)
+                if url.endswith("/fapi/v1/klines"):
+                    return Response(klines)
+                raise AssertionError("Unexpected URL: " + url)
+
+        scanner = CoinMarketScanner()
+        with patch("app.services.coin_scanner.httpx.AsyncClient", FakeClient):
+            result = __import__("asyncio").run(scanner.scan(limit=100, include_rejected=True))
+
+        by_symbol = {m["symbol"]: m for m in result["markets"]}
+        self.assertEqual(result["total_symbols_scanned"], 5)
+        self.assertEqual(result["candidate_count"], 1)
+        self.assertEqual(by_symbol["BOUNDARYUSDT"]["status"], "CANDIDATE")
+        self.assertEqual(by_symbol["BOUNDARYUSDT"]["rejection_reasons"], [])
+        self.assertEqual(by_symbol["LOWVOLUSDT"]["rejection_reasons"], ["Low 24h quote volume"])
+        self.assertEqual(by_symbol["WIDEUSDT"]["rejection_reasons"], ["Spread too wide"])
+        self.assertEqual(by_symbol["LOWRANGEUSDT"]["rejection_reasons"], ["Insufficient daily movement"])
+        self.assertEqual(by_symbol["EXTREMEUSDT"]["rejection_reasons"], ["Extreme daily range"])
+        for symbol in symbols[1:]:
+            self.assertEqual(by_symbol[symbol]["status"], "REJECT")
+        for market in result["markets"]:
+            self.assertEqual(market["status"] == "CANDIDATE", not market["rejection_reasons"])
+
 if __name__ == "__main__":
     unittest.main()

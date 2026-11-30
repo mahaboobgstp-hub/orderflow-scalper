@@ -81,9 +81,9 @@ class CoinMarketScanner:
                 score=round(liquidity_score+spread_score+volatility_score+activity_score+momentum_score,2)
                 reasons=[]; rejects=[]
                 if qv<self.min_quote_volume_usdt: rejects.append("Low 24h quote volume")
-                if spread_pct>self.max_spread_pct: rejects.append("Spread too wide")
-                if range_pct<self.min_24h_range_pct: rejects.append("Insufficient daily movement")
-                if range_pct>self.max_24h_range_pct: rejects.append("Extreme daily range")
+                if spread_pct>self.max_spread_pct+1e-9: rejects.append("Spread too wide")
+                if range_pct<self.min_24h_range_pct-1e-9: rejects.append("Insufficient daily movement")
+                if range_pct>self.max_24h_range_pct+1e-9: rejects.append("Extreme daily range")
                 if not rejects: reasons.append("Passed basic volume/spread/range filters")
                 markets.append({"symbol":symbol,"last_price":last,"quote_volume_24h":qv,
                     "trade_count_24h":int(trades),"spread_pct":round(spread_pct,5),
