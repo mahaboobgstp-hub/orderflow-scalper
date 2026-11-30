@@ -392,11 +392,15 @@ async def scan_opportunities(
         raise HTTPException(status_code=502,detail=f"Opportunity scan failed: {exc}")
 
 @app.get("/api/demo/account")
-async def demo_account():
+async def demo_account(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
     try: return await BinanceDemoClient().get_account()
     except BinanceDemoError as exc: raise HTTPException(status_code=502,detail=str(exc))
 @app.post("/api/demo/orders")
-async def place_demo_order(request:DemoOrderRequest):
+async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if app.state.risk_management_engine.kill_switch_status()["active"]:
+        raise HTTPException(status_code=423,detail="Emergency risk kill switch is active; demo orders are blocked.")
     try:
         result=await DemoOrderService().place_market_order(symbol=request.symbol,side=request.side,quantity=request.quantity)
         return {"mode":"BINANCE_FUTURES_DEMO","order":result}
