@@ -75,6 +75,7 @@ def test_unknown_submission_retains_reservation_and_cannot_be_released(ledger):
     status = ledger.status(NOW + 3)
     assert status["active_reservations"] == 1
     assert status["reserved_notional"] == 1000
+    assert ledger.kill_switch_status()["active"] is True
 
 
 def test_confirmed_cancel_releases_capacity(ledger):
@@ -218,6 +219,7 @@ def test_partial_fill_can_be_marked_unknown_without_releasing_remaining_risk(led
     ledger.mark_unknown("partial-unknown", now_ms=NOW + 3)
     assert ledger.get_reservation("partial-unknown")["status"] == "UNKNOWN"
     assert ledger.status(NOW + 4)["reserved_notional"] == 1000
+    assert ledger.kill_switch_status()["active"] is True
 
 
 def test_shared_in_memory_ledger_persists_between_connections():
@@ -376,3 +378,12 @@ def test_status_exposes_breach_records_for_operator_review(ledger):
     status = ledger.status(NOW + 3)
     assert status["risk_breaches"]
     assert status["risk_breaches"][0]["idempotency_key"] == "breach-status"
+
+
+def test_unknown_exchange_outcome_halts_all_new_reservations(ledger):
+    reserve(ledger, key="unknown-halt")
+    ledger.mark_submitted("unknown-halt", "order-unknown-halt", now_ms=NOW + 1)
+    ledger.mark_unknown("unknown-halt", now_ms=NOW + 2)
+    assert ledger.kill_switch_status()["reason"] == "UNKNOWN_EXCHANGE_ORDER:unknown-halt"
+    with pytest.raises(ReservationRejected, match="KILL_SWITCH"):
+        reserve(ledger, key="blocked-while-unknown", symbol="ETHUSDT", now_ms=NOW + 3)
