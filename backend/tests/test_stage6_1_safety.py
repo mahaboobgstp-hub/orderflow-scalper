@@ -56,8 +56,9 @@ def test_demo_routes_require_control_auth(method, path, payload):
         assert response.status_code in (401, 503)
 
 
-def test_persistent_demo_risk_ledger_api_is_authenticated_and_reset_guarded(monkeypatch):
+def test_persistent_demo_risk_ledger_api_is_authenticated_and_reset_guarded(monkeypatch, tmp_path):
     monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    monkeypatch.setenv("ORDERFLOW_RISK_DB", str(tmp_path / "api-risk.sqlite3"))
     from app.main import app
     with TestClient(app) as client:
         unauthenticated = client.get("/api/demo/risk-ledger/status")
@@ -76,8 +77,9 @@ def test_persistent_demo_risk_ledger_api_is_authenticated_and_reset_guarded(monk
         assert client.get("/api/demo/risk-ledger/status", headers=headers).json()["kill_switch"]["active"] is False
 
 
-def test_demo_order_route_stays_locked_after_guard_reset(monkeypatch):
+def test_demo_order_route_stays_locked_after_guard_reset(monkeypatch, tmp_path):
     monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    monkeypatch.setenv("ORDERFLOW_RISK_DB", str(tmp_path / "order-lock-risk.sqlite3"))
     from app.main import app
     with TestClient(app) as client:
         headers = {"X-Control-Token": "stage6-test-token"}
@@ -90,8 +92,9 @@ def test_demo_order_route_stays_locked_after_guard_reset(monkeypatch):
         assert "safety-locked" in response.json()["detail"]
 
 
-def test_demo_order_route_fails_closed_when_durable_ledger_unavailable(monkeypatch):
+def test_demo_order_route_fails_closed_when_durable_ledger_unavailable(monkeypatch, tmp_path):
     monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    monkeypatch.setenv("ORDERFLOW_RISK_DB", str(tmp_path / "ledger-unavailable-risk.sqlite3"))
     from app.main import app
     with TestClient(app) as client:
         headers = {"X-Control-Token": "stage6-test-token"}
@@ -105,8 +108,9 @@ def test_demo_order_route_fails_closed_when_durable_ledger_unavailable(monkeypat
         assert "risk ledger unavailable" in response.json()["detail"].lower()
 
 
-def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch):
+def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch, tmp_path):
     monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    monkeypatch.setenv("ORDERFLOW_RISK_DB", str(tmp_path / "reset-block-risk.sqlite3"))
     from app.main import app
     from app.execution.risk_ledger import RiskLimits
     with TestClient(app) as client:
