@@ -46,6 +46,12 @@ def reserve(ledger, key="k1", symbol="BTCUSDT", **kwargs):
     return ledger.reserve_entry(**params)
 
 
+def open_position(ledger, key="open-protection"):
+    reserve(ledger, key=key)
+    ledger.mark_submitted(key, f"exchange-{key}", now_ms=NOW + 1)
+    ledger.record_fill(key, fill_id=f"fill-{key}", quantity=0.01, notional=1000, order_id=f"exchange-{key}", now_ms=NOW + 2)
+
+
 def test_kill_switch_is_safe_default_and_blocks_reservation(tmp_path):
     ledger = SQLiteRiskLedger(tmp_path / "risk.sqlite3")
     with pytest.raises(ReservationRejected, match="KILL_SWITCH"):
@@ -422,3 +428,57 @@ def test_client_order_id_cannot_be_reused_for_different_reservations(ledger):
     reserve(ledger, key="client-unique", client_order_id="one-client-id")
     with pytest.raises(ReservationRejected, match="CLIENT_ORDER_ID_ALREADY_USED"):
         reserve(ledger, key="different-key", client_order_id="one-client-id", symbol="ETHUSDT")
+
+
+def test_protective_orders_must_both_be_confirmed_to_mark_position_protected(ledger):
+    open_position(ledger, key="protected")
+    stop = ledger.register_protection("protected", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="stop-protected", now_ms=NOW + 3)
+    take = ledger.register_protection("protected", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="tp-protected", now_ms=NOW + 3)
+    assert stop["status"] == take["status"] == "PLANNED"
+    ledger.mark_protection_submitted("protected:STOP_LOSS", "stop-order", now_ms=NOW + 4)
+    ledger.mark_protection_submitted("protected:TAKE_PROFIT", "tp-order", now_ms=NOW + 4)
+    ledger.confirm_protection("protected:STOP_LOSS", exchange_order_id="stop-order", exchange_status="NEW", now_ms=NOW + 5)
+    ledger.confirm_protection("protected:TAKE_PROFIT", exchange_order_id="tp-order", exchange_status="NEW", now_ms=NOW + 5)
+    coverage = ledger.protection_status("protected")
+    assert coverage["protected"] is True
+    assert coverage["missing_roles"] == []
+    status = ledger.status(NOW + 6)
+    assert status["protection_coverage"][0]["protected"] is True
+    assert status["unprotected_open_positions"] == []
+
+
+def test_open_position_cannot_be_closed_until_protective_orders_are_canceled(ledger):
+    open_position(ledger, key="close-protected")
+    ledger.register_protection("close-protected", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="stop-close-protected", now_ms=NOW + 3)
+    ledger.register_protection("close-protected", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="tp-close-protected", now_ms=NOW + 3)
+    ledger.mark_protection_submitted("close-protected:STOP_LOSS", "stop-close-order", now_ms=NOW + 4)
+    ledger.mark_protection_submitted("close-protected:TAKE_PROFIT", "tp-close-order", now_ms=NOW + 4)
+    ledger.confirm_protection("close-protected:STOP_LOSS", exchange_order_id="stop-close-order", exchange_status="NEW", now_ms=NOW + 5)
+    ledger.confirm_protection("close-protected:TAKE_PROFIT", exchange_order_id="tp-close-order", exchange_status="NEW", now_ms=NOW + 5)
+    with pytest.raises(ReservationRejected, match="PROTECTIVE_ORDERS_NOT_CANCELED"):
+        ledger.record_close("close-protected", net_pnl=0, now_ms=NOW + 6)
+    ledger.cancel_protection_confirmed("close-protected:STOP_LOSS", exchange_status="CANCELED", now_ms=NOW + 7)
+    ledger.cancel_protection_confirmed("close-protected:TAKE_PROFIT", exchange_status="CANCELED", now_ms=NOW + 8)
+    closed = ledger.record_close("close-protected", net_pnl=0, now_ms=NOW + 9)
+    assert closed["status"] == "CLOSED"
+    assert ledger.kill_switch_status()["active"] is True
+
+
+def test_protection_registration_rejects_wrong_side_and_wrong_stop_price(ledger):
+    open_position(ledger, key="invalid-protection")
+    with pytest.raises(ReservationRejected, match="SIDE_MUST_CLOSE"):
+        ledger.register_protection("invalid-protection", role="STOP_LOSS", side="BUY", trigger_price=95000, client_order_id="bad-protection-side")
+    with pytest.raises(ReservationRejected, match="MATCH_RESERVED"):
+        ledger.register_protection("invalid-protection", role="STOP_LOSS", side="SELL", trigger_price=94000, client_order_id="bad-protection-price")
+    with pytest.raises(ReservationRejected, match="DIRECTION_INVALID"):
+        ledger.register_protection("invalid-protection", role="TAKE_PROFIT", side="SELL", trigger_price=99000, client_order_id="bad-protection-tp")
+
+
+def test_unknown_protective_order_triggers_global_halt(ledger):
+    open_position(ledger, key="protection-unknown")
+    ledger.register_protection("protection-unknown", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="unknown-stop")
+    ledger.mark_protection_submitted("protection-unknown:STOP_LOSS", "unknown-stop-id")
+    unknown = ledger.mark_protection_unknown("protection-unknown:STOP_LOSS")
+    assert unknown["status"] == "UNKNOWN"
+    assert ledger.kill_switch_status()["active"] is True
+    assert "UNKNOWN_PROTECTIVE_ORDER" in ledger.kill_switch_status()["reason"]
