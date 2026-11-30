@@ -3,6 +3,7 @@ from decimal import Decimal, InvalidOperation
 
 from app.config import settings
 from app.execution.binance_demo_client import BinanceDemoClient
+from app.execution.risk_ledger import RiskLimits, ReservationRejected, SQLiteRiskLedger
 
 
 class OrderRejected(ValueError):
@@ -10,8 +11,29 @@ class OrderRejected(ValueError):
 
 
 class DemoOrderService:
-    def __init__(self):
-        self.client = BinanceDemoClient()
+    def __init__(self, *, client=None, risk_ledger=None):
+        self.client = client or BinanceDemoClient()
+        self.risk_ledger = risk_ledger or SQLiteRiskLedger()
+
+    def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None) -> dict:
+        """Atomic service-level reservation; this does not submit an exchange order."""
+        try:
+            return self.risk_ledger.reserve_entry(
+                idempotency_key=idempotency_key,
+                client_order_id=client_order_id,
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                entry_price=entry_price,
+                stop_loss_price=stop_loss_price,
+                leverage=leverage,
+                equity=equity,
+                fee_rate=fee_rate,
+                limits=limits,
+                now_ms=now_ms,
+            )
+        except ReservationRejected as exc:
+            raise OrderRejected(str(exc)) from exc
 
     @staticmethod
     def _decimal(value, field_name: str) -> Decimal:
