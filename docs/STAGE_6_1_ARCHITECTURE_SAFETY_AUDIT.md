@@ -97,3 +97,18 @@ The security hardening code is committed to `stage6-1-safety-audit`. The demo or
 7. No sustained demo-runtime operational evidence is available; deployment/runtime inspection is still a separate gate.
 
 **Decision remains NOT CERTIFIED.** No Stage 6.2 progression, deployment, or order execution is authorized by this work.
+
+
+### Follow-up — unknown-order reconciliation ledger
+- Added `resolve_unknown` for an UNKNOWN reservation, requiring an exchange terminal state (`CANCELED`, `REJECTED`, `EXPIRED`, or `FILLED`) and matching order ID.
+- Reconciliation is idempotent by reconciliation ID and rejects conflicting reuse.
+- Reconciled zero-fill terminal orders release reservation capacity.
+- Reconciled partial fills convert to OPEN positions and retain only filled notional/risk.
+- Reconciliation rejects quantity over reserved size or attempts to discard locally known fills.
+- Tests cover zero-fill cancellation, partial-fill cancellation, duplicate reconciliation, conflicting IDs/statuses, and nonterminal rejection.
+
+### Latest completed CI checkpoint — `ccdf8b43`
+- Backend Compile & Test: **559 passed / 15 subtests passed**.
+- Infrastructure contract suite: **563 passed / 15 subtests passed**.
+- Docker build completed successfully.
+- CI results are for the branch's latest reconciliation implementation, not deployment/runtime certification.
