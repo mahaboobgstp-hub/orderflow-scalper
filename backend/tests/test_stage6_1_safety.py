@@ -313,9 +313,10 @@ def test_demo_order_service_risk_gate_rejects_when_kill_switch_active(tmp_path):
 
 def test_order_service_fails_closed_when_ledger_storage_errors():
     import sqlite3
+    storage_error = sqlite3.OperationalError("disk unavailable")
     class BrokenLedger:
         def reserve_entry(self, **kwargs):
-            raise sqlite3.OperationalError("disk unavailable")
+            raise storage_error
     service = DemoOrderService(risk_ledger=BrokenLedger())
     with pytest.raises(OrderRejected, match="Risk ledger unavailable"):
         service.reserve_entry_risk(
