@@ -21,26 +21,35 @@ class CoinMarketScanner:
         self.last_scan:dict[str,Any]|None=None
         self.last_scan_at:float|None=None
     async def _get(self,client,path,params=None):
-        # Retry transient public API failures to reduce intermittent scanner 502s.
-        # Do not retry permanent client errors (except rate-limit responses).
+        """Fetch public API data with bounded retries for transient failures."""
         last_error=None
         for attempt in range(3):
             try:
                 response=await client.get(self.BASE_URL+path,params=params)
                 status=getattr(response,"status_code",200)
-                if status==429 or status>=500:
+                if status == 429 or status >= 500:
                     response.raise_for_status()
                 response.raise_for_status()
                 return response.json()
             except httpx.HTTPStatusError as exc:
                 last_error=exc
                 status=exc.response.status_code
-                if status!=429 and status<500:
+                if status != 429 and status < 500:
                     raise
+                retry_after=exc.response.headers.get("Retry-After") if status == 429 else None
             except httpx.RequestError as exc:
                 last_error=exc
-            if attempt<2:
-                await asyncio.sleep(0.05*(attempt+1))
+                retry_after=None
+            if attempt < 2:
+                wait_seconds=None
+                if retry_after is not None:
+                    try:
+                        wait_seconds=min(max(float(retry_after),0.0),30.0)
+                    except (TypeError,ValueError):
+                        wait_seconds=None
+                if wait_seconds is None:
+                    wait_seconds=min(0.1*(2**attempt),2.0)
+                await asyncio.sleep(wait_seconds)
         raise last_error
     @staticmethod
     def _number(value,default=0.0):
