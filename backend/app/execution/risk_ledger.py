@@ -675,7 +675,12 @@ class SQLiteRiskLedger:
                 if same:
                     return dict(existing)
                 raise ReservationRejected("PROTECTION_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
-            conn.execute("INSERT INTO risk_protective_orders(protection_id,idempotency_key,role,side,trigger_price,client_order_id,status,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?)",(protection_id,key,protection_role,direction,trigger,client_id,"PLANNED",ts,ts))
+            try:
+                conn.execute("INSERT INTO risk_protective_orders(protection_id,idempotency_key,role,side,trigger_price,client_order_id,status,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?)",(protection_id,key,protection_role,direction,trigger,client_id,"PLANNED",ts,ts))
+            except sqlite3.IntegrityError as exc:
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTION_ID_CONFLICT:{protection_id}"[:160],ts))
+                conn.commit()
+                raise ReservationRejected("PROTECTIVE_CLIENT_ORDER_ID_ALREADY_USED") from exc
             conn.commit()
             return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
 
@@ -690,7 +695,12 @@ class SQLiteRiskLedger:
             if row is None or row["status"]!="PLANNED":
                 conn.rollback()
                 raise ReservationRejected("INVALID_PROTECTION_SUBMISSION_TRANSITION")
-            conn.execute("UPDATE risk_protective_orders SET status='SUBMITTED',exchange_order_id=?,updated_ms=? WHERE protection_id=?",(order_id,ts,protection_id))
+            try:
+                conn.execute("UPDATE risk_protective_orders SET status='SUBMITTED',exchange_order_id=?,updated_ms=? WHERE protection_id=?",(order_id,ts,protection_id))
+            except sqlite3.IntegrityError as exc:
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTION_EXCHANGE_ID_CONFLICT:{protection_id}"[:160],ts))
+                conn.commit()
+                raise ReservationRejected("PROTECTIVE_EXCHANGE_ORDER_ID_ALREADY_USED") from exc
             conn.commit()
             return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
 
