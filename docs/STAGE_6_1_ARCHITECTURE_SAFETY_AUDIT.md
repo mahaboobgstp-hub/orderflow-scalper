@@ -129,3 +129,20 @@ The security hardening code is committed to `stage6-1-safety-audit`. The demo or
 - Backend tests: **574 passed / 15 subtests passed**.
 - Infrastructure contract suite: **574 passed / 15 subtests passed**.
 - Docker image build: **passed**.
+
+
+### Demo execution client safety primitives
+- Added order lookup by exchange ID or client ID.
+- Added open-orders and position-risk queries.
+- Added cancellation by exchange ID or client ID, with exact-one-reference validation.
+- Added client-order-ID validation and optional idempotency ID for market entry requests.
+- Added stop-market and take-profit-market close-position order primitives with mark-price triggers.
+- Protective orders validate entry/trigger direction, position side, opposite closing side, and require one-way mode; hedge mode is rejected.
+- Added close-position market order primitive for emergency flattening in one-way mode.
+- Signed/public HTTP timeout and network errors are wrapped; signed request timeout is explicitly classified as an unknown exchange order outcome requiring reconciliation.
+
+### Latest client-primitive CI checkpoint
+- Backend tests: **582 passed / 15 subtests passed**.
+- Infrastructure/contract suite: **582 passed / 15 subtests passed**.
+- Docker image build: **passed**.
+- Client primitives are unit-tested with mocked exchange responses only; no real Binance Demo order has been placed.
