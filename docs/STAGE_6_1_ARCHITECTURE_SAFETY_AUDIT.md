@@ -65,3 +65,35 @@ The security hardening code is committed to `stage6-1-safety-audit`. The demo or
 - Fail-closed order service: `b4348dc03f2a2b05b14d041bdc6499de51f449ae`
 - API auth and kill switch: `4bc1396ac80c887167ec23de79419f62a5c862e6`
 - Guardrail tests: `78477b7533bfddf8b37c2e48bb810faf64d03a51`
+
+
+## Development continuation — durable risk ledger and execution lock
+
+### Implemented on the Stage 6.1 branch
+- Added `backend/app/execution/risk_ledger.py` — SQLite ledger using `BEGIN IMMEDIATE` for serialized reservation decisions.
+- Persisted kill-switch state; ledger initializes in the halted state.
+- Atomic reservations for notional and stop-risk budgets, daily trade-count, daily realized-loss, max positions, leverage and per-trade risk checks.
+- Idempotent reservation keys; payload mismatches are rejected.
+- Reservation lifecycle: RESERVED → SUBMITTED → UNKNOWN / PARTIAL / OPEN → RELEASED / CLOSED.
+- Unknown order outcomes retain reserved capacity; no timeout-based release.
+- Partial-fill event IDs are idempotent; cumulative fills cannot exceed reserved quantity.
+- Confirmed cancellation of partially filled orders converts the filled quantity to an open position and releases only the unfilled remainder.
+- Durable demo ledger status, authenticated emergency activation, and guarded reset endpoints added to the API.
+- Demo order route checks the persistent ledger kill switch. Demo order service remains hard-locked and cannot submit orders.
+
+### CI evidence
+- At checkpoint `2d332559`: Backend suite **556 passed / 15 subtests passed**; focused Layer 1 **16 passed / 5 subtests**.
+- Infrastructure/contracts suite **556 passed / 15 subtests passed**.
+- Docker image build **passed**.
+- CI initially caught SQLite schema/connection defects and a stale test assertion; fixes were committed and the follow-up CI on the corrected checkpoint passed.
+
+### Remaining Stage 6.1 blockers
+1. Exact latest-head CI after the partial-fill additions and API integration must remain green.
+2. Durable host-volume persistence for `ORDERFLOW_RISK_DB` is not verified; default local/container path is not proof of survival after instance replacement.
+3. Ledger policy is not yet wired into a demo order submission path. Execution remains intentionally locked.
+4. No authoritative exchange account-equity/position reconciliation is integrated into reservation policy.
+5. Protective stop / take-profit placement, confirmation, replacement, and failure handling are not implemented in the demo execution client.
+6. Full exchange order-state reconciliation after timeouts/restarts and terminal cancellation/rejection remains unimplemented.
+7. No sustained demo-runtime operational evidence is available; deployment/runtime inspection is still a separate gate.
+
+**Decision remains NOT CERTIFIED.** No Stage 6.2 progression, deployment, or order execution is authorized by this work.
