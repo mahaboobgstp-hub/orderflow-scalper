@@ -124,3 +124,78 @@ def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch, tmp_path):
         ledger.release_confirmed("reset-block", reason="confirmed test cancellation")
         allowed = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert allowed.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_demo_client_lookup_cancel_and_position_reconciliation(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+    async def fake_signed(method, path, params):
+        calls.append((method, path, params))
+        if path.endswith("/openOrders") or path.endswith("/positionRisk"):
+            return []
+        return {"orderId": 123}
+    monkeypatch.setattr(client, "_signed_request", fake_signed)
+    assert await client.get_order(symbol="btcusdt", order_id=123) == {"orderId":123}
+    assert await client.get_order(symbol="BTCUSDT", client_order_id="entry_abc") == {"orderId":123}
+    assert await client.get_open_orders(symbol="BTCUSDT") == []
+    assert await client.cancel_order(symbol="BTCUSDT", order_id=123) == {"orderId":123}
+    assert await client.get_position_risk(symbol="BTCUSDT") == []
+    assert calls[0] == ("GET", "/fapi/v1/order", {"symbol":"BTCUSDT","orderId":"123"})
+    assert calls[1][2]["origClientOrderId"] == "entry_abc"
+    assert calls[3][0] == "DELETE"
+    assert calls[4][1] == "/fapi/v2/positionRisk"
+
+
+@pytest.mark.asyncio
+async def test_protective_orders_validate_position_side_and_one_way_mode(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+    async def fake_mode():
+        return {"dualSidePosition":False}
+    async def fake_signed(method, path, params):
+        calls.append((method,path,params))
+        return {"orderId":99,"status":"NEW"}
+    monkeypatch.setattr(client, "get_position_mode", fake_mode)
+    monkeypatch.setattr(client, "_signed_request", fake_signed)
+    stop = await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=95000, client_order_id="stop_001")
+    take = await client.place_take_profit(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=105000, client_order_id="tp_001")
+    assert stop["status"] == take["status"] == "NEW"
+    assert calls[0][2]["type"] == "STOP_MARKET"
+    assert calls[0][2]["closePosition"] == "true"
+    assert calls[0][2]["workingType"] == "MARK_PRICE"
+    assert calls[1][2]["type"] == "TAKE_PROFIT_MARKET"
+    assert calls[1][2]["newClientOrderId"] == "tp_001"
+
+
+@pytest.mark.asyncio
+async def test_protective_orders_reject_wrong_side_price_and_hedge_mode(monkeypatch):
+    client = BinanceDemoClient()
+    async def one_way():
+        return {"dualSidePosition":False}
+    async def hedge():
+        return {"dualSidePosition":True}
+    monkeypatch.setattr(client, "get_position_mode", one_way)
+    with pytest.raises(BinanceDemoError, match="opposite"):
+        await client.place_stop_loss(symbol="BTCUSDT", side="BUY", position_side="LONG", entry_price=100000, stop_price=95000, client_order_id="bad_side")
+    with pytest.raises(BinanceDemoError, match="below entry"):
+        await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=101000, client_order_id="bad_price")
+    monkeypatch.setattr(client, "get_position_mode", hedge)
+    with pytest.raises(BinanceDemoError, match="Hedge mode"):
+        await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=95000, client_order_id="hedge_reject")
+
+
+@pytest.mark.asyncio
+async def test_market_order_client_id_is_validated_and_sent(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+    async def fake_signed(method, path, params):
+        calls.append((method,path,params))
+        return {"orderId":1}
+    monkeypatch.setattr(client, "_signed_request", fake_signed)
+    await client.place_market_order(symbol="BTCUSDT", side="BUY", quantity=0.01, client_order_id="entry_001")
+    assert calls[0][2]["newClientOrderId"] == "entry_001"
+    with pytest.raises(BinanceDemoError, match="clientOrderId"):
+        await client.place_market_order(symbol="BTCUSDT", side="BUY", quantity=0.01, client_order_id="invalid id with spaces")
+    with pytest.raises(BinanceDemoError, match="symbol"):
+        await client.place_market_order(symbol="BTCUSDT?bad", side="BUY", quantity=0.01)
