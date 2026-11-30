@@ -367,3 +367,12 @@ def test_daily_loss_plus_open_risk_triggers_halt(ledger):
     assert closed["risk_halt"] is True
     assert "DAILY_LOSS_PLUS_OPEN_RISK_LIMIT_REACHED" in closed["risk_halt_reasons"]
     assert ledger.kill_switch_status()["active"] is True
+
+
+def test_status_exposes_breach_records_for_operator_review(ledger):
+    reserve(ledger, key="breach-status")
+    ledger.mark_submitted("breach-status", "order-breach-status", now_ms=NOW + 1)
+    ledger.record_fill("breach-status", fill_id="fill-breach-status", quantity=0.011, notional=1100, now_ms=NOW + 2)
+    status = ledger.status(NOW + 3)
+    assert status["risk_breaches"]
+    assert status["risk_breaches"][0]["idempotency_key"] == "breach-status"
