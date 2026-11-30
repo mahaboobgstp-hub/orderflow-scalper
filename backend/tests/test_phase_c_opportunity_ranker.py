@@ -48,11 +48,11 @@ def test_ranker_component_caps_prevent_score_inflation():
     c = row["phase_c_score_components"]
     assert c["volume"] == 25
     assert c["spread"] == 20
-    assert c["range"] == 15
+    assert 14.8 <= c["range"] <= 15
     assert c["trade_activity"] == 20
     assert c["momentum_proxy"] == 15
     assert c["activity_acceleration"] == 5
-    assert row["phase_c_score"] == 100
+    assert 99.8 <= row["phase_c_score"] <= 100
 
 
 def test_ranker_scores_are_bounded_with_nonfinite_inputs():
@@ -89,3 +89,35 @@ def test_acceleration_score_rewards_only_above_baseline_ratio():
         }])["markets"][0]
         scored.append(row["phase_c_score_components"]["activity_acceleration"])
     assert scored == [0, 0, 2.5, 5, 5]
+
+
+
+def test_calibrated_curves_preserve_differentiation_below_component_caps():
+    ranker = OpportunityRanker()
+    moderate = ranker.rank([{
+        "symbol": "MODERATEUSDT", "quote_volume_24h": 20_000_000,
+        "spread_pct": 0.02, "range_24h_pct": 8,
+        "trade_count_24h": 500_000, "price_change_24h_pct": 0,
+        "volume_acceleration_ratio_5m": 1.0,
+    }])["markets"][0]
+    c = moderate["phase_c_score_components"]
+    assert 0 < c["volume"] < 25
+    assert 0 < c["spread"] < 20
+    assert 0 < c["range"] < 15
+    assert 0 < c["trade_activity"] < 20
+
+
+def test_calibrated_score_curves_are_monotonic_for_quality_inputs():
+    ranker = OpportunityRanker()
+    samples = [
+        {"symbol": "A", "quote_volume_24h": 5_000_000, "spread_pct": 0.10,
+         "range_24h_pct": 4, "trade_count_24h": 100_000, "price_change_24h_pct": 0,
+         "volume_acceleration_ratio_5m": 1.0},
+        {"symbol": "B", "quote_volume_24h": 20_000_000, "spread_pct": 0.02,
+         "range_24h_pct": 8, "trade_count_24h": 500_000, "price_change_24h_pct": 0,
+         "volume_acceleration_ratio_5m": 1.5},
+    ]
+    scores = {row["symbol"]: row for row in ranker.rank(samples)["markets"]}
+    assert scores["A"]["phase_c_score"] < scores["B"]["phase_c_score"]
+    for row in scores.values():
+        assert 0 <= row["phase_c_score"] <= 100
