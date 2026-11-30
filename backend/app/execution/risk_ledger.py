@@ -525,9 +525,10 @@ class SQLiteRiskLedger:
             if client_id != row["client_order_id"]:
                 conn.rollback()
                 raise ReservationRejected("CLIENT_ORDER_ID_MISMATCH")
+            resolved_order_id = oid or row["exchange_order_id"]
             previous = conn.execute("SELECT * FROM risk_reconciliation_events WHERE reconciliation_id=?", (recon_key,)).fetchone()
             if previous is not None:
-                same = (previous["idempotency_key"] == key and previous["client_order_id"] == client_id and previous["exchange_status"] == status and previous["order_id"] == oid and math.isclose(previous["filled_quantity"],qty) and math.isclose(previous["filled_notional"],notional))
+                same = (previous["idempotency_key"] == key and previous["client_order_id"] == client_id and previous["exchange_status"] == status and previous["order_id"] == resolved_order_id and math.isclose(previous["filled_quantity"],qty) and math.isclose(previous["filled_notional"],notional))
                 conn.rollback()
                 if same:
                     replay = dict(row)
@@ -567,8 +568,8 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("FILLED_STATUS_REQUIRES_FULL_RESERVED_QUANTITY")
             overfill = qty > float(row["quantity"]) + tolerance
             new_state = "OPEN" if qty > 0 else "RELEASED"
-            conn.execute("INSERT INTO risk_reconciliation_events(reconciliation_id,idempotency_key,client_order_id,exchange_status,order_id,filled_quantity,filled_notional,filled_risk_cash,created_ms) VALUES(?,?,?,?,?,?,?,?,?)",(recon_key,key,client_id,status,oid,qty,notional,risk,ts))
-            conn.execute("UPDATE risk_reservations SET quantity=?,entry_price=?,notional=?,risk_cash=?,filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,exchange_order_id=?,updated_ms=? WHERE idempotency_key=?",(qty,average_price,notional,risk,qty,notional,risk,new_state,oid,ts,key))
+            conn.execute("INSERT INTO risk_reconciliation_events(reconciliation_id,idempotency_key,client_order_id,exchange_status,order_id,filled_quantity,filled_notional,filled_risk_cash,created_ms) VALUES(?,?,?,?,?,?,?,?,?)",(recon_key,key,client_id,status,resolved_order_id,qty,notional,risk,ts))
+            conn.execute("UPDATE risk_reservations SET quantity=?,entry_price=?,notional=?,risk_cash=?,filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,exchange_order_id=?,updated_ms=? WHERE idempotency_key=?",(qty,average_price,notional,risk,qty,notional,risk,new_state,resolved_order_id,ts,key))
             updated = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
             active_rows = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')").fetchall()
             active_totals = [self._active_totals(r) for r in active_rows]
