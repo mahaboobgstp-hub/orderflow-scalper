@@ -17,13 +17,24 @@ def ledger(tmp_path):
 
 
 def reserve(ledger, key="k1", symbol="BTCUSDT", **kwargs):
+    quantity = kwargs.pop("quantity", 0.01)
+    requested_notional = kwargs.pop("notional", 1000)
+    requested_risk = kwargs.pop("risk_cash", 50)
+    side = kwargs.pop("side", "BUY")
+    entry_price = kwargs.pop("entry_price", requested_notional / quantity)
+    fee_rate = kwargs.pop("fee_rate", 0.0)
+    stop_loss_price = kwargs.pop(
+        "stop_loss_price",
+        entry_price - requested_risk / quantity if str(side).upper() == "BUY" else entry_price + requested_risk / quantity,
+    )
     params = dict(
         idempotency_key=key,
         symbol=symbol,
-        side="BUY",
-        quantity=0.01,
-        notional=1000,
-        risk_cash=50,
+        side=side,
+        quantity=quantity,
+        entry_price=entry_price,
+        stop_loss_price=stop_loss_price,
+        fee_rate=fee_rate,
         leverage=1,
         equity=10000,
         limits=RiskLimits(),
@@ -219,7 +230,7 @@ def test_boolean_values_are_not_accepted_as_numeric_risk_inputs(ledger):
 
 
 def test_zero_stop_risk_and_non_numeric_limits_are_rejected(ledger):
-    with pytest.raises(ReservationRejected, match="positive"):
+    with pytest.raises(ReservationRejected, match="protective side"):
         reserve(ledger, risk_cash=0)
     with pytest.raises(ValueError):
         RiskLimits(max_total_exposure_pct="25")
