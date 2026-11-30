@@ -216,3 +216,15 @@ def test_boolean_values_are_not_accepted_as_numeric_risk_inputs(ledger):
         reserve(ledger, quantity=True)
     with pytest.raises(ValueError):
         RiskLimits(max_leverage=True)
+
+
+def test_zero_stop_risk_and_non_numeric_limits_are_rejected(ledger):
+    with pytest.raises(ReservationRejected, match="positive"):
+        reserve(ledger, risk_cash=0)
+    with pytest.raises(ValueError):
+        RiskLimits(max_total_exposure_pct="25")
+
+
+def test_status_warns_when_persistent_volume_is_not_verified(ledger):
+    status = ledger.status(NOW)
+    assert "persistent host-mounted volume" in status["storage_warning"]
