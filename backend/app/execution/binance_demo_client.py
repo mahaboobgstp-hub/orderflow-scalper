@@ -219,6 +219,23 @@ class BinanceDemoClient:
     async def place_take_profit(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
 
+    async def close_position_market_order(self, *, symbol: str, position_side: str, side: str, client_order_id: str) -> dict:
+        """Close an entire one-way position using closePosition=true; never opens/reverses."""
+        sym = self._validate_symbol(symbol)
+        pos_side = str(position_side or "").strip().upper()
+        direction = str(side or "").strip().upper()
+        if pos_side not in {"LONG","SHORT"}:
+            raise BinanceDemoError("position_side must be LONG or SHORT.")
+        expected_side = "SELL" if pos_side == "LONG" else "BUY"
+        if direction != expected_side:
+            raise BinanceDemoError("Close order must be opposite the position side.")
+        client_id = self._validate_client_order_id(client_order_id)
+        mode = await self.get_position_mode()
+        if bool(mode["dualSidePosition"]):
+            raise BinanceDemoError("Hedge mode is unsupported for closePosition market orders; execution fails closed.")
+        params = {"symbol":sym,"side":direction,"type":"MARKET","closePosition":"true","newClientOrderId":client_id}
+        return await self._signed_request("POST","/fapi/v1/order",params)
+
     async def get_position_risk(self, *, symbol: str | None = None) -> list:
         params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
         result = await self._signed_request("GET", "/fapi/v2/positionRisk", params)
