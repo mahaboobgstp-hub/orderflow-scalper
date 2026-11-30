@@ -352,7 +352,7 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             active = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','OPEN')").fetchall()
             closed = conn.execute("SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",(day_start,ts)).fetchall()
-        controls = conn.execute("SELECT * FROM risk_control_state WHERE singleton_id=1").fetchone()
+            controls = conn.execute("SELECT * FROM risk_control_state WHERE singleton_id=1").fetchone()
         if controls is None:
             raise RiskLedgerError("Risk control state missing; fail closed.")
         daily_net=sum(float(r["net_pnl"]) for r in closed)
