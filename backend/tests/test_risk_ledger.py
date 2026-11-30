@@ -329,3 +329,15 @@ def test_reconciliation_records_overfill_and_triggers_kill_switch(ledger):
     assert ledger.kill_switch_status()["active"] is True
     replay = ledger.resolve_unknown("recon-overfill", reconciliation_id="recon-overfill-id", exchange_status="FILLED", order_id="order-recon-overfill", filled_quantity=0.011, filled_notional=1100, now_ms=NOW + 4)
     assert replay["risk_breach"] == result["risk_breach"]
+
+
+def test_partial_fill_slippage_updates_reserved_totals_and_halts_if_risk_breached(ledger):
+    reserve(ledger, key="slippage")
+    ledger.mark_submitted("slippage", "order-slippage", now_ms=NOW + 1)
+    result = ledger.record_fill("slippage", fill_id="fill-slip", quantity=0.004, notional=440, now_ms=NOW + 2)
+    assert result["status"] == "PARTIAL"
+    assert "PER_TRADE_RISK_LIMIT_BREACHED_AFTER_FILL" in result["risk_breach"]
+    summary = ledger.status(NOW + 3)
+    assert summary["reserved_notional"] == pytest.approx(1040)
+    assert summary["reserved_stop_risk"] == pytest.approx(90)
+    assert summary["kill_switch"]["active"] is True
