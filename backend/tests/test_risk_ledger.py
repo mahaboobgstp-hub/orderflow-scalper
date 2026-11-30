@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.execution.risk_ledger import ReservationRejected, RiskLimits, SQLiteRiskLedger
+from app.execution.risk_ledger import ReservationRejected, RiskLedgerError, RiskLimits, SQLiteRiskLedger
 
 
 NOW = int(datetime(2026, 11, 30, 12, tzinfo=timezone.utc).timestamp() * 1000)
