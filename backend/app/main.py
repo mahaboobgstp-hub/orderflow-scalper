@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
     app.state.risk_management_engine=RiskManagementEngine()
     # Durable demo risk ledger is safe-by-default (kill switch active).
     app.state.demo_risk_ledger=SQLiteRiskLedger()
+    app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
     persistence_worker=PaperPersistenceWorker(repository)
@@ -419,7 +420,7 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable risk ledger unavailable; demo execution fails closed.") from exc
     try:
-        result=await DemoOrderService().place_market_order(symbol=request.symbol,side=request.side,quantity=request.quantity)
+        result=await app.state.demo_order_service.place_market_order(symbol=request.symbol,side=request.side,quantity=request.quantity)
         return {"mode":"BINANCE_FUTURES_DEMO","order":result}
     except OrderRejected as exc: raise HTTPException(status_code=400,detail=str(exc))
     except BinanceDemoError as exc: raise HTTPException(status_code=502,detail=str(exc))
