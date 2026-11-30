@@ -5,6 +5,7 @@ read-only and deliberately emits no buy/sell signal or execution instruction.
 """
 from __future__ import annotations
 from typing import Any
+import math
 class OpportunityRanker:
     """Rank scanner rows using bounded, transparent quality proxies."""
     def __init__(self, min_volume_usdt: float = 5_000_000,
@@ -41,10 +42,12 @@ class OpportunityRanker:
                     accel = None
             except (TypeError, ValueError):
                 accel = None
-            volume_score = self._cap(volume / self.min_volume_usdt * 25, 25)
-            spread_score = self._cap((self.max_spread_pct / max(spread, 0.0001)) * 20, 20) if spread > 0 else 20
-            range_score = self._cap((range_pct / self.preferred_range_pct) * 15, 15)
-            activity_score = self._cap(trades / 10000 * 20, 20)
+            volume_ratio = max(volume, 0.0) / self.min_volume_usdt
+            volume_score = 25 * min(math.log1p(volume_ratio) / math.log1p(20), 1.0)
+            spread_score = 20 * (self.max_spread_pct / (self.max_spread_pct + max(spread, 0.0)))
+            range_score = 15 * (max(range_pct, 0.0) / (max(range_pct, 0.0) + self.preferred_range_pct))
+            activity_ratio = max(trades, 0.0) / 10000.0
+            activity_score = 20 * min(math.log1p(activity_ratio) / math.log1p(100), 1.0)
             momentum_score = self._cap((momentum + 10) * 0.75, 15)
             acceleration_score = self._cap(max(accel - 1.0, 0.0) * 5, 5) if accel is not None else 0
             total = round(volume_score + spread_score + range_score + activity_score + momentum_score + acceleration_score, 2)
