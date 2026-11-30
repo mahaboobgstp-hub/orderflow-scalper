@@ -316,3 +316,16 @@ def test_fill_through_stop_is_recorded_and_halts_new_risk(ledger):
     assert ledger.kill_switch_status()["active"] is True
     with pytest.raises(ReservationRejected, match="KILL_SWITCH"):
         reserve(ledger, key="blocked-after-stop-cross", symbol="ETHUSDT", now_ms=NOW + 3)
+
+
+def test_reconciliation_records_overfill_and_triggers_kill_switch(ledger):
+    reserve(ledger, key="recon-overfill")
+    ledger.mark_submitted("recon-overfill", "order-recon-overfill", now_ms=NOW + 1)
+    ledger.mark_unknown("recon-overfill", now_ms=NOW + 2)
+    result = ledger.resolve_unknown("recon-overfill", reconciliation_id="recon-overfill-id", exchange_status="FILLED", order_id="order-recon-overfill", filled_quantity=0.011, filled_notional=1100, now_ms=NOW + 3)
+    assert result["status"] == "OPEN"
+    assert result["quantity"] == pytest.approx(0.011)
+    assert result["risk_breach"] == ["RECONCILED_OVERFILL_EXCEEDS_RESERVED_QUANTITY", "RECONCILED_PER_TRADE_RISK_LIMIT_BREACHED"]
+    assert ledger.kill_switch_status()["active"] is True
+    replay = ledger.resolve_unknown("recon-overfill", reconciliation_id="recon-overfill-id", exchange_status="FILLED", order_id="order-recon-overfill", filled_quantity=0.011, filled_notional=1100, now_ms=NOW + 4)
+    assert replay["risk_breach"] == result["risk_breach"]
