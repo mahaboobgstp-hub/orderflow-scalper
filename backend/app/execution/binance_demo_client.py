@@ -1,7 +1,7 @@
 import hashlib
 import hmac
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
@@ -13,8 +13,11 @@ class BinanceDemoError(RuntimeError):
 
 
 class BinanceDemoClient:
-    def __init__(self):
-        self.base_url = settings.binance_base_url.rstrip("/")
+    def __init__(self, base_url: str | None = None):
+        self.base_url = (base_url or settings.binance_base_url).rstrip("/")
+        parsed = urlparse(self.base_url)
+        if parsed.scheme != "https" or parsed.hostname != "demo-fapi.binance.com" or parsed.port or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise BinanceDemoError("Unsafe Binance demo URL rejected. Only https://demo-fapi.binance.com is allowed.")
         self.api_key = settings.binance_api_key
         self.api_secret = settings.binance_api_secret
 
