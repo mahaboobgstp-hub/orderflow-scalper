@@ -59,7 +59,7 @@ def test_unknown_submission_retains_reservation_and_cannot_be_released(ledger):
     reserve(ledger)
     ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
     ledger.mark_unknown("k1", now_ms=NOW + 2)
-    with pytest.raises(ReservationRejected, match="INVALID_RESERVATION_TRANSITION"):
+    with pytest.raises(ReservationRejected, match="INVALID_CONFIRMED_RELEASE_STATE"):
         ledger.release_confirmed("k1", reason="timeout is not a confirmed cancellation")
     status = ledger.status(NOW + 3)
     assert status["active_reservations"] == 1
