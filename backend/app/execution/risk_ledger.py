@@ -346,12 +346,16 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("CONSECUTIVE_LOSS_LIMIT_REACHED")
 
-            conn.execute(
-                """INSERT INTO risk_reservations
-                (idempotency_key,client_order_id,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,created_ms,updated_ms)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (key,client_id,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",ts,ts),
-            )
+            try:
+                conn.execute(
+                    """INSERT INTO risk_reservations
+                    (idempotency_key,client_order_id,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,created_ms,updated_ms)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (key,client_id,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",ts,ts),
+                )
+            except sqlite3.IntegrityError as exc:
+                conn.rollback()
+                raise ReservationRejected("CLIENT_ORDER_ID_ALREADY_USED_OR_RESERVATION_CONFLICT") from exc
             conn.commit()
             return {"idempotency_key":key,"client_order_id":client_id,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
 
