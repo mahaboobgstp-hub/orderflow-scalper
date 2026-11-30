@@ -213,6 +213,29 @@ class SQLiteRiskLedger:
                 INSERT OR IGNORE INTO risk_control_state(singleton_id,kill_switch_active,kill_switch_reason,updated_ms)
                 VALUES(1,1,'SAFE_DEFAULT_UNINITIALIZED',0);
             """)
+            required_columns = {
+                "risk_reservations": {"idempotency_key","client_order_id","symbol","side","quantity","entry_price","stop_loss_price","fee_rate","equity","max_daily_loss_cash","max_total_exposure_cash","max_total_open_risk_cash","max_position_notional_cash","max_risk_per_trade_cash","max_consecutive_losses","risk_breach_reason","notional","risk_cash","filled_quantity","filled_notional","filled_risk_cash","leverage","status","exchange_order_id","created_ms","updated_ms"},
+                "risk_closed_trades": {"idempotency_key","symbol","net_pnl","closed_ms"},
+                "risk_fill_events": {"fill_id","idempotency_key","quantity","notional","risk_cash","created_ms"},
+                "risk_reconciliation_events": {"reconciliation_id","idempotency_key","client_order_id","exchange_status","order_id","filled_quantity","filled_notional","filled_risk_cash","created_ms"},
+                "risk_protective_orders": {"protection_id","idempotency_key","role","side","trigger_price","client_order_id","exchange_order_id","status","failure_reason","created_ms","updated_ms"},
+                "risk_protection_reconciliation_events": {"reconciliation_id","protection_id","client_order_id","exchange_status","exchange_order_id","created_ms"},
+                "risk_control_state": {"singleton_id","kill_switch_active","kill_switch_reason","updated_ms"},
+            }
+            missing = {}
+            for table, required in required_columns.items():
+                actual = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                absent = required - actual
+                if absent:
+                    missing[table] = sorted(absent)
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version > 3:
+                raise RiskLedgerError(f"Risk ledger schema version {version} is newer than this code; fail closed.")
+            if missing:
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason='SCHEMA_MIGRATION_REQUIRED',updated_ms=? WHERE singleton_id=1",(self._now_ms(),))
+                conn.commit()
+                raise RiskLedgerError(f"Existing risk ledger schema is incompatible; manual migration and reconciliation required. Missing columns: {missing}")
+            conn.execute("PRAGMA user_version=3")
 
     @staticmethod
     def _utc_day_start_ms(now_ms: int) -> int:
