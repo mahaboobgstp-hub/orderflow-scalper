@@ -9,6 +9,7 @@ from contextlib import contextmanager
 
 import math
 import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -125,6 +126,7 @@ class SQLiteRiskLedger:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS risk_reservations (
                     idempotency_key TEXT PRIMARY KEY,
+                    client_order_id TEXT NOT NULL UNIQUE,
                     symbol TEXT NOT NULL,
                     side TEXT NOT NULL,
                     quantity REAL NOT NULL,
@@ -169,8 +171,9 @@ class SQLiteRiskLedger:
                 CREATE TABLE IF NOT EXISTS risk_reconciliation_events (
                     reconciliation_id TEXT PRIMARY KEY,
                     idempotency_key TEXT NOT NULL,
+                    client_order_id TEXT NOT NULL,
                     exchange_status TEXT NOT NULL,
-                    order_id TEXT NOT NULL,
+                    order_id TEXT,
                     filled_quantity REAL NOT NULL,
                     filled_notional REAL NOT NULL,
                     filled_risk_cash REAL NOT NULL,
@@ -219,6 +222,7 @@ class SQLiteRiskLedger:
         self,
         *,
         idempotency_key: str,
+        client_order_id: str,
         symbol: str,
         side: str,
         quantity: float,
@@ -234,8 +238,11 @@ class SQLiteRiskLedger:
         key = str(idempotency_key or "").strip()
         sym = str(symbol or "").strip().upper()
         direction = str(side or "").strip().upper()
+        client_id = str(client_order_id or "").strip()
         if not key or len(key) > 128:
             raise ReservationRejected("A 1-128 character idempotency key is required.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ReservationRejected("A valid 1-36 character client order ID is required.")
         if not sym or not sym.isalnum() or len(sym) > 30:
             raise ReservationRejected("Invalid symbol.")
         if direction not in {"BUY", "SELL"}:
@@ -278,7 +285,7 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("RISK_KILL_SWITCH_ACTIVE_OR_UNINITIALIZED")
             existing = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
             if existing is not None:
-                same = (existing["symbol"] == sym and existing["side"] == direction and
+                same = (existing["client_order_id"] == client_id and existing["symbol"] == sym and existing["side"] == direction and
                          math.isclose(existing["quantity"], qty) and math.isclose(existing["entry_price"], entry) and
                          math.isclose(existing["stop_loss_price"], stop) and math.isclose(existing["fee_rate"], fees) and
                          math.isclose(existing["notional"], exposure) and math.isclose(existing["risk_cash"], risk) and
@@ -341,12 +348,12 @@ class SQLiteRiskLedger:
 
             conn.execute(
                 """INSERT INTO risk_reservations
-                (idempotency_key,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,created_ms,updated_ms)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (key,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",ts,ts),
+                (idempotency_key,client_order_id,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,created_ms,updated_ms)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key,client_id,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",ts,ts),
             )
             conn.commit()
-            return {"idempotency_key":key,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
+            return {"idempotency_key":key,"client_order_id":client_id,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
 
     def _transition(self, key: str, allowed: tuple[str, ...], target: str, *, order_id: str | None = None, now_ms: int | None = None, quantity: float | None = None, notional: float | None = None, risk_cash: float | None = None) -> dict[str, Any]:
         ts = int(now_ms if now_ms is not None else self._now_ms())
@@ -494,17 +501,18 @@ class SQLiteRiskLedger:
             conn.commit()
             return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
 
-    def resolve_unknown(self, key: str, *, reconciliation_id: str, exchange_status: str, order_id: str, filled_quantity: float, filled_notional: float, now_ms: int | None = None) -> dict[str, Any]:
-        """Resolve an UNKNOWN order only from an authoritative exchange terminal status."""
+    def resolve_unknown(self, key: str, *, reconciliation_id: str, exchange_status: str, client_order_id: str, order_id: str | None = None, filled_quantity: float, filled_notional: float, now_ms: int | None = None) -> dict[str, Any]:
+        """Resolve an UNKNOWN order by exchange ID or its persisted client ID."""
         recon_key = str(reconciliation_id or "").strip()
         status = str(exchange_status or "").strip().upper()
-        oid = str(order_id or "").strip()
+        client_id = str(client_order_id or "").strip()
+        oid = str(order_id or "").strip() or None
         if not recon_key or len(recon_key) > 128:
             raise ReservationRejected("A 1-128 character reconciliation ID is required.")
         if status not in {"CANCELED","REJECTED","EXPIRED","FILLED"}:
             raise ReservationRejected("RECONCILIATION_REQUIRES_TERMINAL_EXCHANGE_STATUS")
-        if not oid:
-            raise ReservationRejected("Exchange order ID is required for reconciliation.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ReservationRejected("A valid client order ID is required for reconciliation.")
         qty = _finite_positive(filled_quantity, "cumulative filled quantity", allow_zero=True)
         notional = _finite_positive(filled_notional, "cumulative filled notional", allow_zero=True)
         ts = int(now_ms if now_ms is not None else self._now_ms())
@@ -514,9 +522,12 @@ class SQLiteRiskLedger:
             if row is None:
                 conn.rollback()
                 raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
+            if client_id != row["client_order_id"]:
+                conn.rollback()
+                raise ReservationRejected("CLIENT_ORDER_ID_MISMATCH")
             previous = conn.execute("SELECT * FROM risk_reconciliation_events WHERE reconciliation_id=?", (recon_key,)).fetchone()
             if previous is not None:
-                same = (previous["idempotency_key"] == key and previous["exchange_status"] == status and previous["order_id"] == oid and math.isclose(previous["filled_quantity"],qty) and math.isclose(previous["filled_notional"],notional))
+                same = (previous["idempotency_key"] == key and previous["client_order_id"] == client_id and previous["exchange_status"] == status and previous["order_id"] == oid and math.isclose(previous["filled_quantity"],qty) and math.isclose(previous["filled_notional"],notional))
                 conn.rollback()
                 if same:
                     replay = dict(row)
@@ -526,7 +537,7 @@ class SQLiteRiskLedger:
             if row["status"] != "UNKNOWN":
                 conn.rollback()
                 raise ReservationRejected("ONLY_UNKNOWN_RESERVATIONS_CAN_BE_RECONCILED")
-            if row["exchange_order_id"] and row["exchange_order_id"] != oid:
+            if row["exchange_order_id"] and oid and row["exchange_order_id"] != oid:
                 conn.rollback()
                 raise ReservationRejected("EXCHANGE_ORDER_ID_MISMATCH")
             tolerance = max(1e-12, float(row["quantity"]) * 1e-9)
@@ -556,7 +567,7 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("FILLED_STATUS_REQUIRES_FULL_RESERVED_QUANTITY")
             overfill = qty > float(row["quantity"]) + tolerance
             new_state = "OPEN" if qty > 0 else "RELEASED"
-            conn.execute("INSERT INTO risk_reconciliation_events(reconciliation_id,idempotency_key,exchange_status,order_id,filled_quantity,filled_notional,filled_risk_cash,created_ms) VALUES(?,?,?,?,?,?,?,?)",(recon_key,key,status,oid,qty,notional,risk,ts))
+            conn.execute("INSERT INTO risk_reconciliation_events(reconciliation_id,idempotency_key,client_order_id,exchange_status,order_id,filled_quantity,filled_notional,filled_risk_cash,created_ms) VALUES(?,?,?,?,?,?,?,?,?)",(recon_key,key,client_id,status,oid,qty,notional,risk,ts))
             conn.execute("UPDATE risk_reservations SET quantity=?,entry_price=?,notional=?,risk_cash=?,filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,exchange_order_id=?,updated_ms=? WHERE idempotency_key=?",(qty,average_price,notional,risk,qty,notional,risk,new_state,oid,ts,key))
             updated = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
             active_rows = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')").fetchall()
