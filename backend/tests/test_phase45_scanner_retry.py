@@ -105,3 +105,37 @@ async def test_transient_failure_exhaustion_stops_after_three_attempts(monkeypat
         await CoinMarketScanner()._get(client, "/test")
     assert client.calls == 3
     assert waits == [0.1, 0.2]
+
+
+def test_nonfinite_numeric_values_are_rejected():
+    scanner = CoinMarketScanner()
+    for value in ("nan", float("nan"), "inf", float("inf"), "-inf", float("-inf")):
+        assert scanner._number(value) == 0.0
+    assert scanner._number("12.5") == 12.5
+
+
+@pytest.mark.asyncio
+async def test_malformed_json_response_retries_and_recovers(monkeypatch):
+    waits = []
+    async def fake_sleep(delay):
+        waits.append(delay)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    malformed = httpx.Response(200, content=b"not-json", request=httpx.Request("GET", "https://example.test"))
+    client = FakeClient([malformed, response(200, {"recovered": True})])
+    assert await CoinMarketScanner()._get(client, "/test") == {"recovered": True}
+    assert client.calls == 2
+    assert waits == [0.1]
+
+
+@pytest.mark.asyncio
+async def test_malformed_json_retry_exhaustion_is_bounded(monkeypatch):
+    waits = []
+    async def fake_sleep(delay):
+        waits.append(delay)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    malformed = httpx.Response(200, content=b"bad-json", request=httpx.Request("GET", "https://example.test"))
+    client = FakeClient([malformed, malformed, malformed])
+    with pytest.raises(ValueError):
+        await CoinMarketScanner()._get(client, "/test")
+    assert client.calls == 3
+    assert waits == [0.1, 0.2]
