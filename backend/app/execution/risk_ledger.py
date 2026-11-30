@@ -180,6 +180,21 @@ class SQLiteRiskLedger:
                     created_ms INTEGER NOT NULL,
                     FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
                 );
+                CREATE TABLE IF NOT EXISTS risk_protective_orders (
+                    protection_id TEXT PRIMARY KEY,
+                    idempotency_key TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK(role IN ('STOP_LOSS','TAKE_PROFIT')),
+                    side TEXT NOT NULL CHECK(side IN ('BUY','SELL')),
+                    trigger_price REAL NOT NULL,
+                    client_order_id TEXT NOT NULL UNIQUE,
+                    exchange_order_id TEXT UNIQUE,
+                    status TEXT NOT NULL CHECK(status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN','CANCELED','FAILED')),
+                    failure_reason TEXT,
+                    created_ms INTEGER NOT NULL,
+                    updated_ms INTEGER NOT NULL,
+                    UNIQUE(idempotency_key,role),
+                    FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
+                );
                 CREATE TABLE IF NOT EXISTS risk_control_state (
                     singleton_id INTEGER PRIMARY KEY CHECK(singleton_id=1),
                     kill_switch_active INTEGER NOT NULL DEFAULT 1,
@@ -606,6 +621,146 @@ class SQLiteRiskLedger:
             result = dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
             result["risk_breach"] = breaches
             return result
+
+    def register_protection(self, key: str, *, role: str, side: str, trigger_price: float, client_order_id: str, now_ms: int | None = None) -> dict:
+        protection_role = str(role or "").strip().upper()
+        direction = str(side or "").strip().upper()
+        client_id = str(client_order_id or "").strip()
+        if protection_role not in {"STOP_LOSS","TAKE_PROFIT"}:
+            raise ReservationRejected("Protection role must be STOP_LOSS or TAKE_PROFIT.")
+        if direction not in {"BUY","SELL"}:
+            raise ReservationRejected("Protection side must be BUY or SELL.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ReservationRejected("A valid protective client order ID is required.")
+        trigger = _finite_positive(trigger_price, "protective trigger price")
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        protection_id = f"{key}:{protection_role}"
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
+            if row is None or row["status"] != "OPEN":
+                conn.rollback()
+                raise ReservationRejected("PROTECTION_REQUIRES_CONFIRMED_OPEN_POSITION")
+            expected_side = "SELL" if row["side"]=="BUY" else "BUY"
+            if direction != expected_side:
+                conn.rollback()
+                raise ReservationRejected("PROTECTION_SIDE_MUST_CLOSE_POSITION")
+            entry = float(row["entry_price"])
+            stop = float(row["stop_loss_price"])
+            if protection_role == "STOP_LOSS":
+                if not math.isclose(trigger,stop,rel_tol=1e-9,abs_tol=1e-8):
+                    conn.rollback()
+                    raise ReservationRejected("STOP_LOSS_TRIGGER_MUST_MATCH_RESERVED_RISK_STOP")
+            if row["side"]=="BUY":
+                if protection_role=="STOP_LOSS" and trigger>=entry or protection_role=="TAKE_PROFIT" and trigger<=entry:
+                    conn.rollback()
+                    raise ReservationRejected("LONG_PROTECTION_TRIGGER_DIRECTION_INVALID")
+            else:
+                if protection_role=="STOP_LOSS" and trigger<=entry or protection_role=="TAKE_PROFIT" and trigger>=entry:
+                    conn.rollback()
+                    raise ReservationRejected("SHORT_PROTECTION_TRIGGER_DIRECTION_INVALID")
+            existing=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
+            if existing is not None:
+                same=existing["role"]==protection_role and existing["side"]==direction and math.isclose(existing["trigger_price"],trigger) and existing["client_order_id"]==client_id
+                conn.rollback()
+                if same:
+                    return dict(existing)
+                raise ReservationRejected("PROTECTION_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
+            conn.execute("INSERT INTO risk_protective_orders(protection_id,idempotency_key,role,side,trigger_price,client_order_id,status,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?)",(protection_id,key,protection_role,direction,trigger,client_id,"PLANNED",ts,ts))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
+
+    def mark_protection_submitted(self, protection_id: str, exchange_order_id: str, now_ms: int | None = None) -> dict:
+        order_id=str(exchange_order_id or "").strip()
+        if not order_id:
+            raise ReservationRejected("Exchange protective order ID is required.")
+        ts=int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
+            if row is None or row["status"]!="PLANNED":
+                conn.rollback()
+                raise ReservationRejected("INVALID_PROTECTION_SUBMISSION_TRANSITION")
+            conn.execute("UPDATE risk_protective_orders SET status='SUBMITTED',exchange_order_id=?,updated_ms=? WHERE protection_id=?",(order_id,ts,protection_id))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
+
+    def confirm_protection(self, protection_id: str, *, exchange_order_id: str, exchange_status: str, now_ms: int | None = None) -> dict:
+        order_id=str(exchange_order_id or "").strip()
+        status=str(exchange_status or "").strip().upper()
+        if status not in {"NEW","ACTIVE","WORKING"}:
+            raise ReservationRejected("Protective order confirmation requires an active exchange status.")
+        ts=int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
+            if row is None or row["status"] not in {"SUBMITTED","UNKNOWN"}:
+                conn.rollback()
+                raise ReservationRejected("INVALID_PROTECTION_CONFIRMATION_TRANSITION")
+            if not row["exchange_order_id"] or row["exchange_order_id"]!=order_id:
+                conn.rollback()
+                raise ReservationRejected("PROTECTIVE_EXCHANGE_ORDER_ID_MISMATCH")
+            conn.execute("UPDATE risk_protective_orders SET status='CONFIRMED',updated_ms=? WHERE protection_id=?",(ts,protection_id))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
+
+    def mark_protection_unknown(self, protection_id: str, now_ms: int | None = None) -> dict:
+        ts=int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
+            if row is None or row["status"] not in {"PLANNED","SUBMITTED"}:
+                conn.rollback()
+                raise ReservationRejected("INVALID_UNKNOWN_PROTECTION_TRANSITION")
+            conn.execute("UPDATE risk_protective_orders SET status='UNKNOWN',updated_ms=? WHERE protection_id=?",(ts,protection_id))
+            conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"UNKNOWN_PROTECTIVE_ORDER:{protection_id}"[:160],ts))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
+
+    def mark_protection_failed(self, protection_id: str, *, reason: str, now_ms: int | None = None) -> dict:
+        failure=str(reason or "").strip()[:200]
+        if not failure:
+            raise ReservationRejected("Protective failure reason is required.")
+        ts=int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
+            if row is None or row["status"] not in {"PLANNED","SUBMITTED","UNKNOWN"}:
+                conn.rollback()
+                raise ReservationRejected("INVALID_PROTECTION_FAILURE_TRANSITION")
+            conn.execute("UPDATE risk_protective_orders SET status='FAILED',failure_reason=?,updated_ms=? WHERE protection_id=?",(failure,ts,protection_id))
+            conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTIVE_ORDER_FAILED:{protection_id}:{failure}"[:160],ts))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
+
+    def cancel_protection_confirmed(self, protection_id: str, *, exchange_status: str, now_ms: int | None = None) -> dict:
+        status=str(exchange_status or "").strip().upper()
+        if status not in {"CANCELED","EXPIRED","REJECTED"}:
+            raise ReservationRejected("Protection cancellation requires a terminal exchange status.")
+        ts=int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
+            if row is None or row["status"] not in {"CONFIRMED","UNKNOWN","SUBMITTED"}:
+                conn.rollback()
+                raise ReservationRejected("INVALID_PROTECTION_CANCELLATION_TRANSITION")
+            conn.execute("UPDATE risk_protective_orders SET status='CANCELED',updated_ms=? WHERE protection_id=?",(ts,protection_id))
+            position=conn.execute("SELECT status FROM risk_reservations WHERE idempotency_key=?",(row["idempotency_key"],)).fetchone()
+            if position and position["status"]=="OPEN":
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTION_REMOVED_FROM_OPEN_POSITION:{protection_id}"[:160],ts))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
+
+    def protection_status(self, key: str) -> dict[str, Any]:
+        with self._connection() as conn:
+            row=conn.execute("SELECT status FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
+            if row is None:
+                raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
+            protections=conn.execute("SELECT * FROM risk_protective_orders WHERE idempotency_key=? ORDER BY role",(key,)).fetchall()
+        items=[dict(item) for item in protections]
+        by_role={item["role"]:item["status"] for item in items}
+        protected=by_role.get("STOP_LOSS")=="CONFIRMED" and by_role.get("TAKE_PROFIT")=="CONFIRMED"
+        return {"idempotency_key":key,"position_status":row["status"],"protected":protected,"orders":items,"missing_roles":[role for role in ("STOP_LOSS","TAKE_PROFIT") if role not in by_role]}
 
     def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None) -> dict[str, Any]:
         try:
