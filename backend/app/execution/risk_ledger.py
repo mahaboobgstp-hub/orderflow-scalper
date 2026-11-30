@@ -49,7 +49,7 @@ class RiskLimits:
             "max_leverage": (self.max_leverage, 1.0, 20.0),
         }
         for name, (value, minimum, maximum) in percent_limits.items():
-            if not math.isfinite(float(value)) or not minimum <= float(value) <= maximum:
+            if isinstance(value, bool) or not math.isfinite(float(value)) or not minimum <= float(value) <= maximum:
                 raise ValueError(f"{name} must be between {minimum} and {maximum}.")
         for name, value in {
             "max_trades_per_day": self.max_trades_per_day,
@@ -61,6 +61,8 @@ class RiskLimits:
 
 
 def _finite_positive(value: Any, label: str, allow_zero: bool = False) -> float:
+    if isinstance(value, bool):
+        raise ReservationRejected(f"{label} must be numeric and finite.")
     try:
         parsed = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -78,17 +80,22 @@ class SQLiteRiskLedger:
     """
 
     def __init__(self, db_path: str | Path | None = None):
-        self.db_path = str(db_path or os.getenv("ORDERFLOW_RISK_DB", "data/orderflow-risk.sqlite3"))
-        if self.db_path != ":memory:":
-            Path(self.db_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        requested_path = str(db_path or os.getenv("ORDERFLOW_RISK_DB", "data/orderflow-risk.sqlite3"))
+        self._is_memory = requested_path == ":memory:"
+        if self._is_memory:
+            self.db_path = f"file:orderflow-risk-{id(self)}?mode=memory&cache=shared"
+            self._anchor = sqlite3.connect(self.db_path, timeout=10, isolation_level=None, uri=True)
+        else:
+            self.db_path = str(Path(requested_path).expanduser())
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None, uri=self._is_memory)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA foreign_keys=ON")
-        if self.db_path != ":memory:":
+        if not self._is_memory:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=FULL")
         return conn
@@ -395,8 +402,11 @@ class SQLiteRiskLedger:
             return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
 
     def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None) -> dict[str, Any]:
-        pnl = float(net_pnl)
-        if not math.isfinite(pnl):
+        try:
+            pnl = float(net_pnl)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ReservationRejected("net_pnl must be numeric and finite.") from exc
+        if isinstance(net_pnl, bool) or not math.isfinite(pnl):
             raise ReservationRejected("net_pnl must be finite.")
         ts = int(now_ms if now_ms is not None else self._now_ms())
         with self._connection() as conn:
