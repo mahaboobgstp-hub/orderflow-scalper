@@ -27,7 +27,7 @@ def valid_ticker():
 
 
 def valid_book():
-    return {"symbol": "TESTUSDT", "bidPrice": "9.99", "askPrice": "10.01"}
+    return {"symbol": "TESTUSDT", "bidPrice": "9.999", "askPrice": "10.001"}
 
 
 @pytest.mark.asyncio
