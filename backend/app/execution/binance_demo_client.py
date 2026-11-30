@@ -1,5 +1,7 @@
 import hashlib
 import hmac
+import math
+import re
 import time
 from urllib.parse import urlencode, urlparse
 
@@ -102,20 +104,107 @@ class BinanceDemoClient:
             {},
         )
 
+    @staticmethod
+    def _validate_symbol(symbol: str) -> str:
+        value = str(symbol or "").strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{3,30}", value):
+            raise BinanceDemoError("Invalid Binance symbol.")
+        return value
+
+    @staticmethod
+    def _validate_client_order_id(client_order_id: str) -> str:
+        value = str(client_order_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", value):
+            raise BinanceDemoError("clientOrderId must be 1-36 alphanumeric, underscore, or hyphen characters.")
+        return value
+
+    async def get_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
+        sym = self._validate_symbol(symbol)
+        if (order_id is None) == (client_order_id is None):
+            raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
+        params = {"symbol": sym}
+        if order_id is not None:
+            params["orderId"] = str(order_id)
+        else:
+            params["origClientOrderId"] = self._validate_client_order_id(client_order_id)
+        return await self._signed_request("GET", "/fapi/v1/order", params)
+
+    async def get_open_orders(self, *, symbol: str) -> list:
+        sym = self._validate_symbol(symbol)
+        result = await self._signed_request("GET", "/fapi/v1/openOrders", {"symbol": sym})
+        if not isinstance(result, list):
+            raise BinanceDemoError("Unexpected open-orders response shape.")
+        return result
+
+    async def cancel_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
+        sym = self._validate_symbol(symbol)
+        if (order_id is None) == (client_order_id is None):
+            raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
+        params = {"symbol": sym}
+        if order_id is not None:
+            params["orderId"] = str(order_id)
+        else:
+            params["origClientOrderId"] = self._validate_client_order_id(client_order_id)
+        return await self._signed_request("DELETE", "/fapi/v1/order", params)
+
+    async def place_protective_order(self, *, symbol: str, side: str, order_type: str, stop_price: float, client_order_id: str) -> dict:
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        kind = str(order_type or "").strip().upper()
+        if direction not in {"BUY","SELL"}:
+            raise BinanceDemoError("Protective order side must be BUY or SELL.")
+        if kind not in {"STOP_MARKET","TAKE_PROFIT_MARKET"}:
+            raise BinanceDemoError("Only STOP_MARKET and TAKE_PROFIT_MARKET protective order types are allowed.")
+        try:
+            trigger = float(stop_price)
+        except (TypeError,ValueError,OverflowError) as exc:
+            raise BinanceDemoError("stop_price must be numeric and finite.") from exc
+        if isinstance(stop_price,bool) or not math.isfinite(trigger) or trigger <= 0:
+            raise BinanceDemoError("stop_price must be positive and finite.")
+        client_id = self._validate_client_order_id(client_order_id)
+        params = {
+            "symbol": sym,
+            "side": direction,
+            "type": kind,
+            "stopPrice": trigger,
+            "closePosition": "true",
+            "workingType": "MARK_PRICE",
+            "newClientOrderId": client_id,
+        }
+        return await self._signed_request("POST", "/fapi/v1/order", params)
+
+    async def place_stop_loss(self, *, symbol: str, side: str, stop_price: float, client_order_id: str) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, order_type="STOP_MARKET", stop_price=stop_price, client_order_id=client_order_id)
+
+    async def place_take_profit(self, *, symbol: str, side: str, stop_price: float, client_order_id: str) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, order_type="TAKE_PROFIT_MARKET", stop_price=stop_price, client_order_id=client_order_id)
+
+    async def get_position_risk(self, *, symbol: str | None = None) -> list:
+        params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
+        result = await self._signed_request("GET", "/fapi/v2/positionRisk", params)
+        if not isinstance(result, list):
+            raise BinanceDemoError("Unexpected position-risk response shape.")
+        return result
+
     async def place_market_order(
         self,
         *,
         symbol: str,
         side: str,
         quantity: float,
+        client_order_id: str | None = None,
     ) -> dict:
-        return await self._signed_request(
-            "POST",
-            "/fapi/v1/order",
-            {
-                "symbol": symbol.upper(),
-                "side": side.upper(),
-                "type": "MARKET",
-                "quantity": quantity,
-            },
-        )
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        if direction not in {"BUY","SELL"}:
+            raise BinanceDemoError("Market order side must be BUY or SELL.")
+        try:
+            qty = float(quantity)
+        except (TypeError,ValueError,OverflowError) as exc:
+            raise BinanceDemoError("quantity must be numeric and finite.") from exc
+        if isinstance(quantity,bool) or not math.isfinite(qty) or qty <= 0:
+            raise BinanceDemoError("quantity must be positive and finite.")
+        params = {"symbol": sym,"side":direction,"type":"MARKET","quantity":qty}
+        if client_order_id is not None:
+            params["newClientOrderId"] = self._validate_client_order_id(client_order_id)
+        return await self._signed_request("POST","/fapi/v1/order",params)
