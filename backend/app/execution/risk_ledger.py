@@ -893,6 +893,11 @@ class SQLiteRiskLedger:
             conn.commit()
         return {"idempotency_key":key,"symbol":row["symbol"],"net_pnl":pnl,"closed_ms":ts,"status":"CLOSED","risk_halt":bool(halt_reasons),"risk_halt_reasons":halt_reasons}
 
+    def get_open_positions(self) -> list[dict[str, Any]]:
+        with self._connection() as conn:
+            rows=conn.execute("SELECT * FROM risk_reservations WHERE status='OPEN' ORDER BY created_ms,idempotency_key").fetchall()
+        return [dict(row) for row in rows]
+
     def get_reservation(self, key: str) -> dict[str, Any] | None:
         with self._connection() as conn:
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
