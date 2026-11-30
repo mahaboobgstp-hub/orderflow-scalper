@@ -201,3 +201,18 @@ def test_partial_fill_can_be_marked_unknown_without_releasing_remaining_risk(led
     ledger.mark_unknown("partial-unknown", now_ms=NOW + 3)
     assert ledger.get_reservation("partial-unknown")["status"] == "UNKNOWN"
     assert ledger.status(NOW + 4)["reserved_notional"] == 1000
+
+
+def test_shared_in_memory_ledger_persists_between_connections():
+    ledger = SQLiteRiskLedger(":memory:")
+    ledger.set_kill_switch(False, "MEMORY_TEST", now_ms=NOW)
+    reserve(ledger, key="memory")
+    assert ledger.get_reservation("memory")["status"] == "RESERVED"
+    assert ledger.status(NOW)["active_reservations"] == 1
+
+
+def test_boolean_values_are_not_accepted_as_numeric_risk_inputs(ledger):
+    with pytest.raises(ReservationRejected, match="numeric and finite"):
+        reserve(ledger, quantity=True)
+    with pytest.raises(ValueError):
+        RiskLimits(max_leverage=True)
