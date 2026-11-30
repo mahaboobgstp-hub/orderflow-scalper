@@ -1,0 +1,163 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+import pytest
+
+from app.execution.risk_ledger import ReservationRejected, RiskLimits, SQLiteRiskLedger
+
+
+NOW = int(datetime(2026, 11, 30, 12, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    item = SQLiteRiskLedger(tmp_path / "risk.sqlite3")
+    item.set_kill_switch(False, "TEST_SETUP", now_ms=NOW)
+    return item
+
+
+def reserve(ledger, key="k1", symbol="BTCUSDT", **kwargs):
+    params = dict(
+        idempotency_key=key,
+        symbol=symbol,
+        side="BUY",
+        quantity=0.01,
+        notional=1000,
+        risk_cash=50,
+        leverage=1,
+        equity=10000,
+        limits=RiskLimits(),
+        now_ms=NOW,
+    )
+    params.update(kwargs)
+    return ledger.reserve_entry(**params)
+
+
+def test_kill_switch_is_safe_default_and_blocks_reservation(tmp_path):
+    ledger = SQLiteRiskLedger(tmp_path / "risk.sqlite3")
+    with pytest.raises(ReservationRejected, match="KILL_SWITCH"):
+        reserve(ledger)
+    ledger.set_kill_switch(False, "OPERATOR_CONFIRMED", now_ms=NOW)
+    assert reserve(ledger)["status"] == "RESERVED"
+
+
+def test_reservation_idempotency_does_not_duplicate_exposure(ledger):
+    first = reserve(ledger, key="same")
+    second = reserve(ledger, key="same")
+    assert first["idempotency_key"] == second["idempotency_key"]
+    assert ledger.status(NOW)["active_reservations"] == 1
+    assert ledger.status(NOW)["reserved_notional"] == 1000
+
+
+def test_idempotency_key_reuse_with_different_payload_is_rejected(ledger):
+    reserve(ledger, key="same")
+    with pytest.raises(ReservationRejected, match="IDEMPOTENCY"):
+        reserve(ledger, key="same", symbol="ETHUSDT", notional=500)
+
+
+def test_unknown_submission_retains_reservation_and_cannot_be_released(ledger):
+    reserve(ledger)
+    ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
+    ledger.mark_unknown("k1", now_ms=NOW + 2)
+    with pytest.raises(ReservationRejected, match="INVALID_RESERVATION_TRANSITION"):
+        ledger.release_confirmed("k1", reason="timeout is not a confirmed cancellation")
+    status = ledger.status(NOW + 3)
+    assert status["active_reservations"] == 1
+    assert status["reserved_notional"] == 1000
+
+
+def test_confirmed_cancel_releases_capacity(ledger):
+    reserve(ledger)
+    ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
+    released = ledger.release_confirmed("k1", reason="exchange confirmed cancellation", now_ms=NOW + 2)
+    assert released["status"] == "RELEASED"
+    assert ledger.status(NOW + 3)["active_reservations"] == 0
+
+
+def test_fill_and_close_are_durable_and_daily_pnl_is_recorded(ledger):
+    reserve(ledger)
+    ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
+    ledger.confirm_fill("k1", quantity=0.01, notional=1000, risk_cash=50, now_ms=NOW + 2)
+    closed = ledger.record_close("k1", net_pnl=-25, now_ms=NOW + 3)
+    assert closed["status"] == "CLOSED"
+    assert ledger.status(NOW + 4)["daily_net_pnl"] == -25
+    reopened = SQLiteRiskLedger(ledger.db_path)
+    assert reopened.get_reservation("k1")["status"] == "CLOSED"
+    assert reopened.status(NOW + 4)["daily_realized_loss"] == 25
+
+
+def test_daily_loss_budget_includes_new_trade_risk(ledger):
+    reserve(ledger)
+    ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
+    ledger.confirm_fill("k1", quantity=0.01, notional=1000, risk_cash=50, now_ms=NOW + 2)
+    ledger.record_close("k1", net_pnl=-180, now_ms=NOW + 3)
+    with pytest.raises(ReservationRejected, match="DAILY_LOSS_RISK_BUDGET"):
+        reserve(ledger, key="k2", symbol="ETHUSDT", risk_cash=30, now_ms=NOW + 4)
+
+
+def test_daily_trade_count_limit(ledger):
+    limits = RiskLimits(max_trades_per_day=1)
+    reserve(ledger, limits=limits)
+    with pytest.raises(ReservationRejected, match="DAILY_TRADE_LIMIT"):
+        reserve(ledger, key="k2", symbol="ETHUSDT", limits=limits, now_ms=NOW + 1)
+
+
+def test_consecutive_loss_limit_blocks_new_entries(ledger):
+    limits = RiskLimits(max_consecutive_losses=3)
+    for idx, symbol in enumerate(("BTCUSDT", "ETHUSDT", "SOLUSDT")):
+        key = f"loss-{idx}"
+        reserve(ledger, key=key, symbol=symbol, risk_cash=1, limits=limits, now_ms=NOW + idx)
+        ledger.mark_submitted(key, f"order-{idx}", now_ms=NOW + idx + 10)
+        ledger.confirm_fill(key, quantity=0.01, notional=1000, risk_cash=1, now_ms=NOW + idx + 20)
+        ledger.record_close(key, net_pnl=-1, now_ms=NOW + idx + 30)
+    with pytest.raises(ReservationRejected, match="CONSECUTIVE_LOSS"):
+        reserve(ledger, key="next", symbol="ADAUSDT", risk_cash=1, limits=limits, now_ms=NOW + 100)
+
+
+def test_atomic_reservation_under_concurrent_requests(tmp_path):
+    ledger = SQLiteRiskLedger(tmp_path / "race.sqlite3")
+    ledger.set_kill_switch(False, "TEST_SETUP", now_ms=NOW)
+    limits = RiskLimits(max_total_exposure_pct=30, max_position_notional_pct=10, max_open_positions=3)
+    def attempt(i):
+        try:
+            reserve(ledger, key=f"race-{i}", symbol=f"COIN{i}USDT", notional=1000, risk_cash=50, limits=limits, now_ms=NOW + i)
+            return "approved"
+        except ReservationRejected:
+            return "blocked"
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(attempt, range(8)))
+    assert results.count("approved") == 3
+    assert results.count("blocked") == 5
+    assert ledger.status(NOW + 20)["active_reservations"] == 3
+    assert ledger.status(NOW + 20)["reserved_notional"] == 3000
+
+
+def test_kill_switch_persists_across_ledger_reopen(tmp_path):
+    path = tmp_path / "risk.sqlite3"
+    ledger = SQLiteRiskLedger(path)
+    ledger.set_kill_switch(False, "INITIALIZED", now_ms=NOW)
+    ledger.set_kill_switch(True, "EMERGENCY_TEST", now_ms=NOW + 1)
+    reopened = SQLiteRiskLedger(path)
+    assert reopened.kill_switch_status()["active"] is True
+    assert reopened.kill_switch_status()["reason"] == "EMERGENCY_TEST"
+    with pytest.raises(ReservationRejected):
+        reserve(reopened, key="blocked-after-restart", now_ms=NOW + 2)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("quantity", float("nan")),
+    ("notional", float("inf")),
+    ("risk_cash", -1),
+    ("equity", 0),
+    ("leverage", 0),
+])
+def test_invalid_numeric_reservation_inputs_fail_closed(ledger, field, value):
+    with pytest.raises(ReservationRejected):
+        reserve(ledger, **{field: value})
+
+
+def test_risk_limits_reject_invalid_configuration():
+    with pytest.raises(ValueError):
+        RiskLimits(max_daily_loss_pct=0)
+    with pytest.raises(ValueError):
+        RiskLimits(max_open_positions=0)
