@@ -88,7 +88,7 @@ def test_confirmed_cancel_releases_capacity(ledger):
 def test_fill_and_close_are_durable_and_daily_pnl_is_recorded(ledger):
     reserve(ledger)
     ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
-    ledger.confirm_fill("k1", quantity=0.01, notional=1000, risk_cash=50, now_ms=NOW + 2)
+    ledger.confirm_fill("k1", quantity=0.01, notional=1000, now_ms=NOW + 2)
     closed = ledger.record_close("k1", net_pnl=-25, now_ms=NOW + 3)
     assert closed["status"] == "CLOSED"
     assert ledger.status(NOW + 4)["daily_net_pnl"] == -25
@@ -100,7 +100,7 @@ def test_fill_and_close_are_durable_and_daily_pnl_is_recorded(ledger):
 def test_daily_loss_budget_includes_new_trade_risk(ledger):
     reserve(ledger)
     ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
-    ledger.confirm_fill("k1", quantity=0.01, notional=1000, risk_cash=50, now_ms=NOW + 2)
+    ledger.confirm_fill("k1", quantity=0.01, notional=1000, now_ms=NOW + 2)
     ledger.record_close("k1", net_pnl=-180, now_ms=NOW + 3)
     with pytest.raises(ReservationRejected, match="DAILY_LOSS_RISK_BUDGET"):
         reserve(ledger, key="k2", symbol="ETHUSDT", risk_cash=30, now_ms=NOW + 4)
@@ -119,7 +119,7 @@ def test_consecutive_loss_limit_blocks_new_entries(ledger):
         key = f"loss-{idx}"
         reserve(ledger, key=key, symbol=symbol, risk_cash=1, limits=limits, now_ms=NOW + idx)
         ledger.mark_submitted(key, f"order-{idx}", now_ms=NOW + idx + 10)
-        ledger.confirm_fill(key, quantity=0.01, notional=1000, risk_cash=1, now_ms=NOW + idx + 20)
+        ledger.confirm_fill(key, quantity=0.01, notional=1000, now_ms=NOW + idx + 20)
         ledger.record_close(key, net_pnl=-1, now_ms=NOW + idx + 30)
     with pytest.raises(ReservationRejected, match="CONSECUTIVE_LOSS"):
         reserve(ledger, key="next", symbol="ADAUSDT", risk_cash=1, limits=limits, now_ms=NOW + 100)
@@ -178,7 +178,7 @@ def test_risk_limits_reject_invalid_configuration():
 def test_partial_fill_keeps_full_reservation_until_cancel_then_tracks_position(ledger):
     reserve(ledger, key="partial")
     ledger.mark_submitted("partial", "order-partial", now_ms=NOW + 1)
-    partial = ledger.record_fill("partial", fill_id="fill-1", quantity=0.004, notional=400, risk_cash=20, now_ms=NOW + 2)
+    partial = ledger.record_fill("partial", fill_id="fill-1", quantity=0.004, notional=400, now_ms=NOW + 2)
     assert partial["status"] == "PARTIAL"
     assert partial["filled_quantity"] == pytest.approx(0.004)
     assert ledger.status(NOW + 2)["reserved_notional"] == 1000
@@ -192,23 +192,23 @@ def test_partial_fill_keeps_full_reservation_until_cancel_then_tracks_position(l
 def test_fill_cannot_exceed_reserved_quantity(ledger):
     reserve(ledger, key="partial")
     with pytest.raises(ReservationRejected, match="FILL_EXCEEDS_RESERVED_QUANTITY"):
-        ledger.record_fill("partial", fill_id="fill-too-large", quantity=0.011, notional=1100, risk_cash=55, now_ms=NOW + 1)
+        ledger.record_fill("partial", fill_id="fill-too-large", quantity=0.011, notional=1100, now_ms=NOW + 1)
 
 
 def test_fill_event_idempotency_after_full_fill_and_conflict_rejection(ledger):
     reserve(ledger, key="filled")
     ledger.mark_submitted("filled", "order-filled", now_ms=NOW + 1)
-    first = ledger.record_fill("filled", fill_id="fill-once", quantity=0.01, notional=1000, risk_cash=50, now_ms=NOW + 2)
-    duplicate = ledger.record_fill("filled", fill_id="fill-once", quantity=0.01, notional=1000, risk_cash=50, now_ms=NOW + 3)
+    first = ledger.record_fill("filled", fill_id="fill-once", quantity=0.01, notional=1000, now_ms=NOW + 2)
+    duplicate = ledger.record_fill("filled", fill_id="fill-once", quantity=0.01, notional=1000, now_ms=NOW + 3)
     assert first["status"] == duplicate["status"] == "OPEN"
     with pytest.raises(ReservationRejected, match="FILL_ID_REUSED"):
-        ledger.record_fill("filled", fill_id="fill-once", quantity=0.005, notional=500, risk_cash=25, now_ms=NOW + 4)
+        ledger.record_fill("filled", fill_id="fill-once", quantity=0.005, notional=500, now_ms=NOW + 4)
 
 
 def test_partial_fill_can_be_marked_unknown_without_releasing_remaining_risk(ledger):
     reserve(ledger, key="partial-unknown")
     ledger.mark_submitted("partial-unknown", "order-pu", now_ms=NOW + 1)
-    ledger.record_fill("partial-unknown", fill_id="fill-pu", quantity=0.002, notional=200, risk_cash=10, now_ms=NOW + 2)
+    ledger.record_fill("partial-unknown", fill_id="fill-pu", quantity=0.002, notional=200, now_ms=NOW + 2)
     ledger.mark_unknown("partial-unknown", now_ms=NOW + 3)
     assert ledger.get_reservation("partial-unknown")["status"] == "UNKNOWN"
     assert ledger.status(NOW + 4)["reserved_notional"] == 1000
@@ -245,7 +245,7 @@ def test_reconciliation_of_unknown_no_fill_releases_reservation(ledger):
     reserve(ledger, key="uncertain")
     ledger.mark_submitted("uncertain", "order-uncertain", now_ms=NOW + 1)
     ledger.mark_unknown("uncertain", now_ms=NOW + 2)
-    resolved = ledger.resolve_unknown("uncertain", reconciliation_id="recon-cancel-1", exchange_status="CANCELED", order_id="order-uncertain", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 3)
+    resolved = ledger.resolve_unknown("uncertain", reconciliation_id="recon-cancel-1", exchange_status="CANCELED", order_id="order-uncertain", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
     assert resolved["status"] == "RELEASED"
     assert ledger.status(NOW + 4)["active_reservations"] == 0
 
@@ -253,9 +253,9 @@ def test_reconciliation_of_unknown_no_fill_releases_reservation(ledger):
 def test_reconciliation_of_unknown_partial_fill_keeps_only_filled_position(ledger):
     reserve(ledger, key="uncertain-partial")
     ledger.mark_submitted("uncertain-partial", "order-uncertain-partial", now_ms=NOW + 1)
-    ledger.record_fill("uncertain-partial", fill_id="known-fill", quantity=0.003, notional=300, risk_cash=15, now_ms=NOW + 2)
+    ledger.record_fill("uncertain-partial", fill_id="known-fill", quantity=0.003, notional=300, now_ms=NOW + 2)
     ledger.mark_unknown("uncertain-partial", now_ms=NOW + 3)
-    resolved = ledger.resolve_unknown("uncertain-partial", reconciliation_id="recon-cancel-partial", exchange_status="CANCELED", order_id="order-uncertain-partial", filled_quantity=0.003, filled_notional=300, filled_risk_cash=15, now_ms=NOW + 4)
+    resolved = ledger.resolve_unknown("uncertain-partial", reconciliation_id="recon-cancel-partial", exchange_status="CANCELED", order_id="order-uncertain-partial", filled_quantity=0.003, filled_notional=300, now_ms=NOW + 4)
     assert resolved["status"] == "OPEN"
     assert resolved["quantity"] == pytest.approx(0.003)
     assert ledger.status(NOW + 5)["reserved_notional"] == 300
@@ -266,7 +266,7 @@ def test_unknown_order_reconciliation_is_idempotent_and_rejects_key_conflict(led
     reserve(ledger, key="recon-idempotent")
     ledger.mark_submitted("recon-idempotent", "order-recon", now_ms=NOW + 1)
     ledger.mark_unknown("recon-idempotent", now_ms=NOW + 2)
-    args = dict(reconciliation_id="recon-key", exchange_status="REJECTED", order_id="order-recon", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 3)
+    args = dict(reconciliation_id="recon-key", exchange_status="REJECTED", order_id="order-recon", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
     first = ledger.resolve_unknown("recon-idempotent", **args)
     second = ledger.resolve_unknown("recon-idempotent", **args)
     assert first["status"] == second["status"] == "RELEASED"
@@ -279,9 +279,9 @@ def test_unknown_order_reconciliation_requires_terminal_and_matching_order_id(le
     ledger.mark_submitted("recon-invalid", "order-valid", now_ms=NOW + 1)
     ledger.mark_unknown("recon-invalid", now_ms=NOW + 2)
     with pytest.raises(ReservationRejected, match="TERMINAL_EXCHANGE_STATUS"):
-        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-status", exchange_status="NEW", order_id="order-valid", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 3)
+        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-status", exchange_status="NEW", order_id="order-valid", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
     with pytest.raises(ReservationRejected, match="ORDER_ID_MISMATCH"):
-        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-id", exchange_status="CANCELED", order_id="wrong-order", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 4)
+        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-id", exchange_status="CANCELED", order_id="wrong-order", filled_quantity=0, filled_notional=0, now_ms=NOW + 4)
 
 
 def test_notional_and_stop_risk_are_derived_from_price_inputs(ledger):
