@@ -642,23 +642,23 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("PROTECTION_REQUIRES_CONFIRMED_OPEN_POSITION")
             expected_side = "SELL" if row["side"]=="BUY" else "BUY"
+            def fail_protection(reason):
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"INVALID_PROTECTION_PLAN:{key}:{reason}"[:160],ts))
+                conn.commit()
+                raise ReservationRejected(reason)
             if direction != expected_side:
-                conn.rollback()
-                raise ReservationRejected("PROTECTION_SIDE_MUST_CLOSE_POSITION")
+                fail_protection("PROTECTION_SIDE_MUST_CLOSE_POSITION")
             entry = float(row["entry_price"])
             stop = float(row["stop_loss_price"])
             if protection_role == "STOP_LOSS":
                 if not math.isclose(trigger,stop,rel_tol=1e-9,abs_tol=1e-8):
-                    conn.rollback()
-                    raise ReservationRejected("STOP_LOSS_TRIGGER_MUST_MATCH_RESERVED_RISK_STOP")
+                    fail_protection("STOP_LOSS_TRIGGER_MUST_MATCH_RESERVED_RISK_STOP")
             if row["side"]=="BUY":
                 if protection_role=="STOP_LOSS" and trigger>=entry or protection_role=="TAKE_PROFIT" and trigger<=entry:
-                    conn.rollback()
-                    raise ReservationRejected("LONG_PROTECTION_TRIGGER_DIRECTION_INVALID")
+                    fail_protection("LONG_PROTECTION_TRIGGER_DIRECTION_INVALID")
             else:
                 if protection_role=="STOP_LOSS" and trigger<=entry or protection_role=="TAKE_PROFIT" and trigger>=entry:
-                    conn.rollback()
-                    raise ReservationRejected("SHORT_PROTECTION_TRIGGER_DIRECTION_INVALID")
+                    fail_protection("SHORT_PROTECTION_TRIGGER_DIRECTION_INVALID")
             existing=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
             if existing is not None:
                 same=existing["role"]==protection_role and existing["side"]==direction and math.isclose(existing["trigger_price"],trigger) and existing["client_order_id"]==client_id
