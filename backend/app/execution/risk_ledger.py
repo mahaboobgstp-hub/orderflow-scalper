@@ -116,6 +116,9 @@ class SQLiteRiskLedger:
                     symbol TEXT NOT NULL,
                     side TEXT NOT NULL,
                     quantity REAL NOT NULL,
+                    entry_price REAL NOT NULL,
+                    stop_loss_price REAL NOT NULL,
+                    fee_rate REAL NOT NULL,
                     notional REAL NOT NULL,
                     risk_cash REAL NOT NULL,
                     filled_quantity REAL NOT NULL DEFAULT 0,
@@ -199,13 +202,15 @@ class SQLiteRiskLedger:
         symbol: str,
         side: str,
         quantity: float,
-        notional: float,
-        risk_cash: float,
+        entry_price: float,
+        stop_loss_price: float,
         leverage: float,
         equity: float,
+        fee_rate: float = 0.0004,
         limits: RiskLimits = RiskLimits(),
         now_ms: int | None = None,
     ) -> dict[str, Any]:
+        """Reserve risk using independently calculated notional and stop risk."""
         key = str(idempotency_key or "").strip()
         sym = str(symbol or "").strip().upper()
         direction = str(side or "").strip().upper()
@@ -216,10 +221,20 @@ class SQLiteRiskLedger:
         if direction not in {"BUY", "SELL"}:
             raise ReservationRejected("Side must be BUY or SELL.")
         qty = _finite_positive(quantity, "quantity")
-        exposure = _finite_positive(notional, "notional")
-        risk = _finite_positive(risk_cash, "risk_cash")
+        entry = _finite_positive(entry_price, "entry_price")
+        stop = _finite_positive(stop_loss_price, "stop_loss_price")
         lev = _finite_positive(leverage, "leverage")
         account_equity = _finite_positive(equity, "equity")
+        fees = _finite_positive(fee_rate, "fee_rate", allow_zero=True)
+        if fees > 0.05:
+            raise ReservationRejected("fee_rate must be at most 0.05.")
+        if (direction == "BUY" and stop >= entry) or (direction == "SELL" and stop <= entry):
+            raise ReservationRejected("Stop loss is not on the protective side of entry.")
+        exposure = qty * entry
+        risk = qty * abs(entry - stop) + qty * (entry + stop) * fees
+        if not math.isfinite(exposure) or not math.isfinite(risk) or exposure <= 0 or risk <= 0:
+            raise ReservationRejected("Calculated notional or stop risk is invalid.")
+
         ts = int(now_ms if now_ms is not None else self._now_ms())
         day_start = self._utc_day_start_ms(ts)
         daily_limit = account_equity * limits.max_daily_loss_pct / 100
@@ -244,8 +259,10 @@ class SQLiteRiskLedger:
             existing = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
             if existing is not None:
                 same = (existing["symbol"] == sym and existing["side"] == direction and
-                         math.isclose(existing["quantity"], qty) and math.isclose(existing["notional"], exposure) and
-                         math.isclose(existing["risk_cash"], risk) and math.isclose(existing["leverage"], lev))
+                         math.isclose(existing["quantity"], qty) and math.isclose(existing["entry_price"], entry) and
+                         math.isclose(existing["stop_loss_price"], stop) and math.isclose(existing["fee_rate"], fees) and
+                         math.isclose(existing["notional"], exposure) and math.isclose(existing["risk_cash"], risk) and
+                         math.isclose(existing["leverage"], lev))
                 conn.rollback()
                 if same:
                     return dict(existing)
@@ -257,8 +274,8 @@ class SQLiteRiskLedger:
             if any(row["symbol"] == sym for row in active):
                 conn.rollback()
                 raise ReservationRejected("DUPLICATE_SYMBOL_ACTIVE_RESERVATION")
-            active_notional = sum(float(row["notional"]) for row in active)
-            active_risk = sum(float(row["risk_cash"]) for row in active)
+            active_notional = sum(float(row["filled_notional"]) if row["status"]=="OPEN" else float(row["notional"]) for row in active)
+            active_risk = sum(float(row["filled_risk_cash"]) if row["status"]=="OPEN" else float(row["risk_cash"]) for row in active)
             active_symbols = {row["symbol"] for row in active}
             if active_notional + exposure > total_exposure_limit:
                 conn.rollback()
@@ -304,12 +321,12 @@ class SQLiteRiskLedger:
 
             conn.execute(
                 """INSERT INTO risk_reservations
-                (idempotency_key,symbol,side,quantity,notional,risk_cash,leverage,status,created_ms,updated_ms)
-                VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                (key,sym,direction,qty,exposure,risk,lev,"RESERVED",ts,ts),
+                (idempotency_key,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,notional,risk_cash,leverage,status,created_ms,updated_ms)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key,sym,direction,qty,entry,stop,fees,exposure,risk,lev,"RESERVED",ts,ts),
             )
             conn.commit()
-            return {"idempotency_key":key,"symbol":sym,"side":direction,"quantity":qty,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
+            return {"idempotency_key":key,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
 
     def _transition(self, key: str, allowed: tuple[str, ...], target: str, *, order_id: str | None = None, now_ms: int | None = None, quantity: float | None = None, notional: float | None = None, risk_cash: float | None = None) -> dict[str, Any]:
         ts = int(now_ms if now_ms is not None else self._now_ms())
