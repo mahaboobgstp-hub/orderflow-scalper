@@ -189,10 +189,15 @@ def test_partial_fill_keeps_full_reservation_until_cancel_then_tracks_position(l
     assert ledger.status(NOW + 4)["reserved_stop_risk"] == 20
 
 
-def test_fill_cannot_exceed_reserved_quantity(ledger):
+def test_overfill_is_recorded_and_triggers_persistent_halt(ledger):
     reserve(ledger, key="partial")
-    with pytest.raises(ReservationRejected, match="FILL_EXCEEDS_RESERVED_QUANTITY"):
-        ledger.record_fill("partial", fill_id="fill-too-large", quantity=0.011, notional=1100, now_ms=NOW + 1)
+    ledger.mark_submitted("partial", "order-overfill", now_ms=NOW + 1)
+    result = ledger.record_fill("partial", fill_id="fill-over", quantity=0.011, notional=1100, now_ms=NOW + 2)
+    assert result["status"] == "OPEN"
+    assert result["quantity"] == pytest.approx(0.011)
+    assert result["risk_breach"] == ["OVERFILL_EXCEEDS_RESERVED_QUANTITY", "PER_TRADE_RISK_LIMIT_BREACHED_AFTER_FILL"]
+    assert ledger.kill_switch_status()["active"] is True
+    assert ledger.status(NOW + 3)["reserved_notional"] == 1100
 
 
 def test_fill_event_idempotency_after_full_fill_and_conflict_rejection(ledger):
@@ -300,3 +305,14 @@ def test_wrong_side_stop_is_rejected_for_long_and_short(ledger):
 def test_caller_cannot_override_calculated_notional_or_risk(ledger):
     with pytest.raises(TypeError):
         ledger.reserve_entry(idempotency_key="untrusted", symbol="BTCUSDT", side="BUY", quantity=0.01, notional=1, risk_cash=1, leverage=1, equity=10000)
+
+
+def test_fill_through_stop_is_recorded_and_halts_new_risk(ledger):
+    reserve(ledger, key="stop-cross")
+    ledger.mark_submitted("stop-cross", "order-stop-cross", now_ms=NOW + 1)
+    result = ledger.record_fill("stop-cross", fill_id="fill-stop-cross", quantity=0.01, notional=900, now_ms=NOW + 2)
+    assert result["status"] == "OPEN"
+    assert "FILL_CROSSED_PROTECTIVE_STOP" in result["risk_breach"]
+    assert ledger.kill_switch_status()["active"] is True
+    with pytest.raises(ReservationRejected, match="KILL_SWITCH"):
+        reserve(ledger, key="blocked-after-stop-cross", symbol="ETHUSDT", now_ms=NOW + 3)
