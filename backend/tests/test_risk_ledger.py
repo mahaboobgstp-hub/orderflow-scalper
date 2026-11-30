@@ -121,7 +121,8 @@ def test_consecutive_loss_limit_blocks_new_entries(ledger):
         ledger.mark_submitted(key, f"order-{idx}", now_ms=NOW + idx + 10)
         ledger.confirm_fill(key, quantity=0.01, notional=1000, now_ms=NOW + idx + 20)
         ledger.record_close(key, net_pnl=-1, now_ms=NOW + idx + 30)
-    with pytest.raises(ReservationRejected, match="CONSECUTIVE_LOSS"):
+    assert ledger.kill_switch_status()["active"] is True
+    with pytest.raises(ReservationRejected, match="KILL_SWITCH"):
         reserve(ledger, key="next", symbol="ADAUSDT", risk_cash=1, limits=limits, now_ms=NOW + 100)
 
 
@@ -341,3 +342,28 @@ def test_partial_fill_slippage_updates_reserved_totals_and_halts_if_risk_breache
     assert summary["reserved_notional"] == pytest.approx(1040)
     assert summary["reserved_stop_risk"] == pytest.approx(90)
     assert summary["kill_switch"]["active"] is True
+
+
+def test_daily_realized_loss_limit_activates_persistent_halt(ledger):
+    reserve(ledger, key="daily-loss")
+    ledger.mark_submitted("daily-loss", "order-daily-loss", now_ms=NOW + 1)
+    ledger.confirm_fill("daily-loss", quantity=0.01, notional=1000, now_ms=NOW + 2)
+    closed = ledger.record_close("daily-loss", net_pnl=-200, now_ms=NOW + 3)
+    assert closed["risk_halt"] is True
+    assert "DAILY_REALIZED_LOSS_LIMIT_REACHED" in closed["risk_halt_reasons"]
+    assert ledger.kill_switch_status()["active"] is True
+    with pytest.raises(ReservationRejected, match="KILL_SWITCH"):
+        reserve(ledger, key="daily-loss-next", symbol="ETHUSDT", now_ms=NOW + 4)
+
+
+def test_daily_loss_plus_open_risk_triggers_halt(ledger):
+    reserve(ledger, key="open-risk")
+    ledger.mark_submitted("open-risk", "order-open-risk", now_ms=NOW + 1)
+    ledger.confirm_fill("open-risk", quantity=0.01, notional=1000, now_ms=NOW + 2)
+    reserve(ledger, key="loss-trade", symbol="ETHUSDT", risk_cash=10, now_ms=NOW + 3)
+    ledger.mark_submitted("loss-trade", "order-loss-trade", now_ms=NOW + 4)
+    ledger.confirm_fill("loss-trade", quantity=0.01, notional=1000, now_ms=NOW + 5)
+    closed = ledger.record_close("loss-trade", net_pnl=-190, now_ms=NOW + 6)
+    assert closed["risk_halt"] is True
+    assert "DAILY_LOSS_PLUS_OPEN_RISK_LIMIT_REACHED" in closed["risk_halt_reasons"]
+    assert ledger.kill_switch_status()["active"] is True
