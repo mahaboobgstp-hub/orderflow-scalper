@@ -108,6 +108,18 @@ class SQLiteRiskLedger:
         finally:
             conn.close()
 
+    @staticmethod
+    def _active_totals(row) -> tuple[float, float]:
+        status = row["status"]
+        if status == "OPEN":
+            return float(row["filled_notional"]), float(row["filled_risk_cash"])
+        if status in ("PARTIAL", "UNKNOWN") and float(row["filled_quantity"]) > 0:
+            remaining = max(0.0, float(row["quantity"]) - float(row["filled_quantity"]))
+            remaining_notional = remaining * float(row["entry_price"])
+            remaining_risk = remaining * abs(float(row["entry_price"]) - float(row["stop_loss_price"])) + remaining * (float(row["entry_price"]) + float(row["stop_loss_price"])) * float(row["fee_rate"])
+            return float(row["filled_notional"]) + remaining_notional, float(row["filled_risk_cash"]) + remaining_risk
+        return float(row["notional"]), float(row["risk_cash"])
+
     def _initialize(self) -> None:
         with self._connection() as conn:
             conn.executescript("""
@@ -119,6 +131,13 @@ class SQLiteRiskLedger:
                     entry_price REAL NOT NULL,
                     stop_loss_price REAL NOT NULL,
                     fee_rate REAL NOT NULL,
+                    equity REAL NOT NULL,
+                    max_daily_loss_cash REAL NOT NULL,
+                    max_total_exposure_cash REAL NOT NULL,
+                    max_total_open_risk_cash REAL NOT NULL,
+                    max_position_notional_cash REAL NOT NULL,
+                    max_risk_per_trade_cash REAL NOT NULL,
+                    max_consecutive_losses INTEGER NOT NULL,
                     notional REAL NOT NULL,
                     risk_cash REAL NOT NULL,
                     filled_quantity REAL NOT NULL DEFAULT 0,
@@ -269,13 +288,13 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_ORDER")
 
             active = conn.execute(
-                "SELECT symbol,notional,risk_cash,status,filled_notional,filled_risk_cash,created_ms FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
+                "SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
             ).fetchall()
             if any(row["symbol"] == sym for row in active):
                 conn.rollback()
                 raise ReservationRejected("DUPLICATE_SYMBOL_ACTIVE_RESERVATION")
-            active_notional = sum(float(row["filled_notional"]) if row["status"]=="OPEN" else float(row["notional"]) for row in active)
-            active_risk = sum(float(row["filled_risk_cash"]) if row["status"]=="OPEN" else float(row["risk_cash"]) for row in active)
+            active_notional = sum(self._active_totals(row)[0] for row in active)
+            active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
             if active_notional + exposure > total_exposure_limit:
                 conn.rollback()
@@ -293,7 +312,7 @@ class SQLiteRiskLedger:
             ).fetchall()
             daily_net = sum(float(row["net_pnl"]) for row in closed_today)
             daily_loss = max(0.0, -daily_net)
-            if daily_loss >= daily_limit or daily_loss + risk > daily_limit:
+            if daily_loss >= daily_limit or daily_loss + active_risk + risk > daily_limit:
                 conn.rollback()
                 raise ReservationRejected("DAILY_LOSS_RISK_BUDGET_EXCEEDED")
 
@@ -321,9 +340,9 @@ class SQLiteRiskLedger:
 
             conn.execute(
                 """INSERT INTO risk_reservations
-                (idempotency_key,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,notional,risk_cash,leverage,status,created_ms,updated_ms)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (key,sym,direction,qty,entry,stop,fees,exposure,risk,lev,"RESERVED",ts,ts),
+                (idempotency_key,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,created_ms,updated_ms)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",ts,ts),
             )
             conn.commit()
             return {"idempotency_key":key,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
