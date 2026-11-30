@@ -27,8 +27,10 @@ def reserve(ledger, key="k1", symbol="BTCUSDT", **kwargs):
         "stop_loss_price",
         entry_price - requested_risk / quantity if str(side).upper() == "BUY" else entry_price + requested_risk / quantity,
     )
+    client_order_id = kwargs.pop("client_order_id", f"client-{key}")
     params = dict(
         idempotency_key=key,
+        client_order_id=client_order_id,
         symbol=symbol,
         side=side,
         quantity=quantity,
@@ -253,7 +255,7 @@ def test_reconciliation_of_unknown_no_fill_releases_reservation(ledger):
     reserve(ledger, key="uncertain")
     ledger.mark_submitted("uncertain", "order-uncertain", now_ms=NOW + 1)
     ledger.mark_unknown("uncertain", now_ms=NOW + 2)
-    resolved = ledger.resolve_unknown("uncertain", reconciliation_id="recon-cancel-1", exchange_status="CANCELED", order_id="order-uncertain", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
+    resolved = ledger.resolve_unknown("uncertain", reconciliation_id="recon-cancel-1", exchange_status="CANCELED", client_order_id="client-uncertain", order_id="order-uncertain", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
     assert resolved["status"] == "RELEASED"
     assert ledger.status(NOW + 4)["active_reservations"] == 0
 
@@ -263,7 +265,7 @@ def test_reconciliation_of_unknown_partial_fill_keeps_only_filled_position(ledge
     ledger.mark_submitted("uncertain-partial", "order-uncertain-partial", now_ms=NOW + 1)
     ledger.record_fill("uncertain-partial", fill_id="known-fill", quantity=0.003, notional=300, now_ms=NOW + 2)
     ledger.mark_unknown("uncertain-partial", now_ms=NOW + 3)
-    resolved = ledger.resolve_unknown("uncertain-partial", reconciliation_id="recon-cancel-partial", exchange_status="CANCELED", order_id="order-uncertain-partial", filled_quantity=0.003, filled_notional=300, now_ms=NOW + 4)
+    resolved = ledger.resolve_unknown("uncertain-partial", reconciliation_id="recon-cancel-partial", exchange_status="CANCELED", client_order_id="client-uncertain-partial", order_id="order-uncertain-partial", filled_quantity=0.003, filled_notional=300, now_ms=NOW + 4)
     assert resolved["status"] == "OPEN"
     assert resolved["quantity"] == pytest.approx(0.003)
     assert ledger.status(NOW + 5)["reserved_notional"] == 300
@@ -274,7 +276,7 @@ def test_unknown_order_reconciliation_is_idempotent_and_rejects_key_conflict(led
     reserve(ledger, key="recon-idempotent")
     ledger.mark_submitted("recon-idempotent", "order-recon", now_ms=NOW + 1)
     ledger.mark_unknown("recon-idempotent", now_ms=NOW + 2)
-    args = dict(reconciliation_id="recon-key", exchange_status="REJECTED", order_id="order-recon", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
+    args = dict(reconciliation_id="recon-key", exchange_status="REJECTED", client_order_id="client-recon-idempotent", order_id="order-recon", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
     first = ledger.resolve_unknown("recon-idempotent", **args)
     second = ledger.resolve_unknown("recon-idempotent", **args)
     assert first["status"] == second["status"] == "RELEASED"
@@ -287,9 +289,9 @@ def test_unknown_order_reconciliation_requires_terminal_and_matching_order_id(le
     ledger.mark_submitted("recon-invalid", "order-valid", now_ms=NOW + 1)
     ledger.mark_unknown("recon-invalid", now_ms=NOW + 2)
     with pytest.raises(ReservationRejected, match="TERMINAL_EXCHANGE_STATUS"):
-        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-status", exchange_status="NEW", order_id="order-valid", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
+        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-status", exchange_status="NEW", client_order_id="client-recon-invalid", order_id="order-valid", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
     with pytest.raises(ReservationRejected, match="ORDER_ID_MISMATCH"):
-        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-id", exchange_status="CANCELED", order_id="wrong-order", filled_quantity=0, filled_notional=0, now_ms=NOW + 4)
+        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-id", exchange_status="CANCELED", client_order_id="client-recon-invalid", order_id="wrong-order", filled_quantity=0, filled_notional=0, now_ms=NOW + 4)
 
 
 def test_notional_and_stop_risk_are_derived_from_price_inputs(ledger):
@@ -325,12 +327,12 @@ def test_reconciliation_records_overfill_and_triggers_kill_switch(ledger):
     reserve(ledger, key="recon-overfill")
     ledger.mark_submitted("recon-overfill", "order-recon-overfill", now_ms=NOW + 1)
     ledger.mark_unknown("recon-overfill", now_ms=NOW + 2)
-    result = ledger.resolve_unknown("recon-overfill", reconciliation_id="recon-overfill-id", exchange_status="FILLED", order_id="order-recon-overfill", filled_quantity=0.011, filled_notional=1100, now_ms=NOW + 3)
+    result = ledger.resolve_unknown("recon-overfill", reconciliation_id="recon-overfill-id", exchange_status="FILLED", client_order_id="client-recon-overfill", order_id="order-recon-overfill", filled_quantity=0.011, filled_notional=1100, now_ms=NOW + 3)
     assert result["status"] == "OPEN"
     assert result["quantity"] == pytest.approx(0.011)
     assert result["risk_breach"] == ["RECONCILED_OVERFILL_EXCEEDS_RESERVED_QUANTITY", "RECONCILED_PER_TRADE_RISK_LIMIT_BREACHED"]
     assert ledger.kill_switch_status()["active"] is True
-    replay = ledger.resolve_unknown("recon-overfill", reconciliation_id="recon-overfill-id", exchange_status="FILLED", order_id="order-recon-overfill", filled_quantity=0.011, filled_notional=1100, now_ms=NOW + 4)
+    replay = ledger.resolve_unknown("recon-overfill", reconciliation_id="recon-overfill-id", exchange_status="FILLED", client_order_id="client-recon-overfill", order_id="order-recon-overfill", filled_quantity=0.011, filled_notional=1100, now_ms=NOW + 4)
     assert replay["risk_breach"] == result["risk_breach"]
 
 
