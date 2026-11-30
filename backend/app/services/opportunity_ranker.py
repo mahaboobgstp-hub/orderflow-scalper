@@ -4,20 +4,16 @@ This module consumes existing scanner rows and re-ranks them for review. It is
 read-only and deliberately emits no buy/sell signal or execution instruction.
 """
 from __future__ import annotations
-
 from typing import Any
-
-
+import math
 class OpportunityRanker:
     """Rank scanner rows using bounded, transparent quality proxies."""
-
     def __init__(self, min_volume_usdt: float = 5_000_000,
                  max_spread_pct: float = 0.12,
                  preferred_range_pct: float = 8.0):
         self.min_volume_usdt = max(float(min_volume_usdt), 1.0)
         self.max_spread_pct = max(float(max_spread_pct), 0.0001)
         self.preferred_range_pct = max(float(preferred_range_pct), 0.1)
-
     @staticmethod
     def _num(row: dict[str, Any], key: str, default: float = 0.0) -> float:
         try:
@@ -25,11 +21,9 @@ class OpportunityRanker:
             return value if value == value and abs(value) != float("inf") else default
         except (TypeError, ValueError):
             return default
-
     @staticmethod
     def _cap(value: float, ceiling: float = 100.0) -> float:
         return max(0.0, min(ceiling, value))
-
     def rank(self, rows: list[dict[str, Any]]) -> dict[str, Any]:
         ranked = []
         for source in rows:
@@ -48,13 +42,14 @@ class OpportunityRanker:
                     accel = None
             except (TypeError, ValueError):
                 accel = None
-
-            volume_score = self._cap(volume / self.min_volume_usdt * 25)
-            spread_score = self._cap((self.max_spread_pct / max(spread, 0.0001)) * 20) if spread > 0 else 20
-            range_score = self._cap((range_pct / self.preferred_range_pct) * 15)
-            activity_score = self._cap(trades / 10000 * 20)
+            volume_ratio = max(volume, 0.0) / self.min_volume_usdt
+            volume_score = 25 * min(math.log1p(volume_ratio) / math.log1p(20), 1.0)
+            spread_score = 20 * (self.max_spread_pct / (self.max_spread_pct + max(spread, 0.0)))
+            range_score = 15 * (max(range_pct, 0.0) / (max(range_pct, 0.0) + self.preferred_range_pct))
+            activity_ratio = max(trades, 0.0) / 10000.0
+            activity_score = 20 * min(math.log1p(activity_ratio) / math.log1p(100), 1.0)
             momentum_score = self._cap((momentum + 10) * 0.75, 15)
-            acceleration_score = self._cap((accel or 0) * 5, 5) if accel is not None else 0
+            acceleration_score = self._cap(max(accel - 1.0, 0.0) * 5, 5) if accel is not None else 0
             total = round(volume_score + spread_score + range_score + activity_score + momentum_score + acceleration_score, 2)
             flags = []
             if volume < self.min_volume_usdt:
