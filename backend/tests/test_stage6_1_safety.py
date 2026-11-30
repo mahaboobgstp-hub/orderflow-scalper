@@ -308,3 +308,31 @@ def test_demo_order_service_risk_gate_rejects_when_kill_switch_active(tmp_path):
             equity=10000,
             fee_rate=0.0001,
         )
+
+
+def test_order_service_fails_closed_when_ledger_storage_errors():
+    import sqlite3
+    class BrokenLedger:
+        def reserve_entry(self, **kwargs):
+            raise sqlite3.OperationalError("disk unavailable")
+    service = DemoOrderService(risk_ledger=BrokenLedger())
+    with pytest.raises(OrderRejected, match="Risk ledger unavailable"):
+        service.reserve_entry_risk(
+            idempotency_key="storage-error",
+            client_order_id="storage-error-order",
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.01,
+            entry_price=100000,
+            stop_loss_price=95100,
+            leverage=1,
+            equity=10000,
+            fee_rate=0.0001,
+        )
+
+
+def test_app_wires_order_service_to_shared_persistent_risk_ledger(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORDERFLOW_RISK_DB", str(tmp_path / "shared-risk.sqlite3"))
+    from app.main import app
+    with TestClient(app):
+        assert app.state.demo_order_service.risk_ledger is app.state.demo_risk_ledger
