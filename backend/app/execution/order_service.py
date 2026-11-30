@@ -183,6 +183,32 @@ class DemoOrderService:
                         f"notional of {min_notional}."
                     )
 
+    def _risk_action(self, method_name: str, *args, **kwargs):
+        try:
+            return getattr(self.risk_ledger, method_name)(*args, **kwargs)
+        except ReservationRejected as exc:
+            raise OrderRejected(str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise OrderRejected("Risk ledger unavailable; fail closed. No order may be submitted.") from exc
+
+    def mark_entry_submitted(self, idempotency_key: str, exchange_order_id: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_submitted", idempotency_key, exchange_order_id, now_ms=now_ms)
+
+    def mark_entry_unknown(self, idempotency_key: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_unknown", idempotency_key, now_ms=now_ms)
+
+    def record_entry_fill(self, idempotency_key: str, *, fill_id: str, quantity: float, notional: float, order_id: str | None = None, now_ms: int | None = None) -> dict:
+        return self._risk_action("record_fill", idempotency_key, fill_id=fill_id, quantity=quantity, notional=notional, order_id=order_id, now_ms=now_ms)
+
+    def release_entry_confirmed(self, idempotency_key: str, *, reason: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("release_confirmed", idempotency_key, reason=reason, now_ms=now_ms)
+
+    def reconcile_entry_unknown(self, idempotency_key: str, *, reconciliation_id: str, exchange_status: str, client_order_id: str, order_id: str | None = None, filled_quantity: float, filled_notional: float, now_ms: int | None = None) -> dict:
+        return self._risk_action("resolve_unknown", idempotency_key, reconciliation_id=reconciliation_id, exchange_status=exchange_status, client_order_id=client_order_id, order_id=order_id, filled_quantity=filled_quantity, filled_notional=filled_notional, now_ms=now_ms)
+
+    def close_position_confirmed(self, idempotency_key: str, *, net_pnl: float, now_ms: int | None = None) -> dict:
+        return self._risk_action("record_close", idempotency_key, net_pnl=net_pnl, now_ms=now_ms)
+
     async def place_market_order(self, *, symbol: str, side: str, quantity: float) -> dict:
         # Intentionally fail closed. Order submission stays disabled until the
         # full risk reservation, fill, protective-order, and reconciliation
