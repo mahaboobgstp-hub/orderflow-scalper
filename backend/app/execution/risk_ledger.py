@@ -188,12 +188,21 @@ class SQLiteRiskLedger:
                     trigger_price REAL NOT NULL,
                     client_order_id TEXT NOT NULL UNIQUE,
                     exchange_order_id TEXT UNIQUE,
-                    status TEXT NOT NULL CHECK(status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN','CANCELED','FAILED')),
+                    status TEXT NOT NULL CHECK(status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN','CANCELED','FAILED','TRIGGERED')),
                     failure_reason TEXT,
                     created_ms INTEGER NOT NULL,
                     updated_ms INTEGER NOT NULL,
                     UNIQUE(idempotency_key,role),
                     FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
+                );
+                CREATE TABLE IF NOT EXISTS risk_protection_reconciliation_events (
+                    reconciliation_id TEXT PRIMARY KEY,
+                    protection_id TEXT NOT NULL,
+                    client_order_id TEXT NOT NULL,
+                    exchange_status TEXT NOT NULL,
+                    exchange_order_id TEXT,
+                    created_ms INTEGER NOT NULL,
+                    FOREIGN KEY(protection_id) REFERENCES risk_protective_orders(protection_id)
                 );
                 CREATE TABLE IF NOT EXISTS risk_control_state (
                     singleton_id INTEGER PRIMARY KEY CHECK(singleton_id=1),
@@ -748,6 +757,51 @@ class SQLiteRiskLedger:
             position=conn.execute("SELECT status FROM risk_reservations WHERE idempotency_key=?",(row["idempotency_key"],)).fetchone()
             if position and position["status"]=="OPEN":
                 conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTION_REMOVED_FROM_OPEN_POSITION:{protection_id}"[:160],ts))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
+
+    def reconcile_protection(self, protection_id: str, *, reconciliation_id: str, client_order_id: str, exchange_status: str, exchange_order_id: str | None = None, now_ms: int | None = None) -> dict:
+        recon_id=str(reconciliation_id or "").strip()
+        client_id=str(client_order_id or "").strip()
+        status=str(exchange_status or "").strip().upper()
+        order_id=str(exchange_order_id or "").strip() or None
+        if not recon_id or len(recon_id)>128:
+            raise ReservationRejected("A 1-128 character protection reconciliation ID is required.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}",client_id):
+            raise ReservationRejected("A valid protective client order ID is required for reconciliation.")
+        if status not in {"NEW","ACTIVE","WORKING","CANCELED","EXPIRED","REJECTED","FILLED"}:
+            raise ReservationRejected("PROTECTIVE_RECONCILIATION_REQUIRES_KNOWN_EXCHANGE_STATUS")
+        ts=int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
+            if row is None:
+                conn.rollback()
+                raise ReservationRejected("UNKNOWN_PROTECTION_ID")
+            if row["client_order_id"]!=client_id:
+                conn.rollback()
+                raise ReservationRejected("PROTECTIVE_CLIENT_ORDER_ID_MISMATCH")
+            resolved_order_id=order_id or row["exchange_order_id"]
+            if row["exchange_order_id"] and order_id and row["exchange_order_id"]!=order_id:
+                conn.rollback()
+                raise ReservationRejected("PROTECTIVE_EXCHANGE_ORDER_ID_MISMATCH")
+            previous=conn.execute("SELECT * FROM risk_protection_reconciliation_events WHERE reconciliation_id=?",(recon_id,)).fetchone()
+            if previous is not None:
+                same=(previous["protection_id"]==protection_id and previous["client_order_id"]==client_id and previous["exchange_status"]==status and previous["exchange_order_id"]==resolved_order_id)
+                conn.rollback()
+                if same:
+                    return dict(row)
+                raise ReservationRejected("PROTECTION_RECONCILIATION_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
+            new_state={"NEW":"CONFIRMED","ACTIVE":"CONFIRMED","WORKING":"CONFIRMED","CANCELED":"CANCELED","EXPIRED":"CANCELED","REJECTED":"FAILED","FILLED":"TRIGGERED"}[status]
+            if row["status"] not in {"PLANNED","SUBMITTED","UNKNOWN","CONFIRMED"}:
+                conn.rollback()
+                raise ReservationRejected("INVALID_PROTECTION_RECONCILIATION_TRANSITION")
+            conn.execute("INSERT INTO risk_protection_reconciliation_events(reconciliation_id,protection_id,client_order_id,exchange_status,exchange_order_id,created_ms) VALUES(?,?,?,?,?,?)",(recon_id,protection_id,client_id,status,resolved_order_id,ts))
+            conn.execute("UPDATE risk_protective_orders SET status=?,exchange_order_id=?,updated_ms=?,failure_reason=? WHERE protection_id=?",(new_state,resolved_order_id,ts,("EXCHANGE_REJECTED" if new_state=="FAILED" else row["failure_reason"]),protection_id))
+            position=conn.execute("SELECT status FROM risk_reservations WHERE idempotency_key=?",(row["idempotency_key"],)).fetchone()
+            if position and position["status"]=="OPEN" and new_state in {"CANCELED","FAILED","TRIGGERED"}:
+                reason={"CANCELED":"PROTECTIVE_ORDER_CANCELED_ON_OPEN_POSITION","FAILED":"PROTECTIVE_ORDER_REJECTED_ON_OPEN_POSITION","TRIGGERED":"PROTECTIVE_ORDER_TRIGGERED_REQUIRES_POSITION_RECONCILIATION"}[new_state]
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"{reason}:{protection_id}"[:160],ts))
             conn.commit()
             return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
 
