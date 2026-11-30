@@ -26,9 +26,14 @@ def test_accepts_exact_demo_host():
 
 
 @pytest.mark.asyncio
-async def test_execution_is_locked_even_when_flag_enabled(monkeypatch):
-    from types import SimpleNamespace
-    import app.execution.order_service as order_service_module
+async def test_execution_is_locked_even_when_flag_enabled():
+    service = DemoOrderService()
+    with pytest.raises(OrderRejected, match="safety-locked"):
+        await service.place_market_order(
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.001,
+        )
 
     monkeypatch.setattr(
         order_service_module,
