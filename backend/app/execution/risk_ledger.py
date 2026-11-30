@@ -380,7 +380,18 @@ class SQLiteRiskLedger:
         return self._transition(key,("RESERVED",),"SUBMITTED",order_id=str(order_id),now_ms=now_ms)
 
     def mark_unknown(self, key: str, now_ms: int | None = None) -> dict[str, Any]:
-        return self._transition(key,("RESERVED","SUBMITTED","PARTIAL"),"UNKNOWN",now_ms=now_ms)
+        # Unknown exchange outcome is a global halt until authoritative reconciliation.
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
+            if row is None or row["status"] not in ("RESERVED","SUBMITTED","PARTIAL"):
+                conn.rollback()
+                raise ReservationRejected("INVALID_UNKNOWN_ORDER_TRANSITION")
+            conn.execute("UPDATE risk_reservations SET status='UNKNOWN',updated_ms=? WHERE idempotency_key=?",(ts,key))
+            conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"UNKNOWN_EXCHANGE_ORDER:{key}"[:160],ts))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
 
     def confirm_fill(self, key: str, *, quantity: float, notional: float, order_id: str | None = None, now_ms: int | None = None, fill_id: str | None = None) -> dict[str, Any]:
         # Compatibility wrapper for a single complete fill. Multi-fill orders call record_fill.
