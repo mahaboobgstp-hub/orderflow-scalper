@@ -53,12 +53,17 @@ class BinanceDemoClient:
         url = f"{self.base_url}{path}?{query}&signature={signature}"
         headers = {"X-MBX-APIKEY": self.api_key}
 
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.request(
-                method,
-                url,
-                headers=headers,
-            )
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.request(
+                    method,
+                    url,
+                    headers=headers,
+                )
+        except httpx.TimeoutException as exc:
+            raise BinanceDemoError("Binance Demo request timed out; order state may be unknown and must be reconciled before retry.") from exc
+        except httpx.RequestError as exc:
+            raise BinanceDemoError("Binance Demo network request failed; order state may be unknown and must be reconciled before retry.") from exc
 
         if response.is_error:
             try:
@@ -74,8 +79,13 @@ class BinanceDemoClient:
     async def _public_get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self.base_url}{path}"
 
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.get(url, params=params or {})
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.get(url, params=params or {})
+        except httpx.TimeoutException as exc:
+            raise BinanceDemoError("Binance Demo public request timed out.") from exc
+        except httpx.RequestError as exc:
+            raise BinanceDemoError("Binance Demo public network request failed.") from exc
 
         if response.is_error:
             try:
@@ -122,6 +132,8 @@ class BinanceDemoClient:
         sym = self._validate_symbol(symbol)
         if (order_id is None) == (client_order_id is None):
             raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
+        if order_id is not None and not str(order_id).strip():
+            raise BinanceDemoError("order_id must be non-empty.")
         params = {"symbol": sym}
         if order_id is not None:
             params["orderId"] = str(order_id)
