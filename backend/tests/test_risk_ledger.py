@@ -528,3 +528,45 @@ def test_protective_client_id_conflict_triggers_persistent_halt(ledger):
     with pytest.raises(ReservationRejected, match="PROTECTIVE_CLIENT_ORDER_ID_ALREADY_USED"):
         ledger.register_protection("protection-id-conflict", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="shared-protection-id")
     assert ledger.kill_switch_status()["active"] is True
+
+
+def test_existing_incompatible_schema_fails_closed_without_data_loss(tmp_path):
+    import sqlite3
+    path=tmp_path / "legacy-risk.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.executescript("""
+            CREATE TABLE risk_reservations (
+                idempotency_key TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                quantity REAL NOT NULL,
+                notional REAL NOT NULL,
+                risk_cash REAL NOT NULL,
+                leverage REAL NOT NULL,
+                status TEXT NOT NULL,
+                exchange_order_id TEXT UNIQUE,
+                created_ms INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL
+            );
+            CREATE TABLE risk_closed_trades (
+                idempotency_key TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                net_pnl REAL NOT NULL,
+                closed_ms INTEGER NOT NULL
+            );
+            CREATE TABLE risk_control_state (
+                singleton_id INTEGER PRIMARY KEY,
+                kill_switch_active INTEGER NOT NULL,
+                kill_switch_reason TEXT,
+                updated_ms INTEGER NOT NULL
+            );
+            INSERT INTO risk_reservations VALUES ('legacy-key','BTCUSDT','BUY',0.01,1000,50,1,'RESERVED',NULL,1,1);
+            INSERT INTO risk_control_state VALUES (1,0,NULL,1);
+        """)
+    with pytest.raises(RiskLedgerError, match="schema is incompatible"):
+        SQLiteRiskLedger(str(path))
+    with sqlite3.connect(path) as conn:
+        preserved=conn.execute("SELECT idempotency_key,status FROM risk_reservations").fetchone()
+        halt=conn.execute("SELECT kill_switch_active,kill_switch_reason FROM risk_control_state").fetchone()
+    assert preserved == ("legacy-key","RESERVED")
+    assert halt == (1,"SCHEMA_MIGRATION_REQUIRED")
