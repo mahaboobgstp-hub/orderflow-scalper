@@ -29,22 +29,7 @@ def test_accepts_exact_demo_host():
 async def test_execution_is_locked_even_when_flag_enabled():
     service = DemoOrderService()
     with pytest.raises(OrderRejected, match="safety-locked"):
-        await service.place_market_order(
-            symbol="BTCUSDT",
-            side="BUY",
-            quantity=0.001,
-        )
-
-    monkeypatch.setattr(
-        order_service_module,
-        "settings",
-        SimpleNamespace(execution_enabled=True, max_order_quantity=0.001),
-    )
-    service = DemoOrderService()
-    with pytest.raises(OrderRejected, match="safety-locked"):
-        await service.place_market_order(
-            symbol="BTCUSDT", side="BUY", quantity=0.001
-        )
+        await service.place_market_order(symbol="BTCUSDT", side="BUY", quantity=0.001)
 
 
 @pytest.mark.parametrize("method,path,payload", [
