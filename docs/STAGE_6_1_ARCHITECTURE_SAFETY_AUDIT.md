@@ -46,3 +46,22 @@
 - Add demo execution risk limits (notional, daily loss, order frequency, kill switch).
 - Ensure demo order entry requires a protective plan.
 - Add unit/API tests proving guardrails block unsafe requests and allow safe test cases.
+
+
+## Remediation update (2026-11-30)
+
+### Implemented safety changes
+- Demo API base URL now accepts only HTTPS `demo-fapi.binance.com`, rejecting HTTP, other hosts, suffix spoofing, credentials, custom ports, paths, query strings, and fragments.
+- `/api/demo/account` and `/api/demo/orders` now require the existing control-token authentication helper.
+- Demo order route checks the risk-engine emergency kill switch and returns 423 when active.
+- Demo order service now fail-closes with an explicit safety lock. No demo order can be sent until risk limits, protective-order placement, and reconciliation are implemented and verified.
+- Added `backend/tests/test_stage6_1_safety.py` covering unsafe URL rejection, exact-host acceptance, execution lock, and unauthenticated route rejection.
+
+### Current gate decision
+The security hardening code is committed to `stage6-1-safety-audit`. The demo order path is deliberately non-executable, which prevents exposure while remaining safety work is incomplete. However, the Stage 6.1 test suite **has not been executed**: the Vercel sandbox became unavailable/forbidden during the test rerun. Therefore certification is **PENDING VERIFICATION**, not passed. Next step is to run the new tests and focused regressions in an available CI runner; then inspect failures and remediate before final gate.
+
+### Commits
+- Host allowlist: `9051c2cc0260fb85a6b87ee0ed78e2b83e1609b4`
+- Fail-closed order service: `b4348dc03f2a2b05b14d041bdc6499de51f449ae`
+- API auth and kill switch: `4bc1396ac80c887167ec23de79419f62a5c862e6`
+- Guardrail tests: `78477b7533bfddf8b37c2e48bb810faf64d03a51`
