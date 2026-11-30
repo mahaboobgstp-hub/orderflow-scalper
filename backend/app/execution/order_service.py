@@ -167,6 +167,10 @@ class DemoOrderService:
         quantity: float,
     ) -> dict:
 
+        # Fail closed until protective orders, notional/risk controls, and
+        # restart reconciliation are integrated and independently verified.
+        raise OrderRejected("Demo execution is safety-locked pending verified risk and protective-order integration (Stage 6.7).")
+
         # Execution must be explicitly enabled
         if not settings.execution_enabled:
             raise OrderRejected(
