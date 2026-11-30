@@ -164,3 +164,22 @@ The security hardening code is committed to `stage6-1-safety-audit`. The demo or
 - Backend compile/tests: **593 passed / 15 subtests passed**.
 - Infrastructure/contracts: **593 passed / 15 subtests passed**.
 - Docker image build: **passed**.
+
+
+### Protective-order ledger and schema guard — checkpoint `d1c708ee`
+- Added durable per-position protective-order records for STOP_LOSS and TAKE_PROFIT with unique client IDs and exchange IDs.
+- Protection states: PLANNED, SUBMITTED, CONFIRMED, UNKNOWN, CANCELED, FAILED, TRIGGERED.
+- Stop-loss must match the risk reservation stop; TP must be on the favorable side; protection side must close the position.
+- Both stop and TP must be exchange-confirmed before status marks a position fully protected.
+- Invalid protection plans, duplicate client IDs, unknown protective orders, failed protective orders, cancellation while a position is open, and triggered protective orders activate the persistent kill switch.
+- Protective orders can be reconciled by client ID when exchange order ID is unavailable.
+- Ledger status exposes protected/unprotected position coverage.
+- Position close accounting is blocked while resting/unknown protective orders remain active, preventing orphan close orders.
+- Schema version 3 is recorded. Existing incompatible risk-ledger schemas fail closed, activate a migration-required halt, and preserve existing records rather than silently using incompatible columns.
+- Render persistent-disk path is documented in `backend/.env.example` as `/var/data/orderflow-risk.sqlite3`; actual disk configuration is still unverified.
+
+### Latest full CI checkpoint — `d1c708ee`
+- Backend: **606 passed / 15 subtests passed**.
+- Infrastructure/contracts: **606 passed / 15 subtests passed**.
+- Docker image build: **passed**.
+- One Starlette/httpx deprecation warning remains; it is non-failing and not suppressed.
