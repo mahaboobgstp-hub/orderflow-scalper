@@ -472,6 +472,13 @@ def test_protection_registration_rejects_wrong_side_and_wrong_stop_price(ledger)
         ledger.register_protection("invalid-protection", role="STOP_LOSS", side="SELL", trigger_price=94000, client_order_id="bad-protection-price")
     with pytest.raises(ReservationRejected, match="DIRECTION_INVALID"):
         ledger.register_protection("invalid-protection", role="TAKE_PROFIT", side="SELL", trigger_price=99000, client_order_id="bad-protection-tp")
+    assert ledger.kill_switch_status()["active"] is True
+
+
+def test_unprotected_open_position_is_reported_by_status(ledger):
+    open_position(ledger, key="unprotected-status")
+    status = ledger.status(NOW + 3)
+    assert status["unprotected_open_positions"] == [{"idempotency_key":"unprotected-status","symbol":"BTCUSDT","missing_or_unconfirmed_roles":["STOP_LOSS","TAKE_PROFIT"]}]
 
 
 def test_unknown_protective_order_triggers_global_halt(ledger):
