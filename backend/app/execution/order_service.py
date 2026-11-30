@@ -1,4 +1,5 @@
 
+import sqlite3
 from decimal import Decimal, InvalidOperation
 
 from app.execution.binance_demo_client import BinanceDemoClient
