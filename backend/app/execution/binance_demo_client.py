@@ -150,8 +150,10 @@ class BinanceDemoClient:
 
     async def cancel_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
         sym = self._validate_symbol(symbol)
-        if (order_id is None) == (client_order_id is None):
+        if (order_id is None == (client_order_id is None):
             raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
+        if order_id is not None and not str(order_id).strip():
+            raise BinanceDemoError("order_id must be non-empty.")
         params = {"symbol": sym}
         if order_id is not None:
             params["orderId"] = str(order_id)
