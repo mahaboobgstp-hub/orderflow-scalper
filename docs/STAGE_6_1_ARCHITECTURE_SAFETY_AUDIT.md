@@ -146,3 +146,21 @@ The security hardening code is committed to `stage6-1-safety-audit`. The demo or
 - Infrastructure/contract suite: **582 passed / 15 subtests passed**.
 - Docker image build: **passed**.
 - Client primitives are unit-tested with mocked exchange responses only; no real Binance Demo order has been placed.
+
+
+### Service-boundary risk lifecycle integration — checkpoint `aea10acd`
+- `DemoOrderService` now receives the same persistent risk ledger instance used by the API.
+- Added service-level atomic risk reservation and lifecycle wrappers for submit acknowledgement, unknown outcome, fills, confirmed release, terminal reconciliation, and confirmed close/P&L.
+- Storage failures at the service risk boundary are translated to fail-closed order rejection.
+- The order-submission method was simplified to a hard lock; unreachable order-submission code was removed so configuration cannot bypass the lock.
+- Tests prove service-level reservation, kill-switch rejection, lifecycle transitions, unknown-outcome reconciliation, shared-ledger wiring, storage failure handling, and unconditional execution lock.
+
+### Client order-id persistence
+- Risk reservations now persist the exchange client-order ID as a unique, validated identifier.
+- Unknown orders can be reconciled by the known client ID even when the exchange order ID was never returned.
+- If an exchange order ID was already known, client-ID reconciliation preserves it rather than erasing it.
+
+### CI checkpoint `aea10acd`
+- Backend compile/tests: **593 passed / 15 subtests passed**.
+- Infrastructure/contracts: **593 passed / 15 subtests passed**.
+- Docker image build: **passed**.
