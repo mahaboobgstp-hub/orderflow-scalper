@@ -776,6 +776,10 @@ class SQLiteRiskLedger:
             if row is None or row["status"] != "OPEN":
                 conn.rollback()
                 raise ReservationRejected("ONLY_CONFIRMED_OPEN_RESERVATIONS_CAN_CLOSE")
+            active_protection=conn.execute("SELECT role,status FROM risk_protective_orders WHERE idempotency_key=? AND status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN')",(key,)).fetchall()
+            if active_protection:
+                conn.rollback()
+                raise ReservationRejected("PROTECTIVE_ORDERS_NOT_CANCELED_OR_RECONCILED")
             conn.execute("INSERT INTO risk_closed_trades(idempotency_key,symbol,net_pnl,closed_ms) VALUES(?,?,?,?)",(key,row["symbol"],pnl,ts))
             conn.execute("UPDATE risk_reservations SET status='CLOSED',updated_ms=? WHERE idempotency_key=?",(ts,key))
             day_start=self._utc_day_start_ms(ts)
@@ -820,4 +824,15 @@ class SQLiteRiskLedger:
         active_notional=sum(self._active_totals(r)[0] for r in active)
         active_risk=sum(self._active_totals(r)[1] for r in active)
         risk_breaches=[{"idempotency_key":r["idempotency_key"],"symbol":r["symbol"],"reason":r["risk_breach_reason"]} for r in active if r["risk_breach_reason"]]
-        return {"active_reservations":len(active),"active_symbols":sorted({r["symbol"] for r in active}),"reserved_notional":round(active_notional,8),"reserved_stop_risk":round(active_risk,8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(max(0.0,-daily_net),8),"daily_closed_trades":len(closed),"risk_breaches":risk_breaches,"kill_switch":{"active":bool(controls["kill_switch_active"]),"reason":controls["kill_switch_reason"]},"database_path":self.db_path,"storage_warning":"A persistent host-mounted volume must be configured and verified for this path; runtime storage persistence is not automatically guaranteed.","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        protection_map={}
+        for p in protections:
+            protection_map.setdefault(p["idempotency_key"],{})[p["role"]]=p["status"]
+        unprotected=[]
+        coverage=[]
+        for position in open_positions:
+            by_role=protection_map.get(position["idempotency_key"],{})
+            covered=by_role.get("STOP_LOSS")=="CONFIRMED" and by_role.get("TAKE_PROFIT")=="CONFIRMED"
+            coverage.append({"idempotency_key":position["idempotency_key"],"symbol":position["symbol"],"protected":covered,"roles":by_role})
+            if not covered:
+                unprotected.append({"idempotency_key":position["idempotency_key"],"symbol":position["symbol"],"missing_or_unconfirmed_roles":[role for role in ("STOP_LOSS","TAKE_PROFIT") if by_role.get(role)!="CONFIRMED"]})
+        return {"active_reservations":len(active),"active_symbols":sorted({r["symbol"] for r in active}),"reserved_notional":round(active_notional,8),"reserved_stop_risk":round(active_risk,8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(max(0.0,-daily_net),8),"daily_closed_trades":len(closed),"risk_breaches":risk_breaches,"protection_coverage":coverage,"unprotected_open_positions":unprotected,"kill_switch":{"active":bool(controls["kill_switch_active"]),"reason":controls["kill_switch_reason"]},"database_path":self.db_path,"storage_warning":"A persistent host-mounted volume must be configured and verified for this path; runtime storage persistence is not automatically guaranteed.","mode":"BINANCE_FUTURES_DEMO_ONLY"}
