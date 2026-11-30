@@ -54,3 +54,37 @@ def test_demo_routes_require_control_auth(method, path, payload):
         else:
             response = client.get(path)
         assert response.status_code in (401, 503)
+
+
+def test_persistent_demo_risk_ledger_api_is_authenticated_and_reset_guarded(monkeypatch):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    from app.main import app
+    with TestClient(app) as client:
+        unauthenticated = client.get("/api/demo/risk-ledger/status")
+        assert unauthenticated.status_code in (401, 503)
+        headers = {"X-Control-Token": "stage6-test-token"}
+        status = client.get("/api/demo/risk-ledger/status", headers=headers)
+        assert status.status_code == 200
+        assert status.json()["kill_switch"]["active"] is True
+        activated = client.post("/api/demo/risk-ledger/kill-switch", headers=headers, json={"active": True, "reason": "API_TEST_HALT"})
+        assert activated.status_code == 200
+        reset_without_confirmation = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": False})
+        assert reset_without_confirmation.status_code == 400
+        reset = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
+        assert reset.status_code == 200
+        assert reset.json()["execution_still_locked"] is True
+        assert client.get("/api/demo/risk-ledger/status", headers=headers).json()["kill_switch"]["active"] is False
+
+
+def test_demo_order_route_stays_locked_after_guard_reset(monkeypatch):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    from app.main import app
+    with TestClient(app) as client:
+        headers = {"X-Control-Token": "stage6-test-token"}
+        # Even when the durable guard is reset and the existing paper halt is off,
+        # the demo order service remains locked until the Stage 6.1 gate is passed.
+        app.state.risk_management_engine.set_kill_switch(False)
+        app.state.demo_risk_ledger.set_kill_switch(False, "TEST_RESET")
+        response = client.post("/api/demo/orders", headers=headers, json={"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001})
+        assert response.status_code == 400
+        assert "safety-locked" in response.json()["detail"]
