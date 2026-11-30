@@ -37,6 +37,26 @@ class RiskLimits:
     max_leverage: float = 5.0
     max_risk_per_trade_pct: float = 0.5
 
+    def __post_init__(self):
+        percent_limits = {
+            "max_daily_loss_pct": (self.max_daily_loss_pct, 0.01, 100.0),
+            "max_total_exposure_pct": (self.max_total_exposure_pct, 0.01, 500.0),
+            "max_position_notional_pct": (self.max_position_notional_pct, 0.01, 100.0),
+            "max_total_open_risk_pct": (self.max_total_open_risk_pct, 0.01, 100.0),
+            "max_risk_per_trade_pct": (self.max_risk_per_trade_pct, 0.01, 5.0),
+            "max_leverage": (self.max_leverage, 1.0, 20.0),
+        }
+        for name, (value, minimum, maximum) in percent_limits.items():
+            if not math.isfinite(float(value)) or not minimum <= float(value) <= maximum:
+                raise ValueError(f"{name} must be between {minimum} and {maximum}.")
+        for name, value in {
+            "max_trades_per_day": self.max_trades_per_day,
+            "max_open_positions": self.max_open_positions,
+            "max_consecutive_losses": self.max_consecutive_losses,
+        }.items():
+            if isinstance(value, bool) or int(value) != value or int(value) < 1:
+                raise ValueError(f"{name} must be a positive integer.")
+
 
 def _finite_positive(value: Any, label: str, allow_zero: bool = False) -> float:
     try:
@@ -71,8 +91,15 @@ class SQLiteRiskLedger:
             conn.execute("PRAGMA synchronous=FULL")
         return conn
 
+    def _connection(self):
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
     def _initialize(self) -> None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS risk_reservations (
                     idempotency_key TEXT PRIMARYPRIMARY KEY,
@@ -88,7 +115,7 @@ class SQLiteRiskLedger:
                     updated_ms INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS risk_closed_trades (
-                    idempotency_key TEXT PRIMARYPRIMARYKEY,
+                    idempotency_key TEXT PRIMARY KEY,
                     symbol TEXT NOT NULL,
                     net_pnl REAL NOT NULL,
                     closed_ms INTEGER NOT NULL,
@@ -229,7 +256,7 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("DAILY_TRADE_LIMIT_REACHED")
 
             losses = conn.execute(
-                "SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=? ORDER BY closed_ms DESC",
+                "SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=? ORDER BY closed_ms DESC,idempotency_key DESC",
                 (day_start, ts),
             ).fetchall()
             consecutive = 0
