@@ -49,14 +49,14 @@ class RiskLimits:
             "max_leverage": (self.max_leverage, 1.0, 20.0),
         }
         for name, (value, minimum, maximum) in percent_limits.items():
-            if isinstance(value, bool) or not math.isfinite(float(value)) or not minimum <= float(value) <= maximum:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or not minimum <= float(value) <= maximum:
                 raise ValueError(f"{name} must be between {minimum} and {maximum}.")
         for name, value in {
             "max_trades_per_day": self.max_trades_per_day,
             "max_open_positions": self.max_open_positions,
             "max_consecutive_losses": self.max_consecutive_losses,
         }.items():
-            if isinstance(value, bool) or int(value) != value or int(value) < 1:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or int(value) < 1:
                 raise ValueError(f"{name} must be a positive integer.")
 
 
@@ -206,7 +206,7 @@ class SQLiteRiskLedger:
             raise ReservationRejected("Side must be BUY or SELL.")
         qty = _finite_positive(quantity, "quantity")
         exposure = _finite_positive(notional, "notional")
-        risk = _finite_positive(risk_cash, "risk_cash", allow_zero=True)
+        risk = _finite_positive(risk_cash, "risk_cash")
         lev = _finite_positive(leverage, "leverage")
         account_equity = _finite_positive(equity, "equity")
         ts = int(now_ms if now_ms is not None else self._now_ms())
@@ -344,7 +344,7 @@ class SQLiteRiskLedger:
             raise ReservationRejected("A 1-128 character fill ID is required.")
         fill_qty = _finite_positive(quantity, "fill quantity")
         fill_notional = _finite_positive(notional, "fill notional")
-        fill_risk = _finite_positive(risk_cash, "fill risk", allow_zero=True)
+        fill_risk = _finite_positive(risk_cash, "fill risk")
         ts = int(now_ms if now_ms is not None else self._now_ms())
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -437,4 +437,4 @@ class SQLiteRiskLedger:
         daily_net=sum(float(r["net_pnl"]) for r in closed)
         active_notional=sum(float(r["filled_notional"]) if r["status"]=="OPEN" else float(r["notional"]) for r in active)
         active_risk=sum(float(r["filled_risk_cash"]) if r["status"]=="OPEN" else float(r["risk_cash"]) for r in active)
-        return {"active_reservations":len(active),"active_symbols":sorted({r["symbol"] for r in active}),"reserved_notional":round(active_notional,8),"reserved_stop_risk":round(active_risk,8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(max(0.0,-daily_net),8),"daily_closed_trades":len(closed),"kill_switch":{"active":bool(controls["kill_switch_active"]),"reason":controls["kill_switch_reason"]},"database_path":self.db_path,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        return {"active_reservations":len(active),"active_symbols":sorted({r["symbol"] for r in active}),"reserved_notional":round(active_notional,8),"reserved_stop_risk":round(active_risk,8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(max(0.0,-daily_net),8),"daily_closed_trades":len(closed),"kill_switch":{"active":bool(controls["kill_switch_active"]),"reason":controls["kill_switch_reason"]},"database_path":self.db_path,"storage_warning":"A persistent host-mounted volume must be configured and verified for this path; runtime storage persistence is not automatically guaranteed.","mode":"BINANCE_FUTURES_DEMO_ONLY"}
