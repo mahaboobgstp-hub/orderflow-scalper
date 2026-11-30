@@ -520,3 +520,11 @@ def test_protection_filled_status_requires_position_reconciliation(ledger):
     assert ledger.protection_status("protect-triggered")["protected"] is False
     closed=ledger.record_close("protect-triggered", net_pnl=-50, now_ms=NOW + 4)
     assert closed["status"]=="CLOSED"
+
+
+def test_protective_client_id_conflict_triggers_persistent_halt(ledger):
+    open_position(ledger, key="protection-id-conflict")
+    ledger.register_protection("protection-id-conflict", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="shared-protection-id")
+    with pytest.raises(ReservationRejected, match="PROTECTIVE_CLIENT_ORDER_ID_ALREADY_USED"):
+        ledger.register_protection("protection-id-conflict", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="shared-protection-id")
+    assert ledger.kill_switch_status()["active"] is True
