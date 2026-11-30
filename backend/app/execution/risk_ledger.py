@@ -111,8 +111,11 @@ class SQLiteRiskLedger:
                     quantity REAL NOT NULL,
                     notional REAL NOT NULL,
                     risk_cash REAL NOT NULL,
+                    filled_quantity REAL NOT NULL DEFAULT 0,
+                    filled_notional REAL NOT NULL DEFAULT 0,
+                    filled_risk_cash REAL NOT NULL DEFAULT 0,
                     leverage REAL NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN ('RESERVED','SUBMITTED','UNKNOWN','OPEN','RELEASED','CLOSED')),
+                    status TEXT NOT NULL CHECK(status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN','RELEASED','CLOSED')),
                     exchange_order_id TEXT UNIQUE,
                     created_ms INTEGER NOT NULL,
                     updated_ms INTEGER NOT NULL
@@ -122,6 +125,15 @@ class SQLiteRiskLedger:
                     symbol TEXT NOT NULL,
                     net_pnl REAL NOT NULL,
                     closed_ms INTEGER NOT NULL,
+                    FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
+                );
+                CREATE TABLE IF NOT EXISTS risk_fill_events (
+                    fill_id TEXT PRIMARY KEY,
+                    idempotency_key TEXT NOT NULL,
+                    quantity REAL NOT NULL,
+                    notional REAL NOT NULL,
+                    risk_cash REAL NOT NULL,
+                    created_ms INTEGER NOT NULL,
                     FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
                 );
                 CREATE TABLE IF NOT EXISTS risk_control_state (
@@ -222,7 +234,7 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_ORDER")
 
             active = conn.execute(
-                "SELECT symbol,notional,risk_cash,status,created_ms FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','OPEN')"
+                "SELECT symbol,notional,risk_cash,status,filled_notional,filled_risk_cash,created_ms FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
             ).fetchall()
             if any(row["symbol"] == sym for row in active):
                 conn.rollback()
@@ -315,15 +327,69 @@ class SQLiteRiskLedger:
     def mark_unknown(self, key: str, now_ms: int | None = None) -> dict[str, Any]:
         return self._transition(key,("RESERVED","SUBMITTED"),"UNKNOWN",now_ms=now_ms)
 
-    def confirm_fill(self, key: str, *, quantity: float, notional: float, risk_cash: float, order_id: str | None = None, now_ms: int | None = None) -> dict[str, Any]:
-        return self._transition(key,("RESERVED","SUBMITTED","UNKNOWN"),"OPEN",order_id=order_id,now_ms=now_ms,quantity=quantity,notional=notional,risk_cash=risk_cash)
+    def confirm_fill(self, key: str, *, quantity: float, notional: float, risk_cash: float, order_id: str | None = None, now_ms: int | None = None, fill_id: str | None = None) -> dict[str, Any]:
+        # Compatibility wrapper for a single complete fill. Multi-fill orders call record_fill.
+        return self.record_fill(key, fill_id=fill_id or f"FULL:{key}", quantity=quantity, notional=notional, risk_cash=risk_cash, order_id=order_id, now_ms=now_ms)
+
+    def record_fill(self, key: str, *, fill_id: str, quantity: float, notional: float, risk_cash: float, order_id: str | None = None, now_ms: int | None = None) -> dict[str, Any]:
+        fill_key = str(fill_id or "").strip()
+        if not fill_key or len(fill_key) > 128:
+            raise ReservationRejected("A 1-128 character fill ID is required.")
+        fill_qty = _finite_positive(quantity, "fill quantity")
+        fill_notional = _finite_positive(notional, "fill notional")
+        fill_risk = _finite_positive(risk_cash, "fill risk", allow_zero=True)
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            if row is None or row["status"] not in ("RESERVED","SUBMITTED","UNKNOWN","PARTIAL"):
+                conn.rollback()
+                raise ReservationRejected("INVALID_FILL_STATE")
+            existing = conn.execute("SELECT * FROM risk_fill_events WHERE fill_id=?", (fill_key,)).fetchone()
+            if existing is not None:
+                same = (existing["idempotency_key"] == key and math.isclose(existing["quantity"],fill_qty) and math.isclose(existing["notional"],fill_notional) and math.isclose(existing["risk_cash"],fill_risk))
+                conn.rollback()
+                if same:
+                    return dict(row)
+                raise ReservationRejected("FILL_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
+            total_qty = float(row["filled_quantity"]) + fill_qty
+            tolerance = max(1e-12, float(row["quantity"]) * 1e-9)
+            if total_qty > float(row["quantity"]) + tolerance:
+                conn.rollback()
+                raise ReservationRejected("FILL_EXCEEDS_RESERVED_QUANTITY")
+            total_notional = float(row["filled_notional"]) + fill_notional
+            total_risk = float(row["filled_risk_cash"]) + fill_risk
+            is_complete = total_qty >= float(row["quantity"]) - tolerance
+            new_status = "OPEN" if is_complete else "PARTIAL"
+            conn.execute("INSERT INTO risk_fill_events(fill_id,idempotency_key,quantity,notional,risk_cash,created_ms) VALUES(?,?,?,?,?,?)",(fill_key,key,fill_qty,fill_notional,fill_risk,ts))
+            updates = {"filled_quantity":total_qty,"filled_notional":total_notional,"filled_risk_cash":total_risk,"status":new_status,"updated_ms":ts}
+            if is_complete:
+                updates.update({"notional":total_notional,"risk_cash":total_risk})
+            if order_id is not None:
+                updates["exchange_order_id"] = order_id
+            fields = ",".join(f"{name}=?" for name in updates)
+            conn.execute(f"UPDATE risk_reservations SET {fields} WHERE idempotency_key=?",(*updates.values(),key))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
 
     def release_confirmed(self, key: str, *, reason: str, now_ms: int | None = None) -> dict[str, Any]:
-        # Only confirmed rejects/cancellations may release capacity. Never use this
-        # for network timeouts or uncertain exchange outcomes.
+        # Only confirmed exchange cancellation/rejection can release capacity.
+        # Unknown outcomes retain reservations; partial fills become positions.
         if not str(reason or "").strip():
             raise ReservationRejected("A confirmed release reason is required.")
-        return self._transition(key,("RESERVED","SUBMITTED"),"RELEASED",now_ms=now_ms)
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            if row is None or row["status"] not in ("RESERVED","SUBMITTED","PARTIAL"):
+                conn.rollback()
+                raise ReservationRejected("INVALID_CONFIRMED_RELEASE_STATE")
+            if row["status"] == "PARTIAL":
+                conn.execute("UPDATE risk_reservations SET quantity=filled_quantity,notional=filled_notional,risk_cash=filled_risk_cash,status='OPEN',updated_ms=? WHERE idempotency_key=?",(ts,key))
+            else:
+                conn.execute("UPDATE risk_reservations SET status='RELEASED',updated_ms=? WHERE idempotency_key=?",(ts,key))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
 
     def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None) -> dict[str, Any]:
         pnl = float(net_pnl)
@@ -350,10 +416,12 @@ class SQLiteRiskLedger:
         ts = int(now_ms if now_ms is not None else self._now_ms())
         day_start = self._utc_day_start_ms(ts)
         with self._connection() as conn:
-            active = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','OPEN')").fetchall()
+            active = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')").fetchall()
             closed = conn.execute("SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",(day_start,ts)).fetchall()
             controls = conn.execute("SELECT * FROM risk_control_state WHERE singleton_id=1").fetchone()
         if controls is None:
             raise RiskLedgerError("Risk control state missing; fail closed.")
         daily_net=sum(float(r["net_pnl"]) for r in closed)
-        return {"active_reservations":len(active),"active_symbols":sorted({r["symbol"] for r in active}),"reserved_notional":round(sum(float(r["notional"]) for r in active),8),"reserved_stop_risk":round(sum(float(r["risk_cash"]) for r in active),8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(max(0.0,-daily_net),8),"daily_closed_trades":len(closed),"kill_switch":{"active":bool(controls["kill_switch_active"]),"reason":controls["kill_switch_reason"]},"database_path":self.db_path,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        active_notional=sum(float(r["filled_notional"]) if r["status"]=="OPEN" else float(r["notional"]) for r in active)
+        active_risk=sum(float(r["filled_risk_cash"]) if r["status"]=="OPEN" else float(r["risk_cash"]) for r in active)
+        return {"active_reservations":len(active),"active_symbols":sorted({r["symbol"] for r in active}),"reserved_notional":round(active_notional,8),"reserved_stop_risk":round(active_risk,8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(max(0.0,-daily_net),8),"daily_closed_trades":len(closed),"kill_switch":{"active":bool(controls["kill_switch_active"]),"reason":controls["kill_switch_reason"]},"database_path":self.db_path,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
