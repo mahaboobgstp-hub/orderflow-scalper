@@ -407,3 +407,12 @@ def test_unknown_order_can_reconcile_by_persisted_client_id_without_exchange_id(
     assert result["status"] == "RELEASED"
     assert result["exchange_order_id"] is None
     assert ledger.status(NOW + 3)["active_reservations"] == 0
+
+
+def test_reconcile_by_client_id_preserves_known_exchange_order_id(ledger):
+    reserve(ledger, key="preserve-order-id")
+    ledger.mark_submitted("preserve-order-id", "known-exchange-id", now_ms=NOW + 1)
+    ledger.mark_unknown("preserve-order-id", now_ms=NOW + 2)
+    result = ledger.resolve_unknown("preserve-order-id", reconciliation_id="preserve-id-recon", exchange_status="CANCELED", client_order_id="client-preserve-order-id", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
+    assert result["status"] == "RELEASED"
+    assert result["exchange_order_id"] == "known-exchange-id"
