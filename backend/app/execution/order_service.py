@@ -34,6 +34,8 @@ class DemoOrderService:
             )
         except ReservationRejected as exc:
             raise OrderRejected(str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise OrderRejected("Risk ledger unavailable; fail closed. No order may be submitted.") from exc
 
     @staticmethod
     def _decimal(value, field_name: str) -> Decimal:
