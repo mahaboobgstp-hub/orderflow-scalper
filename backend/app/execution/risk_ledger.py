@@ -399,9 +399,6 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
             fill_price = fill_notional / fill_qty
-            if (row["side"] == "BUY" and float(row["stop_loss_price"]) >= fill_price) or (row["side"] == "SELL" and float(row["stop_loss_price"]) <= fill_price):
-                conn.rollback()
-                raise ReservationRejected("FILL_PRICE_CROSSED_PROTECTIVE_STOP")
             fill_risk = fill_qty * abs(fill_price - float(row["stop_loss_price"])) + fill_qty * (fill_price + float(row["stop_loss_price"])) * float(row["fee_rate"])
             existing = conn.execute("SELECT * FROM risk_fill_events WHERE fill_id=?", (fill_key,)).fetchone()
             if existing is not None:
@@ -415,23 +412,53 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("INVALID_FILL_STATE")
             total_qty = float(row["filled_quantity"]) + fill_qty
             tolerance = max(1e-12, float(row["quantity"]) * 1e-9)
-            if total_qty > float(row["quantity"]) + tolerance:
-                conn.rollback()
-                raise ReservationRejected("FILL_EXCEEDS_RESERVED_QUANTITY")
+            overfill = total_qty > float(row["quantity"]) + tolerance
             total_notional = float(row["filled_notional"]) + fill_notional
             total_risk = float(row["filled_risk_cash"]) + fill_risk
             is_complete = total_qty >= float(row["quantity"]) - tolerance
             new_status = "OPEN" if is_complete else "PARTIAL"
             conn.execute("INSERT INTO risk_fill_events(fill_id,idempotency_key,quantity,notional,risk_cash,created_ms) VALUES(?,?,?,?,?,?)",(fill_key,key,fill_qty,fill_notional,fill_risk,ts))
-            updates = {"filled_quantity":total_qty,"filled_notional":total_notional,"filled_risk_cash":total_risk,"entry_price":total_notional / total_qty,"status":new_status,"updated_ms":ts}
+            updates = {"filled_quantity":total_qty,"filled_notional":total_notional,"filled_risk_cash":total_risk,"status":new_status,"updated_ms":ts}
             if is_complete:
-                updates.update({"notional":total_notional,"risk_cash":total_risk})
+                updates.update({"quantity":total_qty,"entry_price":total_notional / total_qty,"notional":total_notional,"risk_cash":total_risk})
             if order_id is not None:
                 updates["exchange_order_id"] = order_id
             fields = ",".join(f"{name}=?" for name in updates)
             conn.execute(f"UPDATE risk_reservations SET {fields} WHERE idempotency_key=?",(*updates.values(),key))
+            updated = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
+            active_rows = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')").fetchall()
+            active_totals = [self._active_totals(r) for r in active_rows]
+            active_exposure = sum(v[0] for v in active_totals)
+            active_risk = sum(v[1] for v in active_totals)
+            current_totals = self._active_totals(updated)
+            other_exposure = active_exposure - current_totals[0]
+            other_risk = active_risk - current_totals[1]
+            daily_start = self._utc_day_start_ms(ts)
+            closed_today = conn.execute("SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",(daily_start,ts)).fetchall()
+            daily_net = sum(float(r["net_pnl"]) for r in closed_today)
+            daily_loss = max(0.0,-daily_net)
+            breaches = []
+            if overfill:
+                breaches.append("OVERFILL_EXCEEDS_RESERVED_QUANTITY")
+            if (row["side"]=="BUY" and fill_price <= float(row["stop_loss_price"])) or (row["side"]=="SELL" and fill_price >= float(row["stop_loss_price"])):
+                breaches.append("FILL_CROSSED_PROTECTIVE_STOP")
+            if total_risk > float(row["max_risk_per_trade_cash"]):
+                breaches.append("PER_TRADE_RISK_LIMIT_BREACHED_AFTER_FILL")
+            if total_notional > float(row["max_position_notional_cash"]):
+                breaches.append("POSITION_NOTIONAL_LIMIT_BREACHED_AFTER_FILL")
+            if active_exposure > min(float(r["max_total_exposure_cash"]) for r in active_rows):
+                breaches.append("TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL")
+            if active_risk > min(float(r["max_total_open_risk_cash"]) for r in active_rows):
+                breaches.append("TOTAL_OPEN_RISK_LIMIT_BREACHED_AFTER_FILL")
+            if daily_loss + active_risk > min(float(r["max_daily_loss_cash"]) for r in active_rows):
+                breaches.append("DAILY_LOSS_RISK_BUDGET_BREACHED_AFTER_FILL")
+            if breaches:
+                reason = "POST_FILL_RISK_BREACH:" + ",".join(breaches)[:150]
+                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(reason,ts))
             conn.commit()
-            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
+            result = dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
+            result["risk_breach"] = breaches
+            return result
 
     def release_confirmed(self, key: str, *, reason: str, now_ms: int | None = None) -> dict[str, Any]:
         # Only confirmed exchange cancellation/rejection can release capacity.
