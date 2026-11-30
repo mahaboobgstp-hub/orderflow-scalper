@@ -266,3 +266,45 @@ async def test_close_position_rejects_wrong_side_and_hedge_mode(monkeypatch):
     monkeypatch.setattr(client, "get_position_mode", hedge)
     with pytest.raises(BinanceDemoError, match="Hedge mode"):
         await client.close_position_market_order(symbol="BTCUSDT", position_side="SHORT", side="BUY", client_order_id="hedge_close")
+
+
+def test_demo_order_service_reserves_risk_before_any_submission(tmp_path):
+    from app.execution.risk_ledger import SQLiteRiskLedger
+    ledger = SQLiteRiskLedger(str(tmp_path / "service-risk.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    service = DemoOrderService(risk_ledger=ledger)
+    reservation = service.reserve_entry_risk(
+        idempotency_key="service-reservation",
+        client_order_id="service-client-1",
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        entry_price=100000,
+        stop_loss_price=95100,
+        leverage=1,
+        equity=10000,
+        fee_rate=0.0001,
+    )
+    assert reservation["status"] == "RESERVED"
+    assert reservation["notional"] == pytest.approx(1000)
+    assert reservation["risk_cash"] == pytest.approx(49.1951)
+    assert ledger.status()["active_reservations"] == 1
+
+
+def test_demo_order_service_risk_gate_rejects_when_kill_switch_active(tmp_path):
+    from app.execution.risk_ledger import SQLiteRiskLedger
+    ledger = SQLiteRiskLedger(str(tmp_path / "service-halt-risk.sqlite3"))
+    service = DemoOrderService(risk_ledger=ledger)
+    with pytest.raises(OrderRejected, match="KILL_SWITCH"):
+        service.reserve_entry_risk(
+            idempotency_key="service-blocked",
+            client_order_id="service-client-block",
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.01,
+            entry_price=100000,
+            stop_loss_price=95100,
+            leverage=1,
+            equity=10000,
+            fee_rate=0.0001,
+        )
