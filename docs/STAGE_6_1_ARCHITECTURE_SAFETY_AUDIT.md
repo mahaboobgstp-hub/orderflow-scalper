@@ -112,3 +112,20 @@ The security hardening code is committed to `stage6-1-safety-audit`. The demo or
 - Infrastructure contract suite: **563 passed / 15 subtests passed**.
 - Docker build completed successfully.
 - CI results are for the branch's latest reconciliation implementation, not deployment/runtime certification.
+
+
+### Risk accounting hardening — checkpoint `19b3cd5d`
+- Reservations now derive notional from `quantity × entry price` and stop risk from entry/stop distance plus fee estimate; callers cannot submit their own notional/risk values to the reservation method.
+- Persist each reservation's account-equity basis and risk-limit cash thresholds.
+- Actual fill risk is recomputed from fill notional/quantity, protective stop, and stored fee rate.
+- Partial fills preserve the unfilled remainder as reserved exposure; summary totals use filled amount plus the remaining reservation.
+- Overfills and fills crossing the protective stop are recorded as actual exposure instead of discarded, and trigger the persistent kill switch.
+- Exchange reconciliation can likewise record overfills and risk breaches rather than undercount exposure.
+- Daily realized-loss and daily-loss-plus-open-risk limits trigger a persistent halt after trade close; consecutive-loss limit also activates the halt.
+- Unknown exchange order outcomes immediately activate the global kill switch and retain reservations until terminal reconciliation.
+- Operator status reports active risk-breach details.
+
+### Latest validation checkpoint
+- Backend tests: **574 passed / 15 subtests passed**.
+- Infrastructure contract suite: **574 passed / 15 subtests passed**.
+- Docker image build: **passed**.
