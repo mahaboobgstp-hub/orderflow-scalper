@@ -389,3 +389,21 @@ def test_unknown_exchange_outcome_halts_all_new_reservations(ledger):
     assert ledger.kill_switch_status()["reason"] == "UNKNOWN_EXCHANGE_ORDER:unknown-halt"
     with pytest.raises(ReservationRejected, match="KILL_SWITCH"):
         reserve(ledger, key="blocked-while-unknown", symbol="ETHUSDT", now_ms=NOW + 3)
+
+
+def test_client_order_id_is_required_unique_and_persisted(ledger):
+    result = reserve(ledger, key="client-id")
+    assert result["client_order_id"] == "client-client-id"
+    with pytest.raises(ReservationRejected, match="valid 1-36"):
+        reserve(ledger, key="bad-client-id", client_order_id="not valid with spaces")
+    with pytest.raises(ReservationRejected, match="valid 1-36"):
+        reserve(ledger, key="bad-client-id-2", client_order_id="")
+
+
+def test_unknown_order_can_reconcile_by_persisted_client_id_without_exchange_id(ledger):
+    reserve(ledger, key="client-reconcile")
+    ledger.mark_unknown("client-reconcile", now_ms=NOW + 1)
+    result = ledger.resolve_unknown("client-reconcile", reconciliation_id="client-recon-event", exchange_status="REJECTED", client_order_id="client-client-reconcile", filled_quantity=0, filled_notional=0, now_ms=NOW + 2)
+    assert result["status"] == "RELEASED"
+    assert result["exchange_order_id"] is None
+    assert ledger.status(NOW + 3)["active_reservations"] == 0
