@@ -199,3 +199,37 @@ async def test_market_order_client_id_is_validated_and_sent(monkeypatch):
         await client.place_market_order(symbol="BTCUSDT", side="BUY", quantity=0.01, client_order_id="invalid id with spaces")
     with pytest.raises(BinanceDemoError, match="symbol"):
         await client.place_market_order(symbol="BTCUSDT?bad", side="BUY", quantity=0.01)
+
+
+@pytest.mark.asyncio
+async def test_order_lookup_and_cancel_require_exactly_one_nonempty_identifier():
+    client = BinanceDemoClient()
+    with pytest.raises(BinanceDemoError, match="exactly one"):
+        await client.get_order(symbol="BTCUSDT")
+    with pytest.raises(BinanceDemoError, match="exactly one"):
+        await client.get_order(symbol="BTCUSDT", order_id=1, client_order_id="entry_1")
+    with pytest.raises(BinanceDemoError, match="non-empty"):
+        await client.get_order(symbol="BTCUSDT", order_id=" ")
+    with pytest.raises(BinanceDemoError, match="exactly one"):
+        await client.cancel_order(symbol="BTCUSDT")
+    with pytest.raises(BinanceDemoError, match="non-empty"):
+        await client.cancel_order(symbol="BTCUSDT", order_id="")
+
+
+@pytest.mark.asyncio
+async def test_signed_demo_request_timeout_is_classified_as_unknown_order_outcome(monkeypatch):
+    import httpx
+    import app.execution.binance_demo_client as module
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+        async def request(self, *args, **kwargs):
+            raise httpx.TimeoutException("test timeout")
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: FakeClient())
+    client = BinanceDemoClient()
+    client.api_key = "test-key"
+    client.api_secret = "test-secret"
+    with pytest.raises(BinanceDemoError, match="order state may be unknown"):
+        await client.get_account()
