@@ -817,6 +817,8 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             active = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')").fetchall()
             closed = conn.execute("SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",(day_start,ts)).fetchall()
+            open_positions = conn.execute("SELECT idempotency_key,symbol FROM risk_reservations WHERE status='OPEN'").fetchall()
+            protections = conn.execute("SELECT idempotency_key,role,status FROM risk_protective_orders WHERE idempotency_key IN (SELECT idempotency_key FROM risk_reservations WHERE status='OPEN')").fetchall()
             controls = conn.execute("SELECT * FROM risk_control_state WHERE singleton_id=1").fetchone()
         if controls is None:
             raise RiskLedgerError("Risk control state missing; fail closed.")
