@@ -392,3 +392,31 @@ def test_demo_order_service_reconciles_unknown_by_client_id_and_keeps_halt(tmp_p
     )
     assert result["status"] == "RELEASED"
     assert ledger.kill_switch_status()["active"] is True
+
+
+def test_demo_order_service_protective_order_workflow(tmp_path):
+    from app.execution.risk_ledger import SQLiteRiskLedger
+    ledger = SQLiteRiskLedger(str(tmp_path / "service-protection.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    service = DemoOrderService(risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="service-protection",
+        client_order_id="client-service-protection",
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        entry_price=100000,
+        stop_loss_price=95000,
+        leverage=1,
+        equity=10000,
+        fee_rate=0,
+    )
+    service.mark_entry_submitted("service-protection", "exchange-service-protection", now_ms=1)
+    service.record_entry_fill("service-protection", fill_id="fill-service-protection", quantity=0.01, notional=1000, order_id="exchange-service-protection", now_ms=2)
+    service.register_protection("service-protection", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="service-stop")
+    service.register_protection("service-protection", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="service-tp")
+    service.mark_protection_submitted("service-protection:STOP_LOSS", "service-stop-order")
+    service.mark_protection_submitted("service-protection:TAKE_PROFIT", "service-tp-order")
+    service.confirm_protection("service-protection:STOP_LOSS", exchange_order_id="service-stop-order", exchange_status="NEW")
+    service.confirm_protection("service-protection:TAKE_PROFIT", exchange_order_id="service-tp-order", exchange_status="NEW")
+    assert service.protection_status("service-protection")["protected"] is True
