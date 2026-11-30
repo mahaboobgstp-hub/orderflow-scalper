@@ -117,7 +117,7 @@ def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch, tmp_path):
         headers = {"X-Control-Token": "stage6-test-token"}
         ledger = app.state.demo_risk_ledger
         ledger.set_kill_switch(False, "TEST_SETUP")
-        ledger.reserve_entry(idempotency_key="reset-block", symbol="ETHUSDT", side="BUY", quantity=0.01, notional=1000, risk_cash=50, leverage=1, equity=10000, limits=RiskLimits())
+        ledger.reserve_entry(idempotency_key="reset-block", symbol="ETHUSDT", side="BUY", quantity=0.01, entry_price=100000, stop_loss_price=95000, fee_rate=0.0, leverage=1, equity=10000, limits=RiskLimits())
         ledger.set_kill_switch(True, "RESET_TEST")
         blocked = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert blocked.status_code == 409
