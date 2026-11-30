@@ -161,3 +161,43 @@ def test_risk_limits_reject_invalid_configuration():
         RiskLimits(max_daily_loss_pct=0)
     with pytest.raises(ValueError):
         RiskLimits(max_open_positions=0)
+
+
+
+def test_partial_fill_keeps_full_reservation_until_cancel_then_tracks_position(ledger):
+    reserve(ledger, key="partial")
+    ledger.mark_submitted("partial", "order-partial", now_ms=NOW + 1)
+    partial = ledger.record_fill("partial", fill_id="fill-1", quantity=0.004, notional=400, risk_cash=20, now_ms=NOW + 2)
+    assert partial["status"] == "PARTIAL"
+    assert partial["filled_quantity"] == pytest.approx(0.004)
+    assert ledger.status(NOW + 2)["reserved_notional"] == 1000
+    cancelled = ledger.release_confirmed("partial", reason="exchange confirms remaining quantity cancelled", now_ms=NOW + 3)
+    assert cancelled["status"] == "OPEN"
+    assert cancelled["quantity"] == pytest.approx(0.004)
+    assert ledger.status(NOW + 4)["reserved_notional"] == 400
+    assert ledger.status(NOW + 4)["reserved_stop_risk"] == 20
+
+
+def test_fill_cannot_exceed_reserved_quantity(ledger):
+    reserve(ledger, key="partial")
+    with pytest.raises(ReservationRejected, match="FILL_EXCEEDS_RESERVED_QUANTITY"):
+        ledger.record_fill("partial", fill_id="fill-too-large", quantity=0.011, notional=1100, risk_cash=55, now_ms=NOW + 1)
+
+
+def test_fill_event_idempotency_after_full_fill_and_conflict_rejection(ledger):
+    reserve(ledger, key="filled")
+    ledger.mark_submitted("filled", "order-filled", now_ms=NOW + 1)
+    first = ledger.record_fill("filled", fill_id="fill-once", quantity=0.01, notional=1000, risk_cash=50, now_ms=NOW + 2)
+    duplicate = ledger.record_fill("filled", fill_id="fill-once", quantity=0.01, notional=1000, risk_cash=50, now_ms=NOW + 3)
+    assert first["status"] == duplicate["status"] == "OPEN"
+    with pytest.raises(ReservationRejected, match="FILL_ID_REUSED"):
+        ledger.record_fill("filled", fill_id="fill-once", quantity=0.005, notional=500, risk_cash=25, now_ms=NOW + 4)
+
+
+def test_partial_fill_can_be_marked_unknown_without_releasing_remaining_risk(ledger):
+    reserve(ledger, key="partial-unknown")
+    ledger.mark_submitted("partial-unknown", "order-pu", now_ms=NOW + 1)
+    ledger.record_fill("partial-unknown", fill_id="fill-pu", quantity=0.002, notional=200, risk_cash=10, now_ms=NOW + 2)
+    ledger.mark_unknown("partial-unknown", now_ms=NOW + 3)
+    assert ledger.get_reservation("partial-unknown")["status"] == "UNKNOWN"
+    assert ledger.status(NOW + 4)["reserved_notional"] == 1000
