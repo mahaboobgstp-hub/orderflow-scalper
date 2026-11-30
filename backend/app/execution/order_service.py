@@ -227,6 +227,9 @@ class DemoOrderService:
     def cancel_protection_confirmed(self, protection_id: str, *, exchange_status: str, now_ms: int | None = None) -> dict:
         return self._risk_action("cancel_protection_confirmed", protection_id, exchange_status=exchange_status, now_ms=now_ms)
 
+    def reconcile_protection(self, protection_id: str, *, reconciliation_id: str, client_order_id: str, exchange_status: str, exchange_order_id: str | None = None, now_ms: int | None = None) -> dict:
+        return self._risk_action("reconcile_protection", protection_id, reconciliation_id=reconciliation_id, client_order_id=client_order_id, exchange_status=exchange_status, exchange_order_id=exchange_order_id, now_ms=now_ms)
+
     def protection_status(self, idempotency_key: str) -> dict:
         return self._risk_action("protection_status", idempotency_key)
 
