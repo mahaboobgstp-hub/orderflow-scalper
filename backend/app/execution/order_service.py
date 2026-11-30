@@ -1,7 +1,6 @@
 
 from decimal import Decimal, InvalidOperation
 
-from app.config import settings
 from app.execution.binance_demo_client import BinanceDemoClient
 from app.execution.risk_ledger import RiskLimits, ReservationRejected, SQLiteRiskLedger
 
@@ -183,68 +182,8 @@ class DemoOrderService:
                         f"notional of {min_notional}."
                     )
 
-    async def place_market_order(
-        self,
-        *,
-        symbol: str,
-        side: str,
-        quantity: float,
-    ) -> dict:
-
-        # Fail closed until protective orders, notional/risk controls, and
-        # restart reconciliation are integrated and independently verified.
+    async def place_market_order(self, *, symbol: str, side: str, quantity: float) -> dict:
+        # Intentionally fail closed. Order submission stays disabled until the
+        # full risk reservation, fill, protective-order, and reconciliation
+        # lifecycle is integrated and certified.
         raise OrderRejected("Demo execution is safety-locked pending verified risk and protective-order integration (Stage 6.7).")
-
-        # Execution must be explicitly enabled
-        if not settings.execution_enabled:
-            raise OrderRejected(
-                "Demo execution is disabled. "
-                "Set DEMO_EXECUTION_ENABLED=true "
-                "on the backend to allow demo orders."
-            )
-
-        symbol = symbol.upper().strip()
-        side = side.upper().strip()
-
-        if side not in {"BUY", "SELL"}:
-            raise OrderRejected(
-                "side must be BUY or SELL."
-            )
-
-        if not symbol or not symbol.isalnum():
-            raise OrderRejected("Invalid symbol.")
-
-        quantity_decimal = self._decimal(
-            quantity,
-            "quantity",
-        )
-
-        if quantity_decimal <= 0:
-            raise OrderRejected(
-                "Quantity must be greater than zero."
-            )
-
-        # Apply our own configured maximum quantity
-        configured_max = self._decimal(
-            settings.max_order_quantity,
-            "configured maximum quantity",
-        )
-
-        if quantity_decimal > configured_max:
-            raise OrderRejected(
-                f"Quantity exceeds configured maximum "
-                f"({configured_max})."
-            )
-
-        # Validate against live exchange trading rules
-        await self._validate_exchange_rules(
-            symbol,
-            quantity_decimal,
-        )
-
-        # Submit order only after all validations pass
-        return await self.client.place_market_order(
-            symbol=symbol,
-            side=side,
-            quantity=format(quantity_decimal, "f"),
-        )
