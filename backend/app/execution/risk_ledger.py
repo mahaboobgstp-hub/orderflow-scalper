@@ -325,7 +325,7 @@ class SQLiteRiskLedger:
         return self._transition(key,("RESERVED",),"SUBMITTED",order_id=str(order_id),now_ms=now_ms)
 
     def mark_unknown(self, key: str, now_ms: int | None = None) -> dict[str, Any]:
-        return self._transition(key,("RESERVED","SUBMITTED"),"UNKNOWN",now_ms=now_ms)
+        return self._transition(key,("RESERVED","SUBMITTED","PARTIAL"),"UNKNOWN",now_ms=now_ms)
 
     def confirm_fill(self, key: str, *, quantity: float, notional: float, risk_cash: float, order_id: str | None = None, now_ms: int | None = None, fill_id: str | None = None) -> dict[str, Any]:
         # Compatibility wrapper for a single complete fill. Multi-fill orders call record_fill.
@@ -342,9 +342,9 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
-            if row is None or row["status"] not in ("RESERVED","SUBMITTED","UNKNOWN","PARTIAL"):
+            if row is None:
                 conn.rollback()
-                raise ReservationRejected("INVALID_FILL_STATE")
+                raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
             existing = conn.execute("SELECT * FROM risk_fill_events WHERE fill_id=?", (fill_key,)).fetchone()
             if existing is not None:
                 same = (existing["idempotency_key"] == key and math.isclose(existing["quantity"],fill_qty) and math.isclose(existing["notional"],fill_notional) and math.isclose(existing["risk_cash"],fill_risk))
@@ -352,6 +352,9 @@ class SQLiteRiskLedger:
                 if same:
                     return dict(row)
                 raise ReservationRejected("FILL_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
+            if row["status"] not in ("RESERVED","SUBMITTED","UNKNOWN","PARTIAL"):
+                conn.rollback()
+                raise ReservationRejected("INVALID_FILL_STATE")
             total_qty = float(row["filled_quantity"]) + fill_qty
             tolerance = max(1e-12, float(row["quantity"]) * 1e-9)
             if total_qty > float(row["quantity"]) + tolerance:
