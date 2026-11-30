@@ -416,3 +416,9 @@ def test_reconcile_by_client_id_preserves_known_exchange_order_id(ledger):
     result = ledger.resolve_unknown("preserve-order-id", reconciliation_id="preserve-id-recon", exchange_status="CANCELED", client_order_id="client-preserve-order-id", filled_quantity=0, filled_notional=0, now_ms=NOW + 3)
     assert result["status"] == "RELEASED"
     assert result["exchange_order_id"] == "known-exchange-id"
+
+
+def test_client_order_id_cannot_be_reused_for_different_reservations(ledger):
+    reserve(ledger, key="client-unique", client_order_id="one-client-id")
+    with pytest.raises(ReservationRejected, match="CLIENT_ORDER_ID_ALREADY_USED"):
+        reserve(ledger, key="different-key", client_order_id="one-client-id", symbol="ETHUSDT")
