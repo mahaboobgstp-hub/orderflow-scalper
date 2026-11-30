@@ -229,13 +229,13 @@ class SQLiteRiskLedger:
                 if absent:
                     missing[table] = sorted(absent)
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if version > 3:
+            if version > 4:
                 raise RiskLedgerError(f"Risk ledger schema version {version} is newer than this code; fail closed.")
             if missing:
                 conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason='SCHEMA_MIGRATION_REQUIRED',updated_ms=? WHERE singleton_id=1",(self._now_ms(),))
                 conn.commit()
                 raise RiskLedgerError(f"Existing risk ledger schema is incompatible; manual migration and reconciliation required. Missing columns: {missing}")
-            conn.execute("PRAGMA user_version=3")
+            conn.execute("PRAGMA user_version=4")
 
     @staticmethod
     def _utc_day_start_ms(now_ms: int) -> int:
