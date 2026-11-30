@@ -103,3 +103,20 @@ def test_demo_order_route_fails_closed_when_durable_ledger_unavailable(monkeypat
         response = client.post("/api/demo/orders", headers=headers, json={"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001})
         assert response.status_code == 503
         assert "risk ledger unavailable" in response.json()["detail"].lower()
+
+
+def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    from app.main import app
+    from app.execution.risk_ledger import RiskLimits
+    with TestClient(app) as client:
+        headers = {"X-Control-Token": "stage6-test-token"}
+        ledger = app.state.demo_risk_ledger
+        ledger.set_kill_switch(False, "TEST_SETUP")
+        ledger.reserve_entry(idempotency_key="reset-block", symbol="ETHUSDT", side="BUY", quantity=0.01, notional=1000, risk_cash=50, leverage=1, equity=10000, limits=RiskLimits())
+        ledger.set_kill_switch(True, "RESET_TEST")
+        blocked = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
+        assert blocked.status_code == 409
+        ledger.release_confirmed("reset-block", reason="confirmed test cancellation")
+        allowed = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
+        assert allowed.status_code == 200
