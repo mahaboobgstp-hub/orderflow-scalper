@@ -335,3 +335,60 @@ async def test_demo_order_service_remains_hard_locked():
     service = DemoOrderService()
     with pytest.raises(OrderRejected, match="safety-locked"):
         await service.place_market_order(symbol="BTCUSDT", side="BUY", quantity=0.001)
+
+
+def test_demo_order_service_wraps_full_risk_lifecycle(tmp_path):
+    from app.execution.risk_ledger import SQLiteRiskLedger
+    ledger = SQLiteRiskLedger(str(tmp_path / "service-lifecycle.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    service = DemoOrderService(risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="lifecycle",
+        client_order_id="client-lifecycle",
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        entry_price=100000,
+        stop_loss_price=95000,
+        leverage=1,
+        equity=10000,
+        fee_rate=0,
+    )
+    service.mark_entry_submitted("lifecycle", "exchange-lifecycle", now_ms=1)
+    fill = service.record_entry_fill("lifecycle", fill_id="fill-lifecycle", quantity=0.01, notional=1000, order_id="exchange-lifecycle", now_ms=2)
+    assert fill["status"] == "OPEN"
+    closed = service.close_position_confirmed("lifecycle", net_pnl=-25, now_ms=3)
+    assert closed["status"] == "CLOSED"
+    assert closed["risk_halt"] is False
+
+
+def test_demo_order_service_reconciles_unknown_by_client_id_and_keeps_halt(tmp_path):
+    from app.execution.risk_ledger import SQLiteRiskLedger
+    ledger = SQLiteRiskLedger(str(tmp_path / "service-unknown.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    service = DemoOrderService(risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="unknown-service",
+        client_order_id="client-unknown-service",
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        entry_price=100000,
+        stop_loss_price=95000,
+        leverage=1,
+        equity=10000,
+        fee_rate=0,
+    )
+    unknown = service.mark_entry_unknown("unknown-service", now_ms=1)
+    assert unknown["status"] == "UNKNOWN"
+    result = service.reconcile_entry_unknown(
+        "unknown-service",
+        reconciliation_id="service-reconcile",
+        exchange_status="CANCELED",
+        client_order_id="client-unknown-service",
+        filled_quantity=0,
+        filled_notional=0,
+        now_ms=2,
+    )
+    assert result["status"] == "RELEASED"
+    assert ledger.kill_switch_status()["active"] is True
