@@ -489,3 +489,33 @@ def test_unknown_protective_order_triggers_global_halt(ledger):
     assert unknown["status"] == "UNKNOWN"
     assert ledger.kill_switch_status()["active"] is True
     assert "UNKNOWN_PROTECTIVE_ORDER" in ledger.kill_switch_status()["reason"]
+
+
+def test_unknown_protection_can_be_reconciled_by_client_id(ledger):
+    open_position(ledger, key="protect-reconcile")
+    ledger.register_protection("protect-reconcile", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="reconcile-stop")
+    ledger.mark_protection_unknown("protect-reconcile:STOP_LOSS", now_ms=NOW + 3)
+    result=ledger.reconcile_protection("protect-reconcile:STOP_LOSS", reconciliation_id="protect-recon-event", client_order_id="reconcile-stop", exchange_status="NEW", now_ms=NOW + 4)
+    assert result["status"]=="CONFIRMED"
+    assert result["exchange_order_id"] is None
+    replay=ledger.reconcile_protection("protect-reconcile:STOP_LOSS", reconciliation_id="protect-recon-event", client_order_id="reconcile-stop", exchange_status="NEW", now_ms=NOW + 5)
+    assert replay["status"]=="CONFIRMED"
+    assert ledger.kill_switch_status()["active"] is True
+
+
+def test_protection_reconciliation_cancel_or_trigger_halts_open_position(ledger):
+    open_position(ledger, key="protect-cancel")
+    ledger.register_protection("protect-cancel", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="reconcile-cancel-stop")
+    canceled=ledger.reconcile_protection("protect-cancel:STOP_LOSS", reconciliation_id="protect-cancel-event", client_order_id="reconcile-cancel-stop", exchange_status="CANCELED", exchange_order_id="cancelled-stop-id", now_ms=NOW + 3)
+    assert canceled["status"]=="CANCELED"
+    assert ledger.kill_switch_status()["active"] is True
+
+
+def test_protection_filled_status_requires_position_reconciliation(ledger):
+    open_position(ledger, key="protect-triggered")
+    ledger.register_protection("protect-triggered", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="triggered-stop")
+    triggered=ledger.reconcile_protection("protect-triggered:STOP_LOSS", reconciliation_id="protect-triggered-event", client_order_id="triggered-stop", exchange_status="FILLED", exchange_order_id="triggered-stop-id", now_ms=NOW + 3)
+    assert triggered["status"]=="TRIGGERED"
+    assert ledger.kill_switch_status()["active"] is True
+    with pytest.raises(ReservationRejected, match="PROTECTIVE_ORDERS_NOT_CANCELED"):
+        ledger.record_close("protect-triggered", net_pnl=0, now_ms=NOW + 4)
