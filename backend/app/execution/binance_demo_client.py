@@ -147,20 +147,46 @@ class BinanceDemoClient:
             params["origClientOrderId"] = self._validate_client_order_id(client_order_id)
         return await self._signed_request("DELETE", "/fapi/v1/order", params)
 
-    async def place_protective_order(self, *, symbol: str, side: str, order_type: str, stop_price: float, client_order_id: str) -> dict:
+    async def get_position_mode(self) -> dict:
+        result = await self._signed_request("GET", "/fapi/v1/positionSide/dual", {})
+        if not isinstance(result, dict) or "dualSidePosition" not in result:
+            raise BinanceDemoError("Position-mode response is invalid; protective order placement fails closed.")
+        return result
+
+    async def place_protective_order(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         sym = self._validate_symbol(symbol)
         direction = str(side or "").strip().upper()
+        pos_side = str(position_side or "").strip().upper()
         kind = str(order_type or "").strip().upper()
         if direction not in {"BUY","SELL"}:
             raise BinanceDemoError("Protective order side must be BUY or SELL.")
+        if pos_side not in {"LONG","SHORT"}:
+            raise BinanceDemoError("position_side must be LONG or SHORT.")
         if kind not in {"STOP_MARKET","TAKE_PROFIT_MARKET"}:
             raise BinanceDemoError("Only STOP_MARKET and TAKE_PROFIT_MARKET protective order types are allowed.")
         try:
+            entry = float(entry_price)
             trigger = float(stop_price)
         except (TypeError,ValueError,OverflowError) as exc:
-            raise BinanceDemoError("stop_price must be numeric and finite.") from exc
-        if isinstance(stop_price,bool) or not math.isfinite(trigger) or trigger <= 0:
-            raise BinanceDemoError("stop_price must be positive and finite.")
+            raise BinanceDemoError("entry_price and stop_price must be numeric and finite.") from exc
+        if isinstance(entry_price,bool) or isinstance(stop_price,bool) or not math.isfinite(entry) or not math.isfinite(trigger) or entry <= 0 or trigger <= 0:
+            raise BinanceDemoError("entry_price and stop_price must be positive and finite.")
+        expected_side = "SELL" if pos_side == "LONG" else "BUY"
+        if direction != expected_side:
+            raise BinanceDemoError("Protective order must be opposite the position side.")
+        if pos_side == "LONG":
+            if kind == "STOP_MARKET" and trigger >= entry:
+                raise BinanceDemoError("Long stop-loss trigger must be below entry.")
+            if kind == "TAKE_PROFIT_MARKET" and trigger <= entry:
+                raise BinanceDemoError("Long take-profit trigger must be above entry.")
+        else:
+            if kind == "STOP_MARKET" and trigger <= entry:
+                raise BinanceDemoError("Short stop-loss trigger must be above entry.")
+            if kind == "TAKE_PROFIT_MARKET" and trigger >= entry:
+                raise BinanceDemoError("Short take-profit trigger must be below entry.")
+        mode = await self.get_position_mode()
+        if bool(mode["dualSidePosition"]):
+            raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
         client_id = self._validate_client_order_id(client_order_id)
         params = {
             "symbol": sym,
@@ -173,11 +199,11 @@ class BinanceDemoClient:
         }
         return await self._signed_request("POST", "/fapi/v1/order", params)
 
-    async def place_stop_loss(self, *, symbol: str, side: str, stop_price: float, client_order_id: str) -> dict:
-        return await self.place_protective_order(symbol=symbol, side=side, order_type="STOP_MARKET", stop_price=stop_price, client_order_id=client_order_id)
+    async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
 
-    async def place_take_profit(self, *, symbol: str, side: str, stop_price: float, client_order_id: str) -> dict:
-        return await self.place_protective_order(symbol=symbol, side=side, order_type="TAKE_PROFIT_MARKET", stop_price=stop_price, client_order_id=client_order_id)
+    async def place_take_profit(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
 
     async def get_position_risk(self, *, symbol: str | None = None) -> list:
         params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
