@@ -570,3 +570,14 @@ def test_existing_incompatible_schema_fails_closed_without_data_loss(tmp_path):
         halt=conn.execute("SELECT kill_switch_active,kill_switch_reason FROM risk_control_state").fetchone()
     assert preserved == ("legacy-key","RESERVED")
     assert halt == (1,"SCHEMA_MIGRATION_REQUIRED")
+
+
+def test_rejected_protection_is_recorded_as_failed_not_canceled(ledger):
+    open_position(ledger, key="protect-rejected")
+    ledger.register_protection("protect-rejected", role="STOP_LOSS", side="SELL", trigger_price=95000, client_order_id="rejected-stop")
+    failed=ledger.reconcile_protection("protect-rejected:STOP_LOSS", reconciliation_id="protect-rejected-event", client_order_id="rejected-stop", exchange_status="REJECTED", now_ms=NOW + 3)
+    assert failed["status"]=="FAILED"
+    assert failed["failure_reason"]=="EXCHANGE_REJECTED"
+    assert ledger.kill_switch_status()["active"] is True
+    with pytest.raises(ReservationRejected, match="CANCELED or EXPIRED"):
+        ledger.cancel_protection_confirmed("protect-rejected:STOP_LOSS", exchange_status="REJECTED", now_ms=NOW + 4)
