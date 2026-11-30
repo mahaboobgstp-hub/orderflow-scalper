@@ -88,3 +88,18 @@ def test_demo_order_route_stays_locked_after_guard_reset(monkeypatch):
         response = client.post("/api/demo/orders", headers=headers, json={"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001})
         assert response.status_code == 400
         assert "safety-locked" in response.json()["detail"]
+
+
+def test_demo_order_route_fails_closed_when_durable_ledger_unavailable(monkeypatch):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    from app.main import app
+    with TestClient(app) as client:
+        headers = {"X-Control-Token": "stage6-test-token"}
+        app.state.risk_management_engine.set_kill_switch(False)
+        app.state.demo_risk_ledger.set_kill_switch(False, "TEST_RESET")
+        def unavailable():
+            raise RuntimeError("ledger unavailable")
+        monkeypatch.setattr(app.state.demo_risk_ledger, "kill_switch_status", unavailable)
+        response = client.post("/api/demo/orders", headers=headers, json={"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001})
+        assert response.status_code == 503
+        assert "risk ledger unavailable" in response.json()["detail"].lower()
