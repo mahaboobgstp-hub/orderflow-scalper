@@ -5,6 +5,8 @@ and any database error must be treated by callers as a rejected trade.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import math
 import os
 import sqlite3
@@ -91,6 +93,7 @@ class SQLiteRiskLedger:
             conn.execute("PRAGMA synchronous=FULL")
         return conn
 
+    @contextmanager
     def _connection(self):
         conn = self._connect()
         try:
