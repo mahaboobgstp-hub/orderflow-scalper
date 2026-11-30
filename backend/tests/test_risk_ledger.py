@@ -228,3 +228,46 @@ def test_zero_stop_risk_and_non_numeric_limits_are_rejected(ledger):
 def test_status_warns_when_persistent_volume_is_not_verified(ledger):
     status = ledger.status(NOW)
     assert "persistent host-mounted volume" in status["storage_warning"]
+
+
+def test_reconciliation_of_unknown_no_fill_releases_reservation(ledger):
+    reserve(ledger, key="uncertain")
+    ledger.mark_submitted("uncertain", "order-uncertain", now_ms=NOW + 1)
+    ledger.mark_unknown("uncertain", now_ms=NOW + 2)
+    resolved = ledger.resolve_unknown("uncertain", reconciliation_id="recon-cancel-1", exchange_status="CANCELED", order_id="order-uncertain", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 3)
+    assert resolved["status"] == "RELEASED"
+    assert ledger.status(NOW + 4)["active_reservations"] == 0
+
+
+def test_reconciliation_of_unknown_partial_fill_keeps_only_filled_position(ledger):
+    reserve(ledger, key="uncertain-partial")
+    ledger.mark_submitted("uncertain-partial", "order-uncertain-partial", now_ms=NOW + 1)
+    ledger.record_fill("uncertain-partial", fill_id="known-fill", quantity=0.003, notional=300, risk_cash=15, now_ms=NOW + 2)
+    ledger.mark_unknown("uncertain-partial", now_ms=NOW + 3)
+    resolved = ledger.resolve_unknown("uncertain-partial", reconciliation_id="recon-cancel-partial", exchange_status="CANCELED", order_id="order-uncertain-partial", filled_quantity=0.003, filled_notional=300, filled_risk_cash=15, now_ms=NOW + 4)
+    assert resolved["status"] == "OPEN"
+    assert resolved["quantity"] == pytest.approx(0.003)
+    assert ledger.status(NOW + 5)["reserved_notional"] == 300
+    assert ledger.status(NOW + 5)["reserved_stop_risk"] == 15
+
+
+def test_unknown_order_reconciliation_is_idempotent_and_rejects_key_conflict(ledger):
+    reserve(ledger, key="recon-idempotent")
+    ledger.mark_submitted("recon-idempotent", "order-recon", now_ms=NOW + 1)
+    ledger.mark_unknown("recon-idempotent", now_ms=NOW + 2)
+    args = dict(reconciliation_id="recon-key", exchange_status="REJECTED", order_id="order-recon", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 3)
+    first = ledger.resolve_unknown("recon-idempotent", **args)
+    second = ledger.resolve_unknown("recon-idempotent", **args)
+    assert first["status"] == second["status"] == "RELEASED"
+    with pytest.raises(ReservationRejected, match="RECONCILIATION_ID_REUSED"):
+        ledger.resolve_unknown("recon-idempotent", **{**args, "exchange_status":"EXPIRED"})
+
+
+def test_unknown_order_reconciliation_requires_terminal_and_matching_order_id(ledger):
+    reserve(ledger, key="recon-invalid")
+    ledger.mark_submitted("recon-invalid", "order-valid", now_ms=NOW + 1)
+    ledger.mark_unknown("recon-invalid", now_ms=NOW + 2)
+    with pytest.raises(ReservationRejected, match="TERMINAL_EXCHANGE_STATUS"):
+        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-status", exchange_status="NEW", order_id="order-valid", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 3)
+    with pytest.raises(ReservationRejected, match="ORDER_ID_MISMATCH"):
+        ledger.resolve_unknown("recon-invalid", reconciliation_id="recon-bad-id", exchange_status="CANCELED", order_id="wrong-order", filled_quantity=0, filled_notional=0, filled_risk_cash=0, now_ms=NOW + 4)
