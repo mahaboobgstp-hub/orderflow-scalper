@@ -61,6 +61,14 @@ async def lifespan(app: FastAPI):
     app.state.risk_management_engine=RiskManagementEngine()
     # Durable demo risk ledger is safe-by-default (kill switch active).
     app.state.demo_risk_ledger=SQLiteRiskLedger()
+    # Reconcile every persisted exchange reservation/protection after restart.
+    # Never assume an exchange order or protective order survived a process restart.
+    try:
+        app.state.demo_risk_recovery=app.state.demo_risk_ledger.recover_after_restart()
+    except Exception:
+        # Startup must not expose an execution service with unverifiable risk state.
+        logger.exception("Durable demo risk recovery failed; refusing startup")
+        raise
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
