@@ -631,3 +631,106 @@ def test_confirmed_release_reconciliation_is_idempotent(ledger):
         reconciliation_id="release-idempotent-event", now_ms=NOW + 3,
     )
     assert replay["status"] == "RELEASED"
+
+def test_restart_recovery_halts_and_preserves_unresolved_reservations(tmp_path):
+    ledger_path = tmp_path / "restart-recovery.sqlite3"
+    ledger = SQLiteRiskLedger(str(ledger_path))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="restart-reserved",
+        client_order_id="client-restart-reserved",
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        entry_price=100000,
+        stop_loss_price=95000,
+        fee_rate=0,
+        leverage=1,
+        equity=10000,
+        limits=RiskLimits(),
+        now_ms=1,
+    )
+
+    restarted = SQLiteRiskLedger(str(ledger_path))
+    recovery = restarted.recover_after_restart(now_ms=2)
+
+    assert recovery["recovered"] is True
+    assert recovery["requires_reconciliation"] is True
+    assert recovery["kill_switch_active"] is True
+    assert recovery["kill_switch_reason"] == "STARTUP_RECONCILIATION_REQUIRED"
+    assert recovery["automatic_release_performed"] is False
+    assert recovery["automatic_kill_switch_reset"] is False
+    assert recovery["active_reservations"][0]["idempotency_key"] == "restart-reserved"
+    assert restarted.get_reservation("restart-reserved")["status"] == "RESERVED"
+    assert restarted.kill_switch_status()["active"] is True
+
+
+def test_restart_recovery_requires_exchange_recheck_even_for_previously_protected_position(tmp_path):
+    ledger_path = tmp_path / "restart-protected.sqlite3"
+    ledger = SQLiteRiskLedger(str(ledger_path))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="restart-open",
+        client_order_id="client-restart-open",
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        entry_price=100000,
+        stop_loss_price=95000,
+        fee_rate=0,
+        leverage=1,
+        equity=10000,
+        limits=RiskLimits(),
+        now_ms=1,
+    )
+    ledger.mark_submitted("restart-open", "exchange-entry", now_ms=2)
+    ledger.record_fill(
+        "restart-open",
+        fill_id="restart-fill",
+        quantity=0.01,
+        notional=1000,
+        order_id="exchange-entry",
+        now_ms=3,
+    )
+    ledger.register_protection(
+        "restart-open",
+        role="STOP_LOSS",
+        side="SELL",
+        trigger_price=95000,
+        client_order_id="client-restart-stop",
+        now_ms=4,
+    )
+    ledger.mark_protection_submitted("restart-open:STOP_LOSS", "exchange-stop", now_ms=5)
+    ledger.confirm_protection(
+        "restart-open:STOP_LOSS",
+        exchange_order_id="exchange-stop",
+        exchange_status="NEW",
+        now_ms=6,
+    )
+    ledger.register_protection(
+        "restart-open",
+        role="TAKE_PROFIT",
+        side="SELL",
+        trigger_price=105000,
+        client_order_id="client-restart-tp",
+        now_ms=7,
+    )
+    ledger.mark_protection_submitted("restart-open:TAKE_PROFIT", "exchange-tp", now_ms=8)
+    ledger.confirm_protection(
+        "restart-open:TAKE_PROFIT",
+        exchange_order_id="exchange-tp",
+        exchange_status="NEW",
+        now_ms=9,
+    )
+    assert ledger.protection_status("restart-open")["protected"] is True
+
+    restarted = SQLiteRiskLedger(str(ledger_path))
+    recovery = restarted.recover_after_restart(now_ms=10)
+
+    assert recovery["requires_reconciliation"] is True
+    assert recovery["kill_switch_active"] is True
+    assert {item["role"] for item in recovery["protective_orders"]} == {"STOP_LOSS", "TAKE_PROFIT"}
+    assert restarted.get_reservation("restart-open")["status"] == "OPEN"
+    assert restarted.protection_status("restart-open")["protected"] is True
+    assert restarted.kill_switch_status()["active"] is True
+
