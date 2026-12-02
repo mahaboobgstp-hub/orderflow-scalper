@@ -533,24 +533,88 @@ class SQLiteRiskLedger:
             result["risk_breach"] = breaches
             return result
 
-    def release_confirmed(self, key: str, *, reason: str, now_ms: int | None = None) -> dict[str, Any]:
-        # Only confirmed exchange cancellation/rejection can release capacity.
-        # Unknown outcomes retain reservations; partial fills become positions.
+    def release_confirmed(
+        self,
+        key: str,
+        *,
+        reason: str,
+        exchange_status: str,
+        client_order_id: str,
+        reconciliation_id: str,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Release only after a terminal exchange cancellation/rejection is reconciled.
+
+        Caller-supplied prose is not proof of cancellation. The exchange terminal
+        status, persisted client order ID, and reconciliation event are mandatory.
+        Partially filled orders retain the filled position as OPEN.
+        """
+        status = str(exchange_status or "").strip().upper()
+        client_id = str(client_order_id or "").strip()
+        recon_id = str(reconciliation_id or "").strip()
+        if status not in {"CANCELED", "REJECTED", "EXPIRED"}:
+            raise ReservationRejected("CONFIRMED_RELEASE_REQUIRES_CANCELED_REJECTED_OR_EXPIRED")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ReservationRejected("A valid client order ID is required for confirmed release.")
+        if not recon_id or len(recon_id) > 128:
+            raise ReservationRejected("A 1-128 character reconciliation ID is required.")
         if not str(reason or "").strip():
             raise ReservationRejected("A confirmed release reason is required.")
         ts = int(now_ms if now_ms is not None else self._now_ms())
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
-            if row is None or row["status"] not in ("RESERVED","SUBMITTED","PARTIAL"):
+            if row is None or row["status"] not in ("RESERVED", "SUBMITTED", "PARTIAL"):
                 conn.rollback()
                 raise ReservationRejected("INVALID_CONFIRMED_RELEASE_STATE")
-            if row["status"] == "PARTIAL":
-                conn.execute("UPDATE risk_reservations SET quantity=filled_quantity,entry_price=CASE WHEN filled_quantity>0 THEN filled_notional/filled_quantity ELSE entry_price END,notional=filled_notional,risk_cash=filled_risk_cash,status='OPEN',updated_ms=? WHERE idempotency_key=?",(ts,key))
+            if row["client_order_id"] != client_id:
+                conn.rollback()
+                raise ReservationRejected("CLIENT_ORDER_ID_MISMATCH")
+            previous = conn.execute(
+                "SELECT * FROM risk_reconciliation_events WHERE reconciliation_id=?", (recon_id,)
+            ).fetchone()
+            if previous is not None:
+                same = (
+                    previous["idempotency_key"] == key
+                    and previous["client_order_id"] == client_id
+                    and previous["exchange_status"] == status
+                    and math.isclose(previous["filled_quantity"], float(row["filled_quantity"]))
+                    and math.isclose(previous["filled_notional"], float(row["filled_notional"]))
+                )
+                conn.rollback()
+                if same:
+                    return dict(row)
+                raise ReservationRejected("RECONCILIATION_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
+            if float(row["filled_quantity"]) > 0:
+                target = "OPEN"
+                quantity = float(row["filled_quantity"])
+                notional = float(row["filled_notional"])
+                risk_cash = float(row["filled_risk_cash"])
+                entry_price = notional / quantity
             else:
-                conn.execute("UPDATE risk_reservations SET status='RELEASED',updated_ms=? WHERE idempotency_key=?",(ts,key))
+                target = "RELEASED"
+                quantity = float(row["quantity"])
+                notional = float(row["notional"])
+                risk_cash = float(row["risk_cash"])
+                entry_price = float(row["entry_price"])
+            conn.execute(
+                """INSERT INTO risk_reconciliation_events
+                (reconciliation_id,idempotency_key,client_order_id,exchange_status,order_id,
+                 filled_quantity,filled_notional,filled_risk_cash,created_ms)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
+                (recon_id,key,client_id,status,row["exchange_order_id"],
+                 float(row["filled_quantity"]),float(row["filled_notional"]),
+                 float(row["filled_risk_cash"]),ts),
+            )
+            conn.execute(
+                """UPDATE risk_reservations SET status=?,quantity=?,entry_price=?,notional=?,
+                risk_cash=?,updated_ms=? WHERE idempotency_key=?""",
+                (target,quantity,entry_price,notional,risk_cash,ts,key),
+            )
             conn.commit()
-            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
+            return dict(conn.execute(
+                "SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)
+            ).fetchone())
 
     def resolve_unknown(self, key: str, *, reconciliation_id: str, exchange_status: str, client_order_id: str, order_id: str | None = None, filled_quantity: float, filled_notional: float, now_ms: int | None = None) -> dict[str, Any]:
         """Resolve an UNKNOWN order by exchange ID or its persisted client ID."""
