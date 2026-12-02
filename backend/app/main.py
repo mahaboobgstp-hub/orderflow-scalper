@@ -441,6 +441,18 @@ async def demo_risk_ledger_status(x_control_token: str | None = Header(default=N
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable demo risk ledger unavailable; execution remains blocked.") from exc
 
+@app.get("/api/demo/risk-ledger/recovery")
+async def demo_risk_ledger_recovery(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        # Re-running this check is deliberately conservative: any persisted
+        # active reservation reasserts the durable halt and is never auto-released.
+        recovery=app.state.demo_risk_ledger.recover_after_restart()
+        app.state.demo_risk_recovery=recovery
+        return recovery
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Durable risk recovery unavailable; execution remains blocked.") from exc
+
 @app.post("/api/demo/risk-ledger/kill-switch")
 async def demo_risk_ledger_kill_switch(request:DemoRiskKillSwitchRequest, x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
