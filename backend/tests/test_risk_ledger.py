@@ -593,3 +593,41 @@ def test_fresh_schema_version_includes_protection_tables(tmp_path):
     assert version == 4
     assert "risk_protective_orders" in tables
     assert "risk_protection_reconciliation_events" in tables
+
+
+
+def test_release_requires_terminal_exchange_status_and_matching_client_id(ledger):
+    reserve(ledger, key="release-proof")
+    ledger.mark_submitted("release-proof", "exchange-release-proof", now_ms=NOW + 1)
+    with pytest.raises(ReservationRejected, match="CONFIRMED_RELEASE_REQUIRES"):
+        ledger.release_confirmed(
+            "release-proof", reason="operator says canceled", exchange_status="NEW",
+            client_order_id="client-release-proof", reconciliation_id="release-proof-new",
+            now_ms=NOW + 2,
+        )
+    with pytest.raises(ReservationRejected, match="CLIENT_ORDER_ID_MISMATCH"):
+        ledger.release_confirmed(
+            "release-proof", reason="exchange canceled", exchange_status="CANCELED",
+            client_order_id="wrong-client-id", reconciliation_id="release-proof-wrong",
+            now_ms=NOW + 3,
+        )
+    assert ledger.get_reservation("release-proof")["status"] == "SUBMITTED"
+    assert ledger.status(NOW + 4)["active_reservations"] == 1
+
+
+def test_confirmed_release_reconciliation_is_idempotent(ledger):
+    reserve(ledger, key="release-idempotent")
+    ledger.mark_submitted("release-idempotent", "exchange-release-idempotent", now_ms=NOW + 1)
+    first = ledger.release_confirmed(
+        "release-idempotent", reason="exchange confirmed cancellation",
+        exchange_status="CANCELED", client_order_id="client-release-idempotent",
+        reconciliation_id="release-idempotent-event", now_ms=NOW + 2,
+    )
+    assert first["status"] == "RELEASED"
+    # Replaying the same authoritative event is safe even after the reservation is released.
+    replay = ledger.release_confirmed(
+        "release-idempotent", reason="exchange confirmed cancellation",
+        exchange_status="CANCELED", client_order_id="client-release-idempotent",
+        reconciliation_id="release-idempotent-event", now_ms=NOW + 3,
+    )
+    assert replay["status"] == "RELEASED"
