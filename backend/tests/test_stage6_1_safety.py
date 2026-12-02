@@ -446,3 +446,39 @@ def test_demo_order_service_reconciles_unknown_protection_by_client_id(tmp_path)
     result=service.reconcile_protection("service-protection-recon:STOP_LOSS", reconciliation_id="service-protection-recon-event", client_order_id="client-stop-recon", exchange_status="NEW", now_ms=4)
     assert result["status"]=="CONFIRMED"
     assert service.protection_status("service-protection-recon")["protected"] is False
+
+def test_demo_risk_recovery_endpoint_is_authenticated_and_never_releases_reservations(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    monkeypatch.setenv("ORDERFLOW_RISK_DB", str(tmp_path / "recovery-api.sqlite3"))
+    from app.main import app
+    from app.execution.risk_ledger import RiskLimits
+    with TestClient(app) as client:
+        ledger = app.state.demo_risk_ledger
+        ledger.set_kill_switch(False, "TEST_SETUP")
+        ledger.reserve_entry(
+            idempotency_key="recovery-api",
+            client_order_id="client-recovery-api",
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.01,
+            entry_price=100000,
+            stop_loss_price=95000,
+            fee_rate=0,
+            leverage=1,
+            equity=10000,
+            limits=RiskLimits(),
+        )
+        assert client.get("/api/demo/risk-ledger/recovery").status_code in (401, 503)
+        response = client.get(
+            "/api/demo/risk-ledger/recovery",
+            headers={"X-Control-Token": "stage6-test-token"},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["requires_reconciliation"] is True
+        assert payload["kill_switch_active"] is True
+        assert payload["automatic_release_performed"] is False
+        assert payload["automatic_kill_switch_reset"] is False
+        assert ledger.get_reservation("recovery-api")["status"] == "RESERVED"
+        assert ledger.kill_switch_status()["active"] is True
+
