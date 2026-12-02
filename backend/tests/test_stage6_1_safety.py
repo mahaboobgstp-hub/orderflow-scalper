@@ -112,7 +112,7 @@ def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch, tmp_path):
         ledger.set_kill_switch(True, "RESET_TEST")
         blocked = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert blocked.status_code == 409
-        ledger.release_confirmed("reset-block", reason="confirmed test cancellation")
+        ledger.release_confirmed("reset-block", reason="confirmed test cancellation", exchange_status="CANCELED", client_order_id="reset-block-order", reconciliation_id="reset-block-cancel-confirmation")
         allowed = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert allowed.status_code == 200
 
