@@ -564,9 +564,9 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
-            if row is None or row["status"] not in ("RESERVED", "SUBMITTED", "PARTIAL"):
+            if row is None:
                 conn.rollback()
-                raise ReservationRejected("INVALID_CONFIRMED_RELEASE_STATE")
+                raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
             if row["client_order_id"] != client_id:
                 conn.rollback()
                 raise ReservationRejected("CLIENT_ORDER_ID_MISMATCH")
@@ -582,9 +582,14 @@ class SQLiteRiskLedger:
                     and math.isclose(previous["filled_notional"], float(row["filled_notional"]))
                 )
                 conn.rollback()
+                if same and row["status"] in ("RELEASED", "OPEN"):
+                    return dict(row)
                 if same:
                     return dict(row)
                 raise ReservationRejected("RECONCILIATION_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
+            if row["status"] not in ("RESERVED", "SUBMITTED", "PARTIAL"):
+                conn.rollback()
+                raise ReservationRejected("INVALID_CONFIRMED_RELEASE_STATE")
             if float(row["filled_quantity"]) > 0:
                 target = "OPEN"
                 quantity = float(row["filled_quantity"])
