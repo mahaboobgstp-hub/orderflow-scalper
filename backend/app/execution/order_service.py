@@ -200,8 +200,26 @@ class DemoOrderService:
     def record_entry_fill(self, idempotency_key: str, *, fill_id: str, quantity: float, notional: float, order_id: str | None = None, now_ms: int | None = None) -> dict:
         return self._risk_action("record_fill", idempotency_key, fill_id=fill_id, quantity=quantity, notional=notional, order_id=order_id, now_ms=now_ms)
 
-    def release_entry_confirmed(self, idempotency_key: str, *, reason: str, now_ms: int | None = None) -> dict:
-        return self._risk_action("release_confirmed", idempotency_key, reason=reason, now_ms=now_ms)
+    def release_entry_confirmed(
+        self,
+        idempotency_key: str,
+        *,
+        reason: str,
+        exchange_status: str,
+        client_order_id: str,
+        reconciliation_id: str,
+        now_ms: int | None = None,
+    ) -> dict:
+        """Release reservation only from a terminal, reconciled exchange result."""
+        return self._risk_action(
+            "release_confirmed",
+            idempotency_key,
+            reason=reason,
+            exchange_status=exchange_status,
+            client_order_id=client_order_id,
+            reconciliation_id=reconciliation_id,
+            now_ms=now_ms,
+        )
 
     def reconcile_entry_unknown(self, idempotency_key: str, *, reconciliation_id: str, exchange_status: str, client_order_id: str, order_id: str | None = None, filled_quantity: float, filled_notional: float, now_ms: int | None = None) -> dict:
         return self._risk_action("resolve_unknown", idempotency_key, reconciliation_id=reconciliation_id, exchange_status=exchange_status, client_order_id=client_order_id, order_id=order_id, filled_quantity=filled_quantity, filled_notional=filled_notional, now_ms=now_ms)
