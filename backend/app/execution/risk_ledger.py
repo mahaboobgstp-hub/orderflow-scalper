@@ -962,6 +962,52 @@ class SQLiteRiskLedger:
             conn.commit()
         return {"idempotency_key":key,"symbol":row["symbol"],"net_pnl":pnl,"closed_ms":ts,"status":"CLOSED","risk_halt":bool(halt_reasons),"risk_halt_reasons":halt_reasons}
 
+    def recover_after_restart(self, now_ms: int | None = None) -> dict[str, Any]:
+        """Fail closed on process restart until every persisted exposure is reconciled.
+
+        A process can stop between reservation, exchange submission, fill recording,
+        or protection confirmation. Even a previously protected OPEN position must
+        be checked against the exchange after restart before entries are re-enabled.
+        This method never releases reservations or clears a persisted kill switch.
+        """
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            active = conn.execute(
+                "SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN') ORDER BY created_ms,idempotency_key"
+            ).fetchall()
+            protection_rows = conn.execute(
+                """SELECT p.* FROM risk_protective_orders p
+                JOIN risk_reservations r ON r.idempotency_key=p.idempotency_key
+                WHERE r.status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')
+                ORDER BY p.idempotency_key,p.role"""
+            ).fetchall()
+            control = conn.execute(
+                "SELECT kill_switch_active,kill_switch_reason FROM risk_control_state WHERE singleton_id=1"
+            ).fetchone()
+            if control is None:
+                conn.rollback()
+                raise RiskLedgerError("Risk control state missing during restart recovery; fail closed.")
+            if active:
+                conn.execute(
+                    "UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",
+                    ("STARTUP_RECONCILIATION_REQUIRED", ts),
+                )
+            conn.commit()
+        reservations = [dict(row) for row in active]
+        protections = [dict(row) for row in protection_rows]
+        return {
+            "recovered": True,
+            "requires_reconciliation": bool(reservations),
+            "kill_switch_active": bool(active) or bool(control["kill_switch_active"]),
+            "kill_switch_reason": "STARTUP_RECONCILIATION_REQUIRED" if active else control["kill_switch_reason"],
+            "active_reservations": reservations,
+            "protective_orders": protections,
+            "automatic_release_performed": False,
+            "automatic_kill_switch_reset": False,
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        }
+
     def get_open_positions(self) -> list[dict[str, Any]]:
         with self._connection() as conn:
             rows=conn.execute("SELECT * FROM risk_reservations WHERE status='OPEN' ORDER BY created_ms,idempotency_key").fetchall()
