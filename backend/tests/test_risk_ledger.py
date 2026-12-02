@@ -79,7 +79,7 @@ def test_unknown_submission_retains_reservation_and_cannot_be_released(ledger):
     ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
     ledger.mark_unknown("k1", now_ms=NOW + 2)
     with pytest.raises(ReservationRejected, match="INVALID_CONFIRMED_RELEASE_STATE"):
-        ledger.release_confirmed("k1", reason="timeout is not a confirmed cancellation")
+        ledger.release_confirmed("k1", reason="timeout is not a confirmed cancellation", exchange_status="CANCELED", client_order_id="client-k1", reconciliation_id="recon-timeout", now_ms=NOW + 3)
     status = ledger.status(NOW + 3)
     assert status["active_reservations"] == 1
     assert status["reserved_notional"] == 1000
@@ -89,7 +89,7 @@ def test_unknown_submission_retains_reservation_and_cannot_be_released(ledger):
 def test_confirmed_cancel_releases_capacity(ledger):
     reserve(ledger)
     ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
-    released = ledger.release_confirmed("k1", reason="exchange confirmed cancellation", now_ms=NOW + 2)
+    released = ledger.release_confirmed("k1", reason="exchange confirmed cancellation", exchange_status="CANCELED", client_order_id="client-k1", reconciliation_id="recon-cancel-k1", now_ms=NOW + 2)
     assert released["status"] == "RELEASED"
     assert ledger.status(NOW + 3)["active_reservations"] == 0
 
@@ -192,7 +192,7 @@ def test_partial_fill_keeps_full_reservation_until_cancel_then_tracks_position(l
     assert partial["status"] == "PARTIAL"
     assert partial["filled_quantity"] == pytest.approx(0.004)
     assert ledger.status(NOW + 2)["reserved_notional"] == 1000
-    cancelled = ledger.release_confirmed("partial", reason="exchange confirms remaining quantity cancelled", now_ms=NOW + 3)
+    cancelled = ledger.release_confirmed("partial", reason="exchange confirms remaining quantity cancelled", exchange_status="CANCELED", client_order_id="client-partial", reconciliation_id="recon-partial-cancel", now_ms=NOW + 3)
     assert cancelled["status"] == "OPEN"
     assert cancelled["quantity"] == pytest.approx(0.004)
     assert ledger.status(NOW + 4)["reserved_notional"] == 400
