@@ -268,6 +268,7 @@ class PositionManager:
         exit_fee = qty * price * self.taker_fee_rate
         net = gross - entry_fee_alloc - exit_fee
         now = int(now_ms if now_ms is not None else time.time() * 1000)
+        now = max(now, original["updated_at_ms"] + 1)
         event = {
             "exit_id": event_id,
             "quantity": qty,
