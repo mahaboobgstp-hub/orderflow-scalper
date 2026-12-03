@@ -469,8 +469,7 @@ async def protective_exit_evaluate(request: dict[str, Any]):
 
 
 @app.get("/api/phase6-risk/status")
-async def phase6_risk_status(x_control_token: str | None = Header(default=None)):
-    control_auth(x_control_token)
+async def phase6_risk_status():
     return app.state.phase6_risk_engine.status()
 
 @app.post("/api/phase6-risk/calculate")
