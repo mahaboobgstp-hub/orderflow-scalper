@@ -3,6 +3,7 @@ name: Stage 6.1 Safety Certification
 on:
   push:
     branches:
+      - main
       - stage6-1-safety-audit
   pull_request:
     branches:
