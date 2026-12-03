@@ -206,6 +206,8 @@ class AutonomousPaperRuntime:
         while self._running:
             if not self._paused:
                 try:
+                    if hasattr(self.scanner,"min_quote_volume_usdt"):
+                        self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
                     scan=await self.scanner.scan(limit=min(100,int(self.config.get("max_watchlist_symbols",100))),include_rejected=False)
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     watched=[m for m in markets if m.get("symbol") in watch]
