@@ -143,6 +143,8 @@ class PositionManager:
         if existing and existing["status"] == "OPEN_SIMULATED":
             raise ValueError("An open simulated position already exists for this symbol.")
         now = int(now_ms if now_ms is not None else time.time() * 1000)
+        if existing is not None:
+            now = max(now, int(existing.get("updated_at_ms", 0)) + 1)
         position = {
             "position_id": position_id,
             "symbol": symbol,
