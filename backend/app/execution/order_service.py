@@ -433,6 +433,132 @@ class DemoOrderService:
             "protection": coverage,
         }
 
+    async def reconcile_persisted_state(self) -> dict:
+        """Reconcile durable reservations and protections against Binance Demo.
+
+        This is read/limited-cancel reconciliation only. It never opens a new
+        position and never clears the kill switch. Missing credentials, missing
+        orders, API errors, or any mismatch remain unresolved and fail closed.
+        """
+        snapshot = self.risk_ledger.recover_after_restart()
+        reservations = snapshot.get("active_reservations", [])
+        if not reservations:
+            return {"attempted": True, "complete": True, "reconciled": 0, "failures": [], "kill_switch_cleared": False}
+        if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
+            return {"attempted": False, "complete": False, "reconciled": 0, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "kill_switch_cleared": False}
+
+        failures = []
+        reconciled = 0
+        for original in reservations:
+            key = original["idempotency_key"]
+            symbol = original["symbol"]
+            client_id = original["client_order_id"]
+            try:
+                row = self.risk_ledger.get_reservation(key)
+                if row is None:
+                    raise OrderRejected("Persisted reservation disappeared during reconciliation.")
+                if row["status"] != "OPEN":
+                    order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
+                    status = str(order.get("status") or "").upper()
+                    if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                        await self.client.cancel_order(symbol=symbol, order_id=order.get("orderId")) if order.get("orderId") is not None else await self.client.cancel_order(symbol=symbol, client_order_id=client_id)
+                        order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
+                        status = str(order.get("status") or "").upper()
+                    if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                        raise OrderRejected("Exchange order did not reach an authoritative terminal state.")
+                    filled_qty = float(order.get("executedQty") or 0)
+                    filled_quote = float(order.get("cumQuote") or 0)
+                    order_id = str(order.get("orderId")) if order.get("orderId") is not None else None
+                    if row["status"] == "UNKNOWN":
+                        self.reconcile_entry_unknown(
+                            key,
+                            reconciliation_id=f"RESTART:{key}:{status}:{order_id or client_id}",
+                            exchange_status=status,
+                            client_order_id=client_id,
+                            order_id=order_id,
+                            filled_quantity=filled_qty,
+                            filled_notional=filled_quote,
+                        )
+                    else:
+                        prior_qty = float(row.get("filled_quantity") or 0)
+                        prior_quote = float(row.get("filled_notional") or 0)
+                        delta_qty = filled_qty - prior_qty
+                        delta_quote = filled_quote - prior_quote
+                        if delta_qty < -1e-10 or delta_quote < -1e-7:
+                            raise OrderRejected("Exchange cumulative fills are lower than the durable ledger.")
+                        if delta_qty > 1e-12:
+                            if delta_quote <= 0:
+                                raise OrderRejected("Exchange fill quantity has no verifiable cumulative quote.")
+                            self.record_entry_fill(
+                                key,
+                                fill_id=f"RESTART:{order_id or client_id}:{filled_qty:.12g}",
+                                quantity=delta_qty,
+                                notional=delta_quote,
+                                order_id=order_id,
+                            )
+                        if status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                            self.release_entry_confirmed(
+                                key,
+                                reason="Restart reconciliation confirmed terminal exchange order state.",
+                                exchange_status=status,
+                                client_order_id=client_id,
+                                reconciliation_id=f"RESTART:{key}:{status}:{order_id or client_id}",
+                            )
+                        elif filled_qty + max(1e-12, float(row["quantity"]) * 1e-9) < float(row["quantity"]):
+                            raise OrderRejected("Exchange reports FILLED below the reserved quantity.")
+                    row = self.risk_ledger.get_reservation(key)
+
+                if row and row["status"] == "OPEN":
+                    positions = await self.client.get_position_risk(symbol=symbol)
+                    matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
+                    if len(matching) != 1:
+                        raise OrderRejected("Exchange position snapshot is missing or ambiguous.")
+                    amount = float(matching[0].get("positionAmt") or 0)
+                    expected = float(row["filled_quantity"]) * (1 if row["side"] == "BUY" else -1)
+                    tolerance = max(1e-10, abs(expected) * 1e-8)
+                    if abs(amount - expected) > tolerance:
+                        raise OrderRejected("Exchange position quantity/side does not match the durable ledger.")
+
+                    protection = self.risk_ledger.protection_status(key)
+                    if protection.get("missing_roles"):
+                        raise OrderRejected("Persisted stop-loss/take-profit protection plan is incomplete.")
+                    for item in protection["orders"]:
+                        exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
+                        protection_status = str(exchange_order.get("status") or "").upper()
+                        exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
+                        self.reconcile_protection(
+                            item["protection_id"],
+                            reconciliation_id=f"RESTART:{item['protection_id']}:{protection_status}:{exchange_id or item['client_order_id']}",
+                            client_order_id=item["client_order_id"],
+                            exchange_status=protection_status,
+                            exchange_order_id=exchange_id,
+                        )
+                    if not self.protection_status(key).get("protected"):
+                        raise OrderRejected("Exchange does not confirm both active protective orders.")
+                reconciled += 1
+            except Exception as exc:
+                failures.append({"idempotency_key": key, "symbol": symbol, "reason": str(exc)[:240]})
+                try:
+                    self.risk_ledger.set_kill_switch(True, f"RESTART_RECONCILIATION_FAILED:{key}")
+                except Exception:
+                    pass
+
+        complete = not failures and reconciled == len(reservations)
+        if not complete:
+            try:
+                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+            except Exception:
+                pass
+        return {
+            "attempted": True,
+            "complete": complete,
+            "reconciled": reconciled,
+            "reservation_count": len(reservations),
+            "failures": failures,
+            "kill_switch_cleared": False,
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        }
+
     async def place_market_order(self, *, symbol: str, side: str, quantity: float) -> dict:
         # Intentionally fail closed. Order submission stays disabled until the
         # full risk reservation, fill, protective-order, and reconciliation
