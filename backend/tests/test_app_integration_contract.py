@@ -65,3 +65,21 @@ def test_all_mutating_routes_reject_invalid_control_token(monkeypatch):
         headers={"X-Control-Token": "wrong-secret"},
     )
     assert response.status_code == 401
+
+
+def test_private_app_read_endpoints_reject_missing_control_token(monkeypatch):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "expected-secret")
+    client = TestClient(app)
+    response = client.get("/api/paper/account")
+    assert response.status_code == 401
+    assert "Invalid or missing control token" in response.json()["detail"]
+
+
+def test_public_health_and_bootstrap_remain_read_only_and_accessible(monkeypatch):
+    monkeypatch.delenv("CONTROL_API_TOKEN", raising=False)
+    client = TestClient(app)
+    bootstrap = client.get("/api/app/bootstrap")
+    assert bootstrap.status_code == 200
+    assert bootstrap.json()["live_execution_enabled"] is False
+    health = client.get("/health")
+    assert health.status_code in {200, 503}
