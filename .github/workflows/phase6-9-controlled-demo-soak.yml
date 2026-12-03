@@ -35,8 +35,21 @@ jobs:
           interval = int(os.environ["SOAK_INTERVAL_SECONDS"])
 
           def get(path):
-              with urllib.request.urlopen(base + path, timeout=30) as response:
-                  return json.loads(response.read().decode())
+              # Retry only idempotent GETs; never automatically retry state-changing POSTs.
+              last_error = None
+              for attempt in range(6):
+                  try:
+                      with urllib.request.urlopen(base + path, timeout=30) as response:
+                          return json.loads(response.read().decode())
+                  except urllib.error.HTTPError as exc:
+                      last_error = exc
+                      if exc.code not in (429, 500, 502, 503, 504):
+                          raise
+                  except (urllib.error.URLError, TimeoutError) as exc:
+                      last_error = exc
+                  if attempt < 5:
+                      time.sleep(min(2 ** attempt, 16))
+              raise RuntimeError(f"GET {path} failed after 6 attempts: {last_error}")
 
           def post(path, payload):
               request = urllib.request.Request(
