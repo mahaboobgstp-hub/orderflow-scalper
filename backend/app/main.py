@@ -10,6 +10,7 @@ from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoErro
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.risk_ledger import SQLiteRiskLedger
+from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.market_data.unified_engine import UnifiedMarketDataEngine
 from app.exchanges.manager import ExchangeConnectionManager, BinancePublicAdapter, BybitPublicAdapter, DeltaPublicAdapter
@@ -59,11 +60,24 @@ async def lifespan(app: FastAPI):
     app.state.market_context_dummy_api=DummyMarketContextAPI()
     app.state.market_regime_context_engine=MarketRegimeContextEngine()
     app.state.risk_management_engine=RiskManagementEngine()
-    # Durable demo risk ledger is safe-by-default (kill switch active).
-    app.state.demo_risk_ledger=SQLiteRiskLedger()
-    # Supabase free-tier schema is provisioned, but the Python ledger adapter is
-    # not yet switched to its transactional RPC. Never trade on ephemeral SQLite.
+    # Stage 6.1 execution risk is PostgreSQL-backed. SQLite is retained only
+    # as a local/test diagnostic fallback and can never enable exchange execution.
     app.state.demo_risk_storage_ready=False
+    app.state.demo_risk_storage_provider="unavailable"
+    try:
+        postgres_ledger=PostgresRiskLedger()
+        # Verify both Data API access and the durable singleton before exposing
+        # this adapter to the execution coordinator. Any failure stays fail-closed.
+        postgres_ledger.kill_switch_status()
+        app.state.demo_risk_ledger=postgres_ledger
+        app.state.demo_risk_storage_ready=True
+        app.state.demo_risk_storage_provider="supabase_postgres"
+        logger.info("Stage 6.1 PostgreSQL risk ledger verified")
+    except Exception as exc:
+        logger.error("Stage 6.1 PostgreSQL risk ledger unavailable; guarded execution remains disabled: %s",type(exc).__name__)
+        app.state.demo_risk_ledger=SQLiteRiskLedger()
+        app.state.demo_risk_storage_ready=False
+        app.state.demo_risk_storage_provider="sqlite_diagnostic_only"
     # Reconcile every persisted exchange reservation/protection after restart.
     # Never assume an exchange order or protective order survived a process restart.
     try:
@@ -124,6 +138,10 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception('Supabase shutdown log error')
         try: await database.write_heartbeat('offline', {'shutdown': True})
         except Exception: logger.exception('Supabase shutdown heartbeat error')
+        try:
+            if hasattr(app.state.demo_risk_ledger,"close"):
+                app.state.demo_risk_ledger.close()
+        except Exception: logger.exception("Demo risk ledger shutdown error")
         try: await database.close()
         except Exception: logger.exception('Supabase client shutdown error')
         try: await runtime.stop()
