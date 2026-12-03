@@ -32,6 +32,8 @@ from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 from app.services.trade_management import TradeManagementEngine, TradeManagementConfig
 from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
 from app.services.controlled_paper_session import ControlledPaperSession
+from app.services.entry_simulator import EntrySimulator
+from app.services.protective_exit import ProtectiveExitEngine
 import logging
 import os
 import time
