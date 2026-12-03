@@ -1,6 +1,6 @@
 # Stage 6.9 — Continuous Controlled Demo Readiness Soak
 
-**Status:** Re-run queued after closing the prior runtime-smoke test position and adding durable cross-instance state refresh, compare-and-swap updates and full-close assertions.  
+**Status:** Final 30-minute soak run executing after the runtime smoke completed with zero open simulated positions.  
 **Mode:** Binance Futures Demo read-only + PAPER_ONLY simulation. No exchange or paper orders are submitted.
 
 ## Purpose
