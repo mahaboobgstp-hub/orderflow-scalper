@@ -159,3 +159,58 @@ def test_position_manager_status_has_no_execution_capability():
     assert status["exchange_order_submission"] is False
     assert status["paper_order_submission"] is False
     assert status["live_execution_enabled"] is False
+
+
+class FakePositionStore:
+    def __init__(self):
+        self.rows = {}
+        self.fail_save = False
+
+    def load_simulated_positions(self):
+        return list(self.rows.values())
+
+    def save_simulated_position(self, position):
+        if self.fail_save:
+            raise RuntimeError("postgres unavailable")
+        import copy
+        self.rows[position["position_id"]] = copy.deepcopy(position)
+        return True
+
+
+def test_durable_store_restores_position_after_manager_restart():
+    store = FakePositionStore()
+    manager = PositionManager(store=store)
+    manager.open_position(entry(),protection(),now_ms=1000)
+    manager.mark("BTCUSDT",quote(101.2,101.3),now_ms=1100)
+
+    restarted = PositionManager(store=store)
+    assert restarted.positions["BTCUSDT"]["status"] == "OPEN_SIMULATED"
+    assert restarted.positions["BTCUSDT"]["trailing_active"] is True
+    assert restarted.positions["BTCUSDT"]["stop_loss_price"] == manager.positions["BTCUSDT"]["stop_loss_price"]
+    assert restarted.status()["durable_storage_ready"] is True
+
+
+def test_durable_persistence_failure_rolls_back_position_mutation():
+    store = FakePositionStore()
+    manager = PositionManager(store=store)
+    manager.open_position(entry(),protection(),now_ms=1000)
+    before = manager.positions["BTCUSDT"].copy()
+    store.fail_save = True
+    with pytest.raises(ValueError,match="persistence failed"):
+        manager.mark("BTCUSDT",quote(101.2,101.3),now_ms=1100)
+    assert manager.positions["BTCUSDT"] == before
+
+
+def test_duplicate_position_open_is_idempotent_but_second_open_is_blocked():
+    manager = PositionManager()
+    first = manager.open_position(entry(),protection(),now_ms=1000)
+    duplicate = manager.open_position(entry(),protection(),now_ms=1100)
+    assert duplicate["status"] == "UNCHANGED"
+    assert duplicate["position"]["position_id"] == first["position"]["position_id"]
+
+    second_entry = entry()
+    second_entry["simulation_id"] = "different-simulation"
+    second_plan = protection()
+    second_plan["protection_id"] = "different-protection"
+    with pytest.raises(ValueError,match="already exists"):
+        manager.open_position(second_entry,second_plan,now_ms=1200)
