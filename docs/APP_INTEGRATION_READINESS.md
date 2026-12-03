@@ -1,7 +1,7 @@
 # App Integration Readiness — Consolidated Demo-Only Backend
 
 **Branch:** `app-integration-prep`  
-**Status:** PREPARATION IMPLEMENTED — backend and frontend CI passed; Android build pending  
+**Status:** PREPARATION IMPLEMENTED — backend, frontend and Android debug APK builds passed  
 **Production deployment:** Not performed
 
 ## What was consolidated
@@ -73,7 +73,7 @@ Never put any secret in frontend source, app bundle, Git history, or a public bo
 - App integration preparation workflow: https://github.com/mahaboobgstp-hub/orderflow-scalper/actions/runs/47158404365
 - Backend compile and full regression: passed; 752 tests passed, 1 non-blocking warning, 15 subtests passed.
 - React/Vite production build: passed.
-- Android debug APK workflow: https://github.com/mahaboobgstp-hub/orderflow-scalper/actions/runs/47158180871 — Gradle debug build still running at the time of this update.
+- Android debug APK workflow: https://github.com/mahaboobgstp-hub/orderflow-scalper/actions/runs/47158180871 — passed. Artifact: `OrderFlow-Scalper-Android-APK` (debug APK, approximately 4.6 MB; GitHub artifact retention through 17 Dec 2026).
 
 ## Next integration checks
 1. Verify the latest backend regression and frontend production build.
