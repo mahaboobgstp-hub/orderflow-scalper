@@ -605,10 +605,16 @@ class DemoOrderService:
             return {"attempted": True, "complete": False, "reconciled": 0, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "kill_switch_cleared": False}
 
         if not reservations:
-            orphan_positions = [
-                row for row in account_positions
-                if abs(float(row.get("positionAmt") or 0)) > 1e-12
-            ]
+            orphan_positions = []
+            invalid_position_rows = []
+            for row in account_positions:
+                try:
+                    amount = self._decimal(row.get("positionAmt", 0), "account position amount")
+                    if abs(amount) > Decimal("1e-12"):
+                        orphan_positions.append(row)
+                except OrderRejected:
+                    invalid_position_rows.append(row)
+            orphan_positions.extend(invalid_position_rows)
             if orphan_positions or account_open_orders:
                 try:
                     self.risk_ledger.set_kill_switch(True, "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION")
@@ -736,11 +742,17 @@ class DemoOrderService:
                 str(row.get("symbol", "")).upper()
                 for row in ledger_active if row.get("status") == "OPEN"
             }
-            actual_open_positions = {
-                str(row.get("symbol", "")).upper()
-                for row in account_positions
-                if abs(float(row.get("positionAmt") or 0)) > 1e-12
-            }
+            actual_open_positions = set()
+            invalid_position_symbols = []
+            for row in account_positions:
+                try:
+                    amount = self._decimal(row.get("positionAmt", 0), "account position amount")
+                    if abs(amount) > Decimal("1e-12"):
+                        actual_open_positions.add(str(row.get("symbol", "")).upper())
+                except OrderRejected:
+                    invalid_position_symbols.append(str(row.get("symbol", "")))
+            if invalid_position_symbols:
+                failures.append({"reason":"INVALID_ACCOUNT_POSITION_AMOUNT","symbols":invalid_position_symbols})
             if actual_open_positions != expected_open_symbols:
                 failures.append({
                     "reason": "ACCOUNT_POSITION_SET_MISMATCH",
