@@ -774,7 +774,10 @@ async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_c
             account_equity=equity,
             stop_loss_pct=request.stop_loss_pct,
             leverage=request.leverage,
-            requested_quantity=request.requested_quantity,
+            requested_quantity=min(
+                request.requested_quantity if request.requested_quantity is not None else settings.max_order_quantity,
+                settings.max_order_quantity,
+            ),
             filters=filters,
             now_ms=now_ms,
         )
