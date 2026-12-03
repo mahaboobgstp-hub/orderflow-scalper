@@ -1,6 +1,6 @@
 # Stage 6.9 — Continuous Controlled Demo Readiness Soak
 
-**Status:** Implemented; 30-minute continuous runtime soak pending.  
+**Status:** Implemented; 30-minute continuous runtime soak executing.  
 **Mode:** Binance Futures Demo read-only + PAPER_ONLY simulation. No exchange or paper orders are submitted.
 
 ## Purpose
