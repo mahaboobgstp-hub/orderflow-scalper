@@ -35,6 +35,7 @@ from app.services.controlled_paper_session import ControlledPaperSession
 from app.services.entry_simulator import EntrySimulator
 from app.services.protective_exit import ProtectiveExitEngine
 from app.services.position_manager import PositionManager
+from app.services.phase6_risk import Phase6RiskEngine
 import logging
 import os
 import time
@@ -90,6 +91,7 @@ async def lifespan(app: FastAPI):
         logger.exception("Durable demo risk recovery failed; refusing startup")
         raise
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    app.state.phase6_risk_engine=Phase6RiskEngine(ledger=app.state.demo_risk_ledger)
     # Reconcile exchange-side state only through the strict Binance Demo client.
     # Any unavailable credentials or mismatch leaves the durable kill switch on.
     try:
@@ -464,6 +466,37 @@ async def protective_exit_evaluate(request: dict[str, Any]):
     except (ValueError, TypeError, OverflowError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
+
+
+@app.get("/api/phase6-risk/status")
+async def phase6_risk_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.phase6_risk_engine.status()
+
+@app.post("/api/phase6-risk/calculate")
+async def phase6_risk_calculate(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.phase6_risk_engine.calculate(
+            request.get("candidate"),
+            account_equity=request.get("account_equity"),
+            stop_loss_pct=request.get("stop_loss_pct", 1.0),
+            leverage=request.get("leverage", 1.0),
+            requested_quantity=request.get("requested_quantity"),
+            filters=request.get("filters"),
+            now_ms=request.get("now_ms"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+@app.post("/api/phase6-risk/reserve")
+async def phase6_risk_reserve(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.phase6_risk_engine.reserve(
+        request.get("candidate"),
+        request.get("sizing"),
+        now_ms=request.get("now_ms"),
+    )
 
 @app.get("/api/position-management/status")
 async def position_management_status():
