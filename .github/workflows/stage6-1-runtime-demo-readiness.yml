@@ -1,0 +1,69 @@
+name: Stage 6.1 Runtime Demo Readiness
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  read-only-demo-runtime:
+    name: Read-only Binance Demo account and feed verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify deployed service health and readiness
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.request
+
+          base = "https://orderflow-scalper.onrender.com"
+          def get(path):
+              with urllib.request.urlopen(base + path, timeout=20) as response:
+                  if response.status != 200:
+                      raise SystemExit(f"{path}: HTTP {response.status}")
+                  return json.loads(response.read().decode())
+
+          health = get("/health")
+          ready = get("/ready")
+          if health.get("status") != "ok" or health.get("live_execution_enabled") is not False:
+              raise SystemExit("Service health or paper-only safety posture failed")
+          if ready.get("status") != "ready" or ready.get("live_execution_enabled") is not False:
+              raise SystemExit("Service readiness or paper-only safety posture failed")
+          print("Service health: PASS")
+          print("Service readiness: PASS")
+          print("Live execution enabled: false")
+          PY
+      - name: Verify Binance Futures Demo using read-only probes only
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.request
+
+          url = "https://orderflow-scalper.onrender.com/api/connectivity/binance/diagnostics"
+          with urllib.request.urlopen(url, timeout=45) as response:
+              report = json.loads(response.read().decode())
+
+          demo = report.get("demo", {})
+          checks = {
+              "demo public REST": demo.get("public_rest", {}).get("status"),
+              "demo market-data websocket": demo.get("market_data_websocket", {}).get("status"),
+              "demo authenticated account read": demo.get("authenticated_read", {}).get("status"),
+          }
+          for name, status in checks.items():
+              print(f"{name}: {status}")
+          if report.get("order_placement_attempted") is not False:
+              raise SystemExit("Runtime diagnostics unexpectedly attempted order placement")
+          if report.get("live_trading_attempted") is not False:
+              raise SystemExit("Runtime diagnostics unexpectedly attempted live trading")
+          failed = [name for name, status in checks.items() if status != "connected"]
+          if failed:
+              raise SystemExit("Demo runtime verification failed: " + ", ".join(failed))
+          print("Order placement attempted: false")
+          print("Live trading attempted: false")
+          print("Stage 6.1 Demo read-only runtime verification: PASS")
+          PY
