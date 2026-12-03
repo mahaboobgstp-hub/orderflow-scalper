@@ -440,7 +440,7 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         equity=float(account.get("totalWalletBalance",0))
         if not equity or equity<=0:
             raise HTTPException(status_code=503,detail="Binance Demo account equity is unavailable; execution fails closed.")
-        client_order_id="entry_"+request.idempotency_key.replace("-","")[:25]
+        client_order_id="entry_"+ "".join(ch for ch in request.idempotency_key if ch.isalnum())[:25]
         result=await app.state.demo_order_service.execute_protected_demo_order(
             idempotency_key=request.idempotency_key,
             client_order_id=client_order_id,
