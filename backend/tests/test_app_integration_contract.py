@@ -45,7 +45,7 @@ def test_bootstrap_endpoint_is_read_only_and_does_not_expose_secrets():
     body = response.json()
     assert body["live_execution_enabled"] is False
     assert body["exchange_order_submission_enabled"] is False
-    assert "CONTROL_API_TOKEN" not in str(body)
+    assert "expected-secret" not in str(body)
     assert "BINANCE_DEMO_API_SECRET" not in str(body)
 
 
