@@ -1,6 +1,6 @@
 # Phase 7 — Liquidity Zone & Breakout Detector
 
-**Status:** Implementation committed; runtime API tests and exchange feed validation pending.  
+**Status:** CERTIFIED — 2026-12-03 (focused tests, full backend regression, and deployed read-only runtime verification passed).  
 **Mode:** Read-only research.
 
 ## What it estimates
@@ -31,3 +31,15 @@
 
 ## Tests added
 `backend/tests/test_phase7_liquidity_zone_detector.py` includes zone formation, breakout state, re-entry/reset, stale/unsynchronized rejection, and empty-history cases. Full test suite and live validation have not been executed.
+
+
+## Certification evidence — 2026-12-03
+
+- Dedicated Phase 7 GitHub Actions workflow: run 47144454722, completed SUCCESS.
+- Phase 7 detector and API integration tests: 46 passed.
+- Full backend regression suite: 727 passed, 15 subtests passed; one non-blocking Starlette/httpx deprecation warning.
+- Deployed Render read-only runtime: `/api/liquidity-zones/status` returned phase 7, engine `liquidity_zone_breakout_detector`, mode `read_only_research`.
+- Live read-only Binance BTCUSDT endpoint returned the expected detector schema and one inferred zone; no execution or order submission is part of this detector.
+- Compilation of the Phase 7 implementation and its tests passed.
+
+**Certification boundary:** This certifies the Phase 7 liquidity-zone research detector and its current read-only runtime/API. It does not certify profitability, predictive accuracy, a candle-close breakout strategy, exchange heatmap reconstruction, or any trading/execution capability.
