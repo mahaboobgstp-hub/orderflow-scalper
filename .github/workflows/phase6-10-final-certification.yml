@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    paths:
+      - docs/PHASE_6_FINAL_CERTIFICATION.md
   workflow_dispatch:
 
 permissions:
