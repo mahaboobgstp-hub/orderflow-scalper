@@ -49,6 +49,39 @@ class DemoOrderService:
 
         return result
 
+    async def get_symbol_filters(self, symbol: str) -> dict:
+        """Return validated Binance Futures Demo market filters for sizing."""
+        sym = str(symbol or "").strip().upper()
+        exchange_info = await self.client.get_exchange_info()
+        symbol_info = next(
+            (item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym),
+            None,
+        )
+        if not symbol_info or symbol_info.get("status") != "TRADING":
+            raise OrderRejected(f"{sym} is not available for trading on Binance Futures Demo.")
+        if "MARKET" not in symbol_info.get("orderTypes", []):
+            raise OrderRejected(f"Market orders are not supported for {sym}.")
+        filters = {item.get("filterType"): item for item in symbol_info.get("filters", [])}
+        lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE")
+        price = filters.get("PRICE_FILTER")
+        if not lot or not price:
+            raise OrderRejected(f"Market quantity/price filters are unavailable for {sym}.")
+        min_notional = 0.0
+        notional_filter = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL")
+        if notional_filter:
+            field = "notional" if notional_filter.get("filterType") == "MIN_NOTIONAL" else "minNotional"
+            applies = notional_filter.get("applyToMarket", False) if field == "notional" else notional_filter.get("applyMinToMarket", False)
+            if applies:
+                min_notional = float(self._decimal(notional_filter.get(field, 0), "minimum notional"))
+        return {
+            "quantity_step": float(self._decimal(lot.get("stepSize", 0), "quantity step")),
+            "min_quantity": float(self._decimal(lot.get("minQty", 0), "minimum quantity")),
+            "max_quantity": float(self._decimal(lot.get("maxQty", 0), "maximum quantity")),
+            "price_tick": float(self._decimal(price.get("tickSize", 0), "price tick")),
+            "min_notional": min_notional,
+            "symbol_status": symbol_info.get("status"),
+        }
+
     async def _validate_exchange_rules(
         self,
         symbol: str,
