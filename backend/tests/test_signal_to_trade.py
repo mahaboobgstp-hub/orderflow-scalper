@@ -144,3 +144,12 @@ def test_boolean_reference_price_is_rejected():
     )
     assert result["status"] == "BLOCKED"
     assert "INVALID_REFERENCE_PRICE" in result["blockers"]
+
+
+def test_non_binance_candidate_is_blocked_by_phase6_demo_only_scope():
+    result = SignalToTradeEngine().build_candidate(
+        eligible_decision(), eligible_market(),
+        exchange="bybit", book_synchronized=True, book_stale=False,
+    )
+    assert result["status"] == "BLOCKED"
+    assert "BINANCE_FUTURES_DEMO_ONLY" in result["blockers"]
