@@ -106,3 +106,56 @@ async def test_guarded_demo_coordinator_cancels_remainder_and_protects_partial_f
     assert reservation["status"] == "OPEN"
     assert reservation["filled_quantity"] == pytest.approx(0.005)
     assert result["protection"]["protected"] is True
+
+
+class FakeRecoveryClient:
+    api_key = "demo-test-key"
+    api_secret = "demo-test-secret"
+
+    async def get_order(self, **kwargs):
+        return {"orderId": 301, "status": "CANCELED", "executedQty": "0", "cumQuote": "0"}
+
+    async def get_position_risk(self, **kwargs):
+        return []
+
+
+@pytest.mark.asyncio
+async def test_startup_reconciliation_releases_only_exchange_confirmed_zero_fill_cancel(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "startup-reconcile.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="restart-zero-fill",
+        client_order_id="restart_zero_fill",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000,
+    )
+    service = DemoOrderService(client=FakeRecoveryClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is True
+    assert ledger.get_reservation("restart-zero-fill")["status"] == "RELEASED"
+    assert ledger.kill_switch_status()["active"] is True
+    assert result["kill_switch_cleared"] is False
+
+
+@pytest.mark.asyncio
+async def test_startup_reconciliation_without_credentials_keeps_reservation_and_halt(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "startup-no-creds.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="restart-no-creds",
+        client_order_id="restart_no_creds",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000,
+    )
+
+    class NoCredentials:
+        api_key = ""
+        api_secret = ""
+
+    service = DemoOrderService(client=NoCredentials(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is False
+    assert ledger.get_reservation("restart-no-creds")["status"] == "RESERVED"
+    assert ledger.kill_switch_status()["active"] is True
