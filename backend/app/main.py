@@ -208,6 +208,10 @@ class DemoOrderRequest(BaseModel):
     symbol:str=Field(default="BTCUSDT",min_length=3,max_length=20)
     side:str
     quantity:float=Field(gt=0)
+    stop_loss_price:float|None=Field(default=None,gt=0)
+    take_profit_price:float|None=Field(default=None,gt=0)
+    leverage:float=Field(default=1.0,ge=1,le=5)
+    idempotency_key:str|None=Field(default=None,min_length=1,max_length=128)
 class DemoRiskKillSwitchRequest(BaseModel):
     active:bool
     reason:str=Field(default="OPERATOR_DEMO_RISK_HALT",max_length=160)
@@ -427,11 +431,38 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         raise
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable risk ledger unavailable; demo execution fails closed.") from exc
+    if not settings.execution_enabled:
+        raise HTTPException(status_code=423,detail="Demo execution feature flag is disabled; no exchange order was submitted.")
+    if not request.stop_loss_price or not request.take_profit_price or not request.idempotency_key:
+        raise HTTPException(status_code=422,detail="stop_loss_price, take_profit_price and idempotency_key are mandatory for guarded demo execution.")
     try:
-        result=await app.state.demo_order_service.place_market_order(symbol=request.symbol,side=request.side,quantity=request.quantity)
+        account=await app.state.demo_order_service.client.get_account()
+        equity=float(account.get("totalWalletBalance",0))
+        if not equity or equity<=0:
+            raise HTTPException(status_code=503,detail="Binance Demo account equity is unavailable; execution fails closed.")
+        client_order_id="entry_"+request.idempotency_key.replace("-","")[:25]
+        result=await app.state.demo_order_service.execute_protected_demo_order(
+            idempotency_key=request.idempotency_key,
+            client_order_id=client_order_id,
+            symbol=request.symbol,
+            side=request.side,
+            quantity=request.quantity,
+            entry_price=float((await app.state.demo_order_service.client.get_symbol_price(request.symbol)).get("price",0)),
+            stop_loss_price=request.stop_loss_price,
+            take_profit_price=request.take_profit_price,
+            leverage=request.leverage,
+            equity=equity,
+        )
         return {"mode":"BINANCE_FUTURES_DEMO","order":result}
-    except OrderRejected as exc: raise HTTPException(status_code=400,detail=str(exc))
+    except HTTPException:
+        raise
+    except OrderRejected as exc: raise HTTPException(status_code=409,detail=str(exc))
     except BinanceDemoError as exc: raise HTTPException(status_code=502,detail=str(exc))
+    except Exception as exc:
+        logger.exception("Guarded demo execution failed; execution remains halted")
+        try: app.state.demo_risk_ledger.set_kill_switch(True,"GUARDED_EXECUTION_UNEXPECTED_FAILURE")
+        except Exception: pass
+        raise HTTPException(status_code=503,detail="Guarded demo execution failed; durable safety halt requested.") from exc
 
 @app.get("/api/demo/risk-ledger/status")
 async def demo_risk_ledger_status(x_control_token: str | None = Header(default=None)):
