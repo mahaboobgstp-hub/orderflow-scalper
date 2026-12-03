@@ -434,7 +434,7 @@ async def market_data_observability():
     primary=app.state.multi_symbol_feeder.status()
     unified=app.state.unified_market_data.get_status()
     exchanges=await app.state.exchange_manager.status()
-    return {"timestamp":time.time(),"mode":"BINANCE_FUTURES_DEMO_PUBLIC_MARKET_DATA",
+    return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY","market_data_venue":"BINANCE_FUTURES_DEMO",
         "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
         "unified_market_data":unified,"exchange_connections":exchanges,
         "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
