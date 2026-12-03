@@ -8,12 +8,14 @@ from app.services.signal_to_trade import SignalToTradeEngine
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
         self.decision_engine=decision_engine; self.repository=repository; self.validation_session=validation_session
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
+        self.demo_execution_callback=demo_execution_callback
+        self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         self._task=None; self._running=False; self._paused=False
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None
@@ -21,7 +23,7 @@ class AutonomousPaperRuntime:
 
     def status(self):
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"PAPER_ONLY","automatic_exchange_order_execution":False,"automatic_paper_execution":True,"scan_count":self._scan_count,
+            "mode":"PAPER_ONLY","automatic_exchange_order_execution":bool(self.config.get("demo_auto_execution_enabled",False) and self.demo_execution_callback),"automatic_paper_execution":self.config.get("entry_mode")=="AUTONOMOUS_PAPER","demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,"last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
@@ -98,7 +100,7 @@ class AutonomousPaperRuntime:
         if self.validation_session:
             session_allowed,session_blockers=self.validation_session.entry_gate(result.get("side","NEUTRAL"),bool(book),equity,positions)
         result["controlled_session_gate"]={"allowed":session_allowed,"blockers":session_blockers,"session_state":self.validation_session.state if self.validation_session else "NOT_CONFIGURED"}
-        if result.get("entry_eligible") and not risk_blockers and session_allowed:
+        if result.get("entry_eligible") and not risk_blockers and session_allowed and cfg.get("entry_mode") == "AUTONOMOUS_PAPER":
             side="long" if result.get("side")=="BUY" else "short"
             price=float(market.get("last_price") or 0)
             stop_pct=float(cfg.get("initial_stop_loss_pct",cfg.get("trailing_stop_pct",1.0)))
@@ -218,6 +220,25 @@ class AutonomousPaperRuntime:
                     for market in filtered[:min(20,int(self.config.get("decision_scan_limit",20)))]:
                         result=self._evaluate_symbol(market,broader)
                         if result:
+                            candidate=(result.get("signal_to_trade") or {}).get("candidate")
+                            if (self.demo_execution_callback and self.config.get("entry_mode") == "AUTONOMOUS_DEMO"
+                                and self.config.get("demo_auto_execution_enabled") is True
+                                and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
+                                symbol=str(candidate.get("symbol","")).upper()
+                                now=time.time()
+                                cooldown=max(0,int(self.config.get("cooldown_seconds",300)))
+                                last=self._last_demo_attempt_by_symbol.get(symbol,0)
+                                if now-last >= cooldown:
+                                    self._last_demo_attempt_by_symbol[symbol]=now
+                                    try:
+                                        result["demo_execution"]=await self.demo_execution_callback(candidate,self.config)
+                                    except Exception as demo_exc:
+                                        result["demo_execution"]={"status":"ERROR","reason":type(demo_exc).__name__}
+                                        self._last_error=f"Demo execution: {type(demo_exc).__name__}"
+                                else:
+                                    result["demo_execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last)))}
+                            else:
+                                result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
                             decision_rows.append(result); self._last_decisions_by_symbol[result["symbol"]]=result
                     self._decisions=decision_rows[-100:]
                     for decision in decision_rows:
