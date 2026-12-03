@@ -61,6 +61,9 @@ async def lifespan(app: FastAPI):
     app.state.risk_management_engine=RiskManagementEngine()
     # Durable demo risk ledger is safe-by-default (kill switch active).
     app.state.demo_risk_ledger=SQLiteRiskLedger()
+    # Supabase free-tier schema is provisioned, but the Python ledger adapter is
+    # not yet switched to its transactional RPC. Never trade on ephemeral SQLite.
+    app.state.demo_risk_storage_ready=False
     # Reconcile every persisted exchange reservation/protection after restart.
     # Never assume an exchange order or protective order survived a process restart.
     try:
@@ -439,6 +442,8 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         raise
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable risk ledger unavailable; demo execution fails closed.") from exc
+    if not getattr(app.state,"demo_risk_storage_ready",False):
+        raise HTTPException(status_code=423,detail="Durable Postgres risk-ledger adapter is not active; no exchange order was submitted.")
     if not settings.execution_enabled:
         raise HTTPException(status_code=423,detail="Demo execution feature flag is disabled; no exchange order was submitted.")
     if not request.stop_loss_price or not request.take_profit_price or not request.idempotency_key:
