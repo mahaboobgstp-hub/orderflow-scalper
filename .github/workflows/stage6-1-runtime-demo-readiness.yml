@@ -30,11 +30,23 @@ jobs:
                       raise SystemExit(f"{path}: HTTP {response.status}")
                   return json.loads(response.read().decode())
 
-          health = get("/health")
-          ready = get("/ready")
-          if health.get("status") != "ok" or health.get("live_execution_enabled") is not False:
+          health = None
+          ready = None
+          last_service_error = None
+          for attempt in range(18):
+              try:
+                  health = get("/health")
+                  ready = get("/ready")
+                  if health.get("status") == "ok" and ready.get("status") == "ready":
+                      break
+              except (urllib.error.URLError, TimeoutError) as exc:
+                  last_service_error = exc
+              if attempt == 17:
+                  raise SystemExit(f"Deployed service did not become healthy: {last_service_error}")
+              time.sleep(10)
+          if not isinstance(health, dict) or health.get("status") != "ok" or health.get("live_execution_enabled") is not False:
               raise SystemExit("Service health or paper-only safety posture failed")
-          if ready.get("status") != "ready" or ready.get("live_execution_enabled") is not False:
+          if not isinstance(ready, dict) or ready.get("status") != "ready" or ready.get("live_execution_enabled") is not False:
               raise SystemExit("Service readiness or paper-only safety posture failed")
           candidate = None
           last_error = None
