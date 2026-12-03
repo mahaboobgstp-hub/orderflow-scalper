@@ -128,7 +128,7 @@ class NineLayerDecisionEngine:
         range_pct=_finite(market.get("range_24h_pct"))
         price_change=_finite(market.get("price_change_24h_pct"))
         regime_score=None; regime_dir="NEUTRAL"; regime_reasons=[]
-        if self.config.get("market_regime_filter_enabled", True) is False:
+        if self.config.get("market_regime_filter_enabled", True) is False or self.config.get("strategy_enabled", {}).get("market_regime", True) is False:
             regime_reasons=["Market-regime filter disabled by operator"]
         elif range_pct is not None and price_change is not None:
             regime_score=max(-50,min(50,price_change*2))
