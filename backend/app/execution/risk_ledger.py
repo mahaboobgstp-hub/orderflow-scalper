@@ -414,18 +414,18 @@ class SQLiteRiskLedger:
             if row is None or row["status"] not in allowed:
                 conn.rollback()
                 raise ReservationRejected(f"INVALID_RESERVATION_TRANSITION_TO_{target}")
-            updates = {"status":target,"updated_ms":ts}
-            if order_id is not None:
-                updates["exchange_order_id"] = order_id
-            if quantity is not None:
-                updates["quantity"] = _finite_positive(quantity,"fill quantity")
-            if notional is not None:
-                updates["notional"] = _finite_positive(notional,"fill notional")
-            if risk_cash is not None:
-                updates["risk_cash"] = _finite_positive(risk_cash,"fill risk",allow_zero=True)
-            fields = ",".join(f"{name}=?" for name in updates)
+            safe_quantity = _finite_positive(quantity,"fill quantity") if quantity is not None else None
+            safe_notional = _finite_positive(notional,"fill notional") if notional is not None else None
+            safe_risk_cash = _finite_positive(risk_cash,"fill risk",allow_zero=True) if risk_cash is not None else None
             try:
-                conn.execute(f"UPDATE risk_reservations SET {fields} WHERE idempotency_key=?",(*updates.values(),key))
+                conn.execute(
+                    """UPDATE risk_reservations
+                    SET status=?,updated_ms=?,exchange_order_id=COALESCE(?,exchange_order_id),
+                        quantity=COALESCE(?,quantity),notional=COALESCE(?,notional),
+                        risk_cash=COALESCE(?,risk_cash)
+                    WHERE idempotency_key=?""",
+                    (target,ts,order_id,safe_quantity,safe_notional,safe_risk_cash,key),
+                )
                 conn.commit()
             except sqlite3.IntegrityError as exc:
                 conn.rollback()
@@ -490,13 +490,22 @@ class SQLiteRiskLedger:
             is_complete = total_qty >= float(row["quantity"]) - tolerance
             new_status = "OPEN" if is_complete else "PARTIAL"
             conn.execute("INSERT INTO risk_fill_events(fill_id,idempotency_key,quantity,notional,risk_cash,created_ms) VALUES(?,?,?,?,?,?)",(fill_key,key,fill_qty,fill_notional,fill_risk,ts))
-            updates = {"filled_quantity":total_qty,"filled_notional":total_notional,"filled_risk_cash":total_risk,"status":new_status,"updated_ms":ts}
-            if is_complete:
-                updates.update({"quantity":total_qty,"entry_price":total_notional / total_qty,"notional":total_notional,"risk_cash":total_risk})
-            if order_id is not None:
-                updates["exchange_order_id"] = order_id
-            fields = ",".join(f"{name}=?" for name in updates)
-            conn.execute(f"UPDATE risk_reservations SET {fields} WHERE idempotency_key=?",(*updates.values(),key))
+            conn.execute(
+                """UPDATE risk_reservations
+                SET filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,updated_ms=?,
+                    quantity=CASE WHEN ? THEN ? ELSE quantity END,
+                    entry_price=CASE WHEN ? THEN ? ELSE entry_price END,
+                    notional=CASE WHEN ? THEN ? ELSE notional END,
+                    risk_cash=CASE WHEN ? THEN ? ELSE risk_cash END,
+                    exchange_order_id=COALESCE(?,exchange_order_id)
+                WHERE idempotency_key=?""",
+                (
+                    total_qty,total_notional,total_risk,new_status,ts,
+                    is_complete,total_qty,is_complete,total_notional/total_qty,
+                    is_complete,total_notional,is_complete,total_risk,
+                    order_id,key,
+                ),
+            )
             updated = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
             active_rows = conn.execute("SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')").fetchall()
             active_totals = [self._active_totals(r) for r in active_rows]
