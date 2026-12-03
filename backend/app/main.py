@@ -231,7 +231,10 @@ async def lifespan(app: FastAPI):
     set_runtime(runtime)
     callback=lambda exchange,payload: engine.process(exchange,payload)
     manager=ExchangeConnectionManager([
-        BinancePublicAdapter(enabled=settings.binance_public_enabled,symbol="BTCUSDT",on_message=callback),
+        # Keep the live Binance public adapter disabled: Binance Demo depth is
+        # supplied by MultiSymbolOrderBookFeeder and shares the same normalized
+        # exchange key. Mixing live depth into that key would contaminate Demo signals.
+        BinancePublicAdapter(enabled=False,symbol="BTCUSDT",on_message=callback),
         BybitPublicAdapter(enabled=settings.bybit_public_enabled,symbol=settings.bybit_public_symbol,on_message=callback),
         DeltaPublicAdapter(enabled=settings.delta_public_enabled,symbol=settings.delta_public_symbol,on_message=callback),
     ])
