@@ -252,7 +252,25 @@ async def root():
     return {"application":"OrderFlow Scalper","status":"running","mode":"BINANCE_FUTURES_DEMO","demo_execution_enabled":settings.execution_enabled}
 @app.get("/health")
 async def health():
-    return app.state.monitoring_service.health()
+    payload=app.state.monitoring_service.health()
+    ledger=getattr(app.state,"demo_risk_ledger",None)
+    try:
+        kill=ledger.kill_switch_status() if ledger is not None else {"active":True}
+        storage_ready=bool(getattr(app.state,"demo_risk_storage_ready",False))
+        provider=getattr(app.state,"demo_risk_storage_provider","unavailable")
+        kill_active=bool(kill.get("active",True))
+    except Exception:
+        storage_ready=False
+        provider="unavailable"
+        kill_active=True
+    payload["stage6_1"]={
+        "risk_storage_provider":provider,
+        "risk_storage_ready":storage_ready,
+        "kill_switch_active":kill_active,
+        "demo_execution_enabled":bool(settings.execution_enabled),
+        "demo_execution_allowed":bool(storage_ready and settings.execution_enabled and not kill_active),
+    }
+    return payload
 
 @app.get("/api/database/status")
 async def database_status():
