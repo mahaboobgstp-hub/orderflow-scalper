@@ -469,6 +469,8 @@ class DemoOrderService:
                     filled_qty = float(order.get("executedQty") or 0)
                     filled_quote = float(order.get("cumQuote") or 0)
                     order_id = str(order.get("orderId")) if order.get("orderId") is not None else None
+                    if not order_id:
+                        raise OrderRejected("Exchange reconciliation response omitted orderId.")
                     if row["status"] == "UNKNOWN":
                         self.reconcile_entry_unknown(
                             key,
@@ -526,6 +528,8 @@ class DemoOrderService:
                         exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
                         protection_status = str(exchange_order.get("status") or "").upper()
                         exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
+                        if not exchange_id:
+                            raise OrderRejected("Protective exchange reconciliation omitted orderId.")
                         self.reconcile_protection(
                             item["protection_id"],
                             reconciliation_id=f"RESTART:{item['protection_id']}:{protection_status}:{exchange_id or item['client_order_id']}",
