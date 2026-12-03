@@ -77,9 +77,10 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         if not math.isfinite(equity) or equity <= 0:
             return {"status": "REJECTED", "reason": "BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE"}
 
-        requested_leverage = int(config.get("requested_leverage", 10))
-        if isinstance(config.get("requested_leverage", 10), bool) or not 1 <= requested_leverage <= 125:
+        raw_requested_leverage = config.get("requested_leverage", 10)
+        if isinstance(raw_requested_leverage, bool) or not isinstance(raw_requested_leverage, (int, float)) or not float(raw_requested_leverage).is_integer() or not 1 <= float(raw_requested_leverage) <= 125:
             return {"status": "REJECTED", "reason": "INVALID_REQUESTED_LEVERAGE"}
+        requested_leverage = int(raw_requested_leverage)
         risk_engine = app.state.phase6_risk_engine
         stop_pct = float(config.get("initial_stop_loss_pct", 1.0))
         rr = float(config.get("min_risk_reward", 1.5))
