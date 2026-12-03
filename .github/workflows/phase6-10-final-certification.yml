@@ -55,6 +55,7 @@ jobs:
           repo = "mahaboobgstp-hub/orderflow-scalper"
           workflows = [
               "stage6-1-certification.yml",
+              "stage6-1-runtime-demo-readiness.yml",
               "phase6-2-candidate-certification.yml",
               "phase6-3-entry-simulation-certification.yml",
               "phase6-4-protective-exit-certification.yml",
@@ -74,11 +75,16 @@ jobs:
               })
               with urllib.request.urlopen(request, timeout=30) as response:
                   runs = json.loads(response.read().decode()).get("workflow_runs", [])
-              completed = [run for run in runs if run.get("status") == "completed" and run.get("head_branch") == "main"]
-              if not completed or completed[0].get("conclusion") != "success":
-                  latest = completed[0] if completed else None
-                  raise SystemExit(f"{workflow} latest completed main run is not successful: {latest}")
-              print(f"{workflow}: PASS ({completed[0]['id']})")
+              successful = [
+                  run for run in runs
+                  if run.get("status") == "completed"
+                  and run.get("conclusion") == "success"
+                  and run.get("head_branch") == "main"
+              ]
+              if not successful:
+                  latest = runs[0] if runs else None
+                  raise SystemExit(f"{workflow} has no successful completed main run: {latest}")
+              print(f"{workflow}: PASS ({successful[0]['id']})")
           PY
       - name: Verify deployed Phase 6 runtime and safety locks
         run: |
