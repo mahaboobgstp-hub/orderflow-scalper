@@ -124,3 +124,23 @@ def test_candidate_ttl_is_clamped_and_status_is_explicitly_read_only():
     assert engine.status()["candidate_ttl_ms"] == 30000
     assert engine.status()["exchange_order_submission"] is False
     assert engine.status()["paper_order_submission"] is False
+
+
+def test_score_direction_mismatch_is_rejected():
+    decision = eligible_decision()
+    decision["score"] = -82.5
+    result = SignalToTradeEngine().build_candidate(
+        decision, eligible_market(), book_synchronized=True, book_stale=False,
+    )
+    assert result["status"] == "BLOCKED"
+    assert "SIGNAL_SCORE_DIRECTION_MISMATCH" in result["blockers"]
+
+
+def test_boolean_reference_price_is_rejected():
+    market = eligible_market()
+    market["last_price"] = True
+    result = SignalToTradeEngine().build_candidate(
+        eligible_decision(), market, book_synchronized=True, book_stale=False,
+    )
+    assert result["status"] == "BLOCKED"
+    assert "INVALID_REFERENCE_PRICE" in result["blockers"]
