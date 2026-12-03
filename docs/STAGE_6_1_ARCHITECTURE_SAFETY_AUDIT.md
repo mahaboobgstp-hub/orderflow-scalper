@@ -189,7 +189,7 @@ The security hardening code is committed to `stage6-1-safety-audit`. The demo or
 
 ## Final certification record — 2026-12-03
 
-<badge>PASS — STAGE 6.1 DEMO-ONLY SAFETY GATE</badge>
+**PASS — STAGE 6.1 DEMO-ONLY SAFETY GATE**
 
 The earlier NOT CERTIFIED / PENDING VERIFICATION decisions above describe historical checkpoints and are superseded by this final verification record.
 
