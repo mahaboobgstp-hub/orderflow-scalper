@@ -160,6 +160,69 @@ async def test_protective_orders_validate_position_side_and_one_way_mode(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_market_close_uses_exact_quantity_and_reduce_only(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def one_way():
+        return {"dualSidePosition": False}
+
+    async def fake_signed(method, path, params):
+        calls.append((method, path, params))
+        return {"orderId": 901, "status": "FILLED", "executedQty": "0.001"}
+
+    monkeypatch.setattr(client, "get_position_mode", one_way)
+    monkeypatch.setattr(client, "_signed_request", fake_signed)
+
+    result = await client.close_position_market_order(
+        symbol="BTCUSDT",
+        position_side="LONG",
+        side="SELL",
+        quantity=0.001,
+        client_order_id="close_smoke_001",
+    )
+
+    assert result["status"] == "FILLED"
+    method, path, params = calls[0]
+    assert method == "POST"
+    assert path == "/fapi/v1/order"
+    assert params["type"] == "MARKET"
+    assert params["quantity"] == 0.001
+    assert params["reduceOnly"] == "true"
+    assert params["newOrderRespType"] == "RESULT"
+    assert "closePosition" not in params
+
+
+@pytest.mark.asyncio
+async def test_market_close_rejects_wrong_side_invalid_quantity_and_hedge_mode(monkeypatch):
+    client = BinanceDemoClient()
+
+    async def one_way():
+        return {"dualSidePosition": False}
+
+    async def hedge():
+        return {"dualSidePosition": True}
+
+    monkeypatch.setattr(client, "get_position_mode", one_way)
+    with pytest.raises(BinanceDemoError, match="opposite"):
+        await client.close_position_market_order(
+            symbol="BTCUSDT", position_side="LONG", side="BUY",
+            quantity=0.001, client_order_id="close_bad_side",
+        )
+    with pytest.raises(BinanceDemoError, match="positive and finite"):
+        await client.close_position_market_order(
+            symbol="BTCUSDT", position_side="LONG", side="SELL",
+            quantity=float("inf"), client_order_id="close_bad_qty",
+        )
+    monkeypatch.setattr(client, "get_position_mode", hedge)
+    with pytest.raises(BinanceDemoError, match="Hedge mode"):
+        await client.close_position_market_order(
+            symbol="BTCUSDT", position_side="LONG", side="SELL",
+            quantity=0.001, client_order_id="close_hedge_mode",
+        )
+
+
+@pytest.mark.asyncio
 async def test_protective_orders_reject_wrong_side_price_and_hedge_mode(monkeypatch):
     client = BinanceDemoClient()
     async def one_way():
