@@ -148,3 +148,27 @@ def test_simulated_position_store_rejects_invalid_record():
     with pytest.raises(PostgresRiskLedgerError,match="record is invalid"):
         ledger.save_simulated_position({"symbol":"BTCUSDT"})
     client.close()
+
+
+def test_simulated_position_store_rejects_stale_compare_and_swap_update():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200,json=[])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(url="https://example.supabase.co",key="sb_secret_test_secret",client=client)
+    position = {
+        "position_id":"p65_stale",
+        "symbol":"BTCUSDT",
+        "status":"OPEN_SIMULATED",
+        "updated_at_ms":2000,
+        "mode":"PAPER_ONLY",
+    }
+    with pytest.raises(PostgresRiskLedgerError,match="Concurrent simulated-position update"):
+        ledger.save_simulated_position(position,expected_updated_ms=1000)
+    assert calls[0].method == "PATCH"
+    assert calls[0].url.params.get("updated_ms") == "eq.1000"
+    assert calls[0].headers.get("Prefer") == "return=representation"
+    client.close()
