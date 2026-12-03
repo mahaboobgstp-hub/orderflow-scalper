@@ -316,7 +316,7 @@ export default function App() {
       {header("Dashboard","A concise live view of the trading system")}
       <div className="status-strip">
         <div><span className={connected?"dot green":"dot red"}/><b>{connected?"Backend reachable":"Backend unavailable"}</b></div>
-        <span className="status-chip">{engineLabel}</span><span className="status-chip paper">PAPER ONLY</span>
+        <span className="status-chip">{engineLabel}</span><span className="status-chip paper">PAPER ONLY</span><span className="status-chip">{appBootstrap?.trading_mode || "DEMO MODE UNCONFIRMED"}</span><span className={"status-chip "+(appBootstrap?.readiness?.guarded_paper_entry_ready?"good":"bad")}>{appBootstrap?.readiness?.guarded_paper_entry_ready?"RISK GATE READY":"RISK GATE BLOCKED"}</span>
       </div>
       {!connected && <div className="notice warning">Backend is not connected. Enter the API URL under Controls & Settings. No live exchange data or engine state is available yet.</div>}
       {diagnostics && diagnostics.status !== "ok" && <div className="notice warning">Backend reports degraded component initialization. Check Diagnostics.</div>}
