@@ -111,6 +111,26 @@ class SupabaseDatabase:
             return None
         return response.json()
 
+    async def reserve_demo_risk_entry(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Call the server-only atomic Stage 6.1 reservation RPC.
+
+        Authentication is inherited from this server-side client, which reads
+        SUPABASE_SERVICE_ROLE_KEY (or the server-side SUPABASE_SECRET_KEY).
+        This method must never be called from frontend code or with anon keys.
+        """
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("A non-empty risk reservation payload is required.")
+        result = await self._request(
+            "POST",
+            "rpc/execution_risk_reserve_entry",
+            payload={"p_payload": payload},
+        )
+        if not isinstance(result, dict) or not result.get("idempotency_key"):
+            raise RuntimeError("Supabase risk reservation RPC returned an invalid response.")
+        self.connected = True
+        self.last_error = None
+        return result
+
     async def insert(self, table: str, payload: dict[str, Any] | list[dict[str, Any]],
                      *, returning: bool = False) -> Any:
         result = await self._request("POST", table, payload=payload,
