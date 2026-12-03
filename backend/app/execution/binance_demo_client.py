@@ -107,6 +107,21 @@ class BinanceDemoClient:
             "/fapi/v1/ticker/price",
             {"symbol": symbol.upper()},
         )
+
+    async def get_book_ticker(self, symbol: str) -> dict:
+        sym = self._validate_symbol(symbol)
+        result = await self._public_get("/fapi/v1/ticker/bookTicker", {"symbol": sym})
+        if not isinstance(result, dict):
+            raise BinanceDemoError("Binance Demo book-ticker response is invalid.")
+        try:
+            bid = float(result.get("bidPrice"))
+            ask = float(result.get("askPrice"))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Binance Demo book-ticker bid/ask is invalid.") from exc
+        if not math.isfinite(bid) or not math.isfinite(ask) or bid <= 0 or ask < bid:
+            raise BinanceDemoError("Binance Demo book-ticker bid/ask is invalid.")
+        return result
+
     async def get_account(self) -> dict:
         return await self._signed_request(
             "GET",
@@ -166,6 +181,22 @@ class BinanceDemoClient:
         if not isinstance(result, dict) or "dualSidePosition" not in result:
             raise BinanceDemoError("Position-mode response is invalid; protective order placement fails closed.")
         return result
+
+    async def set_leverage(self, *, symbol: str, leverage: int) -> dict:
+        sym = self._validate_symbol(symbol)
+        if isinstance(leverage, bool) or not isinstance(leverage, int) or not 1 <= leverage <= 20:
+            raise BinanceDemoError("Demo leverage must be an integer between 1 and 20.")
+        result = await self._signed_request("POST", "/fapi/v1/leverage", {"symbol": sym, "leverage": leverage})
+        if not isinstance(result, dict) or str(result.get("symbol", "")).upper() != sym:
+            raise BinanceDemoError("Binance Demo leverage acknowledgement is invalid.")
+        try:
+            actual = int(result.get("leverage"))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Binance Demo leverage acknowledgement is invalid.") from exc
+        if actual != leverage:
+            raise BinanceDemoError("Binance Demo did not confirm the requested leverage.")
+        return result
+
 
     async def place_protective_order(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         sym = self._validate_symbol(symbol)
