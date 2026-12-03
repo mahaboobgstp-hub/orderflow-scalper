@@ -17,11 +17,14 @@ Manage simulated open positions from Stage 6.3 fills and Stage 6.4 protection pl
 - Retracement from the best favorable extreme is measured and emits an alert when threshold is crossed.
 - Partial exits allocate entry fees proportionally and account for exit fees and realized P&L.
 - Duplicate exit IDs are idempotent; conflicting ID reuse and over-closing are rejected.
+- PostgreSQL-backed snapshots persist every open, mark, trailing-stop and partial/full-exit mutation.
+- Startup reloads the latest position per symbol from the service-role-only Supabase table.
+- Failed durable writes roll back the in-memory mutation and reject the update.
 - Snapshot/restore validates PAPER_ONLY state and preserves open/closed position state.
 
 ## API
 
-- GET /api/position-management/status
+- GET /api/position-management/status (includes durable-storage readiness)
 - POST /api/position-management/open
 - POST /api/position-management/mark
 - POST /api/position-management/partial-exit
