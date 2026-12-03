@@ -113,18 +113,24 @@ class NineLayerDecisionEngine:
         min_qv=configured_min_qv if configured_min_qv is not None and configured_min_qv>0 else 5_000_000
         spread_valid=spread is not None and spread>=0
         volume_valid=qv is not None and qv>=0
-        liquidity_ok=spread_valid and volume_valid and spread<=spread_max and qv>=min_qv
+        configured_min_liquidity=_finite(self.config.get("min_liquidity_usd",0))
+        min_liquidity=max(0.0,configured_min_liquidity or 0.0)
+        depth_liquidity=_finite(market.get("liquidity_usd"))
+        depth_valid=(min_liquidity<=0) or (depth_liquidity is not None and depth_liquidity>=min_liquidity)
+        liquidity_ok=spread_valid and volume_valid and spread<=spread_max and qv>=min_qv and depth_valid
         # Fail closed: any missing/invalid input blocks Layer 6, rather than
         # letting the overall engine accidentally proceed with a neutral gate.
         l6score=60 if liquidity_ok else -100 if spread_valid and spread>spread_max else -60 if volume_valid and qv<min_qv else -80 if not spread_valid or not volume_valid else None
         l6direction="NEUTRAL" if liquidity_ok else "BLOCK"
         put("spread_liquidity",l6score,100 if liquidity_ok else 80 if l6score is not None else 0,
-            ["Spread and 24-hour volume thresholds; missing/invalid inputs fail closed"],{"spread_pct":spread,"quote_volume_24h":qv,"spread_limit_pct":spread_max,"volume_minimum":min_qv,"passed":liquidity_ok,"spread_valid":spread_valid,"volume_valid":volume_valid},available=l6score is not None,direction=l6direction)
+            ["Spread and 24-hour volume thresholds; missing/invalid inputs fail closed"],{"spread_pct":spread,"quote_volume_24h":qv,"spread_limit_pct":spread_max,"volume_minimum":min_qv,"liquidity_usd":depth_liquidity,"liquidity_minimum_usd":min_liquidity,"depth_valid":depth_valid,"passed":liquidity_ok,"spread_valid":spread_valid,"volume_valid":volume_valid},available=l6score is not None,direction=l6direction)
         # L7: scanner 24-hour range is only a proxy; label it explicitly.
         range_pct=_finite(market.get("range_24h_pct"))
         price_change=_finite(market.get("price_change_24h_pct"))
         regime_score=None; regime_dir="NEUTRAL"; regime_reasons=[]
-        if range_pct is not None and price_change is not None:
+        if self.config.get("market_regime_filter_enabled", True) is False:
+            regime_reasons=["Market-regime filter disabled by operator"]
+        elif range_pct is not None and price_change is not None:
             regime_score=max(-50,min(50,price_change*2))
             regime_dir=self._direction(regime_score,10)
             regime_reasons=["Ticker-based 24h trend/range proxy; not candle regime data"]
