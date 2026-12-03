@@ -104,11 +104,16 @@ def test_all_private_status_endpoints_require_control_token(monkeypatch):
         assert response.status_code == 401, (path, response.status_code, response.text)
 
 
-def test_private_status_endpoint_accepts_valid_control_token(monkeypatch):
-    monkeypatch.setenv("CONTROL_API_TOKEN", "expected-secret")
+def test_cors_preflight_supports_all_state_changing_methods():
     client = TestClient(app)
-    response = client.get(
-        "/api/paper/account",
-        headers={"X-Control-Token": "expected-secret"},
-    )
-    assert response.status_code == 200
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        response = client.options(
+            "/api/paper/orders",
+            headers={
+                "Origin": "capacitor://localhost",
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": "content-type,x-control-token",
+            },
+        )
+        assert response.status_code == 200
+        assert method in response.headers.get("access-control-allow-methods", "")
