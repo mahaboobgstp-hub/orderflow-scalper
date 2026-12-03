@@ -287,9 +287,26 @@ class DemoOrderService:
             raise OrderRejected("LONG order requires stop-loss < entry < take-profit.")
         if direction == "SELL" and not (take < entry < stop):
             raise OrderRejected("SHORT order requires take-profit < entry < stop-loss.")
+        if lev != lev.to_integral_value():
+            raise OrderRejected("Binance Futures Demo leverage must be an integer.")
 
         # All read-only preflight checks happen before reserving or submitting.
         await self._validate_exchange_rules(sym, qty)
+        try:
+            mode = await self.client.get_position_mode()
+            if bool(mode.get("dualSidePosition")):
+                raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
+            positions = await self.client.get_position_risk(symbol=sym)
+            matching = [p for p in positions if str(p.get("symbol", "")).upper() == sym]
+            if len(matching) != 1 or abs(float(matching[0].get("positionAmt") or 0)) > 1e-12:
+                raise OrderRejected("A verified flat one-way Demo position is required before entry.")
+            open_orders = await self.client.get_open_orders(symbol=sym)
+            if open_orders:
+                raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
+        except OrderRejected:
+            raise
+        except Exception as exc:
+            raise OrderRejected("Demo position/order preflight failed; entry is blocked.") from exc
         reservation = self.reserve_entry_risk(
             idempotency_key=idempotency_key,
             client_order_id=client_order_id,
@@ -306,6 +323,9 @@ class DemoOrderService:
             raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
 
         try:
+            leverage_ack = await self.client.set_leverage(symbol=sym, leverage=int(lev))
+            if int(leverage_ack.get("leverage", 0)) != int(lev):
+                raise OrderRejected("Binance Demo leverage acknowledgement did not match the requested leverage.")
             submitted = await self.client.place_market_order(
                 symbol=sym, side=direction, quantity=float(qty),
                 client_order_id=client_order_id,
