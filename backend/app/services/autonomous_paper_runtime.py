@@ -3,15 +3,17 @@ from __future__ import annotations
 import asyncio, time
 from datetime import datetime, timezone
 from typing import Any
+from app.services.signal_to_trade import SignalToTradeEngine
 
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT"):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
         self.decision_engine=decision_engine; self.repository=repository; self.validation_session=validation_session
+        self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         self._task=None; self._running=False; self._paused=False
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None
@@ -22,7 +24,7 @@ class AutonomousPaperRuntime:
             "mode":"PAPER_ONLY","automatic_exchange_order_execution":False,"automatic_paper_execution":True,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,"last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
             "risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},"guardrails":["No exchange orders","Paper simulator only","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
@@ -80,6 +82,15 @@ class AutonomousPaperRuntime:
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
         result["exchange"]=exchange; result["price"]=market.get("last_price")
+        # Stage 6.2 converts only fully-qualified nine-layer signals into short-lived
+        # Demo candidates. This boundary is read-only and cannot submit paper or
+        # exchange orders; Stage 6.3 onward consumes the candidate separately.
+        candidate_market={**market,"book_update_id":book.get("last_update_id") if isinstance(book,dict) else None}
+        result["signal_to_trade"]=self.signal_to_trade_engine.build_candidate(
+            result,candidate_market,exchange=exchange,
+            book_synchronized=bool(book and book.get("synchronized") is True and not book.get("integrity_error")),
+            book_stale=bool(not book or book.get("stale") is True),
+        )
         # Convert decision into a guarded PAPER-only simulated order. No exchange
         # API or demo/live order endpoint is called from this runtime.
         session_allowed=True; session_blockers=[]
