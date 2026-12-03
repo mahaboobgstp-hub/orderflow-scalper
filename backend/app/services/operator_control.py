@@ -170,7 +170,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
     }
     enum_choices = {
         "trading_direction": {"LONG", "SHORT", "BOTH"},
-        "entry_mode": {"AUTONOMOUS_PAPER", "MANUAL_APPROVAL"},
+        "entry_mode": {"AUTONOMOUS_PAPER", "AUTONOMOUS_DEMO", "MANUAL_APPROVAL"},
     }
     for key, value in request.config.items():
         if key not in allowed:
