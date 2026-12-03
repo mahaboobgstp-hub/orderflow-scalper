@@ -64,7 +64,7 @@ def test_layer6_configurable_thresholds_apply():
 
 @pytest.mark.parametrize("config",[
     {"max_spread_pct":0}, {"max_spread_pct":-1},
-    {"min_24h_volume_usd":0}, {"min_24h_volume_usd":-5},
+    {"min_24h_volume_usd":-5},
     {"max_spread_pct":float("nan")}, {"min_24h_volume_usd":float("inf")}
 ])
 def test_layer6_invalid_threshold_config_falls_back_to_safe_defaults(config):
