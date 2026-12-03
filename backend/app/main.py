@@ -70,6 +70,14 @@ async def lifespan(app: FastAPI):
         logger.exception("Durable demo risk recovery failed; refusing startup")
         raise
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    # Reconcile exchange-side state only through the strict Binance Demo client.
+    # Any unavailable credentials or mismatch leaves the durable kill switch on.
+    try:
+        app.state.demo_risk_reconciliation=await app.state.demo_order_service.reconcile_persisted_state()
+    except Exception:
+        logger.exception("Exchange reconciliation failed; demo execution remains halted")
+        app.state.demo_risk_ledger.set_kill_switch(True,"STARTUP_EXCHANGE_RECONCILIATION_FAILED")
+        app.state.demo_risk_reconciliation={"attempted":False,"complete":False,"failures":["STARTUP_RECONCILIATION_EXCEPTION"],"kill_switch_cleared":False}
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
     persistence_worker=PaperPersistenceWorker(repository)
@@ -480,7 +488,7 @@ async def demo_risk_ledger_recovery(x_control_token: str | None = Header(default
         # active reservation reasserts the durable halt and is never auto-released.
         recovery=app.state.demo_risk_ledger.recover_after_restart()
         app.state.demo_risk_recovery=recovery
-        return recovery
+        return {**recovery,"exchange_reconciliation":getattr(app.state,"demo_risk_reconciliation",None)}
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable risk recovery unavailable; execution remains blocked.") from exc
 
