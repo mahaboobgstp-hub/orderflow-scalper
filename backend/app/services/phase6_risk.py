@@ -1,0 +1,209 @@
+"""Phase 6.6 risk sizing and persistent reservation gate; never submits orders."""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import time
+from typing import Any
+
+from app.execution.risk_ledger import ReservationRejected, RiskLimits
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _floor_step(value: float, step: float) -> float:
+    if step <= 0:
+        return value
+    # Use decimal string conversion to avoid binary rounding above the step.
+    from decimal import Decimal, ROUND_DOWN
+    return float((Decimal(str(value)) / Decimal(str(step))).to_integral_value(rounding=ROUND_DOWN) * Decimal(str(step)))
+
+
+class Phase6RiskEngine:
+    """Risk sizing + fail-closed durable reservation wrapper for Binance Demo."""
+
+    def __init__(self, ledger=None, limits: RiskLimits | None = None, fee_rate: float = 0.0004):
+        self.ledger = ledger
+        self.limits = limits or RiskLimits()
+        self.fee_rate = _finite(fee_rate)
+        if self.fee_rate is None or not 0 <= self.fee_rate <= 0.05:
+            raise ValueError("fee_rate must be between 0 and 0.05.")
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "stage": "6.6",
+            "engine": "phase6_risk_sizing_and_reservation",
+            "mode": "PAPER_ONLY",
+            "persistent_ledger_configured": self.ledger is not None,
+            "limits": self.limits.__dict__.copy(),
+            "fee_rate": self.fee_rate,
+            "exchange_order_submission": False,
+            "paper_order_submission": False,
+            "live_execution_enabled": False,
+        }
+
+    def calculate(
+        self,
+        candidate: dict[str, Any],
+        *,
+        account_equity: Any,
+        stop_loss_pct: Any = 1.0,
+        leverage: Any = 1.0,
+        requested_quantity: Any = None,
+        filters: dict[str, Any] | None = None,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        now = int(now_ms if now_ms is not None else time.time() * 1000)
+        filters = filters if isinstance(filters, dict) else {}
+        blockers: list[str] = []
+        if not isinstance(candidate, dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE":
+            blockers.append("CANDIDATE_NOT_ELIGIBLE")
+        if not isinstance(candidate, dict) or candidate.get("mode") != "PAPER_ONLY" or candidate.get("execution_authorized") is not False:
+            blockers.append("CANDIDATE_EXECUTION_BOUNDARY_INVALID")
+        if not isinstance(candidate, dict) or str(candidate.get("exchange", "binance")).lower() != "binance":
+            blockers.append("BINANCE_FUTURES_DEMO_ONLY")
+        if not isinstance(candidate, dict) or _finite(candidate.get("expires_at_ms")) is None or _finite(candidate.get("expires_at_ms")) <= now:
+            blockers.append("CANDIDATE_EXPIRED_OR_INVALID")
+
+        side = str(candidate.get("side", "")).upper() if isinstance(candidate, dict) else ""
+        entry = _finite(candidate.get("reference_price")) if isinstance(candidate, dict) else None
+        equity = _finite(account_equity)
+        stop_pct = _finite(stop_loss_pct)
+        lev = _finite(leverage)
+        if side not in ("BUY", "SELL"):
+            blockers.append("INVALID_SIDE")
+        if entry is None or entry <= 0:
+            blockers.append("INVALID_REFERENCE_PRICE")
+        if equity is None or equity <= 0:
+            blockers.append("INVALID_ACCOUNT_EQUITY")
+        if stop_pct is None or not 0 < stop_pct < 50:
+            blockers.append("INVALID_STOP_LOSS_PERCENT")
+        if lev is None or lev < 1 or lev > self.limits.max_leverage:
+            blockers.append("LEVERAGE_LIMIT_EXCEEDED")
+        if blockers:
+            return self._rejected(blockers)
+
+        stop = entry * (1 - stop_pct / 100) if side == "BUY" else entry * (1 + stop_pct / 100)
+        unit_risk = abs(entry - stop) + (entry + stop) * self.fee_rate
+        risk_budget = equity * self.limits.max_risk_per_trade_pct / 100
+        notional_cap = equity * self.limits.max_position_notional_pct / 100
+        qty_by_risk = risk_budget / unit_risk
+        qty_by_notional = notional_cap / entry
+        quantity = min(qty_by_risk, qty_by_notional)
+        requested = _finite(requested_quantity) if requested_quantity is not None else None
+        if requested_quantity is not None and (requested is None or requested <= 0):
+            return self._rejected(["INVALID_REQUESTED_QUANTITY"])
+        if requested is not None:
+            quantity = min(quantity, requested)
+        step = _finite(filters.get("quantity_step", 0.000001))
+        min_qty = _finite(filters.get("min_quantity", 0.0))
+        min_notional = _finite(filters.get("min_notional", 0.0))
+        if step is None or step <= 0 or min_qty is None or min_qty < 0 or min_notional is None or min_notional < 0:
+            return self._rejected(["INVALID_EXCHANGE_FILTERS"])
+        quantity = _floor_step(quantity, step)
+        notional = quantity * entry
+        risk_cash = quantity * unit_risk
+        if quantity <= 0 or quantity < min_qty:
+            return self._rejected(["RISK_SIZED_QUANTITY_BELOW_EXCHANGE_MINIMUM"])
+        if notional < min_notional:
+            return self._rejected(["RISK_SIZED_NOTIONAL_BELOW_EXCHANGE_MINIMUM"])
+        if notional > notional_cap + 1e-8:
+            return self._rejected(["SINGLE_POSITION_NOTIONAL_LIMIT_EXCEEDED"])
+        if risk_cash > risk_budget + 1e-8:
+            return self._rejected(["PER_TRADE_RISK_LIMIT_EXCEEDED"])
+        return {
+            "stage": "6.6",
+            "status": "SIZED",
+            "eligible": True,
+            "sizing": {
+                "symbol": str(candidate.get("symbol", "")).upper(),
+                "side": side,
+                "entry_price": entry,
+                "stop_loss_price": stop,
+                "quantity": quantity,
+                "leverage": lev,
+                "notional": notional,
+                "risk_cash": risk_cash,
+                "risk_budget_cash": risk_budget,
+                "risk_per_trade_pct": self.limits.max_risk_per_trade_pct,
+                "max_position_notional_cash": notional_cap,
+                "fee_rate": self.fee_rate,
+                "account_equity": equity,
+                "mode": "PAPER_ONLY",
+            },
+            "blockers": [],
+            "mode": "PAPER_ONLY",
+            "exchange_order_submission": False,
+            "paper_order_submission": False,
+            "live_execution_enabled": False,
+        }
+
+    def reserve(self, candidate: dict[str, Any], sizing: dict[str, Any], *, now_ms: int | None = None) -> dict[str, Any]:
+        if self.ledger is None:
+            return self._rejected(["DURABLE_RISK_LEDGER_UNAVAILABLE"])
+        if not isinstance(sizing, dict) or sizing.get("status") != "SIZED" or not isinstance(sizing.get("sizing"), dict):
+            return self._rejected(["RISK_SIZING_NOT_PASSED"])
+        data = sizing["sizing"]
+        if not isinstance(candidate, dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE" or candidate.get("execution_authorized") is not False:
+            return self._rejected(["CANDIDATE_NOT_ELIGIBLE"])
+        try:
+            kill = self.ledger.kill_switch_status()
+            if kill.get("active") is not False:
+                return self._rejected(["PERSISTENT_RISK_KILL_SWITCH_ACTIVE"])
+            digest = hashlib.sha256(f"{candidate.get('candidate_id')}:{data['symbol']}:{data['quantity']}:{data['entry_price']}".encode()).hexdigest()
+            key = "phase6_" + digest[:48]
+            client_order_id = "p6_" + digest[:24]
+            reservation = self.ledger.reserve_entry(
+                idempotency_key=key,
+                client_order_id=client_order_id,
+                symbol=data["symbol"],
+                side=data["side"],
+                quantity=data["quantity"],
+                entry_price=data["entry_price"],
+                stop_loss_price=data["stop_loss_price"],
+                leverage=data["leverage"],
+                equity=data["account_equity"],
+                fee_rate=data["fee_rate"],
+                limits=self.limits,
+                now_ms=now_ms,
+            )
+            return {
+                "stage": "6.6",
+                "status": "RESERVED",
+                "eligible": True,
+                "reservation": reservation,
+                "idempotency_key": key,
+                "client_order_id": client_order_id,
+                "mode": "PAPER_ONLY",
+                "exchange_order_submission": False,
+                "paper_order_submission": False,
+                "live_execution_enabled": False,
+            }
+        except ReservationRejected as exc:
+            return self._rejected(["PERSISTENT_RISK_RESERVATION_REJECTED", str(exc)[:200]])
+        except Exception as exc:
+            return self._rejected(["PERSISTENT_RISK_LEDGER_UNAVAILABLE", type(exc).__name__])
+
+    @staticmethod
+    def _rejected(blockers: list[str]) -> dict[str, Any]:
+        return {
+            "stage": "6.6",
+            "status": "BLOCKED",
+            "eligible": False,
+            "sizing": None,
+            "reservation": None,
+            "blockers": list(dict.fromkeys(blockers)),
+            "mode": "PAPER_ONLY",
+            "exchange_order_submission": False,
+            "paper_order_submission": False,
+            "live_execution_enabled": False,
+        }
