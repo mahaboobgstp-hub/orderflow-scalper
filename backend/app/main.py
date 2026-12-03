@@ -1092,7 +1092,11 @@ async def demo_risk_ledger_reset(request:DemoRiskResetRequest, x_control_token: 
         if status["active_reservations"]:
             raise HTTPException(status_code=409,detail="Cannot reset while active reservations exist.")
         result=app.state.demo_risk_ledger.set_kill_switch(False,"OPERATOR_GUARDED_RESET")
-        return {"reset":True,"kill_switch":result,"execution_still_locked":True,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        # The Demo activation endpoint also halts the shared decision gate.
+        # Clear that companion in-memory halt only after the durable Demo ledger
+        # reset has succeeded and all reservations have been confirmed absent.
+        app.state.risk_management_engine.set_kill_switch(False)
+        return {"reset":True,"kill_switch":result,"decision_gate_kill_switch":app.state.risk_management_engine.kill_switch_status(),"execution_still_locked":True,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
     except HTTPException:
         raise
     except Exception as exc:
