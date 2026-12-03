@@ -203,6 +203,20 @@ jobs:
               raise SystemExit("Stage 6.6 risk engine crossed the no-order boundary")
           print("Stage 6.6 risk engine and persistent kill-switch readiness: PASS")
           print("Stage 6.6 execution remains disabled: true")
+
+          demo_stage = get("/api/phase6-demo/status")
+          if demo_stage.get("stage") != "6.7" or demo_stage.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
+              raise SystemExit("Stage 6.7 Demo integration status is not active")
+          if demo_stage.get("demo_base_url") != "https://demo-fapi.binance.com":
+              raise SystemExit("Stage 6.7 Demo client is not pinned to the official Demo host")
+          if demo_stage.get("demo_credentials_configured") is not True:
+              raise SystemExit("Stage 6.7 authenticated Demo credentials are not configured")
+          if demo_stage.get("persistent_risk_ledger", {}).get("status") != "VERIFIED" or demo_stage.get("persistent_risk_ledger", {}).get("kill_switch_active") is not True:
+              raise SystemExit("Stage 6.7 persistent risk lock is not verified and active")
+          if demo_stage.get("demo_execution_feature_flag") is not False or demo_stage.get("execution_route_enabled") is not False or demo_stage.get("live_execution_enabled") is not False:
+              raise SystemExit("Stage 6.7 execution must remain disabled during read-only certification")
+          print("Stage 6.7 official Demo host and authenticated credentials: PASS")
+          print("Stage 6.7 execution route remains disabled by feature flag and kill switch: PASS")
           stage = health.get("stage6_1", {})
           if stage.get("risk_storage_provider") != "supabase_postgres" or stage.get("risk_storage_ready") is not True:
               raise SystemExit("Durable PostgreSQL risk storage is not active")
