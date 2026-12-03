@@ -1,0 +1,49 @@
+name: Phase 6.5 Position Management Certification
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase-6-5-position-management-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  position-management:
+    name: Position lifecycle and regression suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pytest
+      - name: Compile backend
+        working-directory: backend
+        run: python -m compileall -q app
+      - name: Run Stage 6.5 position management tests
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests/test_position_manager.py
+      - name: Run complete backend regression suite
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests
