@@ -121,13 +121,12 @@ async def _auth_probe_for_env(base: str, key_env: str, secret_env: str, auth_typ
 
 async def run_binance_diagnostics():
     demo_base = os.getenv("BINANCE_DEMO_BASE_URL", "https://demo-fapi.binance.com").rstrip("/")
-    live_base = os.getenv("BINANCE_LIVE_BASE_URL", "https://fapi.binance.com").rstrip("/")
     result = {
-        "test_scope": "read_only_connectivity",
+        "test_scope": "binance_futures_demo_read_only_connectivity",
         "order_placement_attempted": False,
         "live_trading_attempted": False,
         "demo": {},
-        "live_public": {},
+        "live_public": {"status": "disabled_demo_only", "market_data_websocket": {"status": "disabled_demo_only"}},
         "live_authenticated": {"status": "disabled_demo_only"},
     }
 
@@ -147,17 +146,6 @@ async def run_binance_diagnostics():
         "BINANCE_DEMO_AUTH_TYPE", "BINANCE_DEMO_PRIVATE_KEY",
     )
 
-    try:
-        info = await _public_probe(live_base, "/fapi/v1/exchangeInfo")
-        ticker = await _public_probe(live_base, "/fapi/v1/ticker/price", {"symbol": "BTCUSDT"})
-        result["live_public"] = {
-            "status": "connected", "btc_price_received": bool(ticker.get("price")),
-            "btc_price": ticker.get("price"), "exchange_symbols_count": len(info.get("symbols", [])),
-        }
-    except Exception as exc:
-        result["live_public"] = {"status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:240]}"}
-
-    result["live_public"]["market_data_websocket"] = await _websocket_probe("wss://fstream.binance.com/ws/btcusdt@depth@100ms")
-    # This project is Demo-only. Never read live-account credentials or call
-    # live authenticated trading endpoints from diagnostics.
+    # This project is strictly Binance Futures Demo-only. Do not probe live
+    # public REST, live WebSocket, or live authenticated endpoints.
     return result
