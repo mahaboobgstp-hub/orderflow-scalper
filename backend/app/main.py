@@ -714,7 +714,7 @@ async def phase6_recovery_reconcile(x_control_token: str | None = Header(default
         raise HTTPException(status_code=503,detail="Phase 6.8 reconciliation failed closed.") from exc
 
 @app.get("/api/phase6-demo/status")
-async def phase6_demo_status():
+async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3, max_length=20)):
     ledger_state={"status":"UNAVAILABLE","kill_switch_active":True}
     try:
         if getattr(app.state,"demo_risk_storage_ready",False):
@@ -722,12 +722,45 @@ async def phase6_demo_status():
             ledger_state={"status":"VERIFIED","kill_switch_active":bool(kill.get("active",True))}
     except Exception:
         ledger_state={"status":"UNAVAILABLE","kill_switch_active":True}
+    client=app.state.demo_order_service.client
+    credentials=bool(client.api_key and client.api_secret)
+    demo_reads={"book_ticker":"NOT_CHECKED","account":"NOT_CHECKED","exchange_filters":"NOT_CHECKED"}
+    try:
+        book=await client.get_book_ticker(symbol)
+        demo_reads["book_ticker"]="CONNECTED"
+        demo_reads["spread_pct"]=(
+            (float(book["askPrice"])-float(book["bidPrice"])) /
+            ((float(book["askPrice"])+float(book["bidPrice"]))/2) * 100
+        )
+    except Exception as exc:
+        demo_reads["book_ticker"]="FAILED"
+        demo_reads["book_ticker_error"]=type(exc).__name__
+    try:
+        account=await client.get_account()
+        equity=float(account.get("totalWalletBalance",0))
+        demo_reads["account"]="CONNECTED" if math.isfinite(equity) and equity > 0 else "INVALID_EQUITY"
+        demo_reads["equity_available"]=bool(math.isfinite(equity) and equity > 0)
+    except Exception as exc:
+        demo_reads["account"]="FAILED"
+        demo_reads["account_error"]=type(exc).__name__
+    try:
+        filters=await app.state.demo_order_service.get_symbol_filters(symbol)
+        demo_reads["exchange_filters"]="VALID"
+        demo_reads["quantity_step"]=filters["quantity_step"]
+        demo_reads["min_quantity"]=filters["min_quantity"]
+        demo_reads["price_tick"]=filters["price_tick"]
+        demo_reads["min_notional"]=filters["min_notional"]
+    except Exception as exc:
+        demo_reads["exchange_filters"]="FAILED"
+        demo_reads["exchange_filters_error"]=type(exc).__name__
     enabled=bool(settings.execution_enabled and getattr(app.state,"demo_risk_storage_ready",False) and ledger_state["status"]=="VERIFIED" and ledger_state["kill_switch_active"] is False)
     return {
         "stage":"6.7",
         "mode":"BINANCE_FUTURES_DEMO_ONLY",
-        "demo_base_url":app.state.demo_order_service.client.base_url,
-        "demo_credentials_configured":bool(app.state.demo_order_service.client.api_key and app.state.demo_order_service.client.api_secret),
+        "symbol":symbol.upper(),
+        "demo_base_url":client.base_url,
+        "demo_credentials_configured":credentials,
+        "demo_readiness":demo_reads,
         "demo_execution_feature_flag":bool(settings.execution_enabled),
         "persistent_risk_ledger":ledger_state,
         "execution_route_enabled":enabled,
