@@ -116,6 +116,8 @@ class ProtectiveExitEngine:
                 "take_profit_price": float(take_profit),
                 "stop_loss_pct": float(stop_pct),
                 "take_profit_pct": float(tp_pct),
+                "entry_fee": float(_d(entry_fill.get("fee")) or Decimal("0")),
+                "price_tick": float(tick),
                 "status": "PLANNED",
                 "mode": "PAPER_ONLY",
                 "exchange_order_submission": False,
