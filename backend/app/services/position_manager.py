@@ -248,9 +248,11 @@ class PositionManager:
                     return False
             if raw["entry_price"] <= 0 or raw["quantity"] <= 0 or not 0 <= raw["remaining_quantity"] <= raw["quantity"] or raw["closed_quantity"] < 0 or raw["closed_quantity"] > raw["quantity"]:
                 return False
-            if side == "LONG" and not raw["stop_loss_price"] < raw["entry_price"] < raw["take_profit_price"]:
+            # A break-even or trailing stop may legitimately cross the entry
+            # price; it must remain below the long TP or above the short TP.
+            if side == "LONG" and not raw["stop_loss_price"] < raw["take_profit_price"]:
                 return False
-            if side == "SHORT" and not raw["take_profit_price"] < raw["entry_price"] < raw["stop_loss_price"]:
+            if side == "SHORT" and not raw["take_profit_price"] < raw["stop_loss_price"]:
                 return False
             if not isinstance(raw.get("exit_events"), list):
                 return False
