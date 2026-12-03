@@ -266,3 +266,6 @@ def test_new_position_version_advances_past_prior_closed_snapshot_timestamp():
     opened = manager.open_position(entry(),protection(),now_ms=2000)
     assert opened["status"] == "OPENED_SIMULATED"
     assert opened["position"]["updated_at_ms"] == 5001
+    marked = manager.mark("BTCUSDT",quote(101.2,101.3,event=5002),now_ms=5002)
+    assert marked["status"] == "MARKED"
+    assert marked["position"]["trailing_active"] is True
