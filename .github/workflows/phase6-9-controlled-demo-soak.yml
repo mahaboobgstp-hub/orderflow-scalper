@@ -55,7 +55,19 @@ jobs:
               try:
                   demo_preflight = get("/api/phase6-demo/status?symbol=BTCUSDT")
                   recovery_preflight = get("/api/phase6-recovery/status")
-                  if demo_preflight.get("stage") == "6.7" and recovery_preflight.get("stage") == "6.8":
+                  position_preflight = get("/api/position-management/status")
+                  reads = demo_preflight.get("demo_readiness", {})
+                  if (
+                      demo_preflight.get("stage") == "6.7"
+                      and reads.get("book_ticker") == "CONNECTED"
+                      and reads.get("account") == "CONNECTED"
+                      and reads.get("exchange_filters") == "VALID"
+                      and recovery_preflight.get("stage") == "6.8"
+                      and recovery_preflight.get("reconciliation", {}).get("complete") is True
+                      and position_preflight.get("stage") == "6.5"
+                      and position_preflight.get("durable_storage_ready") is True
+                      and position_preflight.get("open_positions") == 0
+                  ):
                       break
               except urllib.error.HTTPError as exc:
                   last_error = exc
