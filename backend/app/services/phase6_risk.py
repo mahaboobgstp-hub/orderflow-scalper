@@ -39,11 +39,23 @@ class Phase6RiskEngine:
             raise ValueError("fee_rate must be between 0 and 0.05.")
 
     def status(self) -> dict[str, Any]:
+        ledger_state = {"status": "UNAVAILABLE", "kill_switch_active": True}
+        if self.ledger is not None:
+            try:
+                kill = self.ledger.kill_switch_status()
+                ledger_state = {
+                    "status": "VERIFIED",
+                    "kill_switch_active": bool(kill.get("active", True)),
+                    "kill_switch_reason": kill.get("reason"),
+                }
+            except Exception:
+                ledger_state = {"status": "UNAVAILABLE", "kill_switch_active": True}
         return {
             "stage": "6.6",
             "engine": "phase6_risk_sizing_and_reservation",
             "mode": "PAPER_ONLY",
             "persistent_ledger_configured": self.ledger is not None,
+            "persistent_ledger": ledger_state,
             "limits": self.limits.__dict__.copy(),
             "fee_rate": self.fee_rate,
             "exchange_order_submission": False,
