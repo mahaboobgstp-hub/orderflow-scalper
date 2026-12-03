@@ -668,6 +668,27 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         except Exception: pass
         raise HTTPException(status_code=503,detail="Guarded demo execution failed; durable safety halt requested.") from exc
 
+@app.get("/api/phase6-demo/status")
+async def phase6_demo_status():
+    ledger_state={"status":"UNAVAILABLE","kill_switch_active":True}
+    try:
+        if getattr(app.state,"demo_risk_storage_ready",False):
+            kill=app.state.demo_risk_ledger.kill_switch_status()
+            ledger_state={"status":"VERIFIED","kill_switch_active":bool(kill.get("active",True))}
+    except Exception:
+        ledger_state={"status":"UNAVAILABLE","kill_switch_active":True}
+    enabled=bool(settings.execution_enabled and getattr(app.state,"demo_risk_storage_ready",False) and ledger_state["status"]=="VERIFIED" and ledger_state["kill_switch_active"] is False)
+    return {
+        "stage":"6.7",
+        "mode":"BINANCE_FUTURES_DEMO_ONLY",
+        "demo_base_url":app.state.demo_order_service.client.base_url,
+        "demo_credentials_configured":bool(app.state.demo_order_service.client.api_key and app.state.demo_order_service.client.api_secret),
+        "demo_execution_feature_flag":bool(settings.execution_enabled),
+        "persistent_risk_ledger":ledger_state,
+        "execution_route_enabled":enabled,
+        "live_execution_enabled":False,
+    }
+
 @app.post("/api/phase6-demo/execute-candidate")
 async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
