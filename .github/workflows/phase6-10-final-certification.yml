@@ -7,6 +7,13 @@ on:
     paths:
       - docs/PHASE_6_FINAL_CERTIFICATION.md
   workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Phase 6.9 Controlled Demo Readiness Soak
+    types:
+      - completed
+    branches:
+      - main
 
 permissions:
   contents: read
