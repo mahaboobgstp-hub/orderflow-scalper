@@ -1,0 +1,220 @@
+"""Server-only Postgres adapter for the Stage 6.1 Demo risk ledger.
+
+All writes are routed through transactional SECURITY INVOKER RPCs. The adapter
+never falls back to SQLite and rejects non-service-role credentials.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import time
+from typing import Any
+
+import httpx
+
+from app.execution.risk_ledger import ReservationRejected, RiskLimits
+
+
+class PostgresRiskLedgerError(RuntimeError):
+    """Postgres risk ledger is unavailable or returned an invalid response."""
+
+
+class PostgresRiskLedger:
+    ACTIVE_STATES = ("RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN")
+
+    def __init__(self, *, url: str | None = None, key: str | None = None,
+                 timeout: float = 8.0, client: httpx.Client | None = None):
+        self.url = (url if url is not None else os.getenv("SUPABASE_URL", "")).rstrip("/")
+        self.key = key if key is not None else (
+            os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
+        )
+        self.timeout = timeout
+        if not self.url or not self._is_server_credential(self.key):
+            raise PostgresRiskLedgerError("A verified server-side Supabase service-role credential is required.")
+        self._headers = {"apikey": self.key, "Content-Type": "application/json"}
+        if not self.key.startswith("sb_secret_"):
+            self._headers["Authorization"] = f"Bearer {self.key}"
+        self._client = client or httpx.Client(timeout=timeout, headers=self._headers)
+        self._owns_client = client is None
+
+    @staticmethod
+    def _is_server_credential(key: str) -> bool:
+        if key.startswith("sb_secret_"):
+            return True
+        parts = key.split(".")
+        if len(parts) != 3:
+            return False
+        try:
+            segment = parts[1] + "=" * (-len(parts[1]) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(segment.encode()).decode())
+            return claims.get("role") == "service_role"
+        except Exception:
+            return False
+
+    @staticmethod
+    def _now_ms() -> int:
+        return int(time.time() * 1000)
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def _request(self, method: str, path: str, *, params=None, payload=None):
+        try:
+            response = self._client.request(
+                method, f"{self.url}/rest/v1/{path}", params=params, json=payload,
+                headers=self._headers,
+            )
+            response.raise_for_status()
+            if not response.content:
+                return None
+            data = response.json()
+            return data
+        except httpx.HTTPStatusError as exc:
+            detail = exc.response.text[:500]
+            raise PostgresRiskLedgerError(f"Postgres risk ledger rejected the request: {detail}") from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            raise PostgresRiskLedgerError("Postgres risk ledger request failed; execution must remain halted.") from exc
+
+    def _rpc(self, function: str, payload: dict[str, Any]):
+        result = self._request("POST", f"rpc/{function}", payload={"p_payload": payload})
+        if not isinstance(result, dict):
+            raise PostgresRiskLedgerError(f"{function} returned an invalid response.")
+        return result
+
+    def _transition(self, action: str, **payload):
+        try:
+            return self._rpc("execution_risk_transition", {"action": action, **payload})
+        except PostgresRiskLedgerError as exc:
+            if any(token in str(exc) for token in ("INVALID_", "MISMATCH", "REQUIRES_", "EXCEEDS_", "ALREADY_", "ONLY_", "UNKNOWN_")):
+                raise ReservationRejected(str(exc)) from exc
+            raise
+
+    def set_kill_switch(self, active: bool, reason: str = "OPERATOR_HALT", now_ms: int | None = None):
+        return self._transition("set_kill_switch", active=bool(active), reason=reason, now_ms=now_ms)
+
+    def kill_switch_status(self):
+        rows = self._request("GET", "execution_risk_control_state", params={"select": "*", "singleton_id": "eq.1"})
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise PostgresRiskLedgerError("Risk control singleton is missing; fail closed.")
+        row = rows[0]
+        return {"active": bool(row["kill_switch_active"]), "reason": row.get("kill_switch_reason"),
+                "updated_ms": int(row["updated_ms"])}
+
+    def reserve_entry(self, *, idempotency_key: str, client_order_id: str, symbol: str,
+                      side: str, quantity: float, entry_price: float, stop_loss_price: float,
+                      leverage: float, equity: float, fee_rate: float = 0.0004,
+                      limits: RiskLimits = RiskLimits(), now_ms: int | None = None):
+        payload = {
+            "idempotency_key": idempotency_key, "client_order_id": client_order_id,
+            "symbol": symbol, "side": side, "quantity": quantity, "entry_price": entry_price,
+            "stop_loss_price": stop_loss_price, "leverage": leverage, "equity": equity,
+            "fee_rate": fee_rate, "now_ms": now_ms,
+            "max_daily_loss_pct": limits.max_daily_loss_pct,
+            "max_total_exposure_pct": limits.max_total_exposure_pct,
+            "max_position_notional_pct": limits.max_position_notional_pct,
+            "max_total_open_risk_pct": limits.max_total_open_risk_pct,
+            "max_trades_per_day": limits.max_trades_per_day,
+            "max_open_positions": limits.max_open_positions,
+            "max_consecutive_losses": limits.max_consecutive_losses,
+            "max_leverage": limits.max_leverage,
+            "max_risk_per_trade_pct": limits.max_risk_per_trade_pct,
+        }
+        try:
+            return self._rpc("execution_risk_reserve_entry", payload)
+        except PostgresRiskLedgerError as exc:
+            raise ReservationRejected(str(exc)) from exc
+
+    def mark_submitted(self, key, order_id, now_ms=None):
+        return self._transition("mark_submitted", key=key, order_id=order_id, now_ms=now_ms)
+
+    def mark_unknown(self, key, now_ms=None):
+        return self._transition("mark_unknown", key=key, now_ms=now_ms)
+
+    def confirm_fill(self, key, *, quantity, notional, order_id=None, now_ms=None, fill_id=None):
+        return self.record_fill(key, fill_id=fill_id or f"FULL:{key}", quantity=quantity,
+                                notional=notional, order_id=order_id, now_ms=now_ms)
+
+    def record_fill(self, key, *, fill_id, quantity, notional, order_id=None, now_ms=None):
+        return self._transition("record_fill", key=key, fill_id=fill_id, quantity=quantity,
+                                notional=notional, order_id=order_id, now_ms=now_ms)
+
+    def release_confirmed(self, key, *, reason, exchange_status, client_order_id,
+                          reconciliation_id, now_ms=None):
+        return self._transition("release_confirmed", key=key, reason=reason,
+                                exchange_status=exchange_status, client_order_id=client_order_id,
+                                reconciliation_id=reconciliation_id, now_ms=now_ms)
+
+    def resolve_unknown(self, key, *, reconciliation_id, exchange_status, client_order_id,
+                        order_id=None, filled_quantity, filled_notional, now_ms=None):
+        return self._transition("resolve_unknown", key=key, reconciliation_id=reconciliation_id,
+                                exchange_status=exchange_status, client_order_id=client_order_id,
+                                order_id=order_id, filled_quantity=filled_quantity,
+                                filled_notional=filled_notional, now_ms=now_ms)
+
+    def register_protection(self, key, *, role, side, trigger_price, client_order_id, now_ms=None):
+        return self._transition("register_protection", key=key, role=role, side=side,
+                                trigger_price=trigger_price, client_order_id=client_order_id,
+                                now_ms=now_ms)
+
+    def mark_protection_submitted(self, protection_id, exchange_order_id, now_ms=None):
+        return self._transition("mark_protection_submitted", protection_id=protection_id,
+                                exchange_order_id=exchange_order_id, now_ms=now_ms)
+
+    def confirm_protection(self, protection_id, *, exchange_order_id, exchange_status, now_ms=None):
+        return self._transition("confirm_protection", protection_id=protection_id,
+                                exchange_order_id=exchange_order_id, exchange_status=exchange_status,
+                                now_ms=now_ms)
+
+    def mark_protection_unknown(self, protection_id, now_ms=None):
+        return self._transition("mark_protection_unknown", protection_id=protection_id, now_ms=now_ms)
+
+    def mark_protection_failed(self, protection_id, *, reason, now_ms=None):
+        return self._transition("mark_protection_failed", protection_id=protection_id,
+                                reason=reason, now_ms=now_ms)
+
+    def cancel_protection_confirmed(self, protection_id, *, exchange_status, now_ms=None):
+        return self._transition("cancel_protection_confirmed", protection_id=protection_id,
+                                exchange_status=exchange_status, now_ms=now_ms)
+
+    def reconcile_protection(self, protection_id, *, reconciliation_id, client_order_id,
+                             exchange_status, exchange_order_id=None, now_ms=None):
+        return self._transition("reconcile_protection", protection_id=protection_id,
+                                reconciliation_id=reconciliation_id, client_order_id=client_order_id,
+                                exchange_status=exchange_status, exchange_order_id=exchange_order_id,
+                                now_ms=now_ms)
+
+    def protection_status(self, key):
+        return self._transition("protection_status", key=key)
+
+    def record_close(self, key, *, net_pnl, now_ms=None):
+        return self._transition("record_close", key=key, net_pnl=net_pnl, now_ms=now_ms)
+
+    def recover_after_restart(self, now_ms=None):
+        return self._transition("recover_after_restart", now_ms=now_ms)
+
+    def get_open_positions(self):
+        rows = self._request("GET", "execution_risk_reservations", params={
+            "select": "*", "status": "in.(RESERVED,SUBMITTED,UNKNOWN,PARTIAL,OPEN)",
+            "order": "created_ms.asc",
+        })
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Could not read active reservations.")
+        return rows
+
+    def get_reservation(self, key):
+        rows = self._request("GET", "execution_risk_reservations",
+                             params={"select": "*", "idempotency_key": f"eq.{key}", "limit": "1"})
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Could not read reservation.")
+        return rows[0] if rows else None
+
+    def status(self, now_ms=None):
+        active = self.get_open_positions()
+        closed = self._request("GET", "execution_risk_closed_trades",
+                               params={"select": "net_pnl,closed_ms"})
+        control = self.kill_switch_status()
+        return {"kill_switch": control, "active_reservations": len(active),
+                "open_positions": sum(1 for row in active if row["status"] == "OPEN"),
+                "reservations": active, "closed_trades": closed or []}
