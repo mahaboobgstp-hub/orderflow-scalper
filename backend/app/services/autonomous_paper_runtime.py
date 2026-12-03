@@ -31,6 +31,7 @@ class AutonomousPaperRuntime:
     def apply_config(self,config):
         self.config=dict(config)
         if self.decision_engine: self.decision_engine.config=dict(config)
+        self.signal_to_trade_engine=SignalToTradeEngine(config)
     def set_watchlist(self,watchlist): self.watchlist=list(watchlist)
     async def start(self):
         if self._running:
