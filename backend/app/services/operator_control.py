@@ -155,6 +155,7 @@ async def engine_command(request: EngineCommandRequest, x_control_token: str | N
 
 @router.put("/config")
 async def update_config(request: ConfigRequest, x_control_token: str | None = Header(default=None)):
+    global config_version
     _auth(x_control_token)
     allowed = set(state["config"])
     numeric_limits = {
