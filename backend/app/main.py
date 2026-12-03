@@ -434,7 +434,7 @@ async def market_data_observability():
     primary=app.state.multi_symbol_feeder.status()
     unified=app.state.unified_market_data.get_status()
     exchanges=await app.state.exchange_manager.status()
-    return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY",
+    return {"timestamp":time.time(),"mode":"BINANCE_FUTURES_DEMO_PUBLIC_MARKET_DATA",
         "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
         "unified_market_data":unified,"exchange_connections":exchanges,
         "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
@@ -442,7 +442,7 @@ async def market_data_observability():
           "synchronized_book_count":sum(1 for b in unified.get("books",{}).values() if b.get("synchronized") and not b.get("stale")),
           "healthy_feed_count":sum(1 for e in exchanges.get("exchanges",[]) if e.get("connected") and e.get("last_message_age_seconds") is not None and e.get("last_message_age_seconds")<=unified.get("stale_after_seconds",3)),
           "feed_errors":sum(1 for e in exchanges.get("exchanges",[]) if e.get("last_error")),
-          "safety":"PUBLIC_FEEDS_ONLY; REAL_EXCHANGE_ORDERS_DISABLED"}}
+          "safety":"BINANCE_FUTURES_DEMO_ONLY; LIVE_EXECUTION_DISABLED; DEMO_ORDERS_REQUIRE_SERVER_GATES"}}
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()
@@ -688,7 +688,7 @@ async def paper_validation_stop():
 
 @app.get("/api/scanner/coins")
 async def scan_coins(limit:int=Query(default=20,ge=1,le=100),include_rejected:bool=False):
-    """On-demand market scan. It calls public Binance USD-M endpoints."""
+    """On-demand market scan. It calls Binance Futures Demo public endpoints only."""
     try:
         return await app.state.coin_scanner.scan(limit=limit,include_rejected=include_rejected)
     except Exception as exc:
@@ -702,7 +702,7 @@ async def scan_opportunities(
     max_spread_pct:float=Query(default=100,ge=0),
     include_filtered:bool=False,
 ):
-    """Read-only Phase C scan with transparent ranking and quality filters."""
+    """Read-only Phase C ranking over Binance Futures Demo public market data."""
     try:
         raw=await app.state.coin_scanner.scan(limit=100,include_rejected=True)
         ranked=app.state.opportunity_ranker.rank(raw.get("markets",[]))
