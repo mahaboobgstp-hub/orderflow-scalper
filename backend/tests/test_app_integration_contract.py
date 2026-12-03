@@ -81,3 +81,34 @@ def test_public_health_and_bootstrap_remain_read_only_and_accessible(monkeypatch
     bootstrap = client.get("/api/app/bootstrap")
     assert bootstrap.status_code == 200
     assert bootstrap.json()["live_execution_enabled"] is False
+
+
+def test_all_private_status_endpoints_require_control_token(monkeypatch):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "expected-secret")
+    client = TestClient(app)
+    protected = [
+        "/api/entry-simulation/status",
+        "/api/protective-exit/status",
+        "/api/phase6-risk/status",
+        "/api/position-management/status",
+        "/api/phase6-recovery/status",
+        "/api/phase6-demo/status",
+        "/api/demo/risk-ledger/status",
+        "/api/demo/risk-ledger/recovery",
+        "/api/paper/status",
+        "/api/infrastructure/status",
+        "/api/trade-management/status",
+    ]
+    for path in protected:
+        response = client.get(path)
+        assert response.status_code == 401, (path, response.status_code, response.text)
+
+
+def test_private_status_endpoint_accepts_valid_control_token(monkeypatch):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "expected-secret")
+    client = TestClient(app)
+    response = client.get(
+        "/api/paper/account",
+        headers={"X-Control-Token": "expected-secret"},
+    )
+    assert response.status_code == 200
