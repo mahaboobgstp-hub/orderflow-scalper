@@ -34,6 +34,26 @@ jobs:
               raise SystemExit("Service health or paper-only safety posture failed")
           if ready.get("status") != "ready" or ready.get("live_execution_enabled") is not False:
               raise SystemExit("Service readiness or paper-only safety posture failed")
+          candidate = None
+          last_error = None
+          for attempt in range(6):
+              try:
+                  candidate = get("/api/signal-to-trade/status")
+                  if candidate.get("stage") == "6.2":
+                      break
+              except urllib.error.HTTPError as exc:
+                  last_error = exc
+              if attempt == 5:
+                  raise SystemExit(f"Stage 6.2 runtime endpoint not deployed: {last_error}")
+              time.sleep(10)
+          if not isinstance(candidate, dict) or candidate.get("stage") != "6.2":
+              raise SystemExit("Stage 6.2 runtime endpoint is not active")
+          if candidate.get("engine") != "signal_to_trade_qualification" or candidate.get("mode") != "PAPER_ONLY":
+              raise SystemExit("Stage 6.2 candidate engine identity or mode mismatch")
+          if candidate.get("exchange_order_submission") is not False or candidate.get("paper_order_submission") is not False or candidate.get("live_execution_enabled") is not False:
+              raise SystemExit("Stage 6.2 candidate engine crossed the read-only execution boundary")
+          print("Stage 6.2 candidate qualification endpoint: PASS")
+          print("Stage 6.2 paper/exchange order submission: false")
           stage = health.get("stage6_1", {})
           if stage.get("risk_storage_provider") != "supabase_postgres" or stage.get("risk_storage_ready") is not True:
               raise SystemExit("Durable PostgreSQL risk storage is not active")
