@@ -257,6 +257,10 @@ class Phase6DemoExecutionRequest(BaseModel):
     leverage: int = Field(default=1, ge=1, le=5)
     requested_quantity: float | None = Field(default=None, gt=0)
 
+class Phase6DemoCloseRequest(BaseModel):
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    close_client_order_id: str | None = Field(default=None, min_length=1, max_length=36)
+
 class DemoRiskKillSwitchRequest(BaseModel):
     active:bool
     reason:str=Field(default="OPERATOR_DEMO_RISK_HALT",max_length=160)
@@ -795,6 +799,29 @@ async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_c
         except Exception:
             pass
         raise HTTPException(status_code=503,detail="Phase 6.7 Demo execution failed; durable safety halt requested.") from exc
+
+@app.post("/api/phase6-demo/close-position")
+async def close_phase6_demo_position(request: Phase6DemoCloseRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if not getattr(app.state,"demo_risk_storage_ready",False) or getattr(app.state,"demo_risk_storage_provider","") != "supabase_postgres":
+        raise HTTPException(status_code=423,detail="Verified PostgreSQL risk storage is required for Demo position closure.")
+    close_id=request.close_client_order_id or ("close_" + __import__("hashlib").sha256(request.idempotency_key.encode()).hexdigest()[:24])
+    try:
+        return await app.state.demo_order_service.close_protected_demo_position(
+            request.idempotency_key,
+            close_client_order_id=close_id,
+        )
+    except OrderRejected as exc:
+        raise HTTPException(status_code=409,detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502,detail=str(exc))
+    except Exception as exc:
+        logger.exception("Phase 6.7 protected Demo position closure failed")
+        try:
+            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE67_POSITION_CLOSE_FAILURE")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503,detail="Protected Demo close failed; durable safety halt requested.") from exc
 
 @app.get("/api/demo/risk-ledger/status")
 async def demo_risk_ledger_status(x_control_token: str | None = Header(default=None)):
