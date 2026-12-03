@@ -874,6 +874,37 @@ async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3
         "live_execution_enabled":False,
     }
 
+@app.get("/api/phase6-demo/positions")
+async def phase6_demo_positions(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        client = app.state.demo_order_service.client
+        account = await client.get_account()
+        positions = await client.get_position_risk()
+        open_positions = []
+        for row in positions:
+            try:
+                amount = float(row.get("positionAmt", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(amount) and abs(amount) > 1e-12:
+                open_positions.append(row)
+        return {
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "account": {
+                "total_wallet_balance": account.get("totalWalletBalance"),
+                "available_balance": account.get("availableBalance"),
+                "total_unrealized_profit": account.get("totalUnrealizedProfit"),
+                "assets": account.get("assets", []),
+            },
+            "positions": open_positions,
+            "position_count": len(open_positions),
+            "live_execution_enabled": False,
+            "observed_at_ms": int(time.time() * 1000),
+        }
+    except (BinanceDemoError, Exception) as exc:
+        raise HTTPException(status_code=502, detail=f"Binance Futures Demo position read failed: {type(exc).__name__}") from exc
+
 @app.post("/api/phase6-demo/execute-candidate")
 async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
