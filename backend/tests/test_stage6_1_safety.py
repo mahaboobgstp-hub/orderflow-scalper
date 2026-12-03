@@ -555,6 +555,7 @@ async def test_connectivity_diagnostics_never_use_live_account_credentials(monke
 
     auth_calls = []
     public_calls = []
+    websocket_calls = []
 
     async def public_probe(base, path, params=None):
         public_calls.append((base, path))
@@ -563,6 +564,7 @@ async def test_connectivity_diagnostics_never_use_live_account_credentials(monke
         return {"price": "100000"}
 
     async def websocket_probe(url):
+        websocket_calls.append(url)
         return {"status": "connected", "first_message_received": True}
 
     async def auth_probe(base, key_env, secret_env, auth_type_env, private_key_env):
@@ -580,6 +582,10 @@ async def test_connectivity_diagnostics_never_use_live_account_credentials(monke
     assert len(auth_calls) == 1
     assert auth_calls[0][1] == "BINANCE_DEMO_API_KEY"
     assert auth_calls[0][0] == "https://demo-fapi.binance.com"
-    assert any(base == "https://fapi.binance.com" for base, _ in public_calls)
+    assert report["demo"]["public_rest"]["status"] == "connected"
+    assert report["live_public"]["status"] == "disabled_demo_only"
+    assert report["live_public"]["market_data_websocket"]["status"] == "disabled_demo_only"
+    assert all(base == "https://demo-fapi.binance.com" for base, _ in public_calls)
+    assert websocket_calls == ["wss://demo-fstream.binance.com/ws/btcusdt@depth@100ms"]
     assert report["order_placement_attempted"] is False
     assert report["live_trading_attempted"] is False
