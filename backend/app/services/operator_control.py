@@ -1,6 +1,4 @@
-"""Remote operator controls for OrderFlow Scalper. Config is in-memory only.
-Runtime scanning is integrated; trade decision and automatic order execution remain disabled.
-"""
+"""Authenticated operator controls with versioned Supabase configuration persistence."""
 from __future__ import annotations
 import os
 import time
@@ -11,10 +9,37 @@ from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/control", tags=["operator-control"])
 runtime = None
+config_store = None
+config_version: int | None = None
+_config_lock = asyncio.Lock()
 
 def set_runtime(engine):
     global runtime
     runtime = engine
+
+def set_config_store(store):
+    global config_store
+    config_store = store
+
+async def load_persisted_config():
+    """Load the newest active operator configuration before runtime construction."""
+    global config_version
+    if config_store is None:
+        raise RuntimeError("Supabase configuration storage is unavailable.")
+    rows = await config_store.select(
+        "strategy_config", columns="id,version,config,is_active,created_at",
+        filters={"is_active": "eq.true"}, limit=20, order="created_at.desc"
+    )
+    if rows:
+        row = rows[0]
+        stored = row.get("config") or {}
+        if not isinstance(stored, dict):
+            raise RuntimeError("Persisted operator configuration is not a JSON object.")
+        state["config"].update(stored)
+        config_version = int(row["version"])
+    if runtime is not None:
+        runtime.apply_config(state["config"])
+    return {"loaded": bool(rows), "version": config_version, "config": state["config"]}
 state: dict[str, Any] = {
     "engine_state": "STOPPED",
     "mode": "PAPER_ONLY",
@@ -28,6 +53,7 @@ state: dict[str, Any] = {
         "max_total_open_risk_pct": 3.0,
         "max_trades_per_day": 20,
         "max_consecutive_losses": 3,
+        "initial_stop_loss_pct": 1.0,
         "min_risk_reward": 1.5,
         "cooldown_seconds": 300,
         "trailing_stop_enabled": True,
@@ -44,7 +70,7 @@ state: dict[str, Any] = {
         "scanner_interval_seconds": 60,
         "max_watchlist_symbols": 100,
         "market_regime_filter_enabled": True,
-        "exchange_enabled": {"binance": False, "bybit": False, "delta": False},
+        "exchange_enabled": {"binance": True, "bybit": False, "delta": False},
         "strategy_enabled": {
             "order_book_imbalance": True,
             "absorption": True,
@@ -82,7 +108,7 @@ def _event(event: str, details: dict[str, Any] | None = None):
 
 @router.get("/status")
 def control_status():
-    return {k: state[k] for k in ("engine_state", "mode", "config", "watchlist", "updated_at", "autonomous_engine_integrated")} | {"runtime": runtime.status() if runtime else {"connected": False}}
+    return {k: state[k] for k in ("engine_state", "mode", "config", "watchlist", "updated_at", "autonomous_engine_integrated")} | {"config_version": config_version, "config_persisted": config_version is not None, "runtime": runtime.status() if runtime else {"connected": False}}
 
 @router.get("/events")
 def control_events(limit: int = 100):
@@ -127,14 +153,14 @@ async def engine_command(request: EngineCommandRequest, x_control_token: str | N
         raise HTTPException(status_code=409, detail=str(exc))
 
 @router.put("/config")
-def update_config(request: ConfigRequest, x_control_token: str | None = Header(default=None)):
+async def update_config(request: ConfigRequest, x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
     allowed = set(state["config"])
     numeric_limits = {
         "risk_per_trade_pct": (0.01, 5), "max_daily_loss_pct": (0.1, 20),
         "max_open_positions": (1, 50), "max_leverage": (1, 5),
         "max_total_exposure_pct": (1, 100), "max_position_notional_pct": (1, 100), "max_total_open_risk_pct": (0.1, 20), "max_trades_per_day": (1, 500),
-        "max_consecutive_losses": (1, 20), "min_risk_reward": (0.1, 20),
+        "max_consecutive_losses": (1, 20), "initial_stop_loss_pct": (0.05, 20), "min_risk_reward": (0.1, 20),
         "cooldown_seconds": (0, 86400), "trailing_stop_pct": (0.05, 50),
         "trailing_take_profit_activation_pct": (0.05, 50), "trailing_take_profit_pct": (0.05, 50),
         "min_opportunity_score": (0, 100), "min_liquidity_usd": (0, 10000000000),
@@ -168,16 +194,41 @@ def update_config(request: ConfigRequest, x_control_token: str | None = Header(d
         known = set(state["config"]["exchange_enabled"])
         if not isinstance(value, dict) or set(value) - known or any(not isinstance(v, bool) for v in value.values()):
             raise HTTPException(status_code=422, detail="exchange_enabled must contain known exchange keys with boolean values.")
-    if "strategy_enabled" in request.config:
-        state["config"]["strategy_enabled"].update(request.config["strategy_enabled"])
-        remaining = {k: v for k, v in request.config.items() if k != "strategy_enabled"}
-        state["config"].update(remaining)
-    else:
-        state["config"].update(request.config)
+    next_config = dict(state["config"])
+    for key, value in request.config.items():
+        if key in {"strategy_enabled", "exchange_enabled"}:
+            next_config[key] = {**next_config[key], **value}
+        else:
+            next_config[key] = value
+    if config_store is None:
+        raise HTTPException(status_code=503, detail="Supabase operator configuration storage is unavailable; settings were not changed.")
+    async with _config_lock:
+        try:
+            rows = await config_store.select(
+                "strategy_config", columns="id,version,is_active",
+                filters={"is_active": "eq.true"}, limit=20, order="created_at.desc"
+            )
+            latest_version = max([int(row.get("version", 0)) for row in rows] + [int(config_version or 0)])
+            next_version = latest_version + 1
+            await config_store.insert("strategy_config", {
+                "version": next_version, "config": next_config,
+                "is_active": True, "created_by": "operator_control"
+            })
+            for row in rows:
+                if row.get("id"):
+                    await config_store.update(
+                        "strategy_config", {"is_active": False},
+                        filters={"id": f"eq.{row['id']}"}
+                    )
+            state["config"].clear()
+            state["config"].update(next_config)
+            config_version = next_version
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Could not persist operator configuration; settings were not applied ({type(exc).__name__}).") from exc
     if runtime is not None:
         runtime.apply_config(state["config"])
-    _event("configuration_updated", request.config)
-    return {"accepted": True, "config": state["config"], "persisted": False, "message": "Configuration applied to runtime process memory; no automatic trade execution is enabled."}
+    _event("configuration_updated", {"version": config_version, "fields": sorted(request.config.keys())})
+    return {"accepted": True, "config": state["config"], "config_version": config_version, "persisted": True, "message": "Configuration version saved to Supabase and applied to the running decision runtime. Binance Futures Demo remains subject to its separate execution and risk gates."}
 
 @router.post("/risk/kill-switch/reset")
 async def reset_risk_kill_switch(x_control_token: str | None = Header(default=None)):
