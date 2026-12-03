@@ -106,7 +106,7 @@ async def lifespan(app: FastAPI):
     app.state.trade_management_engine=TradeManagementEngine()
     app.state.entry_simulator=EntrySimulator()
     app.state.protective_exit_engine=ProtectiveExitEngine()
-    app.state.position_manager=PositionManager()
+    app.state.position_manager=PositionManager(store=app.state.demo_risk_ledger)
     persistence_worker=PaperPersistenceWorker(repository)
     app.state.paper_persistence_worker=persistence_worker
     recovered=await persistence_worker.restore_state(app.state.paper_trading_engine)
