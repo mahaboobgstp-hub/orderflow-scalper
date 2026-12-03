@@ -166,7 +166,7 @@ async def lifespan(app: FastAPI):
 
 app=FastAPI(title="OrderFlow Scalper API",description="Multi-exchange public market-data and Binance demo execution backend",version="0.5.0",lifespan=lifespan)
 allowed_origins=[origin.strip() for origin in os.getenv("FRONTEND_ORIGINS","https://orderflow-scalper-ivory.vercel.app,capacitor://localhost,http://localhost").split(",") if origin.strip()]
-app.add_middleware(CORSMiddleware,allow_origins=allowed_origins,allow_methods=["GET","POST","PUT","OPTIONS"],allow_headers=["Content-Type","X-Control-Token"])
+app.add_middleware(CORSMiddleware,allow_origins=allowed_origins,allow_methods=["GET","POST","PUT","PATCH","DELETE","OPTIONS"],allow_headers=["Content-Type","X-Control-Token"])
 
 @app.middleware("http")
 async def require_control_token_for_mutations(request, call_next):
@@ -175,9 +175,15 @@ async def require_control_token_for_mutations(request, call_next):
     protected_reads = {
         "/api/database/status", "/api/monitoring/diagnostics", "/api/monitoring/events",
         "/api/control/status", "/api/control/events", "/api/decision-engine/status",
-        "/api/signal-to-trade/status", "/api/paper/validation/status",
-        "/api/paper/persistence/status", "/api/paper/account", "/api/paper/orders",
-        "/api/paper/history", "/api/risk/status",
+        "/api/signal-to-trade/status", "/api/entry-simulation/status",
+        "/api/protective-exit/status", "/api/phase6-risk/status",
+        "/api/position-management/status", "/api/paper/validation/status",
+        "/api/phase6-recovery/status", "/api/phase6-demo/status",
+        "/api/demo/risk-ledger/status", "/api/demo/risk-ledger/recovery",
+        "/api/paper/status", "/api/paper/persistence/status",
+        "/api/paper/account", "/api/paper/orders", "/api/paper/history",
+        "/api/risk/status", "/api/infrastructure/status",
+        "/api/trade-management/status",
     }
     requires_token = request.method in {"POST", "PUT", "PATCH", "DELETE"} or (
         request.method == "GET" and request.url.path in protected_reads
@@ -187,7 +193,7 @@ async def require_control_token_for_mutations(request, call_next):
         supplied = request.headers.get("X-Control-Token", "")
         if not expected:
             return JSONResponse(status_code=503, content={"detail":"CONTROL_API_TOKEN is not configured on the backend. Protected API access is disabled."})
-        if not supplied or supplied != expected:
+        if not supplied or not hmac.compare_digest(supplied, expected):
             return JSONResponse(status_code=401, content={"detail":"Invalid or missing control token."})
     return await call_next(request)
 
