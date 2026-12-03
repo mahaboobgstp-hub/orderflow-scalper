@@ -545,3 +545,39 @@ def test_demo_risk_recovery_endpoint_is_authenticated_and_never_releases_reserva
         assert ledger.get_reservation("recovery-api")["status"] == "RESERVED"
         assert ledger.kill_switch_status()["active"] is True
 
+
+
+@pytest.mark.asyncio
+async def test_connectivity_diagnostics_never_use_live_account_credentials(monkeypatch):
+    from app.services import binance_connectivity_diagnostics as diagnostics
+
+    auth_calls = []
+    public_calls = []
+
+    async def public_probe(base, path, params=None):
+        public_calls.append((base, path))
+        if path.endswith("exchangeInfo"):
+            return {"symbols": []}
+        return {"price": "100000"}
+
+    async def websocket_probe(url):
+        return {"status": "connected", "first_message_received": True}
+
+    async def auth_probe(base, key_env, secret_env, auth_type_env, private_key_env):
+        auth_calls.append((base, key_env, secret_env))
+        return {"status": "connected", "auth_type": "hmac"}
+
+    monkeypatch.setattr(diagnostics, "_public_probe", public_probe)
+    monkeypatch.setattr(diagnostics, "_websocket_probe", websocket_probe)
+    monkeypatch.setattr(diagnostics, "_auth_probe_for_env", auth_probe)
+
+    report = await diagnostics.run_binance_diagnostics()
+
+    assert report["demo"]["authenticated_read"]["status"] == "connected"
+    assert report["live_authenticated"] == {"status": "disabled_demo_only"}
+    assert len(auth_calls) == 1
+    assert auth_calls[0][1] == "BINANCE_DEMO_API_KEY"
+    assert all("fapi.binance.com" not in base for base, _ in auth_calls)
+    assert any(base == "https://fapi.binance.com" for base, _ in public_calls)
+    assert report["order_placement_attempted"] is False
+    assert report["live_trading_attempted"] is False
