@@ -577,7 +577,7 @@ async def test_connectivity_diagnostics_never_use_live_account_credentials(monke
     assert report["live_authenticated"] == {"status": "disabled_demo_only"}
     assert len(auth_calls) == 1
     assert auth_calls[0][1] == "BINANCE_DEMO_API_KEY"
-    assert all("fapi.binance.com" not in base for base, _ in auth_calls)
+    assert auth_calls[0][0] == "https://demo-fapi.binance.com"
     assert any(base == "https://fapi.binance.com" for base, _ in public_calls)
     assert report["order_placement_attempted"] is False
     assert report["live_trading_attempted"] is False
