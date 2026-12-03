@@ -69,14 +69,25 @@ class AutonomousPaperRuntime:
             candidate=self.market_data.get_book(ex,symbol)
             if candidate and candidate.get("synchronized") and not candidate.get("stale") and not candidate.get("integrity_error"):
                 book=candidate; exchange=ex; trades=self.market_data.get_recent_trades(ex,symbol,500); break
+        depth_usd=None
+        if isinstance(book,dict):
+            try:
+                depth_usd=sum(float(level[0])*float(level[1]) for level in (book.get("bids",[])[:10]+book.get("asks",[])[:10]))
+            except (TypeError,ValueError,IndexError,OverflowError):
+                depth_usd=None
         market_data={"spread_pct":market.get("spread_pct"),"quote_volume_24h":market.get("quote_volume_24h"),
-            "range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct")}
+            "liquidity_usd":depth_usd,"range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct")}
         inputs={"market":market_data,"broader_context":broader_context}
+        enabled=cfg.get("strategy_enabled",{})
         if book:
-            inputs["imbalance"]=self._detect(self.imbalance,book,trades,10)
-            inputs["absorption"]=self._detect(self.absorption,book,trades,15)
-            inputs["zones"]=self._detect(self.zones,book,trades,300)
-            inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
+            if enabled.get("order_book_imbalance",True):
+                inputs["imbalance"]=self._detect(self.imbalance,book,trades,10)
+            if enabled.get("absorption",True):
+                inputs["absorption"]=self._detect(self.absorption,book,trades,15)
+            if enabled.get("liquidity_zones",True):
+                inputs["zones"]=self._detect(self.zones,book,trades,300)
+            if enabled.get("trade_flow_momentum",True):
+                inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
         account=self.paper_engine.account()
         equity=float(account.get("equity",0)); risk_basis=float(account.get("initial_equity",equity)); positions=len(self.paper_engine.positions); cfg=self.config
         risk=self.risk_engine.evaluate_runtime_gate(account_equity=equity,closed_trades=self.paper_engine.closed_trades,
@@ -85,6 +96,10 @@ class AutonomousPaperRuntime:
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
         result["exchange"]=exchange; result["price"]=market.get("last_price")
+        allowed_direction=str(cfg.get("trading_direction","BOTH")).upper()
+        if (result.get("decision")=="BUY" and allowed_direction=="SHORT") or (result.get("decision")=="SELL" and allowed_direction=="LONG"):
+            result["decision"]="HOLD"; result["side"]="NEUTRAL"; result["entry_eligible"]=False
+            result.setdefault("reasons",[]).append("Operator trading-direction control blocked this side")
         # Stage 6.2 converts only fully-qualified nine-layer signals into short-lived
         # Demo candidates. This boundary is read-only and cannot submit paper or
         # exchange orders; Stage 6.3 onward consumes the candidate separately.
