@@ -159,6 +159,8 @@ jobs:
           positions = results["6.5"]
           if positions.get("durable_storage_configured") is not True or positions.get("durable_storage_ready") is not True:
               raise SystemExit("Stage 6.5 durable position persistence is not ready")
+          if positions.get("open_positions") != 0:
+              raise SystemExit("Phase 6 final gate requires zero unresolved simulated positions")
           risk = results["6.6"]
           if risk.get("persistent_ledger", {}).get("status") != "VERIFIED" or risk.get("persistent_ledger", {}).get("kill_switch_active") is not True:
               raise SystemExit("Persistent risk ledger/kill switch is not in fail-closed state")
