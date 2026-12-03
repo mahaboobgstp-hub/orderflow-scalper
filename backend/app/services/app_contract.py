@@ -22,7 +22,7 @@ def build_app_bootstrap(
         "live_execution_enabled": False,
         "exchange_order_submission_enabled": False,
         "paper_simulator_available": True,
-        "binance_demo_execution_configured": bool(binance_demo_execution_enabled),
+        "binance_demo_execution_enabled": bool(binance_demo_execution_enabled),
         "control_api_configured": bool(control_api_configured),
         "runtime_state": str(runtime_state),
         "risk": {
