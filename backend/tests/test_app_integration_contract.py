@@ -39,8 +39,8 @@ def test_bootstrap_fails_closed_when_durable_risk_storage_is_unavailable():
 
 
 def test_bootstrap_endpoint_is_read_only_and_does_not_expose_secrets():
-    with TestClient(app) as client:
-        response = client.get("/api/app/bootstrap")
+    client = TestClient(app)
+    response = client.get("/api/app/bootstrap")
         assert response.status_code == 200
         body = response.json()
         assert body["live_execution_enabled"] is False
@@ -51,17 +51,17 @@ def test_bootstrap_endpoint_is_read_only_and_does_not_expose_secrets():
 
 def test_all_mutating_routes_reject_missing_control_token(monkeypatch):
     monkeypatch.delenv("CONTROL_API_TOKEN", raising=False)
-    with TestClient(app) as client:
-        response = client.post("/api/paper/orders", json={})
+    client = TestClient(app)
+    response = client.post("/api/paper/orders", json={})
         assert response.status_code == 503
         assert "CONTROL_API_TOKEN" in response.json()["detail"]
 
 
 def test_all_mutating_routes_reject_invalid_control_token(monkeypatch):
     monkeypatch.setenv("CONTROL_API_TOKEN", "expected-secret")
-    with TestClient(app) as client:
-        response = client.post(
-            "/api/paper/validation/start",
-            headers={"X-Control-Token": "wrong-secret"},
-        )
+    client = TestClient(app)
+    response = client.post(
+        "/api/paper/validation/start",
+        headers={"X-Control-Token": "wrong-secret"},
+    )
         assert response.status_code == 401
