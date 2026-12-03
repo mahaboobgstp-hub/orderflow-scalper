@@ -17,6 +17,8 @@ _SYMBOL = re.compile(r"^[A-Z0-9]{2,30}$")
 
 
 def _finite(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
         return number if math.isfinite(number) else None
@@ -83,6 +85,8 @@ class SignalToTradeEngine:
         consensus = _finite(decision.get("consensus_ratio"))
         if score is None or abs(score) < self.min_score:
             blockers.append("SIGNAL_SCORE_BELOW_MINIMUM")
+        elif (side == "BUY" and score <= 0) or (side == "SELL" and score >= 0):
+            blockers.append("SIGNAL_SCORE_DIRECTION_MISMATCH")
         if consensus is None or consensus < self.min_consensus:
             blockers.append("DIRECTIONAL_CONSENSUS_BELOW_MINIMUM")
 
