@@ -11,10 +11,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: phase-6-9-controlled-demo-soak
-  cancel-in-progress: false
-
 jobs:
   controlled-demo-soak:
     name: 30-minute read-only Demo and simulation soak
