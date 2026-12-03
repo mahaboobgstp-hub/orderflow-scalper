@@ -11,6 +11,7 @@ class FakeDemoClient:
         self.events = []
         self.dual_side = False
         self.position_amount = "0"
+        self.last_entry_side = "BUY"
         self.open_orders = []
 
     async def get_position_mode(self):
@@ -47,17 +48,14 @@ class FakeDemoClient:
 
     async def place_market_order(self, **kwargs):
         self.events.append("place_market_order")
+        self.last_entry_side = kwargs["side"]
         if self.mode == "TIMEOUT":
             raise TimeoutError("ambiguous submission")
+        filled = "0.005" if self.mode == "PARTIAL" else "0.01"
+        self.position_amount = filled if kwargs["side"] == "BUY" else "-" + filled
         if self.mode == "PARTIAL":
-            return {
-                "orderId": 101, "status": "PARTIALLY_FILLED",
-                "executedQty": "0.005", "cumQuote": "500",
-            }
-        return {
-            "orderId": 101, "status": "FILLED",
-            "executedQty": "0.01", "cumQuote": "1000",
-        }
+            return {"orderId": 101, "status": "PARTIALLY_FILLED", "executedQty": filled, "cumQuote": "500"}
+        return {"orderId": 101, "status": "FILLED", "executedQty": filled, "cumQuote": "1000"}
 
     async def cancel_order(self, **kwargs):
         self.cancelled = True
@@ -74,6 +72,20 @@ class FakeDemoClient:
 
     async def place_take_profit(self, **kwargs):
         return {"orderId": 202, "status": "NEW"}
+
+    async def close_position_market_order(self, **kwargs):
+        self.events.append("close_position_market_order")
+        qty = str(kwargs["quantity"])
+        self.position_amount = "0"
+        return {"orderId":303,"status":"FILLED","executedQty":qty,"avgPrice":"101"}
+
+    async def get_user_trades(self, **kwargs):
+        if str(kwargs.get("order_id")) == "101":
+            return [{"realizedPnl":"0","commission":"0.04"}]
+        if str(kwargs.get("order_id")) == "303":
+            return [{"realizedPnl":"1","commission":"0.04"}]
+        return []
+
 
 
 def _service(tmp_path, mode="FILLED"):
@@ -267,3 +279,44 @@ async def test_demo_symbol_filter_reader_returns_market_precision(tmp_path):
     assert filters["min_quantity"] == 0.001
     assert filters["max_quantity"] == 1000
     assert filters["price_tick"] == 0.1
+
+
+@pytest.mark.asyncio
+async def test_protected_demo_position_close_cancels_protection_and_reconciles_net_pnl(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    opened = await service.execute_protected_demo_order(
+        idempotency_key="coordinator-close",
+        client_order_id="entry_coordinator_close",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+    )
+    assert opened["status"] == "PROTECTED"
+    closed = await service.close_protected_demo_position(
+        "coordinator-close", close_client_order_id="close_coordinator_1", now_ms=2000,
+    )
+    assert closed["status"] == "CLOSED"
+    assert closed["protection_cancelled"] is True
+    assert closed["exchange_position_flat"] is True
+    assert closed["net_realized_pnl"] == pytest.approx(0.92)
+    assert ledger.get_reservation("coordinator-close")["status"] == "CLOSED"
+    assert client.position_amount == "0"
+
+
+@pytest.mark.asyncio
+async def test_close_demo_position_mismatch_keeps_reservation_and_activates_kill_switch(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    await service.execute_protected_demo_order(
+        idempotency_key="coordinator-close-mismatch",
+        client_order_id="entry_close_mismatch",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+    )
+    client.position_amount = "0.02"
+    with pytest.raises(OrderRejected,match="does not match"):
+        await service.close_protected_demo_position(
+            "coordinator-close-mismatch",close_client_order_id="close_mismatch",now_ms=2000,
+        )
+    assert ledger.get_reservation("coordinator-close-mismatch")["status"] == "OPEN"
+    assert ledger.kill_switch_status()["active"] is True
