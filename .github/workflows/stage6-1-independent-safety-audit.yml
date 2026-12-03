@@ -1,0 +1,29 @@
+name: Stage 6.1 Independent Safety Audit
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-security-audit:
+    name: Static security and dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install audit tools
+        run: python -m pip install --upgrade bandit pip-audit
+      - name: Audit execution and API safety code
+        run: bandit -r backend/app/execution backend/app/main.py -ll
+      - name: Audit backend dependencies
+        run: pip-audit -r backend/requirements.txt
