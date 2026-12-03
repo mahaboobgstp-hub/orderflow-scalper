@@ -218,8 +218,19 @@ jobs:
           print("Stage 6.7 official Demo host and authenticated credentials: PASS")
           print("Stage 6.7 execution route remains disabled by feature flag and kill switch: PASS")
 
-          recovery = get("/api/phase6-recovery/status")
-          if recovery.get("stage") != "6.8" or recovery.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
+          recovery = None
+          last_recovery_error = None
+          for attempt in range(6):
+              try:
+                  recovery = get("/api/phase6-recovery/status")
+                  if recovery.get("stage") == "6.8":
+                      break
+              except urllib.error.HTTPError as exc:
+                  last_recovery_error = exc
+              if attempt == 5:
+                  raise SystemExit(f"Stage 6.8 recovery endpoint not deployed: {last_recovery_error}")
+              time.sleep(10)
+          if not isinstance(recovery, dict) or recovery.get("stage") != "6.8" or recovery.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
               raise SystemExit("Stage 6.8 recovery status is not active")
           reconciliation = recovery.get("reconciliation") or {}
           if reconciliation.get("complete") is not True or recovery.get("active_reservations") != 0:
