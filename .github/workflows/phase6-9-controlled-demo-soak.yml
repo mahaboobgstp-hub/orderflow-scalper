@@ -155,19 +155,20 @@ jobs:
               if opened.get("status") != "OPENED_SIMULATED":
                   raise SystemExit(f"sample {i}: position open simulation failed: {opened}")
               mark_bid = fill["fill_price"] * 1.012 - 0.05
+              mark_now = int(time.time() * 1000)
               mark = post("/api/position-management/mark", {
                   "symbol":"BTCUSDT",
                   "quote":{
                       "bid_price":mark_bid,"ask_price":mark_bid+0.1,
-                      "event_time_ms":now,"synchronized":True,"stale":False,"integrity_error":False
+                      "event_time_ms":mark_now,"synchronized":True,"stale":False,"integrity_error":False
                   },
-                  "now_ms":now,
+                  "now_ms":mark_now,
               })
               if mark.get("status") != "MARKED" or mark.get("position", {}).get("trailing_active") is not True:
                   raise SystemExit(f"sample {i}: trailing management failed: {mark}")
               closed = post("/api/position-management/partial-exit", {
                   "symbol":"BTCUSDT","exit_id":f"phase69_exit_{i}_{now}",
-                  "quantity":fill["quantity_filled"],"exit_price":mark_bid,"now_ms":now
+                  "quantity":fill["quantity_filled"],"exit_price":mark_bid,"now_ms":int(time.time()*1000)
               })
               if closed.get("status") != "CLOSED_SIMULATED":
                   raise SystemExit(f"sample {i}: simulated close failed: {closed}")
