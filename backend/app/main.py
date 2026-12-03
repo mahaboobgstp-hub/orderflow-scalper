@@ -673,6 +673,46 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         except Exception: pass
         raise HTTPException(status_code=503,detail="Guarded demo execution failed; durable safety halt requested.") from exc
 
+@app.get("/api/phase6-recovery/status")
+async def phase6_recovery_status():
+    try:
+        ledger=app.state.demo_risk_ledger.status()
+        return {
+            "stage":"6.8",
+            "reconciliation":getattr(app.state,"demo_risk_reconciliation",None),
+            "active_reservations":ledger.get("active_reservations"),
+            "kill_switch_active":ledger.get("kill_switch",{}).get("active",True),
+            "mode":"BINANCE_FUTURES_DEMO_ONLY",
+            "new_order_submission":False,
+            "live_execution_enabled":False,
+        }
+    except Exception as exc:
+        return {
+            "stage":"6.8",
+            "reconciliation":{"complete":False,"failures":[type(exc).__name__]},
+            "active_reservations":None,
+            "kill_switch_active":True,
+            "mode":"BINANCE_FUTURES_DEMO_ONLY",
+            "new_order_submission":False,
+            "live_execution_enabled":False,
+        }
+
+@app.post("/api/phase6-recovery/reconcile")
+async def phase6_recovery_reconcile(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        result=await app.state.demo_order_service.reconcile_persisted_state()
+        app.state.demo_risk_reconciliation=result
+        if not result.get("complete"):
+            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE")
+        return {**result,"stage":"6.8","new_order_submission":False,"live_execution_enabled":False}
+    except Exception as exc:
+        try:
+            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_MANUAL_RECONCILIATION_FAILED")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503,detail="Phase 6.8 reconciliation failed closed.") from exc
+
 @app.get("/api/phase6-demo/status")
 async def phase6_demo_status():
     ledger_state={"status":"UNAVAILABLE","kill_switch_active":True}
