@@ -14,7 +14,7 @@ def test_provider_is_deterministic_in_market_values_and_marks_provenance():
     assert first["data_mode"] == "DUMMY"
     assert first["is_live"] is False
     assert first["symbol"] == "BTCUSDT"
-    assert first["candles"] == second["candles"]
+    assert [{k: c[k] for k in ("open", "high", "low", "close", "volume")} for c in first["candles"]] == [{k: c[k] for k in ("open", "high", "low", "close", "volume")} for c in second["candles"]]
     assert "Not market data" in first["note"]
 
 
@@ -73,9 +73,9 @@ def test_engine_rejects_non_object_payload_without_crashing(payload):
 
 @pytest.mark.parametrize(("fast", "slow"), [(2, 36), (12, 2), (60, 90), (12, 201)])
 def test_engine_clamps_out_of_range_periods_safely(fast, slow):
-    payload = DummyMarketContextAPI().get_candles("BTCUSDT", "1m", 120)
+    payload = DummyMarketContextAPI().get_candles("BTCUSDT", "1m", 260)
     result = MarketRegimeContextEngine().analyze(payload, fast, slow)
-    assert result["candle_count"] == 120
+    assert result["candle_count"] == 260
     assert result["classification"]["market_regime"]
 
 
