@@ -50,6 +50,21 @@ jobs:
               with urllib.request.urlopen(request, timeout=30) as response:
                   return json.loads(response.read().decode())
 
+          # Wait for Render to finish the commit-triggered deployment before
+          # beginning the measured soak window.
+          last_error = None
+          for attempt in range(18):
+              try:
+                  demo_preflight = get("/api/phase6-demo/status?symbol=BTCUSDT")
+                  recovery_preflight = get("/api/phase6-recovery/status")
+                  if demo_preflight.get("stage") == "6.7" and recovery_preflight.get("stage") == "6.8":
+                      break
+              except urllib.error.HTTPError as exc:
+                  last_error = exc
+              if attempt == 17:
+                  raise SystemExit(f"Required Phase 6 runtime endpoints were not deployed: {last_error}")
+              time.sleep(10)
+
           for i in range(samples):
               now = int(time.time() * 1000)
               health = get("/health")
