@@ -7,7 +7,6 @@ on:
       - "backend/tests/test_phase7_liquidity_zone_detector.py"
       - "backend/tests/test_phase7_api_integration.py"
       - "backend/app/main.py"
-      - "docs/PHASE_7_LIQUIDITY_ZONES.md"
       - ".github/workflows/phase7-certification.yml"
   pull_request:
     paths:
