@@ -223,23 +223,37 @@ class PostgresRiskLedger:
             raise PostgresRiskLedgerError("Simulated position store returned an invalid response.")
         return [row.get("payload") for row in rows if isinstance(row, dict) and isinstance(row.get("payload"), dict)]
 
-    def save_simulated_position(self, position: dict[str, Any]):
+    def save_simulated_position(self, position: dict[str, Any], *, expected_updated_ms: int | None = None):
         if not isinstance(position, dict) or not position.get("position_id") or not position.get("symbol"):
             raise PostgresRiskLedgerError("Simulated position record is invalid.")
-        payload = [{
+        row = {
             "position_id": str(position["position_id"]),
             "symbol": str(position["symbol"]).upper(),
             "status": str(position.get("status", "")),
             "updated_ms": int(position.get("updated_at_ms", self._now_ms())),
             "payload": position,
-        }]
-        self._request(
-            "POST",
+        }
+        if expected_updated_ms is None:
+            self._request(
+                "POST",
+                "phase6_simulated_positions",
+                params={"on_conflict":"position_id"},
+                payload=[row],
+                headers={"Prefer":"resolution=merge-duplicates,return=minimal"},
+            )
+            return True
+        result = self._request(
+            "PATCH",
             "phase6_simulated_positions",
-            params={"on_conflict":"position_id"},
-            payload=payload,
-            headers={"Prefer":"resolution=merge-duplicates,return=minimal"},
+            params={
+                "position_id":f"eq.{row['position_id']}",
+                "updated_ms":f"eq.{int(expected_updated_ms)}",
+            },
+            payload=row,
+            headers={"Prefer":"return=representation"},
         )
+        if not isinstance(result, list) or len(result) != 1:
+            raise PostgresRiskLedgerError("Concurrent simulated-position update detected; stale mutation rejected.")
         return True
 
     def status(self, now_ms=None):
