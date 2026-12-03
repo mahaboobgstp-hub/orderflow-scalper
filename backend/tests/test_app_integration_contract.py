@@ -41,20 +41,20 @@ def test_bootstrap_fails_closed_when_durable_risk_storage_is_unavailable():
 def test_bootstrap_endpoint_is_read_only_and_does_not_expose_secrets():
     client = TestClient(app)
     response = client.get("/api/app/bootstrap")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["live_execution_enabled"] is False
-        assert body["exchange_order_submission_enabled"] is False
-        assert "CONTROL_API_TOKEN" not in str(body)
-        assert "BINANCE_DEMO_API_SECRET" not in str(body)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["live_execution_enabled"] is False
+    assert body["exchange_order_submission_enabled"] is False
+    assert "CONTROL_API_TOKEN" not in str(body)
+    assert "BINANCE_DEMO_API_SECRET" not in str(body)
 
 
 def test_all_mutating_routes_reject_missing_control_token(monkeypatch):
     monkeypatch.delenv("CONTROL_API_TOKEN", raising=False)
     client = TestClient(app)
     response = client.post("/api/paper/orders", json={})
-        assert response.status_code == 503
-        assert "CONTROL_API_TOKEN" in response.json()["detail"]
+    assert response.status_code == 503
+    assert "CONTROL_API_TOKEN" in response.json()["detail"]
 
 
 def test_all_mutating_routes_reject_invalid_control_token(monkeypatch):
@@ -64,4 +64,4 @@ def test_all_mutating_routes_reject_invalid_control_token(monkeypatch):
         "/api/paper/validation/start",
         headers={"X-Control-Token": "wrong-secret"},
     )
-        assert response.status_code == 401
+    assert response.status_code == 401
