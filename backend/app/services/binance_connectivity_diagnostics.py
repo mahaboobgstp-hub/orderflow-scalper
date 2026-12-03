@@ -128,7 +128,7 @@ async def run_binance_diagnostics():
         "live_trading_attempted": False,
         "demo": {},
         "live_public": {},
-        "live_authenticated": {},
+        "live_authenticated": {"status": "disabled_demo_only"},
     }
 
     try:
@@ -158,8 +158,6 @@ async def run_binance_diagnostics():
         result["live_public"] = {"status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:240]}"}
 
     result["live_public"]["market_data_websocket"] = await _websocket_probe("wss://fstream.binance.com/ws/btcusdt@depth@100ms")
-    result["live_authenticated"] = await _auth_probe_for_env(
-        live_base, "BINANCE_LIVE_API_KEY", "BINANCE_LIVE_API_SECRET",
-        "BINANCE_LIVE_AUTH_TYPE", "BINANCE_LIVE_PRIVATE_KEY",
-    )
+    # This project is Demo-only. Never read live-account credentials or call
+    # live authenticated trading endpoints from diagnostics.
     return result
