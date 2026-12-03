@@ -22,8 +22,9 @@ def _num(value: Any) -> float | None:
 class PositionManager:
     """Tracks simulated positions only; never submits or modifies exchange orders."""
 
-    def __init__(self, config: dict[str, Any] | None = None):
+    def __init__(self, config: dict[str, Any] | None = None, store=None):
         cfg = dict(config or {})
+        self.store = store
         self.break_even_activation_pct = _num(cfg.get("break_even_activation_pct", 0.8))
         self.break_even_offset_pct = _num(cfg.get("break_even_offset_pct", 0.05))
         self.trailing_activation_pct = _num(cfg.get("trailing_activation_pct", 1.0))
@@ -47,12 +48,36 @@ class PositionManager:
         if self.max_quote_age_ms < 1:
             raise ValueError("max_quote_age_ms must be positive.")
         self.positions: dict[str, dict[str, Any]] = {}
+        if self.store is not None:
+            try:
+                loaded = self.store.load_simulated_positions()
+                latest: dict[str, dict[str, Any]] = {}
+                for row in loaded:
+                    if not isinstance(row, dict) or not row.get("symbol"):
+                        continue
+                    symbol = str(row["symbol"]).upper()
+                    previous = latest.get(symbol)
+                    if previous is None or int(row.get("updated_at_ms", 0)) >= int(previous.get("updated_at_ms", 0)):
+                        latest[symbol] = row
+                if not self.restore({"version":1,"mode":"PAPER_ONLY","positions":latest}):
+                    raise ValueError("Durable simulated position snapshot failed validation.")
+            except Exception as exc:
+                raise ValueError("Durable simulated position storage is unavailable; position management fails closed.") from exc
+
+    def _persist(self, position: dict[str, Any]) -> None:
+        if self.store is not None:
+            try:
+                self.store.save_simulated_position(copy.deepcopy(position))
+            except Exception as exc:
+                raise ValueError("Durable simulated position persistence failed; position update was not accepted.") from exc
 
     def status(self) -> dict[str, Any]:
         return {
             "stage": "6.5",
             "engine": "simulated_position_manager",
             "mode": "PAPER_ONLY",
+            "durable_storage_configured": self.store is not None,
+            "durable_storage_ready": self.store is not None,
             "open_positions": sum(1 for p in self.positions.values() if p["status"] == "OPEN_SIMULATED"),
             "closed_positions": sum(1 for p in self.positions.values() if p["status"] == "CLOSED_SIMULATED"),
             "positions": [copy.deepcopy(p) for p in self.positions.values()],
@@ -92,11 +117,13 @@ class PositionManager:
         position_id = "p65_" + hashlib.sha256(
             f"{entry_fill.get('simulation_id')}:{protection_plan.get('protection_id')}".encode()
         ).hexdigest()[:28]
-        if position_id in self.positions:
-            existing = self.positions[position_id]
-            if existing["symbol"] == symbol and existing["quantity"] == quantity and existing["entry_price"] == entry:
+        existing = self.positions.get(symbol)
+        if existing and existing["position_id"] == position_id:
+            if existing["quantity"] == quantity and existing["entry_price"] == entry:
                 return {"status": "UNCHANGED", "position": copy.deepcopy(existing), "mode": "PAPER_ONLY"}
             raise ValueError("Position identity was reused with conflicting entry data.")
+        if existing and existing["status"] == "OPEN_SIMULATED":
+            raise ValueError("An open simulated position already exists for this symbol.")
         now = int(now_ms if now_ms is not None else time.time() * 1000)
         position = {
             "position_id": position_id,
@@ -123,7 +150,16 @@ class PositionManager:
             "status": "OPEN_SIMULATED",
             "mode": "PAPER_ONLY",
         }
+        previous = self.positions.get(symbol)
         self.positions[symbol] = position
+        try:
+            self._persist(position)
+        except Exception:
+            if previous is None:
+                self.positions.pop(symbol, None)
+            else:
+                self.positions[symbol] = previous
+            raise
         return {"status": "OPENED_SIMULATED", "position": copy.deepcopy(position), "mode": "PAPER_ONLY"}
 
     def mark(self, symbol: str, quote: dict[str, Any], *, now_ms: int | None = None) -> dict[str, Any]:
@@ -131,6 +167,7 @@ class PositionManager:
         position = self.positions.get(key)
         if position is None or position["status"] != "OPEN_SIMULATED":
             raise ValueError("No open simulated position for symbol.")
+        original = copy.deepcopy(position)
         if not isinstance(quote, dict) or quote.get("synchronized") is not True or quote.get("stale") is not False or quote.get("integrity_error") is True:
             raise ValueError("Position mark requires a synchronized, fresh, valid quote.")
         now = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -168,6 +205,11 @@ class PositionManager:
         position["retracement_pct"] = retracement
         position["retracement_alert"] = retracement >= self.retracement_alert_pct
         position["updated_at_ms"] = now
+        try:
+            self._persist(position)
+        except Exception:
+            self.positions[key] = original
+            raise
         return {
             "status": "MARKED",
             "mark_price": mark_price,
@@ -189,6 +231,7 @@ class PositionManager:
         price = _num(exit_price)
         if not event_id or len(event_id) > 120 or qty is None or qty <= 0 or price is None or price <= 0:
             raise ValueError("Exit ID, quantity and exit price must be valid.")
+        original = copy.deepcopy(position)
         for event in position["exit_events"]:
             if event["exit_id"] == event_id:
                 if abs(event["quantity"] - qty) < 1e-12 and abs(event["exit_price"] - price) < 1e-12:
@@ -223,6 +266,11 @@ class PositionManager:
             position["remaining_quantity"] = 0.0
             position["status"] = "CLOSED_SIMULATED"
         position["updated_at_ms"] = now
+        try:
+            self._persist(position)
+        except Exception:
+            self.positions[key] = original
+            raise
         return {"status": "PARTIALLY_CLOSED" if position["status"] == "OPEN_SIMULATED" else "CLOSED_SIMULATED",
                 "exit": copy.deepcopy(event), "position": copy.deepcopy(position), "mode": "PAPER_ONLY",
                 "exchange_order_submission": False, "paper_order_submission": False, "live_execution_enabled": False}
