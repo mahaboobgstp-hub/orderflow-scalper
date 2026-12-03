@@ -1,0 +1,62 @@
+name: Phase 7 Liquidity Zone Certification
+on:
+  push:
+    branches: [phase7-certification]
+    paths:
+      - "backend/app/services/liquidity_zone_detector.py"
+      - "backend/tests/test_phase7_liquidity_zone_detector.py"
+      - "backend/tests/test_phase7_api_integration.py"
+      - "backend/app/main.py"
+      - "docs/PHASE_7_LIQUIDITY_ZONES.md"
+      - ".github/workflows/phase7-certification.yml"
+  pull_request:
+    paths:
+      - "backend/app/services/liquidity_zone_detector.py"
+      - "backend/tests/test_phase7_liquidity_zone_detector.py"
+      - "backend/tests/test_phase7_api_integration.py"
+      - "backend/app/main.py"
+      - "docs/PHASE_7_LIQUIDITY_ZONES.md"
+      - ".github/workflows/phase7-certification.yml"
+jobs:
+  phase7-focused:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+      - name: Compile Phase 7 implementation and tests
+        run: python -m compileall -q backend/app/services/liquidity_zone_detector.py backend/tests/test_phase7_liquidity_zone_detector.py backend/tests/test_phase7_api_integration.py
+      - name: Run Phase 7 detector and API integration tests
+        working-directory: backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend
+        run: pytest -q tests/test_phase7_liquidity_zone_detector.py tests/test_phase7_api_integration.py
+      - name: Verify deployed Phase 7 read-only runtime
+        env:
+          BASE_URL: https://orderflow-scalper.onrender.com
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          base=os.environ["BASE_URL"]
+          def get(path):
+              with urllib.request.urlopen(base+path, timeout=30) as r:
+                  return json.loads(r.read().decode())
+          status=get("/api/liquidity-zones/status")
+          assert status.get("phase")==7, status
+          assert status.get("engine")=="liquidity_zone_breakout_detector", status
+          assert status.get("mode")=="read_only_research", status
+          result=get("/api/liquidity-zones/binance/BTCUSDT?lookback_seconds=300&limit=500")
+          assert result.get("detector")=="phase7_liquidity_zone_breakout", result
+          assert result.get("exchange")=="binance" and result.get("symbol")=="BTCUSDT", result
+          assert isinstance(result.get("zones"), list), result
+          assert result.get("zone_count")==len(result["zones"]), result
+          print("PHASE_7_RUNTIME_READ_ONLY_PASS", json.dumps({
+              "status":status, "exchange":result["exchange"], "symbol":result["symbol"],
+              "zone_count":result["zone_count"], "mode":status["mode"]
+          }, sort_keys=True))
+          PY
