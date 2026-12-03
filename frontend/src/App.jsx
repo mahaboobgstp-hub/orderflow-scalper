@@ -42,6 +42,7 @@ export default function App() {
   const [token, setToken] = useState(localStorage.getItem("ofs_token") || "");
   const [connected, setConnected] = useState(false);
   const [health, setHealth] = useState(null);
+  const [appBootstrap, setAppBootstrap] = useState(null);
   const [marketObs, setMarketObs] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
   const [exchanges, setExchanges] = useState(null);
@@ -85,15 +86,15 @@ export default function App() {
       return;
     }
     setRefreshingEvidence(true);
-    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Paper account", "Control status", "Control event log", "Trade history", "Monitoring event log", "Validation session", "Simulated orders", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability"];
+    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Paper account", "Control status", "Control event log", "Trade history", "Monitoring event log", "Validation session", "Simulated orders", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "App integration contract"];
     try {
       const results = await Promise.allSettled([
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
         api("/api/paper/account"), api("/api/control/status"), api("/api/control/events"),
         api("/api/paper/history?limit=50"), api("/api/monitoring/events?limit=100"),
-        api("/api/paper/validation/status"), api("/api/paper/orders"), api("/api/decision-engine/status"), api("/api/paper/persistence/status"), api("/api/risk/status"), api("/api/market-data/observability")
+        api("/api/paper/validation/status"), api("/api/paper/orders"), api("/api/decision-engine/status"), api("/api/paper/persistence/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/app/bootstrap")
       ]);
-      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,validation,orders,decision,persist,risk,feed] = results;
+      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,validation,orders,decision,persist,risk,feed,bootstrap] = results;
       if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
@@ -109,9 +110,10 @@ export default function App() {
       setPersistenceStatus(persist.status==="fulfilled" ? persist.value : null);
       setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
       setMarketObs(feed.status==="fulfilled" ? feed.value : null);
+      setAppBootstrap(bootstrap.status==="fulfilled" ? bootstrap.value : null);
       const failed = results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null).filter(Boolean);
       setEvidenceLastUpdated(new Date());
-      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 14 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
+      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 15 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
     } catch (error) {
       setEvidenceLastUpdated(new Date());
       setEvidenceRefreshSummary({ ok: false, message: "Refresh failed: " + (error?.message || "unexpected error"), errors: [error?.message || "Unexpected error"] });
@@ -214,7 +216,7 @@ export default function App() {
     const fmtDate=(v)=>v ? new Date(v).toLocaleString() : "--";
     return <>
       {header("Test Center","Observe actual paper-session events, orders, decisions, risk and recovery data")}
-      <div className="status-strip"><span className="status-chip paper">PAPER ONLY</span><span className="status-chip">{testSession?.state || "SESSION STATUS UNAVAILABLE"}</span><span className="subtle">No live exchange orders are possible from this console.</span></div>
+      <div className="status-strip"><span className="status-chip paper">PAPER ONLY</span><span className="status-chip">{appBootstrap?.trading_mode || "DEMO MODE UNCONFIRMED"}</span><span className={"status-chip "+(appBootstrap?.readiness?.guarded_paper_entry_ready?"good":"bad")}>{appBootstrap?.readiness?.guarded_paper_entry_ready?"RISK GATE READY":"RISK GATE BLOCKED"}</span><span className="status-chip">{testSession?.state || "SESSION STATUS UNAVAILABLE"}</span><span className="subtle">No live exchange orders are possible from this console.</span></div>
       <div className="stats-grid">
         {stat("Validation Session",testSession?.state || "Unavailable","Controller status")}
         {stat("Trades Started",testSession?.trades_started ?? "--","Session entry count")}
