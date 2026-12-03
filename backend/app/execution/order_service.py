@@ -384,7 +384,7 @@ class DemoOrderService:
             ("TAKE_PROFIT", float(take), "TAKE"),
         )
         for role, trigger, suffix in protection_specs:
-            protection_id = f"{client_order_id}_{suffix}"
+            protection_id = f"{client_order_id[:30]}_{suffix}"
             self.register_protection(
                 idempotency_key, role=role, side=exit_side,
                 trigger_price=trigger, client_order_id=protection_id,
