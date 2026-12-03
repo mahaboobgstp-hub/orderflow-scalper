@@ -1,7 +1,7 @@
 # App Integration Readiness — Consolidated Demo-Only Backend
 
 **Branch:** `app-integration-prep`  
-**Status:** PREPARATION IMPLEMENTED — CI verification in progress  
+**Status:** PREPARATION IMPLEMENTED — backend and frontend CI passed; Android build pending  
 **Production deployment:** Not performed
 
 ## What was consolidated
@@ -68,6 +68,12 @@ Never put any secret in frontend source, app bundle, Git history, or a public bo
 - Keep the durable risk kill switch active until the controlled demo test is explicitly started after end-to-end verification.
 - No automated trading session is started by this preparation work.
 - No production deployment, merge to `main`, live API credential setup, or exchange order was performed.
+
+## Preparation CI evidence
+- App integration preparation workflow: https://github.com/mahaboobgstp-hub/orderflow-scalper/actions/runs/47158404365
+- Backend compile and full regression: passed; 752 tests passed, 1 non-blocking warning, 15 subtests passed.
+- React/Vite production build: passed.
+- Android debug APK workflow: https://github.com/mahaboobgstp-hub/orderflow-scalper/actions/runs/47158180871 — Gradle debug build still running at the time of this update.
 
 ## Next integration checks
 1. Verify the latest backend regression and frontend production build.
