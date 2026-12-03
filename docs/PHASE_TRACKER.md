@@ -8,7 +8,7 @@
 | 4 | Coin scanner | Implemented; scan validation pending |
 | 5 | Order book imbalance detector | Implemented; tests/runtime pending |
 | 6 | Absorption & liquidity behavior detector | Implemented; tests/runtime pending |
-| 7 | Liquidity zone & breakout detector | Implemented; tests/runtime pending |
+| 7 | Liquidity zone & breakout detector | CERTIFIED (2026-12-03; 46 focused tests, 727 backend tests, deployed read-only runtime verified) |
 | 8 | Aggressive trade flow & momentum detector | Implemented; isolated reconstruction tests passed; full repo runtime pending |
 | 9 | Volatility, market regime & broader context | Implemented with dummy OHLCV provider; tests/runtime pending |
 | 10 | Risk management & position sizing | Implemented calculation/advisory guard; tests/runtime pending |
