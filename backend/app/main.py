@@ -172,11 +172,21 @@ app.add_middleware(CORSMiddleware,allow_origins=allowed_origins,allow_methods=["
 async def require_control_token_for_mutations(request, call_next):
     # Enforce one consistent authentication boundary for every state-changing API.
     # Read-only GET/HEAD and browser CORS preflight requests remain accessible.
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+    protected_reads = {
+        "/api/database/status", "/api/monitoring/diagnostics", "/api/monitoring/events",
+        "/api/control/status", "/api/control/events", "/api/decision-engine/status",
+        "/api/signal-to-trade/status", "/api/paper/validation/status",
+        "/api/paper/persistence/status", "/api/paper/account", "/api/paper/orders",
+        "/api/paper/history", "/api/risk/status",
+    }
+    requires_token = request.method in {"POST", "PUT", "PATCH", "DELETE"} or (
+        request.method == "GET" and request.url.path in protected_reads
+    )
+    if requires_token:
         expected = os.getenv("CONTROL_API_TOKEN", "")
         supplied = request.headers.get("X-Control-Token", "")
         if not expected:
-            return JSONResponse(status_code=503, content={"detail":"CONTROL_API_TOKEN is not configured on the backend. Mutating actions are disabled."})
+            return JSONResponse(status_code=503, content={"detail":"CONTROL_API_TOKEN is not configured on the backend. Protected API access is disabled."})
         if not supplied or supplied != expected:
             return JSONResponse(status_code=401, content={"detail":"Invalid or missing control token."})
     return await call_next(request)
