@@ -52,11 +52,25 @@ jobs:
         run: |
           python - <<'PY'
           import json
+          import time
+          import urllib.error
           import urllib.request
 
           url = "https://orderflow-scalper.onrender.com/api/connectivity/binance/diagnostics"
-          with urllib.request.urlopen(url, timeout=45) as response:
-              report = json.loads(response.read().decode())
+          report = None
+          last_error = None
+          for attempt in range(6):
+              try:
+                  with urllib.request.urlopen(url, timeout=60) as response:
+                      report = json.loads(response.read().decode())
+                  break
+              except (urllib.error.URLError, TimeoutError) as exc:
+                  last_error = exc
+                  if attempt == 5:
+                      raise
+                  time.sleep(10)
+          if report is None:
+              raise SystemExit(f"Demo diagnostics unavailable after retries: {last_error}")
 
           demo = report.get("demo", {})
           checks = {
