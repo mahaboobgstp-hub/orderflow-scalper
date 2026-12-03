@@ -64,12 +64,29 @@ class PositionManager:
             except Exception as exc:
                 raise ValueError("Durable simulated position storage is unavailable; position management fails closed.") from exc
 
-    def _persist(self, position: dict[str, Any]) -> None:
+    def _persist(self, position: dict[str, Any], *, expected_updated_ms: int | None = None) -> None:
         if self.store is not None:
             try:
-                self.store.save_simulated_position(copy.deepcopy(position))
+                self.store.save_simulated_position(copy.deepcopy(position), expected_updated_ms=expected_updated_ms)
             except Exception as exc:
                 raise ValueError("Durable simulated position persistence failed; position update was not accepted.") from exc
+
+    def _refresh(self, symbol: str) -> None:
+        if self.store is None:
+            return
+        try:
+            rows = self.store.load_simulated_positions()
+            latest = None
+            for row in rows:
+                if isinstance(row, dict) and str(row.get("symbol", "")).upper() == symbol:
+                    if latest is None or int(row.get("updated_at_ms", 0)) >= int(latest.get("updated_at_ms", 0)):
+                        latest = row
+            if latest is not None:
+                current = self.positions.get(symbol)
+                if current is None or int(latest.get("updated_at_ms", 0)) >= int(current.get("updated_at_ms", 0)):
+                    self.positions[symbol] = copy.deepcopy(latest)
+        except Exception as exc:
+            raise ValueError("Durable simulated position refresh failed; position operation is blocked.") from exc
 
     def status(self) -> dict[str, Any]:
         return {
@@ -117,6 +134,7 @@ class PositionManager:
         position_id = "p65_" + hashlib.sha256(
             f"{entry_fill.get('simulation_id')}:{protection_plan.get('protection_id')}".encode()
         ).hexdigest()[:28]
+        self._refresh(symbol)
         existing = self.positions.get(symbol)
         if existing and existing["position_id"] == position_id:
             if existing["quantity"] == quantity and existing["entry_price"] == entry:
@@ -164,6 +182,7 @@ class PositionManager:
 
     def mark(self, symbol: str, quote: dict[str, Any], *, now_ms: int | None = None) -> dict[str, Any]:
         key = str(symbol or "").upper()
+        self._refresh(key)
         position = self.positions.get(key)
         if position is None or position["status"] != "OPEN_SIMULATED":
             raise ValueError("No open simulated position for symbol.")
@@ -171,6 +190,7 @@ class PositionManager:
         if not isinstance(quote, dict) or quote.get("synchronized") is not True or quote.get("stale") is not False or quote.get("integrity_error") is True:
             raise ValueError("Position mark requires a synchronized, fresh, valid quote.")
         now = int(now_ms if now_ms is not None else time.time() * 1000)
+        now = max(now, original["updated_at_ms"] + 1)
         event_ms = _num(quote.get("event_time_ms"))
         bid = _num(quote.get("bid_price"))
         ask = _num(quote.get("ask_price"))
@@ -206,7 +226,7 @@ class PositionManager:
         position["retracement_alert"] = retracement >= self.retracement_alert_pct
         position["updated_at_ms"] = now
         try:
-            self._persist(position)
+            self._persist(position, expected_updated_ms=original["updated_at_ms"])
         except Exception:
             self.positions[key] = original
             raise
@@ -223,6 +243,7 @@ class PositionManager:
 
     def apply_partial_exit(self, symbol: str, *, exit_id: str, quantity: Any, exit_price: Any, now_ms: int | None = None) -> dict[str, Any]:
         key = str(symbol or "").upper()
+        self._refresh(key)
         position = self.positions.get(key)
         if position is None or position["status"] != "OPEN_SIMULATED":
             raise ValueError("No open simulated position for symbol.")
@@ -267,7 +288,7 @@ class PositionManager:
             position["status"] = "CLOSED_SIMULATED"
         position["updated_at_ms"] = now
         try:
-            self._persist(position)
+            self._persist(position, expected_updated_ms=original["updated_at_ms"])
         except Exception:
             self.positions[key] = original
             raise
