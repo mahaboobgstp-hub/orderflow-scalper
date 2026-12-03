@@ -290,6 +290,19 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unexpected position-risk response shape.")
         return result
 
+    async def get_user_trades(self, *, symbol: str, order_id: str | int | None = None) -> list:
+        sym = self._validate_symbol(symbol)
+        params = {"symbol": sym}
+        if order_id is not None:
+            if not str(order_id).strip():
+                raise BinanceDemoError("order_id must be non-empty.")
+            params["orderId"] = str(order_id)
+        result = await self._signed_request("GET", "/fapi/v1/userTrades", params)
+        if not isinstance(result, list):
+            raise BinanceDemoError("Unexpected user-trades response shape.")
+        return result
+
+
     async def place_market_order(
         self,
         *,
