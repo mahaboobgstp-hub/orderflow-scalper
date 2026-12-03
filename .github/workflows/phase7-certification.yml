@@ -36,6 +36,11 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: pytest -q tests/test_phase7_liquidity_zone_detector.py tests/test_phase7_api_integration.py
+      - name: Run full backend regression suite
+        working-directory: backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend
+        run: pytest -q
       - name: Verify deployed Phase 7 read-only runtime
         env:
           BASE_URL: https://orderflow-scalper.onrender.com
