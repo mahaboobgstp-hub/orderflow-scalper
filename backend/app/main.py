@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from app.services.app_contract import build_app_bootstrap
 from pydantic import BaseModel, Field
 from typing import Any
 from app.config import settings
@@ -163,8 +165,22 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception('Multi-symbol feeder shutdown error')
 
 app=FastAPI(title="OrderFlow Scalper API",description="Multi-exchange public market-data and Binance demo execution backend",version="0.5.0",lifespan=lifespan)
-allowed_origins=[origin.strip() for origin in os.getenv("FRONTEND_ORIGINS","https://orderflow-scalper-ivory.vercel.app").split(",") if origin.strip()]
+allowed_origins=[origin.strip() for origin in os.getenv("FRONTEND_ORIGINS","https://orderflow-scalper-ivory.vercel.app,capacitor://localhost,http://localhost").split(",") if origin.strip()]
 app.add_middleware(CORSMiddleware,allow_origins=allowed_origins,allow_methods=["GET","POST","PUT","OPTIONS"],allow_headers=["Content-Type","X-Control-Token"])
+
+@app.middleware("http")
+async def require_control_token_for_mutations(request, call_next):
+    # Enforce one consistent authentication boundary for every state-changing API.
+    # Read-only GET/HEAD and browser CORS preflight requests remain accessible.
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        expected = os.getenv("CONTROL_API_TOKEN", "")
+        supplied = request.headers.get("X-Control-Token", "")
+        if not expected:
+            return JSONResponse(status_code=503, content={"detail":"CONTROL_API_TOKEN is not configured on the backend. Mutating actions are disabled."})
+        if not supplied or supplied != expected:
+            return JSONResponse(status_code=401, content={"detail":"Invalid or missing control token."})
+    return await call_next(request)
+
 @app.middleware("http")
 async def request_monitoring(request, call_next):
     started=time.perf_counter()
@@ -272,6 +288,25 @@ class DemoRiskResetRequest(BaseModel):
 @app.get("/")
 async def root():
     return {"application":"OrderFlow Scalper","status":"running","mode":"BINANCE_FUTURES_DEMO","demo_execution_enabled":settings.execution_enabled}
+
+@app.get("/api/app/bootstrap")
+async def app_bootstrap():
+    """Read-only mobile/web app contract; never authorizes live execution."""
+    ledger=getattr(app.state,"demo_risk_ledger",None)
+    try:
+        kill=ledger.kill_switch_status() if ledger is not None else {"active":True}
+        kill_active=bool(kill.get("active",True))
+    except Exception:
+        kill_active=True
+    return build_app_bootstrap(
+        risk_storage_ready=bool(getattr(app.state,"demo_risk_storage_ready",False)),
+        risk_storage_provider=str(getattr(app.state,"demo_risk_storage_provider","unavailable")),
+        kill_switch_active=kill_active,
+        control_api_configured=bool(os.getenv("CONTROL_API_TOKEN","")),
+        binance_demo_execution_enabled=bool(settings.execution_enabled),
+        runtime_state=str(getattr(getattr(app.state,"autonomous_paper_runtime",None),"status",lambda:{"state":"STOPPED"})().get("state","STOPPED")),
+    )
+
 @app.get("/health")
 async def health():
     payload=app.state.monitoring_service.health()
