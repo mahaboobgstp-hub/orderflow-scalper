@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 import os
 import socket
 from datetime import datetime, timezone
@@ -16,7 +18,7 @@ class SupabaseDatabase:
     def __init__(self) -> None:
         self.url = os.getenv("SUPABASE_URL", "").rstrip("/")
         self.key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
-        self.configured = bool(self.url and self.key)
+        self.configured = bool(self.url and self._is_server_credential(self.key))
         self.client: httpx.AsyncClient | None = None
         self.connected = False
         self.last_check: str | None = None
@@ -26,6 +28,22 @@ class SupabaseDatabase:
         self.mode = "DEMO_PAPER_ONLY"
         self._heartbeat_task: asyncio.Task | None = None
         self._closed = False
+
+    @staticmethod
+    def _is_server_credential(key: str) -> bool:
+        """Accept Supabase secret keys or legacy JWTs explicitly scoped to service_role."""
+        value = str(key or "").strip()
+        if value.startswith("sb_secret_"):
+            return True
+        parts = value.split(".")
+        if len(parts) != 3:
+            return False
+        try:
+            payload = parts[1] + "=" * (-len(parts[1]) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+            return claims.get("role") == "service_role"
+        except (ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+            return False
 
     def _new_client(self) -> httpx.AsyncClient:
         headers = {
