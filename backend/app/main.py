@@ -37,6 +37,7 @@ from app.services.protective_exit import ProtectiveExitEngine
 from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
 import logging
+import hashlib
 import math
 import os
 import time
@@ -805,7 +806,7 @@ async def close_phase6_demo_position(request: Phase6DemoCloseRequest, x_control_
     control_auth(x_control_token)
     if not getattr(app.state,"demo_risk_storage_ready",False) or getattr(app.state,"demo_risk_storage_provider","") != "supabase_postgres":
         raise HTTPException(status_code=423,detail="Verified PostgreSQL risk storage is required for Demo position closure.")
-    close_id=request.close_client_order_id or ("close_" + __import__("hashlib").sha256(request.idempotency_key.encode()).hexdigest()[:24])
+    close_id=request.close_client_order_id or ("close_" + hashlib.sha256(request.idempotency_key.encode()).hexdigest()[:24])
     try:
         return await app.state.demo_order_service.close_protected_demo_position(
             request.idempotency_key,
