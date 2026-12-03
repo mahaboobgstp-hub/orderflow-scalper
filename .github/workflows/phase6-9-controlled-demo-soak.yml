@@ -86,6 +86,8 @@ jobs:
               position_status = get("/api/position-management/status")
               if position_status.get("stage") != "6.5" or position_status.get("durable_storage_ready") is not True:
                   raise SystemExit(f"sample {i}: durable position persistence unavailable")
+              if position_status.get("open_positions") != 0:
+                  raise SystemExit(f"sample {i}: an unresolved simulated position remains from the previous cycle")
               recovery = get("/api/phase6-recovery/status")
               if recovery.get("stage") != "6.8" or recovery.get("reconciliation", {}).get("complete") is not True:
                   raise SystemExit(f"sample {i}: recovery incomplete: {recovery}")
