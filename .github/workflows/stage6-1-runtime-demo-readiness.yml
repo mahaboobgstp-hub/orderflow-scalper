@@ -217,6 +217,17 @@ jobs:
               raise SystemExit("Stage 6.7 execution must remain disabled during read-only certification")
           print("Stage 6.7 official Demo host and authenticated credentials: PASS")
           print("Stage 6.7 execution route remains disabled by feature flag and kill switch: PASS")
+
+          recovery = get("/api/phase6-recovery/status")
+          if recovery.get("stage") != "6.8" or recovery.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
+              raise SystemExit("Stage 6.8 recovery status is not active")
+          reconciliation = recovery.get("reconciliation") or {}
+          if reconciliation.get("complete") is not True or recovery.get("active_reservations") != 0:
+              raise SystemExit(f"Stage 6.8 startup recovery is incomplete or has unresolved reservations: {recovery}")
+          if recovery.get("kill_switch_active") is not True or recovery.get("new_order_submission") is not False or recovery.get("live_execution_enabled") is not False:
+              raise SystemExit("Stage 6.8 must remain fail-closed with the persistent kill switch active")
+          print("Stage 6.8 account-wide restart reconciliation: PASS")
+          print("Stage 6.8 unresolved reservations: zero; persistent kill switch: active")
           stage = health.get("stage6_1", {})
           if stage.get("risk_storage_provider") != "supabase_postgres" or stage.get("risk_storage_ready") is not True:
               raise SystemExit("Durable PostgreSQL risk storage is not active")
