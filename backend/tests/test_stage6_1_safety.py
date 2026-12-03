@@ -80,7 +80,7 @@ def test_demo_order_route_stays_locked_after_guard_reset(monkeypatch, tmp_path):
         app.state.demo_risk_ledger.set_kill_switch(False, "TEST_RESET")
         response = client.post("/api/demo/orders", headers=headers, json={"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001})
         assert response.status_code == 423
-        assert "feature flag is disabled" in response.json()["detail"]
+        assert "durable Postgres risk-ledger adapter is not active" in response.json()["detail"].lower()
 
 
 def test_demo_order_route_fails_closed_when_durable_ledger_unavailable(monkeypatch, tmp_path):
