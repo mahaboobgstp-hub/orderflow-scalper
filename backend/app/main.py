@@ -98,6 +98,7 @@ async def lifespan(app: FastAPI):
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
     app.state.entry_simulator=EntrySimulator()
+    app.state.protective_exit_engine=ProtectiveExitEngine()
     persistence_worker=PaperPersistenceWorker(repository)
     app.state.paper_persistence_worker=persistence_worker
     recovered=await persistence_worker.restore_state(app.state.paper_trading_engine)
@@ -426,6 +427,34 @@ async def entry_simulation_evaluate(request: dict[str, Any]):
             request.get("quote"),
             quantity=request.get("quantity"),
             filters=request.get("filters"),
+            now_ms=request.get("now_ms"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/api/protective-exit/status")
+async def protective_exit_status():
+    return app.state.protective_exit_engine.status()
+
+@app.post("/api/protective-exit/plan")
+async def protective_exit_plan(request: dict[str, Any]):
+    try:
+        return app.state.protective_exit_engine.plan(
+            request.get("entry_fill"),
+            stop_loss_pct=request.get("stop_loss_pct"),
+            take_profit_pct=request.get("take_profit_pct"),
+            price_tick=request.get("price_tick", "0"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+@app.post("/api/protective-exit/evaluate")
+async def protective_exit_evaluate(request: dict[str, Any]):
+    try:
+        return app.state.protective_exit_engine.evaluate(
+            request.get("plan"),
+            request.get("quote"),
             now_ms=request.get("now_ms"),
         )
     except (ValueError, TypeError, OverflowError) as exc:
