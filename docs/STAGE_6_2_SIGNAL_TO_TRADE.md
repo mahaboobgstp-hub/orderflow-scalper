@@ -1,6 +1,6 @@
 # Stage 6.2 — Signal-to-Trade Qualification
 
-**Status:** Implemented; CI and deployed runtime verification pending.  
+**Status:** Implementation complete; final CI and deployed runtime verification in progress.  
 **Mode:** PAPER_ONLY. Candidate qualification only; no paper order or exchange order is submitted.
 
 ## Purpose
@@ -42,6 +42,8 @@ The autonomous runtime attaches candidate qualification to each decision trace b
 - BUY and SELL candidate qualification.
 - HOLD/REJECT, side mismatch, weak score, weak consensus, invalid price, stale/unsynchronized book, risk denial, liquidity denial and missing critical layer rejection.
 - Deterministic candidate identity and event-sensitive identity.
+- Rejects boolean reference prices and score/side direction mismatches.
+- Runtime configuration changes are propagated to candidate qualification thresholds.
 - Candidate TTL bounds and execution isolation.
 - Runtime integration proving candidate creation does not create a paper order or exchange order.
 
