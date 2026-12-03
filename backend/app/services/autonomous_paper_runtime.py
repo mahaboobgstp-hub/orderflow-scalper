@@ -100,7 +100,7 @@ class AutonomousPaperRuntime:
         if self.validation_session:
             session_allowed,session_blockers=self.validation_session.entry_gate(result.get("side","NEUTRAL"),bool(book),equity,positions)
         result["controlled_session_gate"]={"allowed":session_allowed,"blockers":session_blockers,"session_state":self.validation_session.state if self.validation_session else "NOT_CONFIGURED"}
-        if result.get("entry_eligible") and not risk_blockers and session_allowed and cfg.get("entry_mode") == "AUTONOMOUS_PAPER":
+        if result.get("entry_eligible") and not risk_blockers and session_allowed and cfg.get("entry_mode", "AUTONOMOUS_PAPER") == "AUTONOMOUS_PAPER":
             side="long" if result.get("side")=="BUY" else "short"
             price=float(market.get("last_price") or 0)
             stop_pct=float(cfg.get("initial_stop_loss_pct",cfg.get("trailing_stop_pct",1.0)))
