@@ -190,9 +190,20 @@ jobs:
               partial = json.loads(response.read().decode())
           if partial.get("status") != "PARTIALLY_CLOSED" or partial.get("position", {}).get("remaining_quantity") <= 0:
               raise SystemExit(f"Stage 6.5 partial exit failed: {partial}")
+          remaining = partial["position"]["remaining_quantity"]
+          final_exit_req = urllib.request.Request(
+              base + "/api/position-management/partial-exit",
+              data=json.dumps({"symbol":"BTCUSDT","exit_id":"phase65_runtime_final_close","quantity":remaining,"exit_price":mark_bid,"now_ms":now_ms}).encode(),
+              headers={"Content-Type":"application/json"},
+              method="POST"
+          )
+          with urllib.request.urlopen(final_exit_req, timeout=20) as response:
+              final_exit = json.loads(response.read().decode())
+          if final_exit.get("status") != "CLOSED_SIMULATED" or final_exit.get("position", {}).get("remaining_quantity") != 0:
+              raise SystemExit(f"Stage 6.5 full simulated closure failed: {final_exit}")
           if partial.get("exchange_order_submission") is not False or partial.get("paper_order_submission") is not False:
               raise SystemExit("Stage 6.5 position manager attempted execution")
-          print("Stage 6.5 open/mark/trailing/partial-exit lifecycle: PASS")
+          print("Stage 6.5 open/mark/trailing/partial/full-close lifecycle: PASS")
           print("Stage 6.5 exchange/paper/live orders: false")
 
           risk_status = get("/api/phase6-risk/status")
