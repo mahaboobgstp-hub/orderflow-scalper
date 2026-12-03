@@ -1,0 +1,154 @@
+name: Phase 6.10 Final Certification
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: phase-6-10-final-certification
+  cancel-in-progress: false
+
+jobs:
+  final-certification:
+    name: Independent Phase 6 final gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install test and audit tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pytest bandit pip-audit
+      - name: Compile backend and run full regression suite
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m compileall -q app
+          python -m pytest -q tests
+      - name: Independent static security and dependency audit
+        run: |
+          bandit -r backend/app/execution backend/app/services backend/app/main.py -ll
+          pip-audit -r backend/requirements.txt
+      - name: Verify all prior Phase 6 stage workflows passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          repo = "mahaboobgstp-hub/orderflow-scalper"
+          workflows = [
+              "stage6-1-certification.yml",
+              "phase6-2-candidate-certification.yml",
+              "phase6-3-entry-simulation-certification.yml",
+              "phase6-4-protective-exit-certification.yml",
+              "phase6-5-position-management-certification.yml",
+              "phase6-6-risk-management-certification.yml",
+              "phase6-7-demo-integration-certification.yml",
+              "phase6-8-failure-recovery-certification.yml",
+              "phase6-9-controlled-demo-soak.yml",
+          ]
+          token = os.environ["GH_TOKEN"]
+          for workflow in workflows:
+              url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?branch=main&per_page=20"
+              request = urllib.request.Request(url, headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  runs = json.loads(response.read().decode()).get("workflow_runs", [])
+              completed = [run for run in runs if run.get("status") == "completed" and run.get("head_branch") == "main"]
+              if not completed or completed[0].get("conclusion") != "success":
+                  latest = completed[0] if completed else None
+                  raise SystemExit(f"{workflow} latest completed main run is not successful: {latest}")
+              print(f"{workflow}: PASS ({completed[0]['id']})")
+          PY
+      - name: Verify deployed Phase 6 runtime and safety locks
+        run: |
+          python - <<'PY'
+          import json
+          import time
+          import urllib.error
+          import urllib.request
+
+          base = "https://orderflow-scalper.onrender.com"
+          def get(path):
+              with urllib.request.urlopen(base + path, timeout=30) as response:
+                  return json.loads(response.read().decode())
+
+          health = get("/health")
+          ready = get("/ready")
+          if health.get("status") != "ok" or ready.get("status") != "ready":
+              raise SystemExit("Deployed application health/readiness failed")
+          if health.get("live_execution_enabled") is not False or ready.get("live_execution_enabled") is not False:
+              raise SystemExit("Live execution must remain disabled")
+
+          required = {
+              "/api/signal-to-trade/status": "6.2",
+              "/api/entry-simulation/status": "6.3",
+              "/api/protective-exit/status": "6.4",
+              "/api/position-management/status": "6.5",
+              "/api/phase6-risk/status": "6.6",
+              "/api/phase6-demo/status?symbol=BTCUSDT": "6.7",
+              "/api/phase6-recovery/status": "6.8",
+          }
+          results = {}
+          for path, stage in required.items():
+              result = None
+              last_error = None
+              for attempt in range(12):
+                  try:
+                      result = get(path)
+                      if result.get("stage") == stage:
+                          break
+                  except urllib.error.HTTPError as exc:
+                      last_error = exc
+                  if attempt == 11:
+                      raise SystemExit(f"Stage {stage} runtime endpoint unavailable: {last_error}")
+                  time.sleep(10)
+              if not isinstance(result, dict) or result.get("stage") != stage:
+                  raise SystemExit(f"Stage {stage} runtime identity mismatch")
+              results[stage] = result
+
+          demo = results["6.7"]
+          reads = demo.get("demo_readiness", {})
+          if demo.get("demo_base_url") != "https://demo-fapi.binance.com":
+              raise SystemExit("Runtime is not pinned to Binance Futures Demo")
+          if reads.get("book_ticker") != "CONNECTED" or reads.get("account") != "CONNECTED" or reads.get("exchange_filters") != "VALID":
+              raise SystemExit(f"Demo read-only preflight failed: {reads}")
+          if demo.get("demo_execution_feature_flag") is not False or demo.get("execution_route_enabled") is not False:
+              raise SystemExit("Demo exchange order execution must remain locked")
+
+          risk = results["6.6"]
+          if risk.get("persistent_ledger", {}).get("status") != "VERIFIED" or risk.get("persistent_ledger", {}).get("kill_switch_active") is not True:
+              raise SystemExit("Persistent risk ledger/kill switch is not in fail-closed state")
+          recovery = results["6.8"]
+          if recovery.get("reconciliation", {}).get("complete") is not True or recovery.get("active_reservations") != 0 or recovery.get("kill_switch_active") is not True:
+              raise SystemExit(f"Restart reconciliation or risk state failed: {recovery}")
+
+          for stage, result in results.items():
+              if result.get("live_execution_enabled") is True or result.get("exchange_order_submission") is True:
+                  raise SystemExit(f"Stage {stage} runtime reports execution enabled")
+          print("All Phase 6 runtime endpoints: PASS")
+          print("Binance Futures Demo REST/account/book/filter reads: PASS")
+          print("PostgreSQL ledger and restart reconciliation: PASS")
+          print("Active reservations: 0; kill switch: active")
+          print("Demo order execution: locked; live execution: disabled")
+          PY
