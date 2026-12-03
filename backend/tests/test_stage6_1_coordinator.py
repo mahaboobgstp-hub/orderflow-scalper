@@ -8,17 +8,25 @@ class FakeDemoClient:
     def __init__(self, mode="FILLED"):
         self.mode = mode
         self.cancelled = False
+        self.events = []
+        self.dual_side = False
+        self.position_amount = "0"
+        self.open_orders = []
 
     async def get_position_mode(self):
-        return {"dualSidePosition": False}
+        self.events.append("position_mode")
+        return {"dualSidePosition": self.dual_side}
 
     async def get_position_risk(self, **kwargs):
-        return [{"symbol": kwargs.get("symbol", "BTCUSDT"), "positionAmt": "0"}]
+        self.events.append("position_risk")
+        return [{"symbol": kwargs.get("symbol", "BTCUSDT"), "positionAmt": self.position_amount}]
 
     async def get_open_orders(self, **kwargs):
-        return []
+        self.events.append("open_orders")
+        return self.open_orders
 
     async def set_leverage(self, **kwargs):
+        self.events.append("set_leverage")
         return {"symbol": kwargs["symbol"], "leverage": kwargs["leverage"]}
 
     async def get_exchange_info(self):
@@ -35,6 +43,7 @@ class FakeDemoClient:
         }]}
 
     async def place_market_order(self, **kwargs):
+        self.events.append("place_market_order")
         if self.mode == "TIMEOUT":
             raise TimeoutError("ambiguous submission")
         if self.mode == "PARTIAL":
@@ -171,3 +180,77 @@ async def test_startup_reconciliation_without_credentials_keeps_reservation_and_
     assert result["complete"] is False
     assert ledger.get_reservation("restart-no-creds")["status"] == "RESERVED"
     assert ledger.kill_switch_status()["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_demo_execution_preflights_one_way_flat_state_and_confirms_leverage(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    result = await service.execute_protected_demo_order(
+        idempotency_key="coordinator-preflight",
+        client_order_id="entry_preflight",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=2, equity=12000,
+    )
+    assert result["status"] == "PROTECTED"
+    assert client.events.index("position_mode") < client.events.index("position_risk")
+    assert client.events.index("position_risk") < client.events.index("open_orders")
+    assert client.events.index("open_orders") < client.events.index("set_leverage")
+    assert client.events.index("set_leverage") < client.events.index("place_market_order")
+    assert ledger.get_reservation("coordinator-preflight")["status"] == "OPEN"
+
+
+@pytest.mark.asyncio
+async def test_demo_execution_rejects_hedge_mode_before_reserving(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    client.dual_side = True
+    with pytest.raises(OrderRejected, match="Hedge mode"):
+        await service.execute_protected_demo_order(
+            idempotency_key="coordinator-hedge",
+            client_order_id="entry_hedge",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+        )
+    assert ledger.get_reservation("coordinator-hedge") is None
+
+
+@pytest.mark.asyncio
+async def test_demo_execution_rejects_existing_position_and_open_orders(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    client.position_amount = "0.01"
+    with pytest.raises(OrderRejected, match="flat"):
+        await service.execute_protected_demo_order(
+            idempotency_key="coordinator-existing-position",
+            client_order_id="entry_existing",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+        )
+    assert ledger.get_reservation("coordinator-existing-position") is None
+
+    client.position_amount = "0"
+    client.open_orders = [{"orderId": 777}]
+    with pytest.raises(OrderRejected, match="open orders"):
+        await service.execute_protected_demo_order(
+            idempotency_key="coordinator-existing-order",
+            client_order_id="entry_existing_order",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+        )
+    assert ledger.get_reservation("coordinator-existing-order") is None
+
+
+@pytest.mark.asyncio
+async def test_demo_execution_rejects_fractional_leverage(tmp_path):
+    service, ledger, _ = _service(tmp_path)
+    with pytest.raises(OrderRejected, match="integer"):
+        await service.execute_protected_demo_order(
+            idempotency_key="coordinator-fractional-lev",
+            client_order_id="entry_fractional_lev",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1.5, equity=12000,
+        )
+    assert ledger.get_reservation("coordinator-fractional-lev") is None
