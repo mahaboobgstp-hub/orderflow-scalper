@@ -64,7 +64,7 @@ class AutonomousPaperRuntime:
         symbol=str(market.get("symbol","")).upper()
         if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine: return None
         cfg=self.config
-        exchange_order=[x for x in ("binance","bybit","delta") if self.config.get("exchange_enabled",{}).get(x,True)]
+        exchange_order=["binance"] if cfg.get("entry_mode") == "AUTONOMOUS_DEMO" else [x for x in ("binance","bybit","delta") if self.config.get("exchange_enabled",{}).get(x,True)]
         book=None; trades=[]; exchange=None
         for ex in exchange_order:
             candidate=self.market_data.get_book(ex,symbol)
