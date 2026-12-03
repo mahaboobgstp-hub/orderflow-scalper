@@ -1,0 +1,71 @@
+name: Phase 8 Trade Flow and Momentum Certification
+on:
+  push:
+    branches: [phase8-certification]
+    paths:
+      - "backend/app/services/trade_flow_momentum.py"
+      - "backend/app/services/nine_layer_decision_engine.py"
+      - "backend/tests/test_phase8_*.py"
+      - "backend/tests/test_layer5_momentum_integration.py"
+      - "backend/app/main.py"
+      - ".github/workflows/phase8-certification.yml"
+  pull_request:
+    paths:
+      - "backend/app/services/trade_flow_momentum.py"
+      - "backend/app/services/nine_layer_decision_engine.py"
+      - "backend/tests/test_phase8_*.py"
+      - "backend/tests/test_layer5_momentum_integration.py"
+      - "backend/app/main.py"
+      - ".github/workflows/phase8-certification.yml"
+jobs:
+  phase8:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+      - name: Compile Phase 8 implementation and tests
+        run: python -m compileall -q backend/app/services/trade_flow_momentum.py backend/app/services/nine_layer_decision_engine.py backend/tests/test_phase8_trade_flow_momentum.py backend/tests/test_phase8_api_integration.py backend/tests/test_phase8_nine_layer_integration.py backend/tests/test_layer5_momentum_integration.py
+      - name: Run Phase 8 detector, API, and nine-layer integration tests
+        working-directory: backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend
+        run: pytest -q tests/test_phase8_trade_flow_momentum.py tests/test_phase8_api_integration.py tests/test_phase8_nine_layer_integration.py tests/test_layer5_momentum_integration.py
+      - name: Run full backend regression suite
+        working-directory: backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend
+        run: pytest -q
+      - name: Verify deployed Phase 8 read-only runtime
+        env:
+          BASE_URL: https://orderflow-scalper.onrender.com
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          base=os.environ["BASE_URL"]
+          def get(path):
+              with urllib.request.urlopen(base+path, timeout=30) as r:
+                  return json.loads(r.read().decode())
+          status=get("/api/trade-flow/status")
+          assert status.get("phase")==8, status
+          assert status.get("engine")=="aggressive_trade_flow_momentum", status
+          assert status.get("mode")=="read_only_research", status
+          result=get("/api/trade-flow/binance/BTCUSDT?lookback_seconds=15&limit=500")
+          assert result.get("engine")=="phase8_trade_flow_momentum", result
+          assert result.get("exchange")=="binance" and result.get("symbol")=="BTCUSDT", result
+          assert result.get("trade_count",0)>=0, result
+          assert result.get("flow_classification") in {"BUY_DOMINANT","SELL_DOMINANT","BALANCED","INSUFFICIENT_DATA"}, result
+          metrics=result.get("metrics")
+          assert isinstance(metrics,dict) and "delta_ratio" in metrics and "net_delta" in metrics, result
+          assert result.get("diagnostics") and any("No signal or order" in x for x in result["diagnostics"]), result
+          print("PHASE_8_RUNTIME_READ_ONLY_PASS", json.dumps({
+              "status":status,"exchange":result["exchange"],"symbol":result["symbol"],
+              "trade_count":result["trade_count"],"flow_classification":result["flow_classification"],
+              "mode":status["mode"]
+          },sort_keys=True))
+          PY
