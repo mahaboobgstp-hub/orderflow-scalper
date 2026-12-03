@@ -122,3 +122,26 @@ def test_runtime_retries_failed_decision_persistence_without_falsely_caching():
     asyncio.run(runtime._persist_decision(second))
     assert second["decision_persistence"] == {"status":"PERSISTED","record_id":"decision-2"}
     assert repository.decision_calls == 2
+
+
+def test_stage62_signal_candidate_is_separate_from_paper_and_exchange_execution():
+    session = ControlledPaperSession({"enabled": True})
+    runtime = build_runtime(session)
+    result = runtime._evaluate_symbol(
+        market_fixture(),
+        {"score": 40, "confidence": 70, "reasons": ["synthetic"]},
+    )
+
+    qualification = result["signal_to_trade"]
+    assert qualification["stage"] == "6.2"
+    assert qualification["status"] == "ELIGIBLE"
+    candidate = qualification["candidate"]
+    assert candidate["symbol"] == "BTCUSDT"
+    assert candidate["side"] == "BUY"
+    assert candidate["mode"] == "PAPER_ONLY"
+    assert candidate["execution_authorized"] is False
+    assert candidate["order_placement_attempted"] is False
+    # Candidate qualification alone does not open a paper position.
+    assert runtime.paper_engine.account()["open_position_count"] == 0
+    assert runtime.paper_engine.orders == []
+    assert runtime.status()["automatic_exchange_order_execution"] is False
