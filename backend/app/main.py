@@ -646,7 +646,7 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         raise HTTPException(status_code=422,detail="stop_loss_price, take_profit_price and idempotency_key are mandatory for guarded demo execution.")
     try:
         account=await app.state.demo_order_service.client.get_account()
-        equity=float(account.get("totalWalletBalance",0))
+        equity=float(account.get("availableBalance",account.get("totalWalletBalance",0)))
         if not equity or equity<=0:
             raise HTTPException(status_code=503,detail="Binance Demo account equity is unavailable; execution fails closed.")
         client_order_id="entry_"+ "".join(ch for ch in request.idempotency_key if ch.isalnum())[:25]
