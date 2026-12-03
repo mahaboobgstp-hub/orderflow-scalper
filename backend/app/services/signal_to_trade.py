@@ -66,8 +66,11 @@ class SignalToTradeEngine:
         market = market if isinstance(market, dict) else {}
         symbol = str(decision.get("symbol") or market.get("symbol") or "").strip().upper()
         side = str(decision.get("side") or "").strip().upper()
+        selected_exchange = str(exchange or decision.get("exchange") or "binance").strip().lower()
         blockers: list[str] = []
 
+        if selected_exchange != "binance":
+            blockers.append("BINANCE_FUTURES_DEMO_ONLY")
         if not _SYMBOL.fullmatch(symbol):
             blockers.append("INVALID_SYMBOL")
         if decision.get("decision") not in ("BUY", "SELL") or decision.get("entry_eligible") is not True:
@@ -118,7 +121,7 @@ class SignalToTradeEngine:
         evidence_key = {
             "symbol": symbol,
             "side": side,
-            "exchange": str(exchange or decision.get("exchange") or "binance").lower(),
+            "exchange": selected_exchange,
             "score": round(score, 4),
             "consensus": round(consensus, 6),
             "reference_price": round(price, 12),
