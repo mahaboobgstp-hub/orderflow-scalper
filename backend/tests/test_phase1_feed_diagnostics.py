@@ -216,7 +216,7 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
         ):
             self.assertIn(field, primary)
         self.assertFalse(payload["live_execution_enabled"])
-        self.assertEqual(payload["mode"], "PUBLIC_MARKET_DATA_PAPER_ONLY")
+        self.assertEqual(payload["mode"], "BINANCE_FUTURES_DEMO_PUBLIC_MARKET_DATA")
         self.assertEqual(payload["summary"]["synchronized_book_count"], 1)
         self.assertEqual(payload["summary"]["healthy_feed_count"], 1)
 
