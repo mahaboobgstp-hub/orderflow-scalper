@@ -27,7 +27,7 @@ from app.services.paper_trading import PaperTradingEngine, set_persistence_enque
 from app.services.paper_persistence import PaperPersistenceWorker
 from app.services.backtesting import BacktestEngine
 from app.services.monitoring import MonitoringService
-from app.services.operator_control import router as operator_control_router, set_runtime, state as operator_control_state, _auth as control_auth
+from app.services.operator_control import router as operator_control_router, set_runtime, set_config_store, load_persisted_config, state as operator_control_state, _auth as control_auth
 from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 from app.services.trade_management import TradeManagementEngine, TradeManagementConfig
 from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
@@ -50,6 +50,14 @@ async def lifespan(app: FastAPI):
     app.state.monitoring_service=MonitoringService()
     app.state.database=database
     await database.start()
+    set_config_store(database)
+    try:
+        config_load = await load_persisted_config()
+        logger.info("Operator configuration loaded: persisted=%s version=%s", config_load["loaded"], config_load["version"])
+    except Exception as exc:
+        # Never block backend diagnostics on a config read failure. The defaults
+        # remain conservative and Demo execution is independently fail-closed.
+        logger.error("Persisted operator config unavailable; safe defaults retained: %s", type(exc).__name__)
     engine=UnifiedMarketDataEngine(); app.state.unified_market_data=engine
     def publish_synced_demo_book(book):
         # Per-symbol feeder publishes only synchronized, fresh sequence books.
