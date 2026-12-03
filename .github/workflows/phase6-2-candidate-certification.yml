@@ -1,0 +1,49 @@
+name: Phase 6.2 Signal-to-Trade Certification
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase-6-2-candidate-certification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate-qualification:
+    name: Candidate qualification and regression suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pytest
+      - name: Compile backend
+        working-directory: backend
+        run: python -m compileall -q app
+      - name: Run Stage 6.2 candidate tests
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests/test_signal_to_trade.py tests/test_autonomous_paper_runtime_integration.py
+      - name: Run complete backend regression suite
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests
