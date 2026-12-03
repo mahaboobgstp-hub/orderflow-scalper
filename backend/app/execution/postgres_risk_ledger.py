@@ -60,11 +60,14 @@ class PostgresRiskLedger:
         if self._owns_client:
             self._client.close()
 
-    def _request(self, method: str, path: str, *, params=None, payload=None):
+    def _request(self, method: str, path: str, *, params=None, payload=None, headers=None):
         try:
+            request_headers = dict(self._headers)
+            if headers:
+                request_headers.update(headers)
             response = self._client.request(
                 method, f"{self.url}/rest/v1/{path}", params=params, json=payload,
-                headers=self._headers,
+                headers=request_headers,
             )
             response.raise_for_status()
             if not response.content:
@@ -209,6 +212,35 @@ class PostgresRiskLedger:
         if not isinstance(rows, list):
             raise PostgresRiskLedgerError("Could not read reservation.")
         return rows[0] if rows else None
+
+    def load_simulated_positions(self):
+        rows = self._request(
+            "GET",
+            "phase6_simulated_positions",
+            params={"select":"position_id,symbol,status,updated_ms,payload","order":"updated_ms.asc"},
+        )
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Simulated position store returned an invalid response.")
+        return [row.get("payload") for row in rows if isinstance(row, dict) and isinstance(row.get("payload"), dict)]
+
+    def save_simulated_position(self, position: dict[str, Any]):
+        if not isinstance(position, dict) or not position.get("position_id") or not position.get("symbol"):
+            raise PostgresRiskLedgerError("Simulated position record is invalid.")
+        payload = [{
+            "position_id": str(position["position_id"]),
+            "symbol": str(position["symbol"]).upper(),
+            "status": str(position.get("status", "")),
+            "updated_ms": int(position.get("updated_at_ms", self._now_ms())),
+            "payload": position,
+        }]
+        self._request(
+            "POST",
+            "phase6_simulated_positions",
+            params={"on_conflict":"position_id"},
+            payload=payload,
+            headers={"Prefer":"resolution=merge-duplicates,return=minimal"},
+        )
+        return True
 
     def status(self, now_ms=None):
         active = self.get_open_positions()
