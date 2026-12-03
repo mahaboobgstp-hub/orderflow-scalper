@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import time
 import asyncio
+import logging
 from typing import Any
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -12,6 +13,7 @@ runtime = None
 config_store = None
 config_version: int | None = None
 _config_lock = asyncio.Lock()
+logger = logging.getLogger(__name__)
 
 def set_runtime(engine):
     global runtime
@@ -28,7 +30,7 @@ async def load_persisted_config():
         raise RuntimeError("Supabase configuration storage is unavailable.")
     rows = await config_store.select(
         "strategy_config", columns="id,version,config,is_active,created_at",
-        filters={"is_active": "eq.true"}, limit=20, order="created_at.desc"
+        filters={"is_active": "eq.true"}, limit=20, order="version.desc"
     )
     if rows:
         row = rows[0]
@@ -212,7 +214,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         try:
             rows = await config_store.select(
                 "strategy_config", columns="id,version,is_active",
-                filters={"is_active": "eq.true"}, limit=20, order="created_at.desc"
+                filters={"is_active": "eq.true"}, limit=20, order="version.desc"
             )
             latest_version = max([int(row.get("version", 0)) for row in rows] + [int(config_version or 0)])
             next_version = latest_version + 1
@@ -220,15 +222,20 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
                 "version": next_version, "config": next_config,
                 "is_active": True, "created_by": "operator_control"
             })
-            for row in rows:
-                if row.get("id"):
-                    await config_store.update(
-                        "strategy_config", {"is_active": False},
-                        filters={"id": f"eq.{row['id']}"}
-                    )
             state["config"].clear()
             state["config"].update(next_config)
             config_version = next_version
+            # Deactivation is cleanup only: version.desc makes the newly inserted
+            # record authoritative even if an older-row PATCH fails.
+            for row in rows:
+                if row.get("id"):
+                    try:
+                        await config_store.update(
+                            "strategy_config", {"is_active": False},
+                            filters={"id": f"eq.{row['id']}"}
+                        )
+                    except Exception as cleanup_exc:
+                        logger.warning("Could not deactivate older config version %s: %s", row.get("version"), type(cleanup_exc).__name__)
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"Could not persist operator configuration; settings were not applied ({type(exc).__name__}).") from exc
     if runtime is not None:
