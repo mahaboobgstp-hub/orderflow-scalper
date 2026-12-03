@@ -64,6 +64,7 @@ state: dict[str, Any] = {
         "break_even_enabled": True,
         "trading_direction": "BOTH",
         "entry_mode": "AUTONOMOUS_PAPER",
+        "demo_auto_execution_enabled": False,
         "min_opportunity_score": 70,
         "min_liquidity_usd": 50000,
         "min_24h_volume_usd": 1000000,
