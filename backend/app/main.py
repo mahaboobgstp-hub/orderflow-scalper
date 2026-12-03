@@ -34,6 +34,7 @@ from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
 from app.services.controlled_paper_session import ControlledPaperSession
 from app.services.entry_simulator import EntrySimulator
 from app.services.protective_exit import ProtectiveExitEngine
+from app.services.position_manager import PositionManager
 import logging
 import os
 import time
@@ -101,6 +102,7 @@ async def lifespan(app: FastAPI):
     app.state.trade_management_engine=TradeManagementEngine()
     app.state.entry_simulator=EntrySimulator()
     app.state.protective_exit_engine=ProtectiveExitEngine()
+    app.state.position_manager=PositionManager()
     persistence_worker=PaperPersistenceWorker(repository)
     app.state.paper_persistence_worker=persistence_worker
     recovered=await persistence_worker.restore_state(app.state.paper_trading_engine)
@@ -457,6 +459,46 @@ async def protective_exit_evaluate(request: dict[str, Any]):
         return app.state.protective_exit_engine.evaluate(
             request.get("plan"),
             request.get("quote"),
+            now_ms=request.get("now_ms"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/api/position-management/status")
+async def position_management_status():
+    return app.state.position_manager.status()
+
+@app.post("/api/position-management/open")
+async def position_management_open(request: dict[str, Any]):
+    try:
+        return app.state.position_manager.open_position(
+            request.get("entry_fill"),
+            request.get("protection_plan"),
+            now_ms=request.get("now_ms"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+@app.post("/api/position-management/mark")
+async def position_management_mark(request: dict[str, Any]):
+    try:
+        return app.state.position_manager.mark(
+            request.get("symbol"),
+            request.get("quote"),
+            now_ms=request.get("now_ms"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+@app.post("/api/position-management/partial-exit")
+async def position_management_partial_exit(request: dict[str, Any]):
+    try:
+        return app.state.position_manager.apply_partial_exit(
+            request.get("symbol"),
+            exit_id=request.get("exit_id"),
+            quantity=request.get("quantity"),
+            exit_price=request.get("exit_price"),
             now_ms=request.get("now_ms"),
         )
     except (ValueError, TypeError, OverflowError) as exc:
