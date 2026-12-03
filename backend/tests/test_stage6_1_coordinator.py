@@ -353,3 +353,16 @@ async def test_restart_reconciliation_detects_orphaned_open_order_without_ledger
     assert result["complete"] is False
     assert "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION" in str(result["failures"])
     assert ledger.kill_switch_status()["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_restart_reconciliation_rejects_nonfinite_exchange_position_amount(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "invalid-position.sqlite3"))
+    service = DemoOrderService(
+        client=FakeRecoveryClient(positions=[{"symbol":"BTCUSDT","positionAmt":"NaN"}]),
+        risk_ledger=ledger,
+    )
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is False
+    assert "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION" in str(result["failures"])
+    assert ledger.kill_switch_status()["active"] is True
