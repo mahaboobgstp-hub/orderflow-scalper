@@ -163,6 +163,13 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unexpected open-orders response shape.")
         return result
 
+    async def get_all_open_orders(self) -> list:
+        result = await self._signed_request("GET", "/fapi/v1/openOrders", {})
+        if not isinstance(result, list):
+            raise BinanceDemoError("Unexpected account open-orders response shape.")
+        return result
+
+
     async def cancel_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
         sym = self._validate_symbol(symbol)
         if (order_id is None) == (client_order_id is None):
