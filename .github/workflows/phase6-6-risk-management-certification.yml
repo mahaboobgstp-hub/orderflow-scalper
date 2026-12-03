@@ -1,0 +1,49 @@
+name: Phase 6.6 Risk Management Certification
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase-6-6-risk-management-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  risk-management:
+    name: Risk sizing and reservation regression suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pytest
+      - name: Compile backend
+        working-directory: backend
+        run: python -m compileall -q app
+      - name: Run Stage 6.6 risk tests
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests/test_phase6_risk.py
+      - name: Run complete backend regression suite
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests
