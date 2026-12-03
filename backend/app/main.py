@@ -77,33 +77,54 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         if not math.isfinite(equity) or equity <= 0:
             return {"status": "REJECTED", "reason": "BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE"}
 
-        limits = RiskLimits(
-            max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
-            max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
-            max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
-            max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
-            max_trades_per_day=int(config.get("max_trades_per_day", 20)),
-            max_open_positions=int(config.get("max_open_positions", 3)),
-            max_consecutive_losses=int(config.get("max_consecutive_losses", 3)),
-            max_leverage=float(config.get("max_leverage", 1)),
-            max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
-        )
+        requested_leverage = int(config.get("requested_leverage", 10))
+        if isinstance(config.get("requested_leverage", 10), bool) or not 1 <= requested_leverage <= 125:
+            return {"status": "REJECTED", "reason": "INVALID_REQUESTED_LEVERAGE"}
         risk_engine = app.state.phase6_risk_engine
-        risk_engine.limits = limits
         stop_pct = float(config.get("initial_stop_loss_pct", 1.0))
         rr = float(config.get("min_risk_reward", 1.5))
         take_pct = min(99.0, stop_pct * rr)
-        leverage = int(min(float(config.get("max_leverage", 1)), 5))
         requested_qty = min(float(settings.max_order_quantity), float(filters.get("max_quantity") or settings.max_order_quantity))
         now_ms = int(time.time() * 1000)
-        sizing = risk_engine.calculate(
-            live_candidate, account_equity=equity, stop_loss_pct=stop_pct,
-            leverage=leverage, requested_quantity=requested_qty,
-            filters=filters, now_ms=now_ms,
-        )
-        if sizing.get("status") != "SIZED":
-            return {"status": "REJECTED", "reason": "PHASE_6_6_RISK_SIZING_REJECTED", "risk_sizing": sizing}
-        size = sizing["sizing"]
+
+        # Resolve leverage against the actual symbol-specific notional tier.
+        # The effective value can only decrease from the operator's request;
+        # a lower notional after fallback never silently raises leverage again.
+        leverage = requested_leverage
+        sizing = None
+        size = None
+        bracket = None
+        limits = None
+        for _ in range(5):
+            limits = RiskLimits(
+                max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
+                max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
+                max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+                max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
+                max_trades_per_day=int(config.get("max_trades_per_day", 20)),
+                max_open_positions=int(config.get("max_open_positions", 3)),
+                max_consecutive_losses=int(config.get("max_consecutive_losses", 3)),
+                max_leverage=float(leverage),
+                max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
+            )
+            risk_engine.limits = limits
+            sizing = risk_engine.calculate(
+                live_candidate, account_equity=equity, stop_loss_pct=stop_pct,
+                leverage=leverage, requested_quantity=requested_qty,
+                filters=filters, now_ms=now_ms,
+            )
+            if sizing.get("status") != "SIZED":
+                return {"status": "REJECTED", "reason": "PHASE_6_6_RISK_SIZING_REJECTED", "risk_sizing": sizing}
+            size = sizing["sizing"]
+            bracket = await client.get_leverage_bracket_for_notional(symbol=symbol, notional=float(size["notional"]))
+            effective = min(requested_leverage, int(bracket["max_leverage"]), leverage)
+            if effective == leverage:
+                break
+            leverage = effective
+        else:
+            return {"status": "REJECTED", "reason": "LEVERAGE_BRACKET_DID_NOT_STABILIZE"}
+        if not sizing or not size or not bracket:
+            return {"status": "REJECTED", "reason": "LEVERAGE_PREFLIGHT_INCOMPLETE"}
         synthetic_fill = {
             "simulation_id": "phase67_" + str(candidate.get("candidate_id")),
             "candidate_id": candidate.get("candidate_id"), "symbol": symbol, "side": side,
@@ -130,6 +151,9 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         return {
             "status": "PROTECTED_DEMO_POSITION" if execution.get("status") == "PROTECTED" else execution.get("status"),
             "mode": "BINANCE_FUTURES_DEMO_ONLY", "candidate_id": candidate.get("candidate_id"),
+            "requested_leverage": requested_leverage, "effective_leverage": leverage,
+            "binance_max_leverage_for_notional": int(bracket["max_leverage"]),
+            "leverage_fallback_applied": leverage < requested_leverage,
             "risk_sizing": sizing, "risk_reservation": reserved,
             "protective_plan": protection, "execution": execution, "live_execution_enabled": False,
         }
