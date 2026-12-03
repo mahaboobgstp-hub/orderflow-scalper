@@ -79,7 +79,7 @@ def test_demo_order_route_stays_locked_after_guard_reset(monkeypatch, tmp_path):
         app.state.risk_management_engine.set_kill_switch(False)
         app.state.demo_risk_ledger.set_kill_switch(False, "TEST_RESET")
         response = client.post("/api/demo/orders", headers=headers, json={"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001})
-        assert response.status_code == 400
+        assert response.status_code == 423
         assert "safety-locked" in response.json()["detail"]
 
 
