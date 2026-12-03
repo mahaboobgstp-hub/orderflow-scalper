@@ -30,11 +30,11 @@ It reports:
 The endpoint never returns API keys, secrets, or the control token.
 
 ## Authentication boundary
-A shared HTTP middleware now requires `X-Control-Token` for:
+A shared HTTP middleware now requires `X-Control-Token` for (using constant-time token comparison):
 - Every state-changing request (`POST`, `PUT`, `PATCH`, `DELETE`).
 - Private account, order, history, control, runtime, persistence, risk and monitoring reads.
 
-Public health, public market-data and the bootstrap contract remain read-only and available without the control token. CORS preflight remains available.
+Public health, public market-data and the bootstrap contract remain read-only and available without the control token. CORS preflight remains available for GET, POST, PUT, PATCH and DELETE. Exact allowed origins are configured through `FRONTEND_ORIGINS`.
 
 If `CONTROL_API_TOKEN` is missing, protected operations fail closed with HTTP 503. Missing or incorrect tokens fail with HTTP 401. No mutating route should be treated as app-ready until this middleware and its tests pass.
 
@@ -43,7 +43,7 @@ The React console now fetches `/api/app/bootstrap` and displays:
 - `DEMO_ONLY` mode confirmation.
 - Guarded paper-entry readiness or blocked state.
 
-The frontend already sends `X-Control-Token` for API calls when configured. The token is currently stored in browser local storage; this is acceptable only as a development convenience. Before broader distribution, replace it with platform secure storage or a short-lived authenticated session.
+The frontend sends `X-Control-Token` for protected API calls. The token is held in application memory only and is not written to local or session storage. It must be re-entered after a reload. Before broader distribution, implement platform secure storage or a short-lived authenticated session.
 
 ## Android and web CORS
 Default allowed origins include:
@@ -85,3 +85,10 @@ Never put any secret in frontend source, app bundle, Git history, or a public bo
 7. Confirm all orders are routed only to the paper simulator or Binance Demo endpoint. Do not connect any live trading endpoint.
 
 Passing this preparation workflow is not a certification of end-to-end app trading. The app-to-backend order lifecycle requires its own test evidence.
+
+
+## Additional hardening in integration review
+- Closed missing authentication coverage on private phase/risk/recovery/paper/infrastructure/trade-management status reads.
+- Added automated coverage for all private status endpoints and CORS preflight across state-changing HTTP methods.
+- Control tokens are no longer persisted in browser local storage; they remain in memory for the current app session only.
+- Token comparison uses constant-time comparison to reduce timing leakage.
