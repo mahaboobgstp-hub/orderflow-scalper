@@ -13,7 +13,8 @@ def test_autonomous_demo_candidate_requires_operator_switch():
 
 
 def test_autonomous_demo_candidate_requires_server_feature_flag(monkeypatch):
-    monkeypatch.setattr(main.settings, "execution_enabled", False)
+    from types import SimpleNamespace
+    monkeypatch.setattr(main, "settings", SimpleNamespace(execution_enabled=False))
     result = asyncio.run(main.execute_autonomous_demo_candidate(
         {},
         {"entry_mode": "AUTONOMOUS_DEMO", "demo_auto_execution_enabled": True},
