@@ -1,7 +1,8 @@
 import pytest
+from types import SimpleNamespace
+import app.main as main_module
 
 from app.main import app, execute_autonomous_demo_candidate
-from app.config import settings
 
 
 class FakeDemoClient:
@@ -75,7 +76,7 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
     client = FakeDemoClient()
     risk_engine = FakeRiskEngine()
     order_service = FakeDemoOrderService(client)
-    monkeypatch.setattr(settings, "execution_enabled", True)
+    monkeypatch.setattr(main_module, "settings", SimpleNamespace(execution_enabled=True, max_order_quantity=10.0))
     monkeypatch.setattr(app.state, "demo_risk_storage_ready", True, raising=False)
     monkeypatch.setattr(app.state, "demo_risk_storage_provider", "supabase_postgres", raising=False)
     monkeypatch.setattr(app.state, "demo_risk_ledger", FakeLedger(), raising=False)
