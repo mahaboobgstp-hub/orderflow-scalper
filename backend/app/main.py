@@ -889,6 +889,14 @@ async def phase6_demo_positions(x_control_token: str | None = Header(default=Non
                 continue
             if math.isfinite(amount) and abs(amount) > 1e-12:
                 open_positions.append(row)
+        try:
+            closed_trades = await database.select(
+                "execution_risk_closed_trades",
+                columns="idempotency_key,symbol,net_pnl,closed_ms",
+                limit=50, order="closed_ms.desc"
+            )
+        except Exception:
+            closed_trades = []
         return {
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "account": {
@@ -899,6 +907,7 @@ async def phase6_demo_positions(x_control_token: str | None = Header(default=Non
             },
             "positions": open_positions,
             "position_count": len(open_positions),
+            "closed_trades": closed_trades or [],
             "live_execution_enabled": False,
             "observed_at_ms": int(time.time() * 1000),
         }
