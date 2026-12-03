@@ -1,0 +1,102 @@
+import copy
+import os
+import unittest
+from unittest.mock import patch
+
+from app.services import operator_control as controls
+
+
+class FakeConfigStore:
+    def __init__(self):
+        self.rows = []
+
+    async def select(self, table, *, columns="*", filters=None, limit=100, order=None):
+        rows = list(self.rows)
+        if filters and filters.get("is_active") == "eq.true":
+            rows = [row for row in rows if row.get("is_active") is True]
+        rows.sort(key=lambda row: row.get("created_at", ""), reverse=True)
+        return rows[:limit]
+
+    async def insert(self, table, payload, *, returning=False):
+        row = dict(payload)
+        row["id"] = f"config-{len(self.rows) + 1}"
+        row["created_at"] = f"2026-12-04T00:00:{len(self.rows):02d}Z"
+        self.rows.append(row)
+        return [row] if returning else None
+
+    async def update(self, table, payload, *, filters, returning=False):
+        record_id = filters.get("id", "").removeprefix("eq.")
+        for row in self.rows:
+            if row.get("id") == record_id:
+                row.update(payload)
+        return None
+
+
+class FakeRuntime:
+    def __init__(self):
+        self.applied = None
+
+    def apply_config(self, config):
+        self.applied = copy.deepcopy(config)
+
+
+class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.original_config = copy.deepcopy(controls.state["config"])
+        self.original_version = controls.config_version
+        self.original_store = controls.config_store
+        self.original_runtime = controls.runtime
+        controls.state["config"] = copy.deepcopy(self.original_config)
+        controls.config_version = None
+        self.store = FakeConfigStore()
+        self.runtime = FakeRuntime()
+        controls.set_config_store(self.store)
+        controls.set_runtime(self.runtime)
+
+    def tearDown(self):
+        controls.state["config"] = self.original_config
+        controls.config_version = self.original_version
+        controls.set_config_store(self.original_store)
+        controls.set_runtime(self.original_runtime)
+
+    async def test_operator_config_is_versioned_and_applied(self):
+        request = controls.ConfigRequest(config={
+            "initial_stop_loss_pct": 1.25,
+            "min_risk_reward": 1.8,
+            "demo_auto_execution_enabled": True,
+            "entry_mode": "AUTONOMOUS_DEMO",
+            "exchange_enabled": {"binance": True},
+        })
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            result = await controls.update_config(request, "test-control-token")
+
+        self.assertTrue(result["persisted"])
+        self.assertEqual(result["config_version"], 1)
+        self.assertEqual(self.store.rows[0]["version"], 1)
+        self.assertTrue(self.store.rows[0]["is_active"])
+        self.assertEqual(self.runtime.applied["initial_stop_loss_pct"], 1.25)
+        self.assertTrue(self.runtime.applied["demo_auto_execution_enabled"])
+        self.assertTrue(self.runtime.applied["exchange_enabled"]["binance"])
+
+    async def test_latest_active_configuration_is_loaded_before_runtime(self):
+        self.store.rows = [
+            {
+                "id": "old", "version": 1, "is_active": False,
+                "config": {"initial_stop_loss_pct": 0.8},
+                "created_at": "2026-12-03T00:00:00Z",
+            },
+            {
+                "id": "new", "version": 2, "is_active": True,
+                "config": {"initial_stop_loss_pct": 1.4, "entry_mode": "AUTONOMOUS_DEMO"},
+                "created_at": "2026-12-04T00:00:00Z",
+            },
+        ]
+        result = await controls.load_persisted_config()
+        self.assertTrue(result["loaded"])
+        self.assertEqual(result["version"], 2)
+        self.assertEqual(controls.state["config"]["initial_stop_loss_pct"], 1.4)
+        self.assertEqual(self.runtime.applied["entry_mode"], "AUTONOMOUS_DEMO")
+
+
+if __name__ == "__main__":
+    unittest.main()
