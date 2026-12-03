@@ -34,8 +34,18 @@ jobs:
               raise SystemExit("Service health or paper-only safety posture failed")
           if ready.get("status") != "ready" or ready.get("live_execution_enabled") is not False:
               raise SystemExit("Service readiness or paper-only safety posture failed")
+          stage = health.get("stage6_1", {})
+          if stage.get("risk_storage_provider") != "supabase_postgres" or stage.get("risk_storage_ready") is not True:
+              raise SystemExit("Durable PostgreSQL risk storage is not active")
+          if stage.get("kill_switch_active") is not True:
+              raise SystemExit("Stage 6.1 kill switch must remain active during certification")
+          if stage.get("demo_execution_enabled") is not False or stage.get("demo_execution_allowed") is not False:
+              raise SystemExit("Demo order execution must remain disabled during certification")
           print("Service health: PASS")
           print("Service readiness: PASS")
+          print("PostgreSQL risk storage: active")
+          print("Risk kill switch: active")
+          print("Demo execution enabled: false")
           print("Live execution enabled: false")
           PY
       - name: Verify Binance Futures Demo using read-only probes only
