@@ -390,6 +390,29 @@ async def analyze_trade_flow(exchange:str,symbol:str,lookback_seconds:float=Quer
 async def decision_engine_status():
     return {"engine":"nine_layer_decision_engine","mode":"PAPER_ONLY","live_exchange_execution":False,"decision_engine_config":app.state.nine_layer_decision_engine.config,"runtime":app.state.autonomous_paper_runtime.status()}
 
+@app.get("/api/signal-to-trade/status")
+async def signal_to_trade_status():
+    runtime=app.state.autonomous_paper_runtime
+    status=runtime.status()
+    recent=[]
+    for row in status.get("recent_decisions",[]):
+        item=row.get("signal_to_trade",{})
+        if isinstance(item,dict):
+            recent.append({
+                "symbol":row.get("symbol"),
+                "decision":row.get("decision"),
+                "status":item.get("status"),
+                "eligible":item.get("eligible",False),
+                "candidate":item.get("candidate"),
+                "blockers":item.get("blockers",[]),
+            })
+    return {
+        **status.get("signal_to_trade_engine",{}),
+        "recent_evaluations":recent,
+        "automatic_exchange_order_execution":False,
+        "live_execution_enabled":False,
+    }
+
 @app.get("/api/paper/validation/status")
 async def paper_validation_status():
     return app.state.controlled_paper_session.status()
