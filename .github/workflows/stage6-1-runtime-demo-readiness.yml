@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - main
+    paths:
+      - backend/**
+      - supabase/migrations/**
+      - .github/workflows/stage6-1-runtime-demo-readiness.yml
   workflow_dispatch:
 
 permissions:
