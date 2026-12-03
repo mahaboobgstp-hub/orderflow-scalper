@@ -202,6 +202,10 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             next_config[key] = {**next_config[key], **value}
         else:
             next_config[key] = value
+    if next_config.get("demo_auto_execution_enabled") is True and next_config.get("entry_mode") != "AUTONOMOUS_DEMO":
+        raise HTTPException(status_code=422, detail="Autonomous Demo execution can only be enabled in AUTONOMOUS_DEMO entry mode.")
+    if next_config.get("entry_mode") == "AUTONOMOUS_DEMO" and next_config.get("exchange_enabled", {}).get("binance") is not True:
+        raise HTTPException(status_code=422, detail="Binance feed must remain enabled in AUTONOMOUS_DEMO entry mode.")
     if config_store is None:
         raise HTTPException(status_code=503, detail="Supabase operator configuration storage is unavailable; settings were not changed.")
     async with _config_lock:
