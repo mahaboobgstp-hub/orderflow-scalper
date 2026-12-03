@@ -60,10 +60,13 @@ jobs:
               raise SystemExit("Runtime diagnostics unexpectedly attempted order placement")
           if report.get("live_trading_attempted") is not False:
               raise SystemExit("Runtime diagnostics unexpectedly attempted live trading")
+          if report.get("live_authenticated") != {"status": "disabled_demo_only"}:
+              raise SystemExit("Live authenticated diagnostics must remain disabled in this Demo-only project")
           failed = [name for name, status in checks.items() if status != "connected"]
           if failed:
               raise SystemExit("Demo runtime verification failed: " + ", ".join(failed))
           print("Order placement attempted: false")
           print("Live trading attempted: false")
+          print("Live account credentials accessed: false")
           print("Stage 6.1 Demo read-only runtime verification: PASS")
           PY
