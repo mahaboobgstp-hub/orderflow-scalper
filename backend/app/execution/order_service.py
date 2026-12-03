@@ -588,10 +588,45 @@ class DemoOrderService:
         """
         snapshot = self.risk_ledger.recover_after_restart()
         reservations = snapshot.get("active_reservations", [])
-        if not reservations:
-            return {"attempted": True, "complete": True, "reconciled": 0, "failures": [], "kill_switch_cleared": False}
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
+            try:
+                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
+            except Exception:
+                pass
             return {"attempted": False, "complete": False, "reconciled": 0, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "kill_switch_cleared": False}
+        try:
+            account_positions = await self.client.get_position_risk()
+            account_open_orders = await self.client.get_all_open_orders()
+        except Exception as exc:
+            try:
+                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_ACCOUNT_SNAPSHOT_FAILED")
+            except Exception:
+                pass
+            return {"attempted": True, "complete": False, "reconciled": 0, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "kill_switch_cleared": False}
+
+        if not reservations:
+            orphan_positions = [
+                row for row in account_positions
+                if abs(float(row.get("positionAmt") or 0)) > 1e-12
+            ]
+            if orphan_positions or account_open_orders:
+                try:
+                    self.risk_ledger.set_kill_switch(True, "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION")
+                except Exception:
+                    pass
+                return {
+                    "attempted": True,
+                    "complete": False,
+                    "reconciled": 0,
+                    "failures": [{
+                        "reason": "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION",
+                        "position_symbols": [str(row.get("symbol")) for row in orphan_positions],
+                        "open_order_count": len(account_open_orders),
+                    }],
+                    "kill_switch_cleared": False,
+                    "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                }
+            return {"attempted": True, "complete": True, "reconciled": 0, "failures": [], "kill_switch_cleared": False, "mode": "BINANCE_FUTURES_DEMO_ONLY"}
 
         failures = []
         reconciled = 0
@@ -692,6 +727,48 @@ class DemoOrderService:
                     self.risk_ledger.set_kill_switch(True, f"RESTART_RECONCILIATION_FAILED:{key}")
                 except Exception:
                     pass
+
+        # Account-wide reconciliation detects orphaned positions and open
+        # orders that have no durable reservation/protection record.
+        try:
+            ledger_active = self.risk_ledger.get_open_positions()
+            expected_open_symbols = {
+                str(row.get("symbol", "")).upper()
+                for row in ledger_active if row.get("status") == "OPEN"
+            }
+            actual_open_positions = {
+                str(row.get("symbol", "")).upper()
+                for row in account_positions
+                if abs(float(row.get("positionAmt") or 0)) > 1e-12
+            }
+            if actual_open_positions != expected_open_symbols:
+                failures.append({
+                    "reason": "ACCOUNT_POSITION_SET_MISMATCH",
+                    "expected": sorted(expected_open_symbols),
+                    "actual": sorted(actual_open_positions),
+                })
+            expected_protection_ids = set()
+            for row in ledger_active:
+                if row.get("status") != "OPEN":
+                    continue
+                protection = self.risk_ledger.protection_status(row["idempotency_key"])
+                if not protection.get("protected"):
+                    failures.append({"idempotency_key": row["idempotency_key"], "reason": "PROTECTIVE_COVERAGE_NOT_CONFIRMED"})
+                for item in protection.get("orders", []):
+                    if item.get("status") == "CONFIRMED":
+                        expected_protection_ids.add(str(item.get("client_order_id")))
+            actual_open_order_ids = {
+                str(row.get("clientOrderId") or row.get("origClientOrderId") or "")
+                for row in account_open_orders
+            }
+            if actual_open_order_ids != expected_protection_ids:
+                failures.append({
+                    "reason": "ACCOUNT_OPEN_ORDER_SET_MISMATCH",
+                    "expected": sorted(expected_protection_ids),
+                    "actual": sorted(actual_open_order_ids),
+                })
+        except Exception as exc:
+            failures.append({"reason": "ACCOUNT_WIDE_RECONCILIATION_FAILED", "detail": type(exc).__name__})
 
         complete = not failures and reconciled == len(reservations)
         if not complete:
