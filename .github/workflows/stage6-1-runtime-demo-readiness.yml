@@ -145,10 +145,25 @@ jobs:
           print("Stage 6.4 protective plan and stop-loss trigger: PASS")
           print("Stage 6.4 simulated exit only; exchange/paper/live orders: false")
 
-          pm_status = get("/api/position-management/status")
-          if pm_status.get("stage") != "6.5" or pm_status.get("engine") != "simulated_position_manager":
-              raise SystemExit("Stage 6.5 position manager is not active")
-          if pm_status.get("durable_storage_configured") is not True or pm_status.get("durable_storage_ready") is not True:
+          pm_status = None
+          last_pm_error = None
+          for attempt in range(12):
+              try:
+                  pm_status = get("/api/position-management/status")
+                  if (
+                      pm_status.get("stage") == "6.5"
+                      and pm_status.get("engine") == "simulated_position_manager"
+                      and pm_status.get("durable_storage_configured") is True
+                      and pm_status.get("durable_storage_ready") is True
+                      and pm_status.get("open_positions") == 0
+                  ):
+                      break
+              except urllib.error.HTTPError as exc:
+                  last_pm_error = exc
+              if attempt == 11:
+                  raise SystemExit(f"Stage 6.5 durable position manager not deployed/ready: {last_pm_error}")
+              time.sleep(10)
+          if not isinstance(pm_status, dict) or pm_status.get("stage") != "6.5" or pm_status.get("durable_storage_ready") is not True:
               raise SystemExit("Stage 6.5 PostgreSQL simulated-position persistence is not active")
           open_req = urllib.request.Request(
               base + "/api/position-management/open",
