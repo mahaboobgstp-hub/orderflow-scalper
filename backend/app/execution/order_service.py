@@ -1,8 +1,9 @@
 
+import sqlite3
 from decimal import Decimal, InvalidOperation
 
-from app.config import settings
 from app.execution.binance_demo_client import BinanceDemoClient
+from app.execution.risk_ledger import RiskLimits, ReservationRejected, SQLiteRiskLedger
 
 
 class OrderRejected(ValueError):
@@ -10,8 +11,31 @@ class OrderRejected(ValueError):
 
 
 class DemoOrderService:
-    def __init__(self):
-        self.client = BinanceDemoClient()
+    def __init__(self, *, client=None, risk_ledger=None):
+        self.client = client or BinanceDemoClient()
+        self.risk_ledger = risk_ledger or SQLiteRiskLedger()
+
+    def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None) -> dict:
+        """Atomic service-level reservation; this does not submit an exchange order."""
+        try:
+            return self.risk_ledger.reserve_entry(
+                idempotency_key=idempotency_key,
+                client_order_id=client_order_id,
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                entry_price=entry_price,
+                stop_loss_price=stop_loss_price,
+                leverage=leverage,
+                equity=equity,
+                fee_rate=fee_rate,
+                limits=limits,
+                now_ms=now_ms,
+            )
+        except ReservationRejected as exc:
+            raise OrderRejected(str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise OrderRejected("Risk ledger unavailable; fail closed. No order may be submitted.") from exc
 
     @staticmethod
     def _decimal(value, field_name: str) -> Decimal:
@@ -159,64 +183,388 @@ class DemoOrderService:
                         f"notional of {min_notional}."
                     )
 
-    async def place_market_order(
+    def _risk_action(self, method_name: str, *args, **kwargs):
+        try:
+            return getattr(self.risk_ledger, method_name)(*args, **kwargs)
+        except ReservationRejected as exc:
+            raise OrderRejected(str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise OrderRejected("Risk ledger unavailable; fail closed. No order may be submitted.") from exc
+
+    def mark_entry_submitted(self, idempotency_key: str, exchange_order_id: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_submitted", idempotency_key, exchange_order_id, now_ms=now_ms)
+
+    def mark_entry_unknown(self, idempotency_key: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_unknown", idempotency_key, now_ms=now_ms)
+
+    def record_entry_fill(self, idempotency_key: str, *, fill_id: str, quantity: float, notional: float, order_id: str | None = None, now_ms: int | None = None) -> dict:
+        return self._risk_action("record_fill", idempotency_key, fill_id=fill_id, quantity=quantity, notional=notional, order_id=order_id, now_ms=now_ms)
+
+    def release_entry_confirmed(
+        self,
+        idempotency_key: str,
+        *,
+        reason: str,
+        exchange_status: str,
+        client_order_id: str,
+        reconciliation_id: str,
+        now_ms: int | None = None,
+    ) -> dict:
+        """Release reservation only from a terminal, reconciled exchange result."""
+        return self._risk_action(
+            "release_confirmed",
+            idempotency_key,
+            reason=reason,
+            exchange_status=exchange_status,
+            client_order_id=client_order_id,
+            reconciliation_id=reconciliation_id,
+            now_ms=now_ms,
+        )
+
+    def reconcile_entry_unknown(self, idempotency_key: str, *, reconciliation_id: str, exchange_status: str, client_order_id: str, order_id: str | None = None, filled_quantity: float, filled_notional: float, now_ms: int | None = None) -> dict:
+        return self._risk_action("resolve_unknown", idempotency_key, reconciliation_id=reconciliation_id, exchange_status=exchange_status, client_order_id=client_order_id, order_id=order_id, filled_quantity=filled_quantity, filled_notional=filled_notional, now_ms=now_ms)
+
+    def close_position_confirmed(self, idempotency_key: str, *, net_pnl: float, now_ms: int | None = None) -> dict:
+        return self._risk_action("record_close", idempotency_key, net_pnl=net_pnl, now_ms=now_ms)
+
+    def register_protection(self, idempotency_key: str, *, role: str, side: str, trigger_price: float, client_order_id: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("register_protection", idempotency_key, role=role, side=side, trigger_price=trigger_price, client_order_id=client_order_id, now_ms=now_ms)
+
+    def mark_protection_submitted(self, protection_id: str, exchange_order_id: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_protection_submitted", protection_id, exchange_order_id, now_ms=now_ms)
+
+    def confirm_protection(self, protection_id: str, *, exchange_order_id: str, exchange_status: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("confirm_protection", protection_id, exchange_order_id=exchange_order_id, exchange_status=exchange_status, now_ms=now_ms)
+
+    def mark_protection_unknown(self, protection_id: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_protection_unknown", protection_id, now_ms=now_ms)
+
+    def mark_protection_failed(self, protection_id: str, *, reason: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_protection_failed", protection_id, reason=reason, now_ms=now_ms)
+
+    def cancel_protection_confirmed(self, protection_id: str, *, exchange_status: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("cancel_protection_confirmed", protection_id, exchange_status=exchange_status, now_ms=now_ms)
+
+    def reconcile_protection(self, protection_id: str, *, reconciliation_id: str, client_order_id: str, exchange_status: str, exchange_order_id: str | None = None, now_ms: int | None = None) -> dict:
+        return self._risk_action("reconcile_protection", protection_id, reconciliation_id=reconciliation_id, client_order_id=client_order_id, exchange_status=exchange_status, exchange_order_id=exchange_order_id, now_ms=now_ms)
+
+    def protection_status(self, idempotency_key: str) -> dict:
+        return self._risk_action("protection_status", idempotency_key)
+
+    async def execute_protected_demo_order(
         self,
         *,
+        idempotency_key: str,
+        client_order_id: str,
         symbol: str,
         side: str,
         quantity: float,
+        entry_price: float,
+        stop_loss_price: float,
+        take_profit_price: float,
+        leverage: float,
+        equity: float,
+        limits: RiskLimits = RiskLimits(),
     ) -> dict:
+        """Execute one fully guarded Binance Futures Demo order.
 
-        # Execution must be explicitly enabled
-        if not settings.execution_enabled:
-            raise OrderRejected(
-                "Demo execution is disabled. "
-                "Set DEMO_EXECUTION_ENABLED=true "
-                "on the backend to allow demo orders."
-            )
+        This method is deliberately separate from place_market_order. Callers
+        must feature-gate it and provide authenticated, verified account equity.
+        Any ambiguous exchange result or protection failure leaves the durable
+        kill switch active. It never targets a live Binance host.
+        """
+        sym = str(symbol or "").strip().upper()
+        direction = str(side or "").strip().upper()
+        qty = self._decimal(quantity, "quantity")
+        entry = self._decimal(entry_price, "entry_price")
+        stop = self._decimal(stop_loss_price, "stop_loss_price")
+        take = self._decimal(take_profit_price, "take_profit_price")
+        lev = self._decimal(leverage, "leverage")
+        wallet = self._decimal(equity, "account equity")
+        if direction not in {"BUY", "SELL"} or min(qty, entry, stop, take, lev, wallet) <= 0:
+            raise OrderRejected("Invalid demo order parameters.")
+        if direction == "BUY" and not (stop < entry < take):
+            raise OrderRejected("LONG order requires stop-loss < entry < take-profit.")
+        if direction == "SELL" and not (take < entry < stop):
+            raise OrderRejected("SHORT order requires take-profit < entry < stop-loss.")
 
-        symbol = symbol.upper().strip()
-        side = side.upper().strip()
-
-        if side not in {"BUY", "SELL"}:
-            raise OrderRejected(
-                "side must be BUY or SELL."
-            )
-
-        if not symbol or not symbol.isalnum():
-            raise OrderRejected("Invalid symbol.")
-
-        quantity_decimal = self._decimal(
-            quantity,
-            "quantity",
+        # All read-only preflight checks happen before reserving or submitting.
+        await self._validate_exchange_rules(sym, qty)
+        reservation = self.reserve_entry_risk(
+            idempotency_key=idempotency_key,
+            client_order_id=client_order_id,
+            symbol=sym,
+            side=direction,
+            quantity=float(qty),
+            entry_price=float(entry),
+            stop_loss_price=float(stop),
+            leverage=float(lev),
+            equity=float(wallet),
+            limits=limits,
         )
+        if reservation.get("status") != "RESERVED":
+            raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
 
-        if quantity_decimal <= 0:
-            raise OrderRejected(
-                "Quantity must be greater than zero."
+        try:
+            submitted = await self.client.place_market_order(
+                symbol=sym, side=direction, quantity=float(qty),
+                client_order_id=client_order_id,
             )
+        except Exception as exc:
+            # A timeout or transport error can happen after Binance accepted the
+            # order. Never retry automatically and never free this reservation.
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Entry submission outcome is unknown; durable kill switch activated and exchange reconciliation is required.") from exc
 
-        # Apply our own configured maximum quantity
-        configured_max = self._decimal(
-            settings.max_order_quantity,
-            "configured maximum quantity",
+        order_id = submitted.get("orderId")
+        if order_id is None:
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Exchange acknowledgement omitted orderId; reservation halted for reconciliation.")
+        self.mark_entry_submitted(idempotency_key, str(order_id))
+
+        status = str(submitted.get("status") or "").upper()
+        final_order = submitted
+        if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+            try:
+                await self.client.cancel_order(symbol=sym, order_id=order_id)
+                final_order = await self.client.get_order(symbol=sym, order_id=order_id)
+                status = str(final_order.get("status") or "").upper()
+            except Exception as exc:
+                self.mark_entry_unknown(idempotency_key)
+                raise OrderRejected("Could not establish terminal entry state after cancellation; durable kill switch activated.") from exc
+
+        try:
+            filled_qty = self._decimal(final_order.get("executedQty", "0"), "executed quantity")
+            filled_quote = self._decimal(final_order.get("cumQuote", "0"), "cumulative quote")
+            if filled_qty > 0:
+                if filled_quote <= 0:
+                    avg = self._decimal(final_order.get("avgPrice", "0"), "average fill price")
+                    if avg <= 0:
+                        self.mark_entry_unknown(idempotency_key)
+                        raise OrderRejected("Exchange reported fills without a verifiable fill price.")
+                    filled_quote = filled_qty * avg
+                self.record_entry_fill(
+                    idempotency_key,
+                    fill_id=f"FINAL:{order_id}",
+                    quantity=float(filled_qty),
+                    notional=float(filled_quote),
+                    order_id=str(order_id),
+                )
+            if status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                self.release_entry_confirmed(
+                    idempotency_key,
+                    reason="Final exchange order state fetched after cancellation/rejection.",
+                    exchange_status=status,
+                    client_order_id=client_order_id,
+                    reconciliation_id=f"ENTRY:{order_id}:{status}",
+                )
+            elif status != "FILLED" or filled_qty + max(1e-12, qty * Decimal("1e-9")) < qty:
+                self.mark_entry_unknown(idempotency_key)
+                raise OrderRejected("Entry fill quantity/status mismatch; durable kill switch activated.")
+        except OrderRejected:
+            raise
+        except Exception as exc:
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Entry fill accounting failed; durable kill switch activated.") from exc
+
+        if filled_qty <= 0:
+            return {"status": status, "filled_quantity": 0, "reservation": self.risk_ledger.get_reservation(idempotency_key)}
+
+        # A canceled partial order is promoted to OPEN by release_entry_confirmed.
+        position = self.risk_ledger.get_reservation(idempotency_key)
+        if not position or position.get("status") != "OPEN":
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Filled exposure is not in a confirmed OPEN ledger state.")
+
+        exit_side = "SELL" if direction == "BUY" else "BUY"
+        position_side = "LONG" if direction == "BUY" else "SHORT"
+        actual_entry = float(position["entry_price"])
+        protection_specs = (
+            ("STOP_LOSS", float(stop), "STOP"),
+            ("TAKE_PROFIT", float(take), "TAKE"),
         )
-
-        if quantity_decimal > configured_max:
-            raise OrderRejected(
-                f"Quantity exceeds configured maximum "
-                f"({configured_max})."
+        for role, trigger, suffix in protection_specs:
+            protection_id = f"{client_order_id[:30]}_{suffix}"
+            self.register_protection(
+                idempotency_key, role=role, side=exit_side,
+                trigger_price=trigger, client_order_id=protection_id,
             )
+            try:
+                if role == "STOP_LOSS":
+                    result = await self.client.place_stop_loss(
+                        symbol=sym, side=exit_side, position_side=position_side,
+                        entry_price=actual_entry, stop_price=trigger,
+                        client_order_id=protection_id,
+                    )
+                else:
+                    result = await self.client.place_take_profit(
+                        symbol=sym, side=exit_side, position_side=position_side,
+                        entry_price=actual_entry, stop_price=trigger,
+                        client_order_id=protection_id,
+                    )
+                protection_order_id = result.get("orderId")
+                if protection_order_id is None or str(result.get("status", "")).upper() not in {"NEW", "ACTIVE", "WORKING"}:
+                    self.mark_protection_unknown(f"{idempotency_key}:{role}")
+                    raise OrderRejected(f"{role} acknowledgement is not an active confirmed order.")
+                self.mark_protection_submitted(f"{idempotency_key}:{role}", str(protection_order_id))
+                self.confirm_protection(
+                    f"{idempotency_key}:{role}",
+                    exchange_order_id=str(protection_order_id),
+                    exchange_status=str(result["status"]),
+                )
+            except Exception as exc:
+                try:
+                    current = self.risk_ledger.protection_status(idempotency_key)
+                    row = next((p for p in current["orders"] if p["role"] == role), None)
+                    if row and row["status"] in {"PLANNED", "SUBMITTED"}:
+                        self.mark_protection_unknown(f"{idempotency_key}:{role}")
+                finally:
+                    raise OrderRejected(f"{role} placement/confirmation failed; position remains reserved and durable halt is required.") from exc
 
-        # Validate against live exchange trading rules
-        await self._validate_exchange_rules(
-            symbol,
-            quantity_decimal,
-        )
+        coverage = self.protection_status(idempotency_key)
+        if not coverage.get("protected"):
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Both protective orders are not exchange-confirmed; execution halted.")
+        return {
+            "status": "PROTECTED",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "order": final_order,
+            "reservation": self.risk_ledger.get_reservation(idempotency_key),
+            "protection": coverage,
+        }
 
-        # Submit order only after all validations pass
-        return await self.client.place_market_order(
-            symbol=symbol,
-            side=side,
-            quantity=format(quantity_decimal, "f"),
-        )
+    async def reconcile_persisted_state(self) -> dict:
+        """Reconcile durable reservations and protections against Binance Demo.
+
+        This is read/limited-cancel reconciliation only. It never opens a new
+        position and never clears the kill switch. Missing credentials, missing
+        orders, API errors, or any mismatch remain unresolved and fail closed.
+        """
+        snapshot = self.risk_ledger.recover_after_restart()
+        reservations = snapshot.get("active_reservations", [])
+        if not reservations:
+            return {"attempted": True, "complete": True, "reconciled": 0, "failures": [], "kill_switch_cleared": False}
+        if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
+            return {"attempted": False, "complete": False, "reconciled": 0, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "kill_switch_cleared": False}
+
+        failures = []
+        reconciled = 0
+        for original in reservations:
+            key = original["idempotency_key"]
+            symbol = original["symbol"]
+            client_id = original["client_order_id"]
+            try:
+                row = self.risk_ledger.get_reservation(key)
+                if row is None:
+                    raise OrderRejected("Persisted reservation disappeared during reconciliation.")
+                if row["status"] != "OPEN":
+                    order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
+                    status = str(order.get("status") or "").upper()
+                    if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                        await self.client.cancel_order(symbol=symbol, order_id=order.get("orderId")) if order.get("orderId") is not None else await self.client.cancel_order(symbol=symbol, client_order_id=client_id)
+                        order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
+                        status = str(order.get("status") or "").upper()
+                    if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                        raise OrderRejected("Exchange order did not reach an authoritative terminal state.")
+                    filled_qty = float(order.get("executedQty") or 0)
+                    filled_quote = float(order.get("cumQuote") or 0)
+                    order_id = str(order.get("orderId")) if order.get("orderId") is not None else None
+                    if not order_id:
+                        raise OrderRejected("Exchange reconciliation response omitted orderId.")
+                    if row["status"] == "UNKNOWN":
+                        self.reconcile_entry_unknown(
+                            key,
+                            reconciliation_id=f"RESTART:{key}:{status}:{order_id or client_id}",
+                            exchange_status=status,
+                            client_order_id=client_id,
+                            order_id=order_id,
+                            filled_quantity=filled_qty,
+                            filled_notional=filled_quote,
+                        )
+                    else:
+                        prior_qty = float(row.get("filled_quantity") or 0)
+                        prior_quote = float(row.get("filled_notional") or 0)
+                        delta_qty = filled_qty - prior_qty
+                        delta_quote = filled_quote - prior_quote
+                        if delta_qty < -1e-10 or delta_quote < -1e-7:
+                            raise OrderRejected("Exchange cumulative fills are lower than the durable ledger.")
+                        if delta_qty > 1e-12:
+                            if delta_quote <= 0:
+                                raise OrderRejected("Exchange fill quantity has no verifiable cumulative quote.")
+                            self.record_entry_fill(
+                                key,
+                                fill_id=f"RESTART:{order_id or client_id}:{filled_qty:.12g}",
+                                quantity=delta_qty,
+                                notional=delta_quote,
+                                order_id=order_id,
+                            )
+                        if status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                            self.release_entry_confirmed(
+                                key,
+                                reason="Restart reconciliation confirmed terminal exchange order state.",
+                                exchange_status=status,
+                                client_order_id=client_id,
+                                reconciliation_id=f"RESTART:{key}:{status}:{order_id or client_id}",
+                            )
+                        elif filled_qty + max(1e-12, float(row["quantity"]) * 1e-9) < float(row["quantity"]):
+                            raise OrderRejected("Exchange reports FILLED below the reserved quantity.")
+                    row = self.risk_ledger.get_reservation(key)
+
+                if row and row["status"] == "OPEN":
+                    positions = await self.client.get_position_risk(symbol=symbol)
+                    matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
+                    if len(matching) != 1:
+                        raise OrderRejected("Exchange position snapshot is missing or ambiguous.")
+                    amount = float(matching[0].get("positionAmt") or 0)
+                    expected = float(row["filled_quantity"]) * (1 if row["side"] == "BUY" else -1)
+                    tolerance = max(1e-10, abs(expected) * 1e-8)
+                    if abs(amount - expected) > tolerance:
+                        raise OrderRejected("Exchange position quantity/side does not match the durable ledger.")
+
+                    protection = self.risk_ledger.protection_status(key)
+                    if protection.get("missing_roles"):
+                        raise OrderRejected("Persisted stop-loss/take-profit protection plan is incomplete.")
+                    for item in protection["orders"]:
+                        exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
+                        protection_status = str(exchange_order.get("status") or "").upper()
+                        exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
+                        if not exchange_id:
+                            raise OrderRejected("Protective exchange reconciliation omitted orderId.")
+                        self.reconcile_protection(
+                            item["protection_id"],
+                            reconciliation_id=f"RESTART:{item['protection_id']}:{protection_status}:{exchange_id or item['client_order_id']}",
+                            client_order_id=item["client_order_id"],
+                            exchange_status=protection_status,
+                            exchange_order_id=exchange_id,
+                        )
+                    if not self.protection_status(key).get("protected"):
+                        raise OrderRejected("Exchange does not confirm both active protective orders.")
+                reconciled += 1
+            except Exception as exc:
+                failures.append({"idempotency_key": key, "symbol": symbol, "reason": str(exc)[:240]})
+                try:
+                    self.risk_ledger.set_kill_switch(True, f"RESTART_RECONCILIATION_FAILED:{key}")
+                except Exception:
+                    pass
+
+        complete = not failures and reconciled == len(reservations)
+        if not complete:
+            try:
+                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+            except Exception:
+                pass
+        return {
+            "attempted": True,
+            "complete": complete,
+            "reconciled": reconciled,
+            "reservation_count": len(reservations),
+            "failures": failures,
+            "kill_switch_cleared": False,
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        }
+
+    async def place_market_order(self, *, symbol: str, side: str, quantity: float) -> dict:
+        # Intentionally fail closed. Order submission stays disabled until the
+        # full risk reservation, fill, protective-order, and reconciliation
+        # lifecycle is integrated and certified.
+        raise OrderRejected("Demo execution is safety-locked pending verified risk and protective-order integration (Stage 6.7).")

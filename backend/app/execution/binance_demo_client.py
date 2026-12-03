@@ -1,7 +1,9 @@
 import hashlib
 import hmac
+import math
+import re
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
@@ -13,8 +15,11 @@ class BinanceDemoError(RuntimeError):
 
 
 class BinanceDemoClient:
-    def __init__(self):
-        self.base_url = settings.binance_base_url.rstrip("/")
+    def __init__(self, base_url: str | None = None):
+        self.base_url = (base_url or settings.binance_base_url).rstrip("/")
+        parsed = urlparse(self.base_url)
+        if parsed.scheme != "https" or parsed.hostname != "demo-fapi.binance.com" or parsed.port or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise BinanceDemoError("Unsafe Binance demo URL rejected. Only https://demo-fapi.binance.com is allowed.")
         self.api_key = settings.binance_api_key
         self.api_secret = settings.binance_api_secret
 
@@ -48,12 +53,17 @@ class BinanceDemoClient:
         url = f"{self.base_url}{path}?{query}&signature={signature}"
         headers = {"X-MBX-APIKEY": self.api_key}
 
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.request(
-                method,
-                url,
-                headers=headers,
-            )
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.request(
+                    method,
+                    url,
+                    headers=headers,
+                )
+        except httpx.TimeoutException as exc:
+            raise BinanceDemoError("Binance Demo request timed out; order state may be unknown and must be reconciled before retry.") from exc
+        except httpx.RequestError as exc:
+            raise BinanceDemoError("Binance Demo network request failed; order state may be unknown and must be reconciled before retry.") from exc
 
         if response.is_error:
             try:
@@ -69,8 +79,13 @@ class BinanceDemoClient:
     async def _public_get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self.base_url}{path}"
 
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.get(url, params=params or {})
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.get(url, params=params or {})
+        except httpx.TimeoutException as exc:
+            raise BinanceDemoError("Binance Demo public request timed out.") from exc
+        except httpx.RequestError as exc:
+            raise BinanceDemoError("Binance Demo public network request failed.") from exc
 
         if response.is_error:
             try:
@@ -99,20 +114,154 @@ class BinanceDemoClient:
             {},
         )
 
+    @staticmethod
+    def _validate_symbol(symbol: str) -> str:
+        value = str(symbol or "").strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{3,30}", value):
+            raise BinanceDemoError("Invalid Binance symbol.")
+        return value
+
+    @staticmethod
+    def _validate_client_order_id(client_order_id: str) -> str:
+        value = str(client_order_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", value):
+            raise BinanceDemoError("clientOrderId must be 1-36 alphanumeric, underscore, or hyphen characters.")
+        return value
+
+    async def get_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
+        sym = self._validate_symbol(symbol)
+        if (order_id is None) == (client_order_id is None):
+            raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
+        if order_id is not None and not str(order_id).strip():
+            raise BinanceDemoError("order_id must be non-empty.")
+        params = {"symbol": sym}
+        if order_id is not None:
+            params["orderId"] = str(order_id)
+        else:
+            params["origClientOrderId"] = self._validate_client_order_id(client_order_id)
+        return await self._signed_request("GET", "/fapi/v1/order", params)
+
+    async def get_open_orders(self, *, symbol: str) -> list:
+        sym = self._validate_symbol(symbol)
+        result = await self._signed_request("GET", "/fapi/v1/openOrders", {"symbol": sym})
+        if not isinstance(result, list):
+            raise BinanceDemoError("Unexpected open-orders response shape.")
+        return result
+
+    async def cancel_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
+        sym = self._validate_symbol(symbol)
+        if (order_id is None) == (client_order_id is None):
+            raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
+        if order_id is not None and not str(order_id).strip():
+            raise BinanceDemoError("order_id must be non-empty.")
+        params = {"symbol": sym}
+        if order_id is not None:
+            params["orderId"] = str(order_id)
+        else:
+            params["origClientOrderId"] = self._validate_client_order_id(client_order_id)
+        return await self._signed_request("DELETE", "/fapi/v1/order", params)
+
+    async def get_position_mode(self) -> dict:
+        result = await self._signed_request("GET", "/fapi/v1/positionSide/dual", {})
+        if not isinstance(result, dict) or "dualSidePosition" not in result:
+            raise BinanceDemoError("Position-mode response is invalid; protective order placement fails closed.")
+        return result
+
+    async def place_protective_order(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        pos_side = str(position_side or "").strip().upper()
+        kind = str(order_type or "").strip().upper()
+        if direction not in {"BUY","SELL"}:
+            raise BinanceDemoError("Protective order side must be BUY or SELL.")
+        if pos_side not in {"LONG","SHORT"}:
+            raise BinanceDemoError("position_side must be LONG or SHORT.")
+        if kind not in {"STOP_MARKET","TAKE_PROFIT_MARKET"}:
+            raise BinanceDemoError("Only STOP_MARKET and TAKE_PROFIT_MARKET protective order types are allowed.")
+        try:
+            entry = float(entry_price)
+            trigger = float(stop_price)
+        except (TypeError,ValueError,OverflowError) as exc:
+            raise BinanceDemoError("entry_price and stop_price must be numeric and finite.") from exc
+        if isinstance(entry_price,bool) or isinstance(stop_price,bool) or not math.isfinite(entry) or not math.isfinite(trigger) or entry <= 0 or trigger <= 0:
+            raise BinanceDemoError("entry_price and stop_price must be positive and finite.")
+        expected_side = "SELL" if pos_side == "LONG" else "BUY"
+        if direction != expected_side:
+            raise BinanceDemoError("Protective order must be opposite the position side.")
+        if pos_side == "LONG":
+            if kind == "STOP_MARKET" and trigger >= entry:
+                raise BinanceDemoError("Long stop-loss trigger must be below entry.")
+            if kind == "TAKE_PROFIT_MARKET" and trigger <= entry:
+                raise BinanceDemoError("Long take-profit trigger must be above entry.")
+        else:
+            if kind == "STOP_MARKET" and trigger <= entry:
+                raise BinanceDemoError("Short stop-loss trigger must be above entry.")
+            if kind == "TAKE_PROFIT_MARKET" and trigger >= entry:
+                raise BinanceDemoError("Short take-profit trigger must be below entry.")
+        mode = await self.get_position_mode()
+        if bool(mode["dualSidePosition"]):
+            raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
+        client_id = self._validate_client_order_id(client_order_id)
+        params = {
+            "symbol": sym,
+            "side": direction,
+            "type": kind,
+            "stopPrice": trigger,
+            "closePosition": "true",
+            "workingType": "MARK_PRICE",
+            "newClientOrderId": client_id,
+        }
+        return await self._signed_request("POST", "/fapi/v1/order", params)
+
+    async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
+
+    async def place_take_profit(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
+
+    async def close_position_market_order(self, *, symbol: str, position_side: str, side: str, client_order_id: str) -> dict:
+        """Close an entire one-way position using closePosition=true; never opens/reverses."""
+        sym = self._validate_symbol(symbol)
+        pos_side = str(position_side or "").strip().upper()
+        direction = str(side or "").strip().upper()
+        if pos_side not in {"LONG","SHORT"}:
+            raise BinanceDemoError("position_side must be LONG or SHORT.")
+        expected_side = "SELL" if pos_side == "LONG" else "BUY"
+        if direction != expected_side:
+            raise BinanceDemoError("Close order must be opposite the position side.")
+        client_id = self._validate_client_order_id(client_order_id)
+        mode = await self.get_position_mode()
+        if bool(mode["dualSidePosition"]):
+            raise BinanceDemoError("Hedge mode is unsupported for closePosition market orders; execution fails closed.")
+        params = {"symbol":sym,"side":direction,"type":"MARKET","closePosition":"true","newClientOrderId":client_id}
+        return await self._signed_request("POST","/fapi/v1/order",params)
+
+    async def get_position_risk(self, *, symbol: str | None = None) -> list:
+        params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
+        result = await self._signed_request("GET", "/fapi/v2/positionRisk", params)
+        if not isinstance(result, list):
+            raise BinanceDemoError("Unexpected position-risk response shape.")
+        return result
+
     async def place_market_order(
         self,
         *,
         symbol: str,
         side: str,
         quantity: float,
+        client_order_id: str | None = None,
     ) -> dict:
-        return await self._signed_request(
-            "POST",
-            "/fapi/v1/order",
-            {
-                "symbol": symbol.upper(),
-                "side": side.upper(),
-                "type": "MARKET",
-                "quantity": quantity,
-            },
-        )
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        if direction not in {"BUY","SELL"}:
+            raise BinanceDemoError("Market order side must be BUY or SELL.")
+        try:
+            qty = float(quantity)
+        except (TypeError,ValueError,OverflowError) as exc:
+            raise BinanceDemoError("quantity must be numeric and finite.") from exc
+        if isinstance(quantity,bool) or not math.isfinite(qty) or qty <= 0:
+            raise BinanceDemoError("quantity must be positive and finite.")
+        params = {"symbol": sym,"side":direction,"type":"MARKET","quantity":qty}
+        if client_order_id is not None:
+            params["newClientOrderId"] = self._validate_client_order_id(client_order_id)
+        return await self._signed_request("POST","/fapi/v1/order",params)

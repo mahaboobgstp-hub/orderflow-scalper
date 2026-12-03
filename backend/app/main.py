@@ -9,6 +9,8 @@ from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
+from app.execution.risk_ledger import SQLiteRiskLedger
+from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.market_data.unified_engine import UnifiedMarketDataEngine
 from app.exchanges.manager import ExchangeConnectionManager, BinancePublicAdapter, BybitPublicAdapter, DeltaPublicAdapter
@@ -58,6 +60,41 @@ async def lifespan(app: FastAPI):
     app.state.market_context_dummy_api=DummyMarketContextAPI()
     app.state.market_regime_context_engine=MarketRegimeContextEngine()
     app.state.risk_management_engine=RiskManagementEngine()
+    # Stage 6.1 execution risk is PostgreSQL-backed. SQLite is retained only
+    # as a local/test diagnostic fallback and can never enable exchange execution.
+    app.state.demo_risk_storage_ready=False
+    app.state.demo_risk_storage_provider="unavailable"
+    try:
+        postgres_ledger=PostgresRiskLedger()
+        # Verify both Data API access and the durable singleton before exposing
+        # this adapter to the execution coordinator. Any failure stays fail-closed.
+        postgres_ledger.kill_switch_status()
+        app.state.demo_risk_ledger=postgres_ledger
+        app.state.demo_risk_storage_ready=True
+        app.state.demo_risk_storage_provider="supabase_postgres"
+        logger.info("Stage 6.1 PostgreSQL risk ledger verified")
+    except Exception as exc:
+        logger.error("Stage 6.1 PostgreSQL risk ledger unavailable; guarded execution remains disabled: %s",type(exc).__name__)
+        app.state.demo_risk_ledger=SQLiteRiskLedger()
+        app.state.demo_risk_storage_ready=False
+        app.state.demo_risk_storage_provider="sqlite_diagnostic_only"
+    # Reconcile every persisted exchange reservation/protection after restart.
+    # Never assume an exchange order or protective order survived a process restart.
+    try:
+        app.state.demo_risk_recovery=app.state.demo_risk_ledger.recover_after_restart()
+    except Exception:
+        # Startup must not expose an execution service with unverifiable risk state.
+        logger.exception("Durable demo risk recovery failed; refusing startup")
+        raise
+    app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    # Reconcile exchange-side state only through the strict Binance Demo client.
+    # Any unavailable credentials or mismatch leaves the durable kill switch on.
+    try:
+        app.state.demo_risk_reconciliation=await app.state.demo_order_service.reconcile_persisted_state()
+    except Exception:
+        logger.exception("Exchange reconciliation failed; demo execution remains halted")
+        app.state.demo_risk_ledger.set_kill_switch(True,"STARTUP_EXCHANGE_RECONCILIATION_FAILED")
+        app.state.demo_risk_reconciliation={"attempted":False,"complete":False,"failures":["STARTUP_RECONCILIATION_EXCEPTION"],"kill_switch_cleared":False}
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
     persistence_worker=PaperPersistenceWorker(repository)
@@ -67,6 +104,7 @@ async def lifespan(app: FastAPI):
     persisted_halt=persistence_worker.risk_control_state
     if persisted_halt.get("active"):
         app.state.risk_management_engine.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
+        app.state.demo_risk_ledger.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
     set_persistence_enqueue(persistence_worker.enqueue)
     await persistence_worker.start()
     app.state.backtesting_engine=BacktestEngine()
@@ -100,6 +138,10 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception('Supabase shutdown log error')
         try: await database.write_heartbeat('offline', {'shutdown': True})
         except Exception: logger.exception('Supabase shutdown heartbeat error')
+        try:
+            if hasattr(app.state.demo_risk_ledger,"close"):
+                app.state.demo_risk_ledger.close()
+        except Exception: logger.exception("Demo risk ledger shutdown error")
         try: await database.close()
         except Exception: logger.exception('Supabase client shutdown error')
         try: await runtime.stop()
@@ -195,6 +237,15 @@ class DemoOrderRequest(BaseModel):
     symbol:str=Field(default="BTCUSDT",min_length=3,max_length=20)
     side:str
     quantity:float=Field(gt=0)
+    stop_loss_price:float|None=Field(default=None,gt=0)
+    take_profit_price:float|None=Field(default=None,gt=0)
+    leverage:float=Field(default=1.0,ge=1,le=5)
+    idempotency_key:str|None=Field(default=None,min_length=1,max_length=128)
+class DemoRiskKillSwitchRequest(BaseModel):
+    active:bool
+    reason:str=Field(default="OPERATOR_DEMO_RISK_HALT",max_length=160)
+class DemoRiskResetRequest(BaseModel):
+    confirm_reset:bool=False
 
 @app.get("/")
 async def root():
@@ -392,16 +443,108 @@ async def scan_opportunities(
         raise HTTPException(status_code=502,detail=f"Opportunity scan failed: {exc}")
 
 @app.get("/api/demo/account")
-async def demo_account():
+async def demo_account(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
     try: return await BinanceDemoClient().get_account()
     except BinanceDemoError as exc: raise HTTPException(status_code=502,detail=str(exc))
 @app.post("/api/demo/orders")
-async def place_demo_order(request:DemoOrderRequest):
+async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if app.state.risk_management_engine.kill_switch_status()["active"]:
+        raise HTTPException(status_code=423,detail="Emergency risk kill switch is active; demo orders are blocked.")
     try:
-        result=await DemoOrderService().place_market_order(symbol=request.symbol,side=request.side,quantity=request.quantity)
+        ledger_state=app.state.demo_risk_ledger.kill_switch_status()
+        if ledger_state["active"]:
+            raise HTTPException(status_code=423,detail="Durable demo risk kill switch is active; demo orders are blocked.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Durable risk ledger unavailable; demo execution fails closed.") from exc
+    if not getattr(app.state,"demo_risk_storage_ready",False):
+        raise HTTPException(status_code=423,detail="Durable Postgres risk-ledger adapter is not active; no exchange order was submitted.")
+    if not settings.execution_enabled:
+        raise HTTPException(status_code=423,detail="Demo execution feature flag is disabled; no exchange order was submitted.")
+    if not request.stop_loss_price or not request.take_profit_price or not request.idempotency_key:
+        raise HTTPException(status_code=422,detail="stop_loss_price, take_profit_price and idempotency_key are mandatory for guarded demo execution.")
+    try:
+        account=await app.state.demo_order_service.client.get_account()
+        equity=float(account.get("totalWalletBalance",0))
+        if not equity or equity<=0:
+            raise HTTPException(status_code=503,detail="Binance Demo account equity is unavailable; execution fails closed.")
+        client_order_id="entry_"+ "".join(ch for ch in request.idempotency_key if ch.isalnum())[:25]
+        result=await app.state.demo_order_service.execute_protected_demo_order(
+            idempotency_key=request.idempotency_key,
+            client_order_id=client_order_id,
+            symbol=request.symbol,
+            side=request.side,
+            quantity=request.quantity,
+            entry_price=float((await app.state.demo_order_service.client.get_symbol_price(request.symbol)).get("price",0)),
+            stop_loss_price=request.stop_loss_price,
+            take_profit_price=request.take_profit_price,
+            leverage=request.leverage,
+            equity=equity,
+        )
         return {"mode":"BINANCE_FUTURES_DEMO","order":result}
-    except OrderRejected as exc: raise HTTPException(status_code=400,detail=str(exc))
+    except HTTPException:
+        raise
+    except OrderRejected as exc: raise HTTPException(status_code=409,detail=str(exc))
     except BinanceDemoError as exc: raise HTTPException(status_code=502,detail=str(exc))
+    except Exception as exc:
+        logger.exception("Guarded demo execution failed; execution remains halted")
+        try: app.state.demo_risk_ledger.set_kill_switch(True,"GUARDED_EXECUTION_UNEXPECTED_FAILURE")
+        except Exception: pass
+        raise HTTPException(status_code=503,detail="Guarded demo execution failed; durable safety halt requested.") from exc
+
+@app.get("/api/demo/risk-ledger/status")
+async def demo_risk_ledger_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.demo_risk_ledger.status()
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Durable demo risk ledger unavailable; execution remains blocked.") from exc
+
+@app.get("/api/demo/risk-ledger/recovery")
+async def demo_risk_ledger_recovery(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        # Re-running this check is deliberately conservative: any persisted
+        # active reservation reasserts the durable halt and is never auto-released.
+        recovery=app.state.demo_risk_ledger.recover_after_restart()
+        app.state.demo_risk_recovery=recovery
+        return {**recovery,"exchange_reconciliation":getattr(app.state,"demo_risk_reconciliation",None)}
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Durable risk recovery unavailable; execution remains blocked.") from exc
+
+@app.post("/api/demo/risk-ledger/kill-switch")
+async def demo_risk_ledger_kill_switch(request:DemoRiskKillSwitchRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if not request.active:
+        raise HTTPException(status_code=400,detail="This endpoint only activates the demo kill switch. Use the guarded reset endpoint to deactivate it.")
+    try:
+        result=app.state.demo_risk_ledger.set_kill_switch(True,request.reason)
+        app.state.risk_management_engine.set_kill_switch(True,request.reason)
+        return {"activated":True,"kill_switch":result,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Could not persist demo kill switch; execution remains blocked.") from exc
+
+@app.post("/api/demo/risk-ledger/reset")
+async def demo_risk_ledger_reset(request:DemoRiskResetRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if not request.confirm_reset:
+        raise HTTPException(status_code=400,detail="Explicit confirm_reset=true is required.")
+    runtime=app.state.autonomous_paper_runtime
+    if runtime.status().get("state") != "STOPPED":
+        raise HTTPException(status_code=409,detail="Stop the paper runtime before resetting the demo risk kill switch.")
+    try:
+        status=app.state.demo_risk_ledger.status()
+        if status["active_reservations"]:
+            raise HTTPException(status_code=409,detail="Cannot reset while active reservations exist.")
+        result=app.state.demo_risk_ledger.set_kill_switch(False,"OPERATOR_GUARDED_RESET")
+        return {"reset":True,"kill_switch":result,"execution_still_locked":True,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Risk ledger unavailable; kill switch remains active.") from exc
 
 # Phase 9 — Dummy market context endpoints (explicitly non-live)
 @app.get("/api/market-context/status")
