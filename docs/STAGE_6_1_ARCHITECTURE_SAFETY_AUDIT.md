@@ -183,3 +183,77 @@ The security hardening code is committed to `stage6-1-safety-audit`. The demo or
 - Infrastructure/contracts: **606 passed / 15 subtests passed**.
 - Docker image build: **passed**.
 - One Starlette/httpx deprecation warning remains; it is non-failing and not suppressed.
+
+
+---
+
+## Final certification record — 2026-12-03
+
+<badge>PASS — STAGE 6.1 DEMO-ONLY SAFETY GATE</badge>
+
+The earlier NOT CERTIFIED / PENDING VERIFICATION decisions above describe historical checkpoints and are superseded by this final verification record.
+
+### Final disposition
+
+**Stage 6.1 is certified for its Binance Futures Demo safety-control scope.** This is not authorization for live trading and does not enable Demo order submission. Stage 6.2 has not been started.
+
+### Safety findings closed
+
+| Finding / control | Final evidence | Result |
+|---|---|---|
+| S6.1-01 — Demo host allowlist | Client accepts only HTTPS `demo-fapi.binance.com`; spoofed hosts, alternate ports, paths and credentials are rejected | PASS |
+| S6.1-02 — Operator authentication | Demo account and order routes require the configured control token | PASS |
+| S6.1-03 — Risk guard integration | Durable PostgreSQL risk ledger, atomic reservation RPC, exposure / stop-risk / daily-loss / trade-count / leverage controls, persistent kill switch | PASS |
+| S6.1-04 — Protective orders | Stop-loss and take-profit plans are mandatory; both exchange acknowledgements must be confirmed; uncertainty fails closed | PASS |
+| S6.1-05 — Idempotency and recovery | Duplicate reservation/fill/reconciliation protection, unknown-order handling, restart recovery and persistence tests | PASS |
+| Position closure / realized P&L | Atomic CLOSED transition, finite P&L validation, closed-trade daily-loss accounting and protective-order cancellation guard | PASS |
+| Failure injection | Timeout, unknown exchange outcome, schema incompatibility, duplicate IDs, invalid transitions, invalid fills and protective-order failure tests | PASS |
+| PostgreSQL runtime | Render startup verified the Supabase PostgreSQL risk ledger; no SQLite execution fallback is allowed | PASS |
+
+### CI and automated audit evidence
+
+| Verification | Result |
+|---|---|
+| Stage 6.1 certification workflow | PASS |
+| Backend test suite | 626 passed; 15 subtests passed |
+| Backend infrastructure / contract tests | PASS |
+| Docker image build | PASS |
+| Backend compile checks | PASS |
+| Runtime Demo readiness workflow | PASS |
+| Bandit static security scan | No issues identified |
+| pip-audit dependency scan | No known vulnerabilities found |
+
+### PostgreSQL database verification
+
+- All Stage 6.1 risk tables have row-level security enabled.
+- No anonymous execution grant exists for risk RPCs.
+- Authenticated users cannot execute the lifecycle RPC.
+- The service role retains the required RPC permission.
+- All non-finite risk, fill, protective-trigger and realized-P&L constraints are validated.
+- Kill switch remains active.
+- Active reservations: zero.
+- Certification smoke-test rows remaining: zero.
+
+Transactional smoke tests covered reservation, submission, fill recording, stop-loss / take-profit confirmation, unknown-order reconciliation, restart recovery, position closure, realized P&L, and rejection of NaN / Infinity values. Each smoke-test transaction was rolled back and the absence of residual records was verified.
+
+### Deployed runtime evidence
+
+- Render deployment: live.
+- Application health and readiness: passed.
+- PostgreSQL risk storage provider: `supabase_postgres`.
+- Durable storage readiness: true.
+- Binance Futures Demo public REST: connected.
+- Binance Futures Demo market-data WebSocket: connected.
+- Binance Futures Demo authenticated account read: connected.
+- Live authenticated diagnostics: disabled for this Demo-only project.
+- Demo execution feature flag: false.
+- Persistent risk kill switch: active.
+- Demo execution allowed: false.
+- Live execution enabled: false.
+- No exchange order placement was attempted during certification.
+
+### Operational boundary
+
+This certification establishes the Stage 6.1 safety architecture, durable risk accounting, protective-order state controls, reconciliation safeguards, database security, CI evidence and Demo connectivity. It does **not** claim that a real exchange order was placed during certification. Demo order execution remains disabled until a separately authorized execution-validation phase. No live-money trading is enabled or authorized.
+
+**Final decision: STAGE 6.1 CERTIFIED — DEMO-ONLY SAFETY GATE.**
