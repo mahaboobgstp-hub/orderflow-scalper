@@ -13,7 +13,7 @@ def build_app_bootstrap(
     runtime_state: str = "STOPPED",
 ) -> dict[str, Any]:
     """Return capabilities and blockers without exposing credentials or enabling execution."""
-    paper_ready = bool(risk_storage_ready and not kill_switch_active)
+    paper_ready = bool(risk_storage_ready and not kill_switch_active and control_api_configured)
     return {
         "contract_version": "1.0",
         "application": "OrderFlow Scalper",
