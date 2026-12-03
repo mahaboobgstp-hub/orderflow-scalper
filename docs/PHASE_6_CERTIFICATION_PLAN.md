@@ -12,7 +12,7 @@
 | 6.4 | Protective exit engine: initial stop-loss / take-profit levels, trigger rules and exit-price simulation | Directional correctness, gap/slippage handling, both-side coverage and no naked simulated positions | NOT STARTED |
 | 6.5 | Position management: open position lifecycle, partial exits, trailing stops, retracement and break-even behavior | Deterministic position state transitions, no quantity over-close, monotonic protective levels and restart-safe state | NOT STARTED |
 | 6.6 | Risk management: risk-based sizing, notional/exposure caps, daily loss, trade count, leverage, drawdown and kill switch | Pre-entry and post-fill risk gates, atomic reservations, realized/unrealized accounting and fail-closed limits | NOT STARTED |
-| 6.7 | Binance Futures Demo integration | Strict Demo host and credentials, authenticated account/position/order reconciliation, exchange filters, idempotent entry, confirmed SL/TP, cancel/close handling; no live endpoint path | NOT STARTED |
+| 6.7 | Binance Futures Demo integration | Strict Demo host and credentials, authenticated account/position/order reconciliation, exchange filters, idempotent entry, confirmed SL/TP, cancel/close handling; no live endpoint path | INTEGRATION IMPLEMENTED — CERTIFICATION PENDING |
 | 6.8 | Failure and recovery | Disconnects, timeouts, unknown outcomes, duplicate signals, partial fills, rejected/canceled orders, process restarts and database/API outages | NOT STARTED |
 | 6.9 | Continuous controlled Demo run | Sustained read-only feed + controlled Demo execution validation, monitoring, complete audit trail, bounded limits, no unresolved reconciliation gaps | NOT STARTED |
 | 6.10 | Final Phase 6 certification | All preceding gates pass, evidence bundle and independent safety audit; explicit Demo-only boundary remains enforced | NOT STARTED |
@@ -51,3 +51,8 @@ Certified Demo-only safety architecture. See STAGE_6_1_ARCHITECTURE_SAFETY_AUDIT
 
 ### 2026-12-03 — Stage 6.2
 Implemented SignalToTradeEngine, integrated candidate qualification into autonomous runtime decision traces, added read-only status endpoint /api/signal-to-trade/status, and added unit/runtime tests plus a dedicated CI workflow. Candidate generation is intentionally separate from paper or exchange order execution. Focused tests: 23 passed; full backend suite: 644 passed, 15 subtests passed; compile, infrastructure, Docker, Bandit and dependency audits passed. Render deployed runtime verified candidate endpoint in PAPER_ONLY/read-only mode, PostgreSQL active, kill switch active, Binance Demo read-only account connected, and no order placement. Stage 6.2 certified.
+
+
+### 2026-12-04 — Operator Controls and autonomous Demo wiring
+
+Implemented on `integration/control-demo-autonomous`: Supabase versioned Controls persistence and startup restore; server-side application of direction, strategy, liquidity, volume, scanner, cooldown and Phase 6.6 risk settings; Binance Demo-only scanner routing; protected autonomous candidate callback; authenticated Demo positions and closed-trade visibility in the app. The operator and server Demo switches remain independent, the persistent kill switch remains active, and no order was submitted. Full CI and deployed read-only preflight are required before Demo order validation.
