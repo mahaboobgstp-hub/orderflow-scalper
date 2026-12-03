@@ -54,6 +54,50 @@ jobs:
               raise SystemExit("Stage 6.2 candidate engine crossed the read-only execution boundary")
           print("Stage 6.2 candidate qualification endpoint: PASS")
           print("Stage 6.2 paper/exchange order submission: false")
+
+          simulator = get("/api/entry-simulation/status")
+          if simulator.get("stage") != "6.3" or simulator.get("engine") != "deterministic_entry_fill_simulator":
+              raise SystemExit("Stage 6.3 entry simulator is not active")
+          if simulator.get("exchange_order_submission") is not False or simulator.get("paper_order_submission") is not False or simulator.get("live_execution_enabled") is not False:
+              raise SystemExit("Stage 6.3 simulator crossed its no-order boundary")
+          now_ms = int(time.time() * 1000)
+          payload = {
+              "candidate": {
+                  "candidate_id": "phase63_runtime_smoke",
+                  "symbol": "BTCUSDT",
+                  "side": "BUY",
+                  "status": "ELIGIBLE_DEMO_CANDIDATE",
+                  "mode": "PAPER_ONLY",
+                  "execution_authorized": False,
+                  "expires_at_ms": now_ms + 5000
+              },
+              "quote": {
+                  "bid_price": 99.95,
+                  "ask_price": 100.05,
+                  "event_time_ms": now_ms,
+                  "synchronized": True,
+                  "stale": False,
+                  "integrity_error": False
+              },
+              "quantity": 0.01,
+              "filters": {"quantity_step": "0.001", "min_quantity": "0.001", "min_notional": "0.1", "price_tick": "0.01"},
+              "now_ms": now_ms
+          }
+          req = urllib.request.Request(
+              base + "/api/entry-simulation/evaluate",
+              data=json.dumps(payload).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+          with urllib.request.urlopen(req, timeout=20) as response:
+              simulated = json.loads(response.read().decode())
+          if simulated.get("status") != "SIMULATED_FILL":
+              raise SystemExit(f"Stage 6.3 deterministic runtime simulation failed: {simulated}")
+          fill = simulated.get("fill", {})
+          if fill.get("exchange_order_submission") is not False or fill.get("paper_order_submission") is not False or fill.get("live_execution_enabled") is not False:
+              raise SystemExit("Stage 6.3 runtime simulation attempted execution")
+          print("Stage 6.3 entry simulation endpoint: PASS")
+          print("Stage 6.3 simulated fill only; exchange/paper/live orders: false")
           stage = health.get("stage6_1", {})
           if stage.get("risk_storage_provider") != "supabase_postgres" or stage.get("risk_storage_ready") is not True:
               raise SystemExit("Durable PostgreSQL risk storage is not active")
