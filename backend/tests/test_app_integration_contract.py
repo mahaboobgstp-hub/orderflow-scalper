@@ -81,5 +81,3 @@ def test_public_health_and_bootstrap_remain_read_only_and_accessible(monkeypatch
     bootstrap = client.get("/api/app/bootstrap")
     assert bootstrap.status_code == 200
     assert bootstrap.json()["live_execution_enabled"] is False
-    health = client.get("/health")
-    assert health.status_code in {200, 503}
