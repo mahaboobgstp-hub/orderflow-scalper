@@ -9,7 +9,7 @@ from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
-from app.execution.risk_ledger import SQLiteRiskLedger
+from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.market_data.unified_engine import UnifiedMarketDataEngine
@@ -27,7 +27,7 @@ from app.services.paper_trading import PaperTradingEngine, set_persistence_enque
 from app.services.paper_persistence import PaperPersistenceWorker
 from app.services.backtesting import BacktestEngine
 from app.services.monitoring import MonitoringService
-from app.services.operator_control import router as operator_control_router, set_runtime, state as operator_control_state, _auth as control_auth
+from app.services.operator_control import router as operator_control_router, set_runtime, set_config_store, load_persisted_config, state as operator_control_state, _auth as control_auth
 from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 from app.services.trade_management import TradeManagementEngine, TradeManagementConfig
 from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
@@ -45,11 +45,117 @@ import time
 logging.basicConfig(level=os.getenv('LOG_LEVEL','INFO').upper(),format='%(asctime)s %(levelname)s %(name)s %(message)s')
 logger=logging.getLogger('orderflow-scalper')
 
+async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """Route one qualified nine-layer candidate through the protected Demo coordinator."""
+    if config.get("demo_auto_execution_enabled") is not True or config.get("entry_mode") != "AUTONOMOUS_DEMO":
+        return {"status": "BLOCKED", "reason": "OPERATOR_DEMO_EXECUTION_SWITCH_OFF"}
+    if not settings.execution_enabled:
+        return {"status": "BLOCKED", "reason": "SERVER_DEMO_EXECUTION_FEATURE_FLAG_OFF"}
+    if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
+        return {"status": "BLOCKED", "reason": "VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED"}
+    try:
+        kill = app.state.demo_risk_ledger.kill_switch_status()
+        if kill.get("active") is not False:
+            return {"status": "BLOCKED", "reason": "PERSISTENT_RISK_KILL_SWITCH_ACTIVE"}
+    except Exception:
+        return {"status": "BLOCKED", "reason": "PERSISTENT_RISK_LEDGER_UNAVAILABLE"}
+
+    if not isinstance(candidate, dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE":
+        return {"status": "BLOCKED", "reason": "STAGE_6_2_CANDIDATE_NOT_ELIGIBLE"}
+    symbol = str(candidate.get("symbol", "")).upper()
+    side = str(candidate.get("side", "")).upper()
+    if side not in {"BUY", "SELL"} or candidate.get("exchange") != "binance":
+        return {"status": "BLOCKED", "reason": "BINANCE_FUTURES_DEMO_ONLY"}
+    try:
+        client = app.state.demo_order_service.client
+        book = await client.get_book_ticker(symbol)
+        reference_price = float(book["askPrice"] if side == "BUY" else book["bidPrice"])
+        live_candidate = {**candidate, "exchange": "binance", "reference_price": reference_price}
+        filters = await app.state.demo_order_service.get_symbol_filters(symbol)
+        account = await client.get_account()
+        equity = float(account.get("totalWalletBalance", 0))
+        if not math.isfinite(equity) or equity <= 0:
+            return {"status": "REJECTED", "reason": "BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE"}
+
+        limits = RiskLimits(
+            max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
+            max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
+            max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+            max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
+            max_trades_per_day=int(config.get("max_trades_per_day", 20)),
+            max_open_positions=int(config.get("max_open_positions", 3)),
+            max_consecutive_losses=int(config.get("max_consecutive_losses", 3)),
+            max_leverage=float(config.get("max_leverage", 1)),
+            max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
+        )
+        risk_engine = app.state.phase6_risk_engine
+        risk_engine.limits = limits
+        stop_pct = float(config.get("initial_stop_loss_pct", 1.0))
+        rr = float(config.get("min_risk_reward", 1.5))
+        take_pct = min(99.0, stop_pct * rr)
+        leverage = int(min(float(config.get("max_leverage", 1)), 5))
+        requested_qty = min(float(settings.max_order_quantity), float(filters.get("max_quantity") or settings.max_order_quantity))
+        now_ms = int(time.time() * 1000)
+        sizing = risk_engine.calculate(
+            live_candidate, account_equity=equity, stop_loss_pct=stop_pct,
+            leverage=leverage, requested_quantity=requested_qty,
+            filters=filters, now_ms=now_ms,
+        )
+        if sizing.get("status") != "SIZED":
+            return {"status": "REJECTED", "reason": "PHASE_6_6_RISK_SIZING_REJECTED", "risk_sizing": sizing}
+        size = sizing["sizing"]
+        synthetic_fill = {
+            "simulation_id": "phase67_" + str(candidate.get("candidate_id")),
+            "candidate_id": candidate.get("candidate_id"), "symbol": symbol, "side": side,
+            "quantity_filled": size["quantity"], "fill_price": reference_price,
+            "fee": size["notional"] * size["fee_rate"], "status": "SIMULATED_FILL",
+            "mode": "PAPER_ONLY", "exchange_order_submission": False, "paper_order_submission": False,
+        }
+        protection = app.state.protective_exit_engine.plan(
+            synthetic_fill, stop_loss_pct=stop_pct, take_profit_pct=take_pct,
+            price_tick=filters["price_tick"],
+        )
+        if protection.get("status") != "PROTECTION_PLANNED":
+            return {"status": "REJECTED", "reason": "PROTECTIVE_PLAN_REJECTED", "protective_plan": protection}
+        reserved = risk_engine.reserve(live_candidate, sizing, now_ms=now_ms)
+        if reserved.get("status") != "RESERVED":
+            return {"status": "BLOCKED", "reason": "DURABLE_RISK_RESERVATION_REJECTED", "risk_reservation": reserved}
+        execution = await app.state.demo_order_service.execute_protected_demo_order(
+            idempotency_key=reserved["idempotency_key"], client_order_id=reserved["client_order_id"],
+            symbol=symbol, side=side, quantity=size["quantity"], entry_price=reference_price,
+            stop_loss_price=protection["plan"]["stop_loss_price"],
+            take_profit_price=protection["plan"]["take_profit_price"],
+            leverage=leverage, equity=equity, limits=limits,
+        )
+        return {
+            "status": "PROTECTED_DEMO_POSITION" if execution.get("status") == "PROTECTED" else execution.get("status"),
+            "mode": "BINANCE_FUTURES_DEMO_ONLY", "candidate_id": candidate.get("candidate_id"),
+            "risk_sizing": sizing, "risk_reservation": reserved,
+            "protective_plan": protection, "execution": execution, "live_execution_enabled": False,
+        }
+    except (OrderRejected, BinanceDemoError) as exc:
+        return {"status": "REJECTED", "reason": str(exc)[:240]}
+    except Exception as exc:
+        logger.exception("Autonomous Binance Demo execution failed")
+        try:
+            app.state.demo_risk_ledger.set_kill_switch(True, "AUTONOMOUS_DEMO_EXECUTION_FAILURE")
+        except Exception:
+            pass
+        return {"status": "HALTED", "reason": type(exc).__name__, "risk_kill_switch_requested": True}
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.monitoring_service=MonitoringService()
     app.state.database=database
     await database.start()
+    set_config_store(database)
+    try:
+        config_load = await load_persisted_config()
+        logger.info("Operator configuration loaded: persisted=%s version=%s", config_load["loaded"], config_load["version"])
+    except Exception as exc:
+        # Never block backend diagnostics on a config read failure. The defaults
+        # remain conservative and Demo execution is independently fail-closed.
+        logger.error("Persisted operator config unavailable; safe defaults retained: %s", type(exc).__name__)
     engine=UnifiedMarketDataEngine(); app.state.unified_market_data=engine
     def publish_synced_demo_book(book):
         # Per-symbol feeder publishes only synchronized, fresh sequence books.
@@ -121,11 +227,14 @@ async def lifespan(app: FastAPI):
     app.state.backtesting_engine=BacktestEngine()
     validation_session=ControlledPaperSession({"enabled":False}); app.state.controlled_paper_session=validation_session
     decision_engine=NineLayerDecisionEngine(operator_control_state["config"]); app.state.nine_layer_decision_engine=decision_engine
-    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session); app.state.autonomous_paper_runtime=runtime
+    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate); app.state.autonomous_paper_runtime=runtime
     set_runtime(runtime)
     callback=lambda exchange,payload: engine.process(exchange,payload)
     manager=ExchangeConnectionManager([
-        BinancePublicAdapter(enabled=settings.binance_public_enabled,symbol="BTCUSDT",on_message=callback),
+        # Keep the live Binance public adapter disabled: Binance Demo depth is
+        # supplied by MultiSymbolOrderBookFeeder and shares the same normalized
+        # exchange key. Mixing live depth into that key would contaminate Demo signals.
+        BinancePublicAdapter(enabled=False,symbol="BTCUSDT",on_message=callback),
         BybitPublicAdapter(enabled=settings.bybit_public_enabled,symbol=settings.bybit_public_symbol,on_message=callback),
         DeltaPublicAdapter(enabled=settings.delta_public_enabled,symbol=settings.delta_public_symbol,on_message=callback),
     ])
@@ -328,7 +437,7 @@ async def market_data_observability():
     primary=app.state.multi_symbol_feeder.status()
     unified=app.state.unified_market_data.get_status()
     exchanges=await app.state.exchange_manager.status()
-    return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY",
+    return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY","market_data_venue":"BINANCE_FUTURES_DEMO",
         "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
         "unified_market_data":unified,"exchange_connections":exchanges,
         "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
@@ -336,7 +445,7 @@ async def market_data_observability():
           "synchronized_book_count":sum(1 for b in unified.get("books",{}).values() if b.get("synchronized") and not b.get("stale")),
           "healthy_feed_count":sum(1 for e in exchanges.get("exchanges",[]) if e.get("connected") and e.get("last_message_age_seconds") is not None and e.get("last_message_age_seconds")<=unified.get("stale_after_seconds",3)),
           "feed_errors":sum(1 for e in exchanges.get("exchanges",[]) if e.get("last_error")),
-          "safety":"PUBLIC_FEEDS_ONLY; REAL_EXCHANGE_ORDERS_DISABLED"}}
+          "safety":"BINANCE_FUTURES_DEMO_ONLY; LIVE_EXECUTION_DISABLED; DEMO_ORDERS_REQUIRE_SERVER_GATES"}}
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()
@@ -582,7 +691,7 @@ async def paper_validation_stop():
 
 @app.get("/api/scanner/coins")
 async def scan_coins(limit:int=Query(default=20,ge=1,le=100),include_rejected:bool=False):
-    """On-demand market scan. It calls public Binance USD-M endpoints."""
+    """On-demand market scan. It calls Binance Futures Demo public endpoints only."""
     try:
         return await app.state.coin_scanner.scan(limit=limit,include_rejected=include_rejected)
     except Exception as exc:
@@ -596,7 +705,7 @@ async def scan_opportunities(
     max_spread_pct:float=Query(default=100,ge=0),
     include_filtered:bool=False,
 ):
-    """Read-only Phase C scan with transparent ranking and quality filters."""
+    """Read-only Phase C ranking over Binance Futures Demo public market data."""
     try:
         raw=await app.state.coin_scanner.scan(limit=100,include_rejected=True)
         ranked=app.state.opportunity_ranker.rank(raw.get("markets",[]))
@@ -767,6 +876,46 @@ async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3
         "execution_route_enabled":enabled,
         "live_execution_enabled":False,
     }
+
+@app.get("/api/phase6-demo/positions")
+async def phase6_demo_positions(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        client = app.state.demo_order_service.client
+        account = await client.get_account()
+        positions = await client.get_position_risk()
+        open_positions = []
+        for row in positions:
+            try:
+                amount = float(row.get("positionAmt", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(amount) and abs(amount) > 1e-12:
+                open_positions.append(row)
+        try:
+            closed_trades = await database.select(
+                "execution_risk_closed_trades",
+                columns="idempotency_key,symbol,net_pnl,closed_ms",
+                limit=50, order="closed_ms.desc"
+            )
+        except Exception:
+            closed_trades = []
+        return {
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "account": {
+                "total_wallet_balance": account.get("totalWalletBalance"),
+                "available_balance": account.get("availableBalance"),
+                "total_unrealized_profit": account.get("totalUnrealizedProfit"),
+                "assets": account.get("assets", []),
+            },
+            "positions": open_positions,
+            "position_count": len(open_positions),
+            "closed_trades": closed_trades or [],
+            "live_execution_enabled": False,
+            "observed_at_ms": int(time.time() * 1000),
+        }
+    except (BinanceDemoError, Exception) as exc:
+        raise HTTPException(status_code=502, detail=f"Binance Futures Demo position read failed: {type(exc).__name__}") from exc
 
 @app.post("/api/phase6-demo/execute-candidate")
 async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_control_token: str | None = Header(default=None)):
@@ -946,7 +1095,11 @@ async def demo_risk_ledger_reset(request:DemoRiskResetRequest, x_control_token: 
         if status["active_reservations"]:
             raise HTTPException(status_code=409,detail="Cannot reset while active reservations exist.")
         result=app.state.demo_risk_ledger.set_kill_switch(False,"OPERATOR_GUARDED_RESET")
-        return {"reset":True,"kill_switch":result,"execution_still_locked":True,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        # The Demo activation endpoint also halts the shared decision gate.
+        # Clear that companion in-memory halt only after the durable Demo ledger
+        # reset has succeeded and all reservations have been confirmed absent.
+        app.state.risk_management_engine.set_kill_switch(False)
+        return {"reset":True,"kill_switch":result,"decision_gate_kill_switch":app.state.risk_management_engine.kill_switch_status(),"execution_still_locked":True,"mode":"BINANCE_FUTURES_DEMO_ONLY"}
     except HTTPException:
         raise
     except Exception as exc:

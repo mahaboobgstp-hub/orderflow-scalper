@@ -64,7 +64,7 @@ def test_layer6_configurable_thresholds_apply():
 
 @pytest.mark.parametrize("config",[
     {"max_spread_pct":0}, {"max_spread_pct":-1},
-    {"min_24h_volume_usd":0}, {"min_24h_volume_usd":-5},
+    {"min_24h_volume_usd":-5},
     {"max_spread_pct":float("nan")}, {"min_24h_volume_usd":float("inf")}
 ])
 def test_layer6_invalid_threshold_config_falls_back_to_safe_defaults(config):
@@ -72,3 +72,30 @@ def test_layer6_invalid_threshold_config_falls_back_to_safe_defaults(config):
     assert l6(r)["direction"]=="NEUTRAL"
     assert l6(r)["data"]["spread_limit_pct"]==0.12
     assert l6(r)["data"]["volume_minimum"]==5_000_000
+
+def test_layer6_minimum_orderbook_depth_is_enforced():
+    config={"min_liquidity_usd":50_000}
+    passed=eval_market({"spread_pct":0.08,"quote_volume_24h":5_000_000,"liquidity_usd":60_000},config)
+    blocked=eval_market({"spread_pct":0.08,"quote_volume_24h":5_000_000,"liquidity_usd":49_999},config)
+    missing=eval_market({"spread_pct":0.08,"quote_volume_24h":5_000_000},config)
+    assert l6(passed)["direction"]=="NEUTRAL"
+    assert l6(passed)["data"]["depth_valid"] is True
+    assert l6(blocked)["direction"]=="BLOCK"
+    assert l6(blocked)["data"]["depth_valid"] is False
+    assert l6(missing)["direction"]=="BLOCK"
+
+
+def test_layer6_zero_volume_threshold_is_explicitly_allowed():
+    result=eval_market({"spread_pct":0.08,"quote_volume_24h":1},{"min_24h_volume_usd":0})
+    assert l6(result)["direction"]=="NEUTRAL"
+    assert l6(result)["data"]["volume_minimum"]==0
+
+
+def test_market_regime_filter_toggle_removes_l7_directional_evidence():
+    result=NineLayerDecisionEngine({"market_regime_filter_enabled":False}).evaluate(
+        "BTCUSDT",{"market":{"range_24h_pct":5,"price_change_24h_pct":3}},
+        risk={"allowed":True,"blockers":[]},
+    )
+    layer=result["layers"]["volatility_regime"]
+    assert layer["available"] is False
+    assert layer["reasons"]==["Market-regime filter disabled by operator"]

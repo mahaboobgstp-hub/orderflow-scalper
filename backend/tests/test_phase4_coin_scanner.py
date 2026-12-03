@@ -3,6 +3,9 @@ from unittest.mock import patch
 from app.services.coin_scanner import CoinMarketScanner
 
 class ScannerTests(unittest.TestCase):
+    def test_scanner_is_pinned_to_binance_futures_demo_host(self):
+        self.assertEqual(CoinMarketScanner.BASE_URL, "https://demo-fapi.binance.com")
+
     def test_numeric_and_score_helpers(self):
         self.assertEqual(CoinMarketScanner._number("12.5"), 12.5)
         self.assertEqual(CoinMarketScanner._number("bad"), 0.0)

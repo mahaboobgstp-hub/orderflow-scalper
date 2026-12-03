@@ -42,3 +42,29 @@ No live Binance endpoint is accepted by BinanceDemoClient. The execution route i
 ## Acceptance gate
 
 Stage 6.7 passes only after CI, deployed Demo read-only account/book-ticker checks, feature-flag/kill-switch lock checks and mocked end-to-end coordinator tests pass. Actual Demo order submission is a separately controlled runtime operation; this stage never enables it automatically.
+
+
+## Autonomous Controls and Runtime Integration — 2026-12-04
+
+- Operator Controls are stored as versioned records in Supabase `strategy_config`; the newest active version is restored before runtime construction.
+- The backend validates risk/strategy controls and applies them to the nine-layer decision engine and scanner: direction, strategy switches, market-regime filter, minimum 24-hour volume, minimum order-book depth, opportunity score, scan interval, symbol limit, leverage, exposure, stop risk, daily loss, trade count, open-position count, and per-symbol cooldown.
+- The autonomous scanner uses the Binance Futures Demo REST host. The live Binance public adapter is disabled to prevent live order-book data from contaminating the Demo signal stream.
+- In `AUTONOMOUS_DEMO` mode, eligible Stage 6.2 candidates are routed through the Phase 6.6 risk sizing, Stage 6.1 durable reservation, and protected Stage 6.7 order coordinator. The runtime does not use the paper simulator for entries in this mode.
+- Automatic entry requires both the saved operator switch and `DEMO_EXECUTION_ENABLED`, verified Supabase PostgreSQL risk storage, a cleared persistent kill switch, fresh Demo quotes, exchange filters, one-way flat-position preflight, idempotent reservation, and confirmed stop-loss/take-profit acknowledgements.
+- The app can read authenticated Demo account balances, open exchange positions, and durable closed-trade net P&L.
+- Trailing stop and trailing take-profit switches remain paper-simulator controls. Demo entries currently use a fixed initial stop and take-profit derived from the minimum risk/reward setting; break-even management is not active on Demo exchange positions.
+
+### Current safety state
+
+- `DEMO_EXECUTION_ENABLED`: remains disabled until CI and deployed Demo read-only preflight pass.
+- Persistent risk kill switch: remains active.
+- Operator Demo auto-execution switch: defaults to false.
+- No live Binance API host or live order endpoint is enabled.
+- No exchange order has been submitted as part of this integration work.
+
+### Verification
+
+- Backend full regression suite and frontend build: passed on integration branch commit `87fc75fa`.
+- Infrastructure contract checks: passed on the same commit.
+- Stage 6.1, Phase 6.7 and remaining dependent certification workflows: pending completion at the time of this update.
+- Deployment and authenticated Demo read-only preflight remain pending.

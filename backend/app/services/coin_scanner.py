@@ -1,5 +1,5 @@
-"""Phase 4: Binance USD-M futures coin universe and scalping suitability scanner.
-Public REST only; no trading or private endpoints.
+"""Binance Futures Demo coin universe and scalping suitability scanner.
+Public Demo REST only; no live market host, private endpoint, or order route.
 """
 from __future__ import annotations
 import asyncio
@@ -10,7 +10,7 @@ import httpx
 
 
 class CoinMarketScanner:
-    BASE_URL = "https://fapi.binance.com"
+    BASE_URL = "https://demo-fapi.binance.com"
 
     def __init__(
         self,
@@ -215,7 +215,7 @@ class CoinMarketScanner:
                 selected += [m for m in markets if m["status"] == "REJECT"][:limit]
             result = {
                 "scanner": "phase4_coin_market_selection",
-                "exchange": "binance_usdm",
+                "exchange": "binance_usdm_demo",
                 "scanned_at_ms": int(time.time() * 1000),
                 "total_symbols_scanned": len(markets),
                 "candidate_count": len(candidates),

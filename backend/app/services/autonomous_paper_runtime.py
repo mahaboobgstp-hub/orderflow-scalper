@@ -1,4 +1,4 @@
-"""Operator-controlled paper runtime with nine-layer evaluation; paper-only execution."""
+"""Operator-controlled nine-layer runtime with isolated paper and guarded Binance Demo execution modes."""
 from __future__ import annotations
 import asyncio, time
 from datetime import datetime, timezone
@@ -8,12 +8,14 @@ from app.services.signal_to_trade import SignalToTradeEngine
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
         self.decision_engine=decision_engine; self.repository=repository; self.validation_session=validation_session
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
+        self.demo_execution_callback=demo_execution_callback
+        self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         self._task=None; self._running=False; self._paused=False
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None
@@ -21,12 +23,12 @@ class AutonomousPaperRuntime:
 
     def status(self):
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"PAPER_ONLY","automatic_exchange_order_execution":False,"automatic_paper_execution":True,"scan_count":self._scan_count,
+            "mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY","automatic_exchange_order_execution":False,"demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"automatic_paper_execution":self.config.get("entry_mode")=="AUTONOMOUS_PAPER","demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,"last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
-            "risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},"guardrails":["No exchange orders","Paper simulator only","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
+            "risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},"guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     def apply_config(self,config):
         self.config=dict(config)
@@ -61,20 +63,32 @@ class AutonomousPaperRuntime:
     def _evaluate_symbol(self, market, broader_context):
         symbol=str(market.get("symbol","")).upper()
         if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine: return None
-        exchange_order=[x for x in ("binance","bybit","delta") if self.config.get("exchange_enabled",{}).get(x,True)]
+        cfg=self.config
+        exchange_order=["binance"] if cfg.get("entry_mode") == "AUTONOMOUS_DEMO" else [x for x in ("binance","bybit","delta") if self.config.get("exchange_enabled",{}).get(x,True)]
         book=None; trades=[]; exchange=None
         for ex in exchange_order:
             candidate=self.market_data.get_book(ex,symbol)
             if candidate and candidate.get("synchronized") and not candidate.get("stale") and not candidate.get("integrity_error"):
                 book=candidate; exchange=ex; trades=self.market_data.get_recent_trades(ex,symbol,500); break
+        depth_usd=None
+        if isinstance(book,dict):
+            try:
+                depth_usd=sum(float(level[0])*float(level[1]) for level in (book.get("bids",[])[:10]+book.get("asks",[])[:10]))
+            except (TypeError,ValueError,IndexError,OverflowError):
+                depth_usd=None
         market_data={"spread_pct":market.get("spread_pct"),"quote_volume_24h":market.get("quote_volume_24h"),
-            "range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct")}
+            "liquidity_usd":depth_usd,"range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct")}
         inputs={"market":market_data,"broader_context":broader_context}
+        enabled=cfg.get("strategy_enabled",{})
         if book:
-            inputs["imbalance"]=self._detect(self.imbalance,book,trades,10)
-            inputs["absorption"]=self._detect(self.absorption,book,trades,15)
-            inputs["zones"]=self._detect(self.zones,book,trades,300)
-            inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
+            if enabled.get("order_book_imbalance",True):
+                inputs["imbalance"]=self._detect(self.imbalance,book,trades,10)
+            if enabled.get("absorption",True):
+                inputs["absorption"]=self._detect(self.absorption,book,trades,15)
+            if enabled.get("liquidity_zones",True):
+                inputs["zones"]=self._detect(self.zones,book,trades,300)
+            if enabled.get("trade_flow_momentum",True):
+                inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
         account=self.paper_engine.account()
         equity=float(account.get("equity",0)); risk_basis=float(account.get("initial_equity",equity)); positions=len(self.paper_engine.positions); cfg=self.config
         risk=self.risk_engine.evaluate_runtime_gate(account_equity=equity,closed_trades=self.paper_engine.closed_trades,
@@ -83,6 +97,10 @@ class AutonomousPaperRuntime:
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
         result["exchange"]=exchange; result["price"]=market.get("last_price")
+        allowed_direction=str(cfg.get("trading_direction","BOTH")).upper()
+        if (result.get("decision")=="BUY" and allowed_direction=="SHORT") or (result.get("decision")=="SELL" and allowed_direction=="LONG"):
+            result["decision"]="HOLD"; result["side"]="NEUTRAL"; result["entry_eligible"]=False
+            result.setdefault("reasons",[]).append("Operator trading-direction control blocked this side")
         # Stage 6.2 converts only fully-qualified nine-layer signals into short-lived
         # Demo candidates. This boundary is read-only and cannot submit paper or
         # exchange orders; Stage 6.3 onward consumes the candidate separately.
@@ -98,7 +116,7 @@ class AutonomousPaperRuntime:
         if self.validation_session:
             session_allowed,session_blockers=self.validation_session.entry_gate(result.get("side","NEUTRAL"),bool(book),equity,positions)
         result["controlled_session_gate"]={"allowed":session_allowed,"blockers":session_blockers,"session_state":self.validation_session.state if self.validation_session else "NOT_CONFIGURED"}
-        if result.get("entry_eligible") and not risk_blockers and session_allowed:
+        if result.get("entry_eligible") and not risk_blockers and session_allowed and cfg.get("entry_mode", "AUTONOMOUS_PAPER") == "AUTONOMOUS_PAPER":
             side="long" if result.get("side")=="BUY" else "short"
             price=float(market.get("last_price") or 0)
             stop_pct=float(cfg.get("initial_stop_loss_pct",cfg.get("trailing_stop_pct",1.0)))
@@ -136,7 +154,7 @@ class AutonomousPaperRuntime:
 
     async def _persist_decision(self, result):
         symbol=result.get("symbol","")
-        signature=(result.get("decision"),result.get("side"),result.get("paper_execution",{}).get("status"))
+        signature=(result.get("decision"),result.get("side"),result.get("paper_execution",{}).get("status"),result.get("demo_execution",{}).get("status"))
         if not self.repository:
             result["decision_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
             result["signal_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
@@ -150,7 +168,7 @@ class AutonomousPaperRuntime:
         try:
             rows=await self.repository.decision(symbol,result.get("decision","HOLD"),score=result.get("score"),
                 layers=result.get("layers",{}),rationale={"reasons":result.get("reasons",[]),"paper_execution":result.get("paper_execution",{})},
-                market_context={"exchange":result.get("exchange"),"price":result.get("price"),"mode":"PAPER_ONLY"})
+                market_context={"exchange":result.get("exchange"),"price":result.get("price"),"mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY"})
             decision_id=rows[0].get("id") if isinstance(rows,list) and rows and isinstance(rows[0],dict) else rows.get("id") if isinstance(rows,dict) else None
             self._logged_signatures[symbol]=signature
             if decision_id:
@@ -161,8 +179,8 @@ class AutonomousPaperRuntime:
             if result.get("decision") in ("BUY","SELL"):
                 try:
                     signal_rows=await self.repository.signal(symbol,result["side"],"NINE_LAYER_CONSENSUS",
-                        confidence=result.get("consensus_ratio"),status="paper_executed" if result.get("paper_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
-                        data={"score":result.get("score"),"layer_results":result.get("layers"),"paper_only":True},decision_log_id=decision_id)
+                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "paper_executed" if result.get("paper_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
+                        data={"score":result.get("score"),"layer_results":result.get("layers"),"mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY","paper_only":self.config.get("entry_mode")!="AUTONOMOUS_DEMO"},decision_log_id=decision_id)
                     signal_id=signal_rows[0].get("id") if isinstance(signal_rows,list) and signal_rows and isinstance(signal_rows[0],dict) else signal_rows.get("id") if isinstance(signal_rows,dict) else None
                     if signal_id:
                         self._signal_record_ids[symbol]=signal_id
@@ -188,6 +206,8 @@ class AutonomousPaperRuntime:
         while self._running:
             if not self._paused:
                 try:
+                    if hasattr(self.scanner,"min_quote_volume_usdt"):
+                        self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
                     scan=await self.scanner.scan(limit=min(100,int(self.config.get("max_watchlist_symbols",100))),include_rejected=False)
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     watched=[m for m in markets if m.get("symbol") in watch]
@@ -218,6 +238,28 @@ class AutonomousPaperRuntime:
                     for market in filtered[:min(20,int(self.config.get("decision_scan_limit",20)))]:
                         result=self._evaluate_symbol(market,broader)
                         if result:
+                            candidate=(result.get("signal_to_trade") or {}).get("candidate")
+                            if (self.demo_execution_callback and self.config.get("entry_mode") == "AUTONOMOUS_DEMO"
+                                and self.config.get("demo_auto_execution_enabled") is True
+                                and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
+                                symbol=str(candidate.get("symbol","")).upper()
+                                now=time.time()
+                                cooldown=max(0,int(self.config.get("cooldown_seconds",300)))
+                                last=self._last_demo_attempt_by_symbol.get(symbol,0)
+                                if now-last >= cooldown:
+                                    try:
+                                        demo_result=await self.demo_execution_callback(candidate,self.config)
+                                        result["demo_execution"]=demo_result
+                                        if not isinstance(demo_result,dict) or demo_result.get("status") != "BLOCKED":
+                                            self._last_demo_attempt_by_symbol[symbol]=now
+                                    except Exception as demo_exc:
+                                        self._last_demo_attempt_by_symbol[symbol]=now
+                                        result["demo_execution"]={"status":"ERROR","reason":type(demo_exc).__name__}
+                                        self._last_error=f"Demo execution: {type(demo_exc).__name__}"
+                                else:
+                                    result["demo_execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last)))}
+                            else:
+                                result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
                             decision_rows.append(result); self._last_decisions_by_symbol[result["symbol"]]=result
                     self._decisions=decision_rows[-100:]
                     for decision in decision_rows:
@@ -225,7 +267,7 @@ class AutonomousPaperRuntime:
                     self._last_scan={"scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
                         "shortlist_count":len(filtered),"watchlist_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in watched],
                         "top_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in filtered[:10]],
-                        "entry_status":"Nine-layer decisions and guarded paper execution integrated; live exchange execution disabled",
+                        "entry_status":"Nine-layer Demo candidates are routed only through the guarded Binance Futures Demo coordinator; server-side feature flag, PostgreSQL risk ledger and persistent kill switch remain mandatory",
                         "decision_summary":{"evaluated":len(decision_rows),"buy":sum(x["decision"]=="BUY" for x in decision_rows),"sell":sum(x["decision"]=="SELL" for x in decision_rows),"hold":sum(x["decision"]=="HOLD" for x in decision_rows),"reject":sum(x["decision"]=="REJECT" for x in decision_rows)}}
                     self._last_scan_time=time.time(); self._scan_count+=1; self._last_error=None
                 except Exception as exc:
