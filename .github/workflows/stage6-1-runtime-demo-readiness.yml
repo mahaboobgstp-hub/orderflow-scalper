@@ -148,6 +148,8 @@ jobs:
           pm_status = get("/api/position-management/status")
           if pm_status.get("stage") != "6.5" or pm_status.get("engine") != "simulated_position_manager":
               raise SystemExit("Stage 6.5 position manager is not active")
+          if pm_status.get("durable_storage_configured") is not True or pm_status.get("durable_storage_ready") is not True:
+              raise SystemExit("Stage 6.5 PostgreSQL simulated-position persistence is not active")
           open_req = urllib.request.Request(
               base + "/api/position-management/open",
               data=json.dumps({"entry_fill": fill, "protection_plan": plan, "now_ms": now_ms}).encode(),
