@@ -1,6 +1,6 @@
 # Stage 6.2 — Signal-to-Trade Qualification
 
-**Status:** Implementation complete; final CI and deployed runtime verification in progress.  
+**Status:** CERTIFIED — 2026-12-03.  
 **Mode:** PAPER_ONLY. Candidate qualification only; no paper order or exchange order is submitted.
 
 ## Purpose
@@ -50,3 +50,32 @@ The autonomous runtime attaches candidate qualification to each decision trace b
 ## Acceptance gate
 
 Stage 6.2 passes only after focused tests, the full backend regression suite, CI and deployed read-only runtime verification all pass. No exchange order placement is part of this stage.
+
+
+## Final verification record — 2026-12-03
+
+| Gate | Evidence | Result |
+|---|---|---|
+| Focused Stage 6.2 tests | 23 passed | PASS |
+| Full backend regression | 644 passed, 1 non-failing deprecation warning, 15 subtests passed | PASS |
+| Backend compile | Phase 6.2 CI workflow | PASS |
+| Backend infrastructure / contract checks | CI workflow | PASS |
+| Docker build | CI workflow | PASS |
+| Bandit static scan | No issues identified | PASS |
+| Dependency audit | No known vulnerabilities found | PASS |
+| Vercel checks | Both project checks passed on the Stage 6.2 checkpoint | PASS |
+| Render deployment | Main branch deployment live with candidate service | PASS |
+| Runtime candidate endpoint | /api/signal-to-trade/status reports Stage 6.2, PAPER_ONLY and read-only flags | PASS |
+| Demo runtime diagnostics | Public REST and authenticated account read connected; no order placement | PASS |
+
+The deployed runtime check confirmed:
+- Candidate qualification endpoint active.
+- Exchange order submission false.
+- Paper order submission false.
+- Live execution disabled.
+- PostgreSQL risk storage active.
+- Persistent kill switch active.
+- Binance Futures Demo authenticated account read connected.
+- No order placement attempted.
+
+**Final decision: STAGE 6.2 CERTIFIED — READ-ONLY DEMO CANDIDATE QUALIFICATION.**
