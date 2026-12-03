@@ -97,6 +97,7 @@ async def lifespan(app: FastAPI):
         app.state.demo_risk_reconciliation={"attempted":False,"complete":False,"failures":["STARTUP_RECONCILIATION_EXCEPTION"],"kill_switch_cleared":False}
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
+    app.state.entry_simulator=EntrySimulator()
     persistence_worker=PaperPersistenceWorker(repository)
     app.state.paper_persistence_worker=persistence_worker
     recovered=await persistence_worker.restore_state(app.state.paper_trading_engine)
@@ -412,6 +413,24 @@ async def signal_to_trade_status():
         "automatic_exchange_order_execution":False,
         "live_execution_enabled":False,
     }
+
+@app.get("/api/entry-simulation/status")
+async def entry_simulation_status():
+    return app.state.entry_simulator.status()
+
+@app.post("/api/entry-simulation/evaluate")
+async def entry_simulation_evaluate(request: dict[str, Any]):
+    try:
+        return app.state.entry_simulator.simulate(
+            request.get("candidate"),
+            request.get("quote"),
+            quantity=request.get("quantity"),
+            filters=request.get("filters"),
+            now_ms=request.get("now_ms"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
 
 @app.get("/api/paper/validation/status")
 async def paper_validation_status():
