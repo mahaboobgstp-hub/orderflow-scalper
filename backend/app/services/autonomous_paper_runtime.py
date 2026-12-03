@@ -1,4 +1,4 @@
-"""Operator-controlled paper runtime with nine-layer evaluation; paper-only execution."""
+"""Operator-controlled nine-layer runtime with isolated paper and guarded Binance Demo execution modes."""
 from __future__ import annotations
 import asyncio, time
 from datetime import datetime, timezone
@@ -23,12 +23,12 @@ class AutonomousPaperRuntime:
 
     def status(self):
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"PAPER_ONLY","automatic_exchange_order_execution":False,"demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"automatic_paper_execution":self.config.get("entry_mode")=="AUTONOMOUS_PAPER","demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
+            "mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY","automatic_exchange_order_execution":False,"demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"automatic_paper_execution":self.config.get("entry_mode")=="AUTONOMOUS_PAPER","demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,"last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
-            "risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},"guardrails":["No exchange orders","Paper simulator only","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
+            "risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},"guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     def apply_config(self,config):
         self.config=dict(config)
@@ -138,7 +138,7 @@ class AutonomousPaperRuntime:
 
     async def _persist_decision(self, result):
         symbol=result.get("symbol","")
-        signature=(result.get("decision"),result.get("side"),result.get("paper_execution",{}).get("status"))
+        signature=(result.get("decision"),result.get("side"),result.get("paper_execution",{}).get("status"),result.get("demo_execution",{}).get("status"))
         if not self.repository:
             result["decision_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
             result["signal_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
@@ -152,7 +152,7 @@ class AutonomousPaperRuntime:
         try:
             rows=await self.repository.decision(symbol,result.get("decision","HOLD"),score=result.get("score"),
                 layers=result.get("layers",{}),rationale={"reasons":result.get("reasons",[]),"paper_execution":result.get("paper_execution",{})},
-                market_context={"exchange":result.get("exchange"),"price":result.get("price"),"mode":"PAPER_ONLY"})
+                market_context={"exchange":result.get("exchange"),"price":result.get("price"),"mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY"})
             decision_id=rows[0].get("id") if isinstance(rows,list) and rows and isinstance(rows[0],dict) else rows.get("id") if isinstance(rows,dict) else None
             self._logged_signatures[symbol]=signature
             if decision_id:
@@ -163,8 +163,8 @@ class AutonomousPaperRuntime:
             if result.get("decision") in ("BUY","SELL"):
                 try:
                     signal_rows=await self.repository.signal(symbol,result["side"],"NINE_LAYER_CONSENSUS",
-                        confidence=result.get("consensus_ratio"),status="paper_executed" if result.get("paper_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
-                        data={"score":result.get("score"),"layer_results":result.get("layers"),"paper_only":True},decision_log_id=decision_id)
+                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "paper_executed" if result.get("paper_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
+                        data={"score":result.get("score"),"layer_results":result.get("layers"),"mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY","paper_only":self.config.get("entry_mode")!="AUTONOMOUS_DEMO"},decision_log_id=decision_id)
                     signal_id=signal_rows[0].get("id") if isinstance(signal_rows,list) and signal_rows and isinstance(signal_rows[0],dict) else signal_rows.get("id") if isinstance(signal_rows,dict) else None
                     if signal_id:
                         self._signal_record_ids[symbol]=signal_id
