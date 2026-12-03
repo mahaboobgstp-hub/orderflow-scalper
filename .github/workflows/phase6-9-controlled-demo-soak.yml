@@ -83,6 +83,9 @@ jobs:
               if demo.get("demo_execution_feature_flag") is not False or demo.get("execution_route_enabled") is not False:
                   raise SystemExit(f"sample {i}: Demo execution must remain locked")
 
+              position_status = get("/api/position-management/status")
+              if position_status.get("stage") != "6.5" or position_status.get("durable_storage_ready") is not True:
+                  raise SystemExit(f"sample {i}: durable position persistence unavailable")
               recovery = get("/api/phase6-recovery/status")
               if recovery.get("stage") != "6.8" or recovery.get("reconciliation", {}).get("complete") is not True:
                   raise SystemExit(f"sample {i}: recovery incomplete: {recovery}")
