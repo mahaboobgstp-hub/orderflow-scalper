@@ -105,6 +105,17 @@ class Phase6RiskEngine:
             return self._rejected(blockers)
 
         stop = entry * (1 - stop_pct / 100) if side == "BUY" else entry * (1 + stop_pct / 100)
+        tick = _finite(filters.get("price_tick", 0.0))
+        if tick is None or tick < 0:
+            return self._rejected(["INVALID_EXCHANGE_FILTERS"])
+        if tick > 0:
+            from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+            stop_dec = Decimal(str(stop))
+            tick_dec = Decimal(str(tick))
+            rounding = ROUND_FLOOR if side == "BUY" else ROUND_CEILING
+            stop = float((stop_dec / tick_dec).to_integral_value(rounding=rounding) * tick_dec)
+        if (side == "BUY" and not 0 < stop < entry) or (side == "SELL" and not 0 < entry < stop):
+            return self._rejected(["STOP_NOT_PROTECTIVE_AFTER_TICK_ROUNDING"])
         unit_risk = abs(entry - stop) + (entry + stop) * self.fee_rate
         risk_budget = equity * self.limits.max_risk_per_trade_pct / 100
         notional_cap = equity * self.limits.max_position_notional_pct / 100
