@@ -101,9 +101,21 @@ jobs:
               with urllib.request.urlopen(base + path, timeout=30) as response:
                   return json.loads(response.read().decode())
 
-          health = get("/health")
-          ready = get("/ready")
-          if health.get("status") != "ok" or ready.get("status") != "ready":
+          health = None
+          ready = None
+          last_error = None
+          for attempt in range(18):
+              try:
+                  health = get("/health")
+                  ready = get("/ready")
+                  if health.get("status") == "ok" and ready.get("status") == "ready":
+                      break
+              except (urllib.error.URLError, TimeoutError) as exc:
+                  last_error = exc
+              if attempt == 17:
+                  raise SystemExit(f"Deployed application health/readiness unavailable: {last_error}")
+              time.sleep(10)
+          if not isinstance(health, dict) or not isinstance(ready, dict) or health.get("status") != "ok" or ready.get("status") != "ready":
               raise SystemExit("Deployed application health/readiness failed")
           if health.get("live_execution_enabled") is not False or ready.get("live_execution_enabled") is not False:
               raise SystemExit("Live execution must remain disabled")
