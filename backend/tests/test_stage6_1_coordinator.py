@@ -67,7 +67,7 @@ async def test_guarded_demo_coordinator_reserves_fills_and_confirms_both_protect
         client_order_id="entry_coordinator_success",
         symbol="BTCUSDT", side="BUY", quantity=0.01,
         entry_price=100000, stop_loss_price=95000,
-        take_profit_price=105000, leverage=1, equity=10000,
+        take_profit_price=105000, leverage=1, equity=12000,
     )
     assert result["status"] == "PROTECTED"
     assert result["protection"]["protected"] is True
@@ -84,7 +84,7 @@ async def test_guarded_demo_coordinator_keeps_unknown_submission_reserved_and_ha
             client_order_id="entry_coordinator_timeout",
             symbol="BTCUSDT", side="BUY", quantity=0.01,
             entry_price=100000, stop_loss_price=95000,
-            take_profit_price=105000, leverage=1, equity=10000,
+            take_profit_price=105000, leverage=1, equity=12000,
         )
     assert ledger.get_reservation("coordinator-timeout")["status"] == "UNKNOWN"
     assert ledger.kill_switch_status()["active"] is True
@@ -98,7 +98,7 @@ async def test_guarded_demo_coordinator_cancels_remainder_and_protects_partial_f
         client_order_id="entry_coordinator_partial",
         symbol="BTCUSDT", side="BUY", quantity=0.01,
         entry_price=100000, stop_loss_price=95000,
-        take_profit_price=105000, leverage=1, equity=10000,
+        take_profit_price=105000, leverage=1, equity=12000,
     )
     assert client.cancelled is True
     assert result["status"] == "PROTECTED"
