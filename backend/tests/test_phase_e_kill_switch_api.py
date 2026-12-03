@@ -227,18 +227,31 @@ async def test_phase_e_legacy_paper_snapshot_without_halt_flag_fails_closed():
 async def test_phase_e_exchange_enabled_config_uses_exchange_keys(monkeypatch):
     from app.services import operator_control
     old_runtime=operator_control.runtime
+    old_store=operator_control.config_store
+    old_version=operator_control.config_version
     old_config=dict(operator_control.state["config"])
     old_events=list(operator_control.state["events"])
     old_updated=operator_control.state["updated_at"]
+    class StoreStub:
+        async def select(self, *args, **kwargs):
+            return []
+        async def insert(self, *args, **kwargs):
+            return None
+        async def update(self, *args, **kwargs):
+            return None
     operator_control.set_runtime(None)
+    operator_control.set_config_store(StoreStub())
     monkeypatch.setenv("CONTROL_API_TOKEN","test-control-token")
     try:
         request=operator_control.ConfigRequest(config={"exchange_enabled":{"binance":True,"bybit":False,"delta":False}})
-        result=operator_control.update_config(request,"test-control-token")
+        result=await operator_control.update_config(request,"test-control-token")
         assert result["accepted"] is True
+        assert result["persisted"] is True
         assert operator_control.state["config"]["exchange_enabled"]["binance"] is True
     finally:
         operator_control.set_runtime(old_runtime)
+        operator_control.set_config_store(old_store)
+        operator_control.config_version=old_version
         operator_control.state["config"].clear()
         operator_control.state["config"].update(old_config)
         operator_control.state["events"]=old_events
