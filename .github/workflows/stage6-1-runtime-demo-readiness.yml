@@ -144,6 +144,65 @@ jobs:
               raise SystemExit("Stage 6.4 protective exit attempted execution")
           print("Stage 6.4 protective plan and stop-loss trigger: PASS")
           print("Stage 6.4 simulated exit only; exchange/paper/live orders: false")
+
+          pm_status = get("/api/position-management/status")
+          if pm_status.get("stage") != "6.5" or pm_status.get("engine") != "simulated_position_manager":
+              raise SystemExit("Stage 6.5 position manager is not active")
+          open_req = urllib.request.Request(
+              base + "/api/position-management/open",
+              data=json.dumps({"entry_fill": fill, "protection_plan": plan, "now_ms": now_ms}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+          with urllib.request.urlopen(open_req, timeout=20) as response:
+              opened = json.loads(response.read().decode())
+          if opened.get("status") != "OPENED_SIMULATED":
+              raise SystemExit(f"Stage 6.5 simulated position open failed: {opened}")
+          position = opened.get("position", {})
+          mark_bid = fill["fill_price"] * 1.012 - 0.005
+          mark_quote = {
+              "bid_price": mark_bid,
+              "ask_price": mark_bid + 0.01,
+              "event_time_ms": now_ms,
+              "synchronized": True,
+              "stale": False,
+              "integrity_error": False
+          }
+          mark_req = urllib.request.Request(
+              base + "/api/position-management/mark",
+              data=json.dumps({"symbol": "BTCUSDT", "quote": mark_quote, "now_ms": now_ms}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+          with urllib.request.urlopen(mark_req, timeout=20) as response:
+              marked = json.loads(response.read().decode())
+          if marked.get("status") != "MARKED" or marked.get("position", {}).get("trailing_active") is not True:
+              raise SystemExit(f"Stage 6.5 trailing-stop state update failed: {marked}")
+          partial_req = urllib.request.Request(
+              base + "/api/position-management/partial-exit",
+              data=json.dumps({"symbol": "BTCUSDT", "exit_id": "phase65_runtime_partial", "quantity": 0.005, "exit_price": mark_bid, "now_ms": now_ms}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+          with urllib.request.urlopen(partial_req, timeout=20) as response:
+              partial = json.loads(response.read().decode())
+          if partial.get("status") != "PARTIALLY_CLOSED" or partial.get("position", {}).get("remaining_quantity") <= 0:
+              raise SystemExit(f"Stage 6.5 partial exit failed: {partial}")
+          if partial.get("exchange_order_submission") is not False or partial.get("paper_order_submission") is not False:
+              raise SystemExit("Stage 6.5 position manager attempted execution")
+          print("Stage 6.5 open/mark/trailing/partial-exit lifecycle: PASS")
+          print("Stage 6.5 exchange/paper/live orders: false")
+
+          risk_status = get("/api/phase6-risk/status")
+          if risk_status.get("stage") != "6.6" or risk_status.get("engine") != "phase6_risk_sizing_and_reservation":
+              raise SystemExit("Stage 6.6 risk engine is not active")
+          ledger_state = risk_status.get("persistent_ledger", {})
+          if risk_status.get("persistent_ledger_configured") is not True or ledger_state.get("status") != "VERIFIED" or ledger_state.get("kill_switch_active") is not True:
+              raise SystemExit("Stage 6.6 persistent risk ledger/kill-switch readiness failed")
+          if risk_status.get("exchange_order_submission") is not False or risk_status.get("paper_order_submission") is not False or risk_status.get("live_execution_enabled") is not False:
+              raise SystemExit("Stage 6.6 risk engine crossed the no-order boundary")
+          print("Stage 6.6 risk engine and persistent kill-switch readiness: PASS")
+          print("Stage 6.6 execution remains disabled: true")
           stage = health.get("stage6_1", {})
           if stage.get("risk_storage_provider") != "supabase_postgres" or stage.get("risk_storage_ready") is not True:
               raise SystemExit("Durable PostgreSQL risk storage is not active")
