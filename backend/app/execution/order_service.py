@@ -486,6 +486,99 @@ class DemoOrderService:
             "protection": coverage,
         }
 
+    async def close_protected_demo_position(
+        self,
+        idempotency_key: str,
+        *,
+        close_client_order_id: str,
+        now_ms: int | None = None,
+    ) -> dict:
+        """Close a verified protected Demo position, reconcile fills and persist net P&L."""
+        row = self.risk_ledger.get_reservation(idempotency_key)
+        if not row or row.get("status") != "OPEN":
+            raise OrderRejected("Only a durable OPEN Demo reservation can be closed.")
+        symbol = str(row["symbol"]).upper()
+        side = str(row["side"]).upper()
+        position_side = "LONG" if side == "BUY" else "SHORT"
+        exit_side = "SELL" if side == "BUY" else "BUY"
+        protection = self.protection_status(idempotency_key)
+        if not protection.get("protected") or protection.get("missing_roles"):
+            raise OrderRejected("Both confirmed protective orders are required before closing a Demo position.")
+        try:
+            positions = await self.client.get_position_risk(symbol=symbol)
+            matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
+            if len(matching) != 1:
+                raise OrderRejected("Exchange position snapshot is missing or ambiguous.")
+            amount = self._decimal(matching[0].get("positionAmt", 0), "position amount")
+            expected = self._decimal(row.get("filled_quantity", 0), "durable filled quantity")
+            signed_expected = expected if side == "BUY" else -expected
+            tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
+            if expected <= 0 or abs(amount - signed_expected) > tolerance:
+                raise OrderRejected("Exchange position side/quantity does not match the durable risk ledger.")
+
+            # Remove both protective orders with exchange-confirmed terminal state
+            # before sending the reduce-only market close.
+            for item in protection.get("orders", []):
+                if item.get("status") != "CONFIRMED":
+                    raise OrderRejected("Protective order is not confirmed; close is halted for reconciliation.")
+                await self.client.cancel_order(symbol=symbol, client_order_id=item["client_order_id"])
+                final = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
+                status = str(final.get("status", "")).upper()
+                if status not in {"CANCELED", "EXPIRED"}:
+                    raise OrderRejected("Protective cancellation was not exchange-confirmed.")
+                self.cancel_protection_confirmed(item["protection_id"], exchange_status=status)
+
+            closed = await self.client.close_position_market_order(
+                symbol=symbol,
+                position_side=position_side,
+                side=exit_side,
+                quantity=float(abs(amount)),
+                client_order_id=close_client_order_id,
+            )
+            close_order_id = closed.get("orderId")
+            executed = self._decimal(closed.get("executedQty", 0), "close executed quantity")
+            if close_order_id is None or str(closed.get("status", "")).upper() != "FILLED" or executed + tolerance < abs(amount):
+                raise OrderRejected("Reduce-only close is not fully confirmed; durable reconciliation is required.")
+
+            after = await self.client.get_position_risk(symbol=symbol)
+            after_rows = [p for p in after if str(p.get("symbol", "")).upper() == symbol]
+            if len(after_rows) != 1 or abs(self._decimal(after_rows[0].get("positionAmt", 0), "post-close position amount")) > tolerance:
+                raise OrderRejected("Exchange has not confirmed a flat position after close.")
+
+            entry_order_id = row.get("exchange_order_id")
+            if not entry_order_id:
+                raise OrderRejected("Durable entry order ID is missing; realized P&L cannot be reconciled.")
+            entry_trades = await self.client.get_user_trades(symbol=symbol, order_id=entry_order_id)
+            close_trades = await self.client.get_user_trades(symbol=symbol, order_id=close_order_id)
+            if not entry_trades or not close_trades:
+                raise OrderRejected("Exchange trade history is incomplete; realized P&L cannot be finalized.")
+            net_pnl = Decimal("0")
+            for trade in [*entry_trades, *close_trades]:
+                realized = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
+                commission = self._decimal(trade.get("commission", 0), "trade commission")
+                net_pnl += realized - commission
+            result = self.close_position_confirmed(idempotency_key, net_pnl=float(net_pnl), now_ms=now_ms)
+            return {
+                "status": "CLOSED",
+                "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                "symbol": symbol,
+                "position_side": position_side,
+                "closed_quantity": float(executed),
+                "net_realized_pnl": float(net_pnl),
+                "close_order": closed,
+                "risk_ledger": result,
+                "protection_cancelled": True,
+                "exchange_position_flat": True,
+            }
+        except Exception as exc:
+            try:
+                self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
+            except Exception:
+                pass
+            if isinstance(exc, OrderRejected):
+                raise
+            raise OrderRejected("Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
+
     async def reconcile_persisted_state(self) -> dict:
         """Reconcile durable reservations and protections against Binance Demo.
 
