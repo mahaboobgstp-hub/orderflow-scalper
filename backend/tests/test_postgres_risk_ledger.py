@@ -109,3 +109,42 @@ def test_database_http_failure_is_fail_closed():
     with pytest.raises(PostgresRiskLedgerError, match="rejected the request"):
         ledger.kill_switch_status()
     client.close()
+
+
+def test_simulated_position_store_loads_and_upserts_only_paper_records():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.method == "GET":
+            return httpx.Response(200,json=[{
+                "position_id":"p65_test",
+                "symbol":"BTCUSDT",
+                "status":"OPEN_SIMULATED",
+                "updated_ms":1234,
+                "payload":{
+                    "position_id":"p65_test","symbol":"BTCUSDT",
+                    "status":"OPEN_SIMULATED","mode":"PAPER_ONLY","updated_at_ms":1234
+                }
+            }])
+        return httpx.Response(204)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(url="https://example.supabase.co",key="sb_secret_test_secret",client=client)
+    rows = ledger.load_simulated_positions()
+    assert rows[0]["position_id"] == "p65_test"
+    ledger.save_simulated_position(rows[0])
+    assert calls[0].method == "GET"
+    assert calls[0].url.path.endswith("/phase6_simulated_positions")
+    assert calls[1].method == "POST"
+    assert calls[1].url.params.get("on_conflict") == "position_id"
+    assert calls[1].headers.get("Prefer") == "resolution=merge-duplicates,return=minimal"
+    client.close()
+
+
+def test_simulated_position_store_rejects_invalid_record():
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(204)))
+    ledger = PostgresRiskLedger(url="https://example.supabase.co",key="sb_secret_test_secret",client=client)
+    with pytest.raises(PostgresRiskLedgerError,match="record is invalid"):
+        ledger.save_simulated_position({"symbol":"BTCUSDT"})
+    client.close()
