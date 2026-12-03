@@ -162,17 +162,18 @@ jobs:
               raise SystemExit(f"Stage 6.5 simulated position open failed: {opened}")
           position = opened.get("position", {})
           mark_bid = fill["fill_price"] * 1.012 - 0.005
+          mark_now_ms = int(time.time() * 1000)
           mark_quote = {
               "bid_price": mark_bid,
               "ask_price": mark_bid + 0.01,
-              "event_time_ms": now_ms,
+              "event_time_ms": mark_now_ms,
               "synchronized": True,
               "stale": False,
               "integrity_error": False
           }
           mark_req = urllib.request.Request(
               base + "/api/position-management/mark",
-              data=json.dumps({"symbol": "BTCUSDT", "quote": mark_quote, "now_ms": now_ms}).encode(),
+              data=json.dumps({"symbol": "BTCUSDT", "quote": mark_quote, "now_ms": mark_now_ms}).encode(),
               headers={"Content-Type": "application/json"},
               method="POST"
           )
@@ -182,7 +183,7 @@ jobs:
               raise SystemExit(f"Stage 6.5 trailing-stop state update failed: {marked}")
           partial_req = urllib.request.Request(
               base + "/api/position-management/partial-exit",
-              data=json.dumps({"symbol": "BTCUSDT", "exit_id": "phase65_runtime_partial", "quantity": 0.005, "exit_price": mark_bid, "now_ms": now_ms}).encode(),
+              data=json.dumps({"symbol": "BTCUSDT", "exit_id": "phase65_runtime_partial", "quantity": 0.005, "exit_price": mark_bid, "now_ms": int(time.time() * 1000)}).encode(),
               headers={"Content-Type": "application/json"},
               method="POST"
           )
@@ -193,7 +194,7 @@ jobs:
           remaining = partial["position"]["remaining_quantity"]
           final_exit_req = urllib.request.Request(
               base + "/api/position-management/partial-exit",
-              data=json.dumps({"symbol":"BTCUSDT","exit_id":"phase65_runtime_final_close","quantity":remaining,"exit_price":mark_bid,"now_ms":now_ms}).encode(),
+              data=json.dumps({"symbol":"BTCUSDT","exit_id":"phase65_runtime_final_close","quantity":remaining,"exit_price":mark_bid,"now_ms":int(time.time() * 1000)}).encode(),
               headers={"Content-Type":"application/json"},
               method="POST"
           )
