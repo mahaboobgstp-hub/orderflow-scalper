@@ -232,3 +232,37 @@ def test_two_manager_instances_refresh_shared_postgres_state_before_mutation():
     assert updated["position"]["best_price"] == pytest.approx(101.45)
     assert updated["position"]["updated_at_ms"] > 1100
     assert store.rows[updated["position"]["position_id"]]["updated_at_ms"] == updated["position"]["updated_at_ms"]
+
+
+def test_new_position_version_advances_past_prior_closed_snapshot_timestamp():
+    store = FakePositionStore()
+    old = {
+        "position_id":"old-closed",
+        "symbol":"BTCUSDT",
+        "side":"LONG",
+        "entry_price":100.0,
+        "quantity":1.0,
+        "remaining_quantity":0.0,
+        "closed_quantity":1.0,
+        "stop_loss_price":99.0,
+        "take_profit_price":101.5,
+        "entry_fee_total":0.04,
+        "entry_fee_remaining":0.0,
+        "realized_net_pnl":1.0,
+        "best_price":101.0,
+        "worst_price":99.0,
+        "break_even_active":False,
+        "trailing_active":False,
+        "retracement_pct":0.0,
+        "retracement_alert":False,
+        "opened_at_ms":1000,
+        "updated_at_ms":5000,
+        "exit_events":[],
+        "status":"CLOSED_SIMULATED",
+        "mode":"PAPER_ONLY",
+    }
+    store.save_simulated_position(old)
+    manager = PositionManager(store=store)
+    opened = manager.open_position(entry(),protection(),now_ms=2000)
+    assert opened["status"] == "OPENED_SIMULATED"
+    assert opened["position"]["updated_at_ms"] == 5001
