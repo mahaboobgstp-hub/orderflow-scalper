@@ -247,10 +247,13 @@ class AutonomousPaperRuntime:
                                 cooldown=max(0,int(self.config.get("cooldown_seconds",300)))
                                 last=self._last_demo_attempt_by_symbol.get(symbol,0)
                                 if now-last >= cooldown:
-                                    self._last_demo_attempt_by_symbol[symbol]=now
                                     try:
-                                        result["demo_execution"]=await self.demo_execution_callback(candidate,self.config)
+                                        demo_result=await self.demo_execution_callback(candidate,self.config)
+                                        result["demo_execution"]=demo_result
+                                        if not isinstance(demo_result,dict) or demo_result.get("status") != "BLOCKED":
+                                            self._last_demo_attempt_by_symbol[symbol]=now
                                     except Exception as demo_exc:
+                                        self._last_demo_attempt_by_symbol[symbol]=now
                                         result["demo_execution"]={"status":"ERROR","reason":type(demo_exc).__name__}
                                         self._last_error=f"Demo execution: {type(demo_exc).__name__}"
                                 else:
