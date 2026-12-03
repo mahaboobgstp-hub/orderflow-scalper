@@ -192,6 +192,8 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise HTTPException(status_code=422, detail=f"{key} must be numeric.")
+            if key == "requested_leverage" and not float(value).is_integer():
+                raise HTTPException(status_code=422, detail="requested_leverage must be a whole-number multiplier.")
             if key in numeric_limits and not numeric_limits[key][0] <= float(value) <= numeric_limits[key][1]:
                 raise HTTPException(status_code=422, detail=f"{key} must be between {numeric_limits[key][0]} and {numeric_limits[key][1]}.")
     if "exchange_enabled" in request.config:
