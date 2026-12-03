@@ -39,7 +39,7 @@ const money = (v) => Number.isFinite(Number(v)) ? Number(v).toLocaleString(undef
 export default function App() {
   const [page, setPage] = useState("dashboard");
   const [apiBase, setApiBase] = useState(localStorage.getItem("ofs_api") || "");
-  const [token, setToken] = useState(localStorage.getItem("ofs_token") || "");
+  const [token, setToken] = useState("");
   const [connected, setConnected] = useState(false);
   const [health, setHealth] = useState(null);
   const [appBootstrap, setAppBootstrap] = useState(null);
@@ -136,7 +136,6 @@ export default function App() {
 
   useEffect(() => {
     localStorage.setItem("ofs_api", apiBase);
-    localStorage.setItem("ofs_token", token);
     refreshAll();
     refreshScanner();
     refreshPhaseCScanner();
