@@ -39,6 +39,9 @@ class FakeDemoClient:
                 "minQty": "0.001",
                 "maxQty": "1000",
                 "stepSize": "0.001",
+            }, {
+                "filterType": "PRICE_FILTER",
+                "tickSize": "0.10",
             }],
         }]}
 
@@ -254,3 +257,13 @@ async def test_demo_execution_rejects_fractional_leverage(tmp_path):
             take_profit_price=105000, leverage=1.5, equity=12000,
         )
     assert ledger.get_reservation("coordinator-fractional-lev") is None
+
+
+@pytest.mark.asyncio
+async def test_demo_symbol_filter_reader_returns_market_precision(tmp_path):
+    service, _, _ = _service(tmp_path)
+    filters = await service.get_symbol_filters("BTCUSDT")
+    assert filters["quantity_step"] == 0.001
+    assert filters["min_quantity"] == 0.001
+    assert filters["max_quantity"] == 1000
+    assert filters["price_tick"] == 0.1
