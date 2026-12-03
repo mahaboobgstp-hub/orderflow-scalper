@@ -249,6 +249,13 @@ class DemoOrderRequest(BaseModel):
     take_profit_price:float|None=Field(default=None,gt=0)
     leverage:float=Field(default=1.0,ge=1,le=5)
     idempotency_key:str|None=Field(default=None,min_length=1,max_length=128)
+class Phase6DemoExecutionRequest(BaseModel):
+    candidate: dict[str, Any]
+    stop_loss_pct: float = Field(default=1.0, gt=0, lt=50)
+    take_profit_pct: float = Field(default=1.5, gt=0, lt=100)
+    leverage: int = Field(default=1, ge=1, le=5)
+    requested_quantity: float | None = Field(default=None, gt=0)
+
 class DemoRiskKillSwitchRequest(BaseModel):
     active:bool
     reason:str=Field(default="OPERATOR_DEMO_RISK_HALT",max_length=160)
@@ -659,6 +666,113 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         try: app.state.demo_risk_ledger.set_kill_switch(True,"GUARDED_EXECUTION_UNEXPECTED_FAILURE")
         except Exception: pass
         raise HTTPException(status_code=503,detail="Guarded demo execution failed; durable safety halt requested.") from exc
+
+@app.post("/api/phase6-demo/execute-candidate")
+async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if not settings.execution_enabled:
+        raise HTTPException(status_code=423,detail="DEMO_EXECUTION_ENABLED is false; no exchange order was submitted.")
+    if not getattr(app.state,"demo_risk_storage_ready",False) or getattr(app.state,"demo_risk_storage_provider","") != "supabase_postgres":
+        raise HTTPException(status_code=423,detail="Verified PostgreSQL risk storage is required for Phase 6.7 Demo execution.")
+    try:
+        kill=app.state.demo_risk_ledger.kill_switch_status()
+        if kill.get("active") is not False:
+            raise HTTPException(status_code=423,detail="Persistent risk kill switch is active; Demo execution is blocked.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503,detail="Persistent risk ledger is unavailable; Demo execution fails closed.") from exc
+
+    candidate=request.candidate
+    if not isinstance(candidate,dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE" or candidate.get("mode") != "PAPER_ONLY" or candidate.get("execution_authorized") is not False:
+        raise HTTPException(status_code=422,detail="A valid Stage 6.2 read-only Demo candidate is required.")
+    symbol=str(candidate.get("symbol","")).upper()
+    side=str(candidate.get("side","")).upper()
+    if not symbol or side not in {"BUY","SELL"} or str(candidate.get("exchange","binance")).lower() != "binance":
+        raise HTTPException(status_code=422,detail="Only valid Binance Futures Demo BUY/SELL candidates are accepted.")
+
+    try:
+        client=app.state.demo_order_service.client
+        book=await client.get_book_ticker(symbol)
+        reference_price=float(book["askPrice"] if side == "BUY" else book["bidPrice"])
+        live_candidate={**candidate,"exchange":"binance","reference_price":reference_price}
+        filters=await app.state.demo_order_service.get_symbol_filters(symbol)
+        account=await client.get_account()
+        equity=float(account.get("totalWalletBalance",0))
+        if not math.isfinite(equity) or equity <= 0:
+            raise HTTPException(status_code=503,detail="Authenticated Binance Demo wallet equity is unavailable.")
+        now_ms=int(time.time()*1000)
+        sizing=app.state.phase6_risk_engine.calculate(
+            live_candidate,
+            account_equity=equity,
+            stop_loss_pct=request.stop_loss_pct,
+            leverage=request.leverage,
+            requested_quantity=request.requested_quantity,
+            filters=filters,
+            now_ms=now_ms,
+        )
+        if sizing.get("status") != "SIZED":
+            raise HTTPException(status_code=409,detail={"risk_sizing":sizing})
+        size=sizing["sizing"]
+        synthetic_fill={
+            "simulation_id":f"phase67_{candidate.get('candidate_id')}",
+            "candidate_id":candidate.get("candidate_id"),
+            "symbol":symbol,
+            "side":side,
+            "quantity_filled":size["quantity"],
+            "fill_price":reference_price,
+            "fee":size["notional"]*size["fee_rate"],
+            "status":"SIMULATED_FILL",
+            "mode":"PAPER_ONLY",
+            "exchange_order_submission":False,
+            "paper_order_submission":False,
+        }
+        protection=app.state.protective_exit_engine.plan(
+            synthetic_fill,
+            stop_loss_pct=request.stop_loss_pct,
+            take_profit_pct=request.take_profit_pct,
+            price_tick=filters["price_tick"],
+        )
+        if protection.get("status") != "PROTECTION_PLANNED":
+            raise HTTPException(status_code=409,detail={"protective_plan":protection})
+        reserved=app.state.phase6_risk_engine.reserve(live_candidate,sizing,now_ms=now_ms)
+        if reserved.get("status") != "RESERVED":
+            raise HTTPException(status_code=423,detail={"risk_reservation":reserved})
+        result=await app.state.demo_order_service.execute_protected_demo_order(
+            idempotency_key=reserved["idempotency_key"],
+            client_order_id=reserved["client_order_id"],
+            symbol=symbol,
+            side=side,
+            quantity=size["quantity"],
+            entry_price=reference_price,
+            stop_loss_price=protection["plan"]["stop_loss_price"],
+            take_profit_price=protection["plan"]["take_profit_price"],
+            leverage=request.leverage,
+            equity=equity,
+            limits=app.state.phase6_risk_engine.limits,
+        )
+        return {
+            "stage":"6.7",
+            "status":"PROTECTED_DEMO_POSITION" if result.get("status") == "PROTECTED" else result.get("status"),
+            "mode":"BINANCE_FUTURES_DEMO_ONLY",
+            "candidate_id":candidate.get("candidate_id"),
+            "risk_sizing":sizing,
+            "risk_reservation":reserved,
+            "protective_plan":protection,
+            "execution":result,
+            "live_execution_enabled":False,
+        }
+    except HTTPException:
+        raise
+    except (OrderRejected,BinanceDemoError) as exc:
+        raise HTTPException(status_code=409,detail=str(exc))
+    except Exception as exc:
+        logger.exception("Phase 6.7 guarded Demo execution failed")
+        try:
+            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE67_GUARDED_EXECUTION_FAILURE")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503,detail="Phase 6.7 Demo execution failed; durable safety halt requested.") from exc
 
 @app.get("/api/demo/risk-ledger/status")
 async def demo_risk_ledger_status(x_control_token: str | None = Header(default=None)):
