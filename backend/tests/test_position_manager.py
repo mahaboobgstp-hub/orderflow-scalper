@@ -169,9 +169,14 @@ class FakePositionStore:
     def load_simulated_positions(self):
         return list(self.rows.values())
 
-    def save_simulated_position(self, position):
+    def save_simulated_position(self, position, *, expected_updated_ms=None):
         if self.fail_save:
             raise RuntimeError("postgres unavailable")
+        current = self.rows.get(position["position_id"])
+        if expected_updated_ms is not None and (
+            current is None or current["updated_at_ms"] != expected_updated_ms
+        ):
+            raise RuntimeError("concurrent write")
         import copy
         self.rows[position["position_id"]] = copy.deepcopy(position)
         return True
@@ -214,3 +219,16 @@ def test_duplicate_position_open_is_idempotent_but_second_open_is_blocked():
     second_plan["protection_id"] = "different-protection"
     with pytest.raises(ValueError,match="already exists"):
         manager.open_position(second_entry,second_plan,now_ms=1200)
+
+
+def test_two_manager_instances_refresh_shared_postgres_state_before_mutation():
+    store = FakePositionStore()
+    first = PositionManager(store=store)
+    first.open_position(entry(),protection(),now_ms=1000)
+    second = PositionManager(store=store)
+
+    first.mark("BTCUSDT",quote(101.2,101.3),now_ms=1100)
+    updated = second.mark("BTCUSDT",quote(101.4,101.5),now_ms=1200)
+    assert updated["position"]["best_price"] == pytest.approx(101.45)
+    assert updated["position"]["updated_at_ms"] > 1100
+    assert store.rows[updated["position"]["position_id"]]["updated_at_ms"] == updated["position"]["updated_at_ms"]
