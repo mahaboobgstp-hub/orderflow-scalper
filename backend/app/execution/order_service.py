@@ -251,6 +251,188 @@ class DemoOrderService:
     def protection_status(self, idempotency_key: str) -> dict:
         return self._risk_action("protection_status", idempotency_key)
 
+    async def execute_protected_demo_order(
+        self,
+        *,
+        idempotency_key: str,
+        client_order_id: str,
+        symbol: str,
+        side: str,
+        quantity: float,
+        entry_price: float,
+        stop_loss_price: float,
+        take_profit_price: float,
+        leverage: float,
+        equity: float,
+        limits: RiskLimits = RiskLimits(),
+    ) -> dict:
+        """Execute one fully guarded Binance Futures Demo order.
+
+        This method is deliberately separate from place_market_order. Callers
+        must feature-gate it and provide authenticated, verified account equity.
+        Any ambiguous exchange result or protection failure leaves the durable
+        kill switch active. It never targets a live Binance host.
+        """
+        sym = str(symbol or "").strip().upper()
+        direction = str(side or "").strip().upper()
+        qty = self._decimal(quantity, "quantity")
+        entry = self._decimal(entry_price, "entry_price")
+        stop = self._decimal(stop_loss_price, "stop_loss_price")
+        take = self._decimal(take_profit_price, "take_profit_price")
+        lev = self._decimal(leverage, "leverage")
+        wallet = self._decimal(equity, "account equity")
+        if direction not in {"BUY", "SELL"} or min(qty, entry, stop, take, lev, wallet) <= 0:
+            raise OrderRejected("Invalid demo order parameters.")
+        if direction == "BUY" and not (stop < entry < take):
+            raise OrderRejected("LONG order requires stop-loss < entry < take-profit.")
+        if direction == "SELL" and not (take < entry < stop):
+            raise OrderRejected("SHORT order requires take-profit < entry < stop-loss.")
+
+        # All read-only preflight checks happen before reserving or submitting.
+        await self._validate_exchange_rules(sym, qty)
+        reservation = self.reserve_entry_risk(
+            idempotency_key=idempotency_key,
+            client_order_id=client_order_id,
+            symbol=sym,
+            side=direction,
+            quantity=float(qty),
+            entry_price=float(entry),
+            stop_loss_price=float(stop),
+            leverage=float(lev),
+            equity=float(wallet),
+            limits=limits,
+        )
+        if reservation.get("status") != "RESERVED":
+            raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
+
+        try:
+            submitted = await self.client.place_market_order(
+                symbol=sym, side=direction, quantity=float(qty),
+                client_order_id=client_order_id,
+            )
+        except Exception as exc:
+            # A timeout or transport error can happen after Binance accepted the
+            # order. Never retry automatically and never free this reservation.
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Entry submission outcome is unknown; durable kill switch activated and exchange reconciliation is required.") from exc
+
+        order_id = submitted.get("orderId")
+        if order_id is None:
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Exchange acknowledgement omitted orderId; reservation halted for reconciliation.")
+        self.mark_entry_submitted(idempotency_key, str(order_id))
+
+        status = str(submitted.get("status") or "").upper()
+        final_order = submitted
+        if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+            try:
+                await self.client.cancel_order(symbol=sym, order_id=order_id)
+                final_order = await self.client.get_order(symbol=sym, order_id=order_id)
+                status = str(final_order.get("status") or "").upper()
+            except Exception as exc:
+                self.mark_entry_unknown(idempotency_key)
+                raise OrderRejected("Could not establish terminal entry state after cancellation; durable kill switch activated.") from exc
+
+        try:
+            filled_qty = self._decimal(final_order.get("executedQty", "0"), "executed quantity")
+            filled_quote = self._decimal(final_order.get("cumQuote", "0"), "cumulative quote")
+            if filled_qty > 0:
+                if filled_quote <= 0:
+                    avg = self._decimal(final_order.get("avgPrice", "0"), "average fill price")
+                    if avg <= 0:
+                        self.mark_entry_unknown(idempotency_key)
+                        raise OrderRejected("Exchange reported fills without a verifiable fill price.")
+                    filled_quote = filled_qty * avg
+                self.record_entry_fill(
+                    idempotency_key,
+                    fill_id=f"FINAL:{order_id}",
+                    quantity=float(filled_qty),
+                    notional=float(filled_quote),
+                    order_id=str(order_id),
+                )
+            if status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                self.release_entry_confirmed(
+                    idempotency_key,
+                    reason="Final exchange order state fetched after cancellation/rejection.",
+                    exchange_status=status,
+                    client_order_id=client_order_id,
+                    reconciliation_id=f"ENTRY:{order_id}:{status}",
+                )
+            elif status != "FILLED" or filled_qty + max(1e-12, qty * Decimal("1e-9")) < qty:
+                self.mark_entry_unknown(idempotency_key)
+                raise OrderRejected("Entry fill quantity/status mismatch; durable kill switch activated.")
+        except OrderRejected:
+            raise
+        except Exception as exc:
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Entry fill accounting failed; durable kill switch activated.") from exc
+
+        if filled_qty <= 0:
+            return {"status": status, "filled_quantity": 0, "reservation": self.risk_ledger.get_reservation(idempotency_key)}
+
+        # A canceled partial order is promoted to OPEN by release_entry_confirmed.
+        position = self.risk_ledger.get_reservation(idempotency_key)
+        if not position or position.get("status") != "OPEN":
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Filled exposure is not in a confirmed OPEN ledger state.")
+
+        exit_side = "SELL" if direction == "BUY" else "BUY"
+        position_side = "LONG" if direction == "BUY" else "SHORT"
+        actual_entry = float(position["entry_price"])
+        protection_specs = (
+            ("STOP_LOSS", float(stop), "STOP"),
+            ("TAKE_PROFIT", float(take), "TAKE"),
+        )
+        for role, trigger, suffix in protection_specs:
+            protection_id = f"{client_order_id}_{suffix}"
+            self.register_protection(
+                idempotency_key, role=role, side=exit_side,
+                trigger_price=trigger, client_order_id=protection_id,
+            )
+            try:
+                if role == "STOP_LOSS":
+                    result = await self.client.place_stop_loss(
+                        symbol=sym, side=exit_side, position_side=position_side,
+                        entry_price=actual_entry, stop_price=trigger,
+                        client_order_id=protection_id,
+                    )
+                else:
+                    result = await self.client.place_take_profit(
+                        symbol=sym, side=exit_side, position_side=position_side,
+                        entry_price=actual_entry, stop_price=trigger,
+                        client_order_id=protection_id,
+                    )
+                protection_order_id = result.get("orderId")
+                if protection_order_id is None or str(result.get("status", "")).upper() not in {"NEW", "ACTIVE", "WORKING"}:
+                    self.mark_protection_unknown(f"{idempotency_key}:{role}")
+                    raise OrderRejected(f"{role} acknowledgement is not an active confirmed order.")
+                self.mark_protection_submitted(f"{idempotency_key}:{role}", str(protection_order_id))
+                self.confirm_protection(
+                    f"{idempotency_key}:{role}",
+                    exchange_order_id=str(protection_order_id),
+                    exchange_status=str(result["status"]),
+                )
+            except Exception as exc:
+                try:
+                    current = self.risk_ledger.protection_status(idempotency_key)
+                    row = next((p for p in current["orders"] if p["role"] == role), None)
+                    if row and row["status"] in {"PLANNED", "SUBMITTED"}:
+                        self.mark_protection_unknown(f"{idempotency_key}:{role}")
+                finally:
+                    raise OrderRejected(f"{role} placement/confirmation failed; position remains reserved and durable halt is required.") from exc
+
+        coverage = self.protection_status(idempotency_key)
+        if not coverage.get("protected"):
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected("Both protective orders are not exchange-confirmed; execution halted.")
+        return {
+            "status": "PROTECTED",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "order": final_order,
+            "reservation": self.risk_ledger.get_reservation(idempotency_key),
+            "protection": coverage,
+        }
+
     async def place_market_order(self, *, symbol: str, side: str, quantity: float) -> dict:
         # Intentionally fail closed. Order submission stays disabled until the
         # full risk reservation, fill, protective-order, and reconciliation
