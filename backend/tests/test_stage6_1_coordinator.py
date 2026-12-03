@@ -9,6 +9,18 @@ class FakeDemoClient:
         self.mode = mode
         self.cancelled = False
 
+    async def get_position_mode(self):
+        return {"dualSidePosition": False}
+
+    async def get_position_risk(self, **kwargs):
+        return [{"symbol": kwargs.get("symbol", "BTCUSDT"), "positionAmt": "0"}]
+
+    async def get_open_orders(self, **kwargs):
+        return []
+
+    async def set_leverage(self, **kwargs):
+        return {"symbol": kwargs["symbol"], "leverage": kwargs["leverage"]}
+
     async def get_exchange_info(self):
         return {"symbols": [{
             "symbol": "BTCUSDT",
