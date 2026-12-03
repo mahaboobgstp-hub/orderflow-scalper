@@ -204,6 +204,10 @@ jobs:
           if partial.get("exchange_order_submission") is not False or partial.get("paper_order_submission") is not False:
               raise SystemExit("Stage 6.5 position manager attempted execution")
           print("Stage 6.5 open/mark/trailing/partial/full-close lifecycle: PASS")
+          final_position_status = get("/api/position-management/status")
+          if final_position_status.get("open_positions") != 0:
+              raise SystemExit("Stage 6.5 runtime smoke left an open simulated position")
+          print("Stage 6.5 no unresolved simulated positions: PASS")
           print("Stage 6.5 exchange/paper/live orders: false")
 
           risk_status = get("/api/phase6-risk/status")
