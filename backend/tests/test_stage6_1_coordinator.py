@@ -148,11 +148,18 @@ class FakeRecoveryClient:
     api_key = "demo-test-key"
     api_secret = "demo-test-secret"
 
+    def __init__(self, positions=None, open_orders=None):
+        self.positions = positions or []
+        self.open_orders = open_orders or []
+
     async def get_order(self, **kwargs):
         return {"orderId": 301, "status": "CANCELED", "executedQty": "0", "cumQuote": "0"}
 
     async def get_position_risk(self, **kwargs):
-        return []
+        return self.positions
+
+    async def get_all_open_orders(self):
+        return self.open_orders
 
 
 @pytest.mark.asyncio
@@ -319,4 +326,30 @@ async def test_close_demo_position_mismatch_keeps_reservation_and_activates_kill
             "coordinator-close-mismatch",close_client_order_id="close_mismatch",now_ms=2000,
         )
     assert ledger.get_reservation("coordinator-close-mismatch")["status"] == "OPEN"
+    assert ledger.kill_switch_status()["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_restart_reconciliation_detects_orphaned_position_without_ledger_reservation(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "orphan-position.sqlite3"))
+    service = DemoOrderService(
+        client=FakeRecoveryClient(positions=[{"symbol":"ETHUSDT","positionAmt":"0.2"}]),
+        risk_ledger=ledger,
+    )
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is False
+    assert "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION" in str(result["failures"])
+    assert ledger.kill_switch_status()["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_restart_reconciliation_detects_orphaned_open_order_without_ledger_reservation(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "orphan-order.sqlite3"))
+    service = DemoOrderService(
+        client=FakeRecoveryClient(open_orders=[{"symbol":"BTCUSDT","clientOrderId":"orphan-order"}]),
+        risk_ledger=ledger,
+    )
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is False
+    assert "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION" in str(result["failures"])
     assert ledger.kill_switch_status()["active"] is True
