@@ -345,6 +345,10 @@ export default function App() {
           <p className="subtle">Descriptive market-depth evidence only; not a standalone entry signal. Stale, crossed, invalid or unsynchronized books are rejected.</p>
         </>}
       </div>
+      <div className="panel"><div className="panel-title"><h2>Full Scanner Universe</h2><span className="subtle">All returned Binance Demo candidates · no 20-symbol ceiling</span></div>
+        <div className="status-strip"><span>Symbols scanned <b>{scanner?.total_symbols_scanned??"--"}</b></span><span>Qualified candidates <b>{scanner?.candidate_count??"--"}</b></span><span>Displayed <b>{opportunities.length}</b></span></div>
+        {!scanner?<div className="empty-state">Scanner data is not available yet. Connect the backend and refresh.</div>:opportunities.length===0?<div className="empty-state">No qualified candidates returned by the scanner.</div>:<div className="table-wrap"><table><thead><tr><th>Symbol</th><th>Price</th><th>24h Volume</th><th>Spread</th><th>Suitability</th><th>Activity</th></tr></thead><tbody>{opportunities.map((coin,i)=><tr key={coin.symbol||i}><td><b>{coin.symbol}</b></td><td>{value(coin.last_price)}</td><td>{money(coin.quote_volume_24h)}</td><td>{coin.spread_pct==null?"--":coin.spread_pct+"%"}</td><td>{value(coin.suitability_score)}</td><td>{coin.activity_acceleration_label||"Unavailable"}</td></tr>)}</tbody></table></div>}
+      </div>
       <div className="panel"><h2>Exchange Message Activity</h2>{Object.entries(unified.exchanges||{}).length===0?<div className="empty-state">No unified exchange messages recorded.</div>:Object.entries(unified.exchanges).map(([name,stats])=><div className="list-row" key={name}><b>{name.toUpperCase()}</b><span>Messages {stats.messages_received} · Last seen {stats.last_message_age_seconds==null?"--":stats.last_message_age_seconds+"s ago"}</span></div>)}
         <p className="subtle">This page refreshes with the existing polling cadence. Counts and timestamps are taken from backend diagnostics.</p>
       </div>
