@@ -201,7 +201,7 @@ async def lifespan(app: FastAPI):
         symbol=book.get("symbol","BTCUSDT")
         engine.process("binance", {"topic":f"orderbook.{symbol}","type":"snapshot","data":{
             "s":symbol,"b":book.get("bids",[]),"a":book.get("asks",[]),"u":book.get("last_update_id")}})
-    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=lambda trade: engine.process('binance',trade),max_symbols=20); app.state.multi_symbol_feeder=feeder
+    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=lambda trade: engine.process('binance',trade),startup_concurrency=8); app.state.multi_symbol_feeder=feeder
     app.state.coin_scanner=CoinMarketScanner()
     app.state.opportunity_ranker=OpportunityRanker()
     app.state.imbalance_detector=OrderBookImbalanceDetector()
