@@ -2,10 +2,10 @@ from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
 
 class Feeder:
-    max_symbols = 20
+    max_symbols = None
 
 
-def test_order_book_feed_selection_prioritizes_qualified_futures_candidates_over_watchlist():
+def test_order_book_feed_selection_includes_all_qualified_futures_candidates():
     runtime = object.__new__(AutonomousPaperRuntime)
     runtime.config = {"multi_symbol_feed_limit": 20}
     runtime.feeder = Feeder()
@@ -17,7 +17,7 @@ def test_order_book_feed_selection_prioritizes_qualified_futures_candidates_over
     ]
     selected = runtime._select_order_book_feed_symbols(qualified)
 
-    assert selected == [f"COIN{i}USDT" for i in range(20)]
+    assert selected == [f"COIN{i}USDT" for i in range(25)]
     assert "BTCUSDT" not in selected
     assert "ETHUSDT" not in selected
 
@@ -38,7 +38,7 @@ def test_order_book_feed_selection_deduplicates_and_ignores_invalid_symbols():
     assert selected == ["BTCUSDT", "ETHUSDT"]
 
 
-def test_order_book_feed_selection_respects_configured_capacity_without_exceeding_feeder():
+def test_order_book_feed_selection_ignores_obsolete_capacity_settings():
     runtime = object.__new__(AutonomousPaperRuntime)
     runtime.config = {"multi_symbol_feed_limit": 3}
     runtime.feeder = Feeder()
@@ -48,7 +48,7 @@ def test_order_book_feed_selection_respects_configured_capacity_without_exceedin
         {"symbol": f"COIN{i}USDT"} for i in range(10)
     ])
 
-    assert selected == ["COIN0USDT", "COIN1USDT", "COIN2USDT"]
+    assert selected == [f"COIN{i}USDT" for i in range(10)]
 
 
 def test_order_book_readiness_requires_fresh_synchronized_two_sided_book():
