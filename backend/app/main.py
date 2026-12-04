@@ -28,6 +28,7 @@ from app.services.paper_persistence import PaperPersistenceWorker
 from app.services.backtesting import BacktestEngine
 from app.services.monitoring import MonitoringService
 from app.services.operator_control import router as operator_control_router, set_runtime, set_config_store, load_persisted_config, state as operator_control_state, _auth as control_auth
+from app.services import operator_control as operator_control_module
 from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 from app.services.trade_management import TradeManagementEngine, TradeManagementConfig
 from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
@@ -155,7 +156,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             audit_persisted = await repository.demo_trade_audit(
                 idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
                 candidate_id=candidate.get("candidate_id"), execution_status="PROTECTED",
-                config_version=config.get("config_version") if isinstance(config.get("config_version"), int) else None,
+                config_version=operator_control_module.config_version,
                 decision_snapshot={"candidate":candidate,"operator_config":config,
                     "requested_leverage":requested_leverage,"effective_leverage":leverage,
                     "binance_max_leverage_for_notional":int(bracket["max_leverage"]),
