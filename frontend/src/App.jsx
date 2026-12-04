@@ -122,13 +122,13 @@ export default function App() {
 
   async function refreshScanner() {
     if (!base) return;
-    try { const result = await api("/api/scanner/coins?limit=15&include_rejected=false"); setScanner(result); }
+    try { const result = await api("/api/scanner/coins?include_rejected=false"); setScanner(result); }
     catch { setScanner(null); }
   }
 
   async function refreshPhaseCScanner() {
     if (!base) return;
-    try { setPhaseCScanner(await api("/api/scanner/opportunities?limit=12&min_score=0&min_volume_usdt=5000000&max_spread_pct=0.12&include_filtered=false")); }
+    try { setPhaseCScanner(await api("/api/scanner/opportunities?min_score=0&min_volume_usdt=5000000&max_spread_pct=0.12&include_filtered=false")); }
     catch { setPhaseCScanner(null); }
   }
 
