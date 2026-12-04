@@ -33,9 +33,20 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_scanner_returns_all_candidates_when_limit_is_omitted(self):
         symbols = [f"T{i:03d}USDT" for i in range(125)]
-        scanner = CoinMarketScanner(min_quote_volume_usdt=1_000_000, shortlist_for_activity=0)
+        scanner = CoinMarketScanner(min_quote_volume_usdt=1_000_000)
+        kline_calls = 0
+        active_kline_calls = 0
+        peak_kline_calls = 0
 
         async def fake_get(client, path, params=None):
+            nonlocal kline_calls, active_kline_calls, peak_kline_calls
+            if path.endswith("/klines"):
+                kline_calls += 1
+                active_kline_calls += 1
+                peak_kline_calls = max(peak_kline_calls, active_kline_calls)
+                await asyncio.sleep(0)
+                active_kline_calls -= 1
+                return [[0, 0, 0, 0, 0, 0, 0, 100], [0, 0, 0, 0, 0, 0, 0, 100], [0, 0, 0, 0, 0, 0, 0, 120]]
             if path.endswith("/exchangeInfo"):
                 return {"symbols": [
                     {"symbol": symbol, "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"}
@@ -57,6 +68,9 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["candidate_count"], 125)
         self.assertEqual(result["selected_count"], 125)
         self.assertEqual(len(result["markets"]), 125)
+        self.assertEqual(kline_calls, 125)
+        self.assertLessEqual(peak_kline_calls, 10)
+        self.assertIsNone(scanner.shortlist_for_activity)
 
     def test_runtime_selects_every_qualified_symbol_without_top_n_cap(self):
         runtime = object.__new__(AutonomousPaperRuntime)
