@@ -1,9 +1,11 @@
 """Operator-controlled nine-layer runtime with isolated paper and guarded Binance Demo execution modes."""
 from __future__ import annotations
-import asyncio, time
+import asyncio, time, logging
 from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
+
+logger = logging.getLogger(__name__)
 
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
@@ -121,6 +123,24 @@ class AutonomousPaperRuntime:
                     inputs["imbalance"] = None
             if enabled.get("absorption",True):
                 inputs["absorption"]=self._detect(self.absorption,book,trades,15)
+                # Keep one low-volume live diagnostic for the broader-market anchor.
+                # This records aggregate evidence only (never raw account/order data)
+                # so Demo feed scoring can be verified from service logs.
+                if symbol == self.broader_symbol and isinstance(inputs["absorption"],dict):
+                    absorption=inputs["absorption"]
+                    metrics=absorption.get("metrics",{})
+                    logger.info(
+                        "L2_ABSORPTION_LIVE symbol=%s score_available=%s reason=%s progress_source=%s "
+                        "classification=%s trades=%s buy_qty=%s sell_qty=%s buy_score=%s sell_score=%s",
+                        symbol, absorption.get("score_available"), absorption.get("score_reason"),
+                        absorption.get("progress_source"), absorption.get("classification"),
+                        absorption.get("trade_count"), metrics.get("aggressive_buy_quantity"),
+                        metrics.get("aggressive_sell_quantity"), metrics.get("buy_absorption_score"),
+                        metrics.get("sell_absorption_score"),
+                    )
+                elif symbol == self.broader_symbol:
+                    logger.warning("L2_ABSORPTION_LIVE symbol=%s result_unavailable detector_result=None trades_buffered=%s",
+                                   symbol,len(trades))
             if enabled.get("liquidity_zones",True):
                 inputs["zones"]=self._detect(self.zones,book,trades,300)
             if enabled.get("trade_flow_momentum",True):
