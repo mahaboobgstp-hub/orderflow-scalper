@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - main
+      - stage6-1-safety-audit
     paths:
       - 'frontend/**'
   pull_request:
