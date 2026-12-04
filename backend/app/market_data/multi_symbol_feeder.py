@@ -14,10 +14,10 @@ from app.market_data.backend_stream import BinanceOrderBookStream
 
 
 class MultiSymbolOrderBookFeeder:
-    def __init__(self, on_book: Callable[[dict[str, Any]], None], on_trade: Callable[[dict[str, Any]], None] | None = None, max_symbols: int = 20):
+    def __init__(self, on_book: Callable[[dict[str, Any]], None], on_trade: Callable[[dict[str, Any]], None] | None = None, max_symbols: int | None = None):
         self.on_book = on_book
         self.on_trade = on_trade
-        self.max_symbols = max(1, min(int(max_symbols), 50))
+        self.max_symbols = max(1, int(max_symbols)) if max_symbols is not None else None
         self.streams: dict[str, BinanceOrderBookStream] = {}
         self._lock = asyncio.Lock()
 
@@ -31,7 +31,8 @@ class MultiSymbolOrderBookFeeder:
             symbol = self.normalize(raw)
             if symbol and symbol.isalnum() and symbol.endswith("USDT") and symbol not in requested:
                 requested.append(symbol)
-        requested = requested[: self.max_symbols]
+        if self.max_symbols is not None:
+            requested = requested[: self.max_symbols]
         async with self._lock:
             to_stop = [s for s in self.streams if s not in requested]
             to_start = [s for s in requested if s not in self.streams]
