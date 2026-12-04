@@ -18,14 +18,15 @@ class CoinMarketScanner:
         max_spread_pct: float = 0.12,
         min_24h_range_pct: float = 1.0,
         max_24h_range_pct: float = 35.0,
-        shortlist_for_activity: int = 30,
+        activity_request_concurrency: int = 8,
         request_timeout: float = 8.0,
     ):
         self.min_quote_volume_usdt = min_quote_volume_usdt
         self.max_spread_pct = max_spread_pct
         self.min_24h_range_pct = min_24h_range_pct
         self.max_24h_range_pct = max_24h_range_pct
-        self.shortlist_for_activity = max(0, min(shortlist_for_activity, 50))
+        # Process every eligible candidate, while bounding simultaneous kline requests.
+        self.activity_request_concurrency = max(1, min(int(activity_request_concurrency), 20))
         self.request_timeout = request_timeout
         self.last_scan: dict[str, Any] | None = None
         self.last_scan_at: float | None = None
@@ -182,23 +183,26 @@ class CoinMarketScanner:
                 })
 
             markets.sort(key=lambda x: x["suitability_score"], reverse=True)
-            shortlist = [m for m in markets if m["status"] == "CANDIDATE"][:self.shortlist_for_activity]
-            activity = {}
+            eligible_candidates = [m for m in markets if m["status"] == "CANDIDATE"]
+            activity_semaphore = asyncio.Semaphore(self.activity_request_concurrency)
 
             async def kline(symbol):
-                try:
-                    rows = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
-                    if isinstance(rows, list) and len(rows) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows[-3:]):
-                        prev = self._number(rows[-3][7])
-                        recent = self._number(rows[-2][7])
-                        if prev > 0 and recent >= 0:
-                            return symbol, round(recent / prev, 3)
-                except Exception:
+                # Every eligible candidate is checked; the semaphore only limits
+                # simultaneous requests so the scanner respects upstream capacity.
+                async with activity_semaphore:
+                    try:
+                        rows = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
+                        if isinstance(rows, list) and len(rows) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows[-3:]):
+                            prev = self._number(rows[-3][7])
+                            recent = self._number(rows[-2][7])
+                            if prev > 0 and recent >= 0:
+                                return symbol, round(recent / prev, 3)
+                    except Exception:
+                        return symbol, None
                     return symbol, None
-                return symbol, None
 
-            results = await asyncio.gather(*(kline(m["symbol"]) for m in shortlist))
-            activity = dict(results)
+            activity_results = await asyncio.gather(*(kline(m["symbol"]) for m in eligible_candidates))
+            activity = dict(activity_results)
             for m in markets:
                 ratio = activity.get(m["symbol"])
                 m["volume_acceleration_ratio_5m"] = ratio
@@ -228,7 +232,10 @@ class CoinMarketScanner:
                     "max_spread_pct": self.max_spread_pct,
                     "min_24h_range_pct": self.min_24h_range_pct,
                     "max_24h_range_pct": self.max_24h_range_pct,
-                    "activity_acceleration": "5m quote volume comparison on bounded candidate shortlist; ratio >1 indicates increase",
+                    "activity_acceleration": "5m quote volume comparison for every eligible candidate; ratio >1 indicates increase",
+                    "activity_candidates_checked": len(activity),
+                    "activity_request_concurrency": self.activity_request_concurrency,
+                    "activity_measurements_unavailable": sum(1 for value in activity.values() if value is None),
                 },
                 "score_note": "Suitability score is a ranking heuristic, not a probability, prediction, or trade signal.",
                 "markets": selected,
