@@ -116,7 +116,9 @@ class AutonomousPaperRuntime:
         if book:
             if enabled.get("order_book_imbalance",True):
                 try:
-                    inputs["imbalance"]=self.imbalance.analyze(book, levels=10) if self.imbalance else None
+                    imbalance_book = dict(book)
+                    imbalance_book["price_tick_size"] = market.get("price_tick_size")
+                    inputs["imbalance"]=self.imbalance.analyze(imbalance_book, levels=200) if self.imbalance else None
                 except (ValueError,TypeError,KeyError,OverflowError):
                     inputs["imbalance"]=None
             if enabled.get("absorption",True):
