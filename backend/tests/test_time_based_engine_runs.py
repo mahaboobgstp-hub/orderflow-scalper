@@ -1,0 +1,90 @@
+import asyncio
+import time
+
+import pytest
+
+from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+
+class EmptyScanner:
+    min_quote_volume_usdt = 0
+
+    async def scan(self, **kwargs):
+        return {"markets": [], "total_symbols_scanned": 0, "candidate_count": 0}
+
+
+class EmptyPaperEngine:
+    positions = []
+    closed_trades = []
+    orders = []
+    fee_rate = 0.0004
+
+
+@pytest.mark.parametrize("duration", [3600, 7200, 86400, 604800])
+def test_runtime_accepts_supported_time_based_run_durations(duration):
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": duration},
+        watchlist=[],
+    )
+    assert runtime.status()["run_duration_seconds"] == duration
+
+
+def test_runtime_rejects_unsupported_run_duration():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 20},
+        watchlist=[],
+    )
+
+    async def run():
+        with pytest.raises(RuntimeError, match="Run duration"):
+            await runtime.start()
+
+    asyncio.run(run())
+
+
+def test_pause_freezes_remaining_time_and_resume_continues_it():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        await runtime.start()
+        runtime.pause()
+        runtime._run_remaining_seconds = 123
+        paused = runtime.status()
+        assert paused["state"] == "PAUSED"
+        assert paused["run_remaining_seconds"] == 123
+        runtime.resume()
+        resumed = runtime.status()
+        assert resumed["state"] == "RUNNING"
+        assert 120 <= resumed["run_remaining_seconds"] <= 123
+        await runtime.stop()
+
+    asyncio.run(run())
+
+
+def test_runtime_stops_when_active_duration_expires():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        await runtime.start()
+        runtime._run_deadline_monotonic = time.monotonic() - 1
+        assert runtime._finish_if_expired() is True
+        status = runtime.status()
+        assert status["state"] == "STOPPED"
+        assert status["stop_reason"] == "DURATION_COMPLETE"
+        await runtime.stop()
+
+    asyncio.run(run())

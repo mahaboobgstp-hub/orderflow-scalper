@@ -81,6 +81,7 @@ state: dict[str, Any] = {
         "min_liquidity_usd": 50000,
         "min_24h_volume_usd": 10000000,
         "scanner_interval_seconds": 30,
+        "run_duration_seconds": 3600,
         "max_watchlist_symbols": 30,
         "market_regime_filter_enabled": True,
         "exchange_enabled": {"binance": True, "bybit": False, "delta": False},
@@ -121,7 +122,12 @@ def _event(event: str, details: dict[str, Any] | None = None):
 
 @router.get("/status")
 def control_status():
-    return {k: state[k] for k in ("engine_state", "mode", "config", "watchlist", "updated_at", "autonomous_engine_integrated")} | {"config_version": config_version, "config_persisted": config_version is not None, "runtime": runtime.status() if runtime else {"connected": False}}
+    runtime_status = runtime.status() if runtime else {"connected": False}
+    if runtime:
+        # Runtime status is authoritative: time-based expiry can stop the loop
+        # without a separate operator command.
+        state["engine_state"] = runtime_status.get("state", "STOPPED")
+    return {k: state[k] for k in ("engine_state", "mode", "config", "watchlist", "updated_at", "autonomous_engine_integrated")} | {"config_version": config_version, "config_persisted": config_version is not None, "runtime": runtime_status}
 
 @router.get("/events")
 def control_events(limit: int = 100):
@@ -195,6 +201,9 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             current_keys = set(state["config"][key])
             if not isinstance(value, dict) or set(value) - current_keys or any(not isinstance(v, bool) for v in value.values()):
                 raise HTTPException(status_code=422, detail=f"{key} must contain known keys with boolean values.")
+        elif key == "run_duration_seconds":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not float(value).is_integer() or int(value) not in {3600, 7200, 86400, 604800}:
+                raise HTTPException(status_code=422, detail="run_duration_seconds must be 3600 (1 hour), 7200 (2 hours), 86400 (24 hours), or 604800 (7 days).")
         elif key.endswith("_enabled"):
             if not isinstance(value, bool):
                 raise HTTPException(status_code=422, detail=f"{key} must be boolean.")

@@ -2,7 +2,6 @@
 from __future__ import annotations
 import asyncio, time
 from datetime import datetime, timezone
-from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
 
@@ -19,6 +18,9 @@ class AutonomousPaperRuntime:
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         self._task=None; self._running=False; self._paused=False
+        self._run_duration_seconds=int(self.config.get("run_duration_seconds",3600))
+        self._run_deadline_monotonic=None; self._run_remaining_seconds=float(self._run_duration_seconds)
+        self._run_expires_at=None; self._stop_reason=None
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
 
@@ -28,7 +30,10 @@ class AutonomousPaperRuntime:
             "last_scan_time":self._last_scan_time,"last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
-            "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
+            "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],
+            "run_duration_seconds":self._run_duration_seconds,
+            "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
+            "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
             "risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},"guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     def apply_config(self,config):
@@ -36,20 +41,47 @@ class AutonomousPaperRuntime:
         if self.decision_engine: self.decision_engine.config=dict(config)
         self.signal_to_trade_engine=SignalToTradeEngine(config)
     def set_watchlist(self,watchlist): self.watchlist=list(watchlist)
+    def _remaining_run_seconds(self):
+        if self._running and not self._paused and self._run_deadline_monotonic is not None:
+            return max(0.0,self._run_deadline_monotonic-time.monotonic())
+        return max(0.0,float(self._run_remaining_seconds))
+
+    def _finish_if_expired(self):
+        if self._running and not self._paused and self._remaining_run_seconds() <= 0:
+            self._running=False; self._paused=False
+            self._run_remaining_seconds=0.0; self._run_deadline_monotonic=None
+            self._run_expires_at=None; self._stop_reason="DURATION_COMPLETE"
+            return True
+        return False
+
     async def start(self):
         if self._running:
             if self._paused: self.resume()
             return
+        duration=int(self.config.get("run_duration_seconds",3600))
+        if duration not in {3600,7200,86400,604800}:
+            raise RuntimeError("Run duration must be 1 hour, 2 hours, 24 hours, or 7 days.")
+        self._run_duration_seconds=duration
+        self._run_remaining_seconds=float(duration)
+        self._run_deadline_monotonic=time.monotonic()+duration
+        self._run_expires_at=datetime.fromtimestamp(time.time()+duration,timezone.utc).isoformat()
+        self._stop_reason=None
         self._running=True; self._paused=False; self._started_at=time.time()
         self._task=asyncio.create_task(self._loop())
     def pause(self):
         if not self._running: raise RuntimeError("Engine is stopped; START it before PAUSE.")
+        self._run_remaining_seconds=self._remaining_run_seconds()
+        self._run_deadline_monotonic=None; self._run_expires_at=None
         self._paused=True
     def resume(self):
         if not self._running: raise RuntimeError("Engine is stopped; START it before RESUME.")
+        self._run_deadline_monotonic=time.monotonic()+self._run_remaining_seconds
+        self._run_expires_at=datetime.fromtimestamp(time.time()+self._run_remaining_seconds,timezone.utc).isoformat()
         self._paused=False
     async def stop(self):
         self._running=False; self._paused=False
+        self._run_deadline_monotonic=None; self._run_expires_at=None
+        self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
         task=self._task; self._task=None
         if task and task is not asyncio.current_task():
             task.cancel()
@@ -205,6 +237,8 @@ class AutonomousPaperRuntime:
 
     async def _loop(self):
         while self._running:
+            if self._finish_if_expired():
+                break
             if not self._paused:
                 try:
                     if hasattr(self.scanner,"min_quote_volume_usdt"):
@@ -297,4 +331,8 @@ class AutonomousPaperRuntime:
                             self._last_scan["persistence_status"]="ERROR"
                 except Exception as exc:
                     self._last_error=f"{type(exc).__name__}: {str(exc)[:250]}"
-            await asyncio.sleep(max(5,int(self.config.get("scanner_interval_seconds",60))))
+            if self._finish_if_expired():
+                break
+            interval=max(5,int(self.config.get("scanner_interval_seconds",60)))
+            remaining=self._remaining_run_seconds()
+            await asyncio.sleep(min(interval,remaining) if self._running and not self._paused else interval)
