@@ -12,9 +12,10 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(CoinMarketScanner._clamp(150), 100)
         self.assertEqual(CoinMarketScanner._clamp(-2), 0)
 
-    def test_scanner_config_bounds(self):
+    def test_scanner_activity_enrichment_has_no_symbol_ceiling(self):
+        self.assertIsNone(CoinMarketScanner().shortlist_for_activity)
         scanner = CoinMarketScanner(shortlist_for_activity=999)
-        self.assertEqual(scanner.shortlist_for_activity, 50)
+        self.assertEqual(scanner.shortlist_for_activity, 999)
         scanner = CoinMarketScanner(shortlist_for_activity=-1)
         self.assertEqual(scanner.shortlist_for_activity, 0)
 
