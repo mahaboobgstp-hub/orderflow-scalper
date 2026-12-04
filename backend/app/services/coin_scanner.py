@@ -107,25 +107,20 @@ class CoinMarketScanner:
                 if isinstance(q, dict) and isinstance(q.get("symbol"), str) and q.get("symbol")
             }
             symbol_info = {s["symbol"]: s for s in info["symbols"] if isinstance(s, dict) and isinstance(s.get("symbol"), str)}
-            valid = {
-                s["symbol"]
-                for s in info["symbols"]
-                if isinstance(s, dict)
-                and s.get("status") == "TRADING"
-                and s.get("contractType") == "PERPETUAL"
-                and s.get("quoteAsset") == "USDT"
-                and s.get("symbol") not in {"USDCUSDT"}
-                and isinstance(s.get("symbol"), str)
+            # Stage 1 scans the complete tradable demo universe: no quote-asset,
+            # contract-type, volume, spread, range or named-symbol exclusions.
+            # Keep exchange-listed symbols even when ticker/book data is missing.
+            ticker_by_symbol = {
+                t.get("symbol"): t for t in tickers
+                if isinstance(t, dict) and isinstance(t.get("symbol"), str)
             }
             markets = []
-            for t in tickers:
-                if not isinstance(t, dict):
+            for symbol, symbol_record in symbol_info.items():
+                if symbol_record.get("status") != "TRADING":
                     continue
-                symbol = t.get("symbol")
-                if symbol not in valid:
-                    continue
+                t = ticker_by_symbol.get(symbol, {})
                 quote = book_by_symbol.get(symbol, {})
-                symbol_filters = symbol_info.get(symbol, {}).get("filters", [])
+                symbol_filters = symbol_record.get("filters", [])
                 price_tick_size = None
                 for symbol_filter in symbol_filters if isinstance(symbol_filters, list) else []:
                     if isinstance(symbol_filter, dict) and symbol_filter.get("filterType") == "PRICE_FILTER":
@@ -133,52 +128,46 @@ class CoinMarketScanner:
                         if price_tick_size <= 0:
                             price_tick_size = None
                         break
-                last = self._number(t.get("lastPrice"))
-                bid = self._number(quote.get("bidPrice"))
-                ask = self._number(quote.get("askPrice"))
-                high = self._number(t.get("highPrice"))
-                low = self._number(t.get("lowPrice"))
-                qv = self._number(t.get("quoteVolume"))
-                trades = self._number(t.get("count"))
-                change = self._number(t.get("priceChangePercent"))
 
-                # Skip incomplete, non-finite, negative or crossed market records.
-                if min(last, bid, ask, high, low) <= 0 or ask < bid:
-                    continue
-                if high < low or qv < 0 or trades < 0:
-                    continue
-                spread_pct = ((ask - bid) / last) * 100 if last else 100
-                range_pct = ((high - low) / last) * 100 if last else 0
+                def optional_number(raw):
+                    if raw in (None, ""):
+                        return None
+                    try:
+                        value = float(raw)
+                        return value if math.isfinite(value) else None
+                    except (TypeError, ValueError, OverflowError):
+                        return None
 
-                # Score inputs are proxies, not probabilities or trading signals.
-                liquidity_score = self._clamp((qv / self.min_quote_volume_usdt) * 35, 0, 35) if self.min_quote_volume_usdt > 0 else 0
-                spread_score = self._clamp((self.max_spread_pct / max(spread_pct, 0.0001)) * 15, 0, 15) if spread_pct > 0 else 15
-                volatility_score = self._clamp((range_pct / max(self.min_24h_range_pct, 0.1)) * 10, 0, 10)
-                activity_score = self._clamp((trades / 10000) * 20, 0, 20)
-                momentum_score = self._clamp((change + 10) * 0.75, 0, 15)
+                last = optional_number(t.get("lastPrice"))
+                bid = optional_number(quote.get("bidPrice"))
+                ask = optional_number(quote.get("askPrice"))
+                high = optional_number(t.get("highPrice"))
+                low = optional_number(t.get("lowPrice"))
+                qv = optional_number(t.get("quoteVolume"))
+                trades = optional_number(t.get("count"))
+                change = optional_number(t.get("priceChangePercent"))
+                spread_pct = ((ask - bid) / last) * 100 if last and bid is not None and ask is not None and ask >= bid else None
+                range_pct = ((high - low) / last) * 100 if last and high is not None and low is not None and high >= low else None
+
+                # Ranking metadata only: no Stage 1 metric can reject a symbol.
+                liquidity_score = self._clamp((qv / self.min_quote_volume_usdt) * 35, 0, 35) if qv is not None and self.min_quote_volume_usdt > 0 else 0
+                spread_score = self._clamp((self.max_spread_pct / max(spread_pct, 0.0001)) * 15, 0, 15) if spread_pct is not None and spread_pct > 0 else 0
+                volatility_score = self._clamp((range_pct / max(self.min_24h_range_pct, 0.1)) * 10, 0, 10) if range_pct is not None else 0
+                activity_score = self._clamp((trades / 10000) * 20, 0, 20) if trades is not None else 0
+                momentum_score = self._clamp((change + 10) * 0.75, 0, 15) if change is not None else 0
                 score = round(liquidity_score + spread_score + volatility_score + activity_score + momentum_score, 2)
-
-                rejects = []
-                reasons = []
-                if qv < self.min_quote_volume_usdt:
-                    rejects.append("Low 24h quote volume")
-                if spread_pct > self.max_spread_pct + 1e-9:
-                    rejects.append("Spread too wide")
-                if range_pct < self.min_24h_range_pct - 1e-9:
-                    rejects.append("Insufficient daily movement")
-                if range_pct > self.max_24h_range_pct + 1e-9:
-                    rejects.append("Extreme daily range")
-                if not rejects:
-                    reasons.append("Passed basic volume/spread/range filters")
                 markets.append({
                     "symbol": symbol,
+                    "base_asset": symbol_record.get("baseAsset"),
+                    "quote_asset": symbol_record.get("quoteAsset"),
+                    "contract_type": symbol_record.get("contractType"),
                     "last_price": last,
                     "price_tick_size": price_tick_size,
                     "quote_volume_24h": qv,
-                    "trade_count_24h": int(trades),
-                    "spread_pct": round(spread_pct, 5),
-                    "range_24h_pct": round(range_pct, 3),
-                    "price_change_24h_pct": round(change, 3),
+                    "trade_count_24h": int(trades) if trades is not None else None,
+                    "spread_pct": round(spread_pct, 5) if spread_pct is not None else None,
+                    "range_24h_pct": round(range_pct, 3) if range_pct is not None else None,
+                    "price_change_24h_pct": round(change, 3) if change is not None else None,
                     "suitability_score": score,
                     "score_components": {
                         "liquidity": round(liquidity_score, 2),
@@ -187,9 +176,9 @@ class CoinMarketScanner:
                         "trade_activity": round(activity_score, 2),
                         "momentum": round(momentum_score, 2),
                     },
-                    "status": "REJECT" if rejects else "CANDIDATE",
-                    "reasons": reasons,
-                    "rejection_reasons": rejects,
+                    "status": "CANDIDATE",
+                    "reasons": ["Discovered from Binance Futures Demo exchangeInfo; no Stage 1 quality filters applied"],
+                    "rejection_reasons": [],
                 })
 
             markets.sort(key=lambda x: x["suitability_score"], reverse=True)
@@ -241,20 +230,23 @@ class CoinMarketScanner:
                     m["activity_acceleration_label"] = "Unavailable"
 
             markets.sort(key=lambda x: x["suitability_score"], reverse=True)
+            # Legacy arguments are retained for compatibility; Stage 1
+            # intentionally returns every discovered tradable symbol.
             candidates = [m for m in markets if m["status"] == "CANDIDATE"]
-            selected = candidates if limit is None else candidates[:limit]
-            if include_rejected:
-                rejected = [m for m in markets if m["status"] == "REJECT"]
-                selected += rejected if limit is None else rejected[:limit]
+            selected = list(markets)
             result = {
-                "scanner": "phase4_coin_market_selection",
+                "scanner": "stage1_complete_binance_futures_demo_universe",
                 "exchange": "binance_usdm_demo",
                 "scanned_at_ms": int(time.time() * 1000),
                 "total_symbols_scanned": len(markets),
                 "candidate_count": len(candidates),
                 "selected_count": len(selected),
                 "criteria": {
-                    "min_quote_volume_usdt": self.min_quote_volume_usdt,
+                    "stage1_quality_filters": "DISABLED",
+                    "symbol_limit": "NONE",
+                    "included_contract_types": "ALL_TRADING",
+                    "included_quote_assets": "ALL",
+                    "missing_market_data_policy": "RETAIN_SYMBOL_WITH_NULL_METRICS",
                     "max_spread_pct": self.max_spread_pct,
                     "min_24h_range_pct": self.min_24h_range_pct,
                     "max_24h_range_pct": self.max_24h_range_pct,
