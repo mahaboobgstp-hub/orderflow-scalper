@@ -1,6 +1,6 @@
 # Phase 5 — Order Book Imbalance Detector
 
-**Status:** Detector integrated into the nine-layer runtime; software certification is subject to the branch CI run.  
+**Status:** Software regression certified. GitHub Actions run `47393604785` passed all 633 tests (15 subtests) on code commit `4ccf5405e90e16df5c8575d201223c8b2e18ab97`. This does not certify live Binance Demo stress behavior, prediction quality, or profitability.  
 **Scope:** Read-only detector. No trading or order placement.
 
 ## Features
