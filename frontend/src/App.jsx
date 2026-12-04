@@ -58,6 +58,7 @@ export default function App() {
   const [control, setControl] = useState(null);
   const [events, setEvents] = useState([]);
   const [scanner, setScanner] = useState(null);
+  const [latestScan, setLatestScan] = useState(null);
   const [phaseCScanner, setPhaseCScanner] = useState(null);
   const [configDraft, setConfigDraft] = useState({});
   const [symbolInput, setSymbolInput] = useState("");
@@ -88,15 +89,16 @@ export default function App() {
       return;
     }
     setRefreshingEvidence(true);
-    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Paper account", "Control status", "Control event log", "Trade history", "Monitoring event log", "Validation session", "Simulated orders", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability"];
+    const endpointNames = ["Latest scan monitoring", "Backend health", "Monitoring diagnostics", "Exchange status", "Paper account", "Control status", "Control event log", "Trade history", "Monitoring event log", "Validation session", "Simulated orders", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability"];
     try {
       const results = await Promise.allSettled([
-        api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
+        api("/api/monitoring/latest-scan"), api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
         api("/api/paper/account"), api("/api/control/status"), api("/api/control/events"),
         api("/api/paper/history?limit=50"), api("/api/monitoring/events?limit=100"),
         api("/api/paper/validation/status"), api("/api/paper/orders"), api("/api/decision-engine/status"), api("/api/paper/persistence/status"), api("/api/risk/status"), api("/api/market-data/observability")
       ]);
-      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,validation,orders,decision,persist,risk,feed] = results;
+      const [scanSnapshot,h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,validation,orders,decision,persist,risk,feed] = results;
+      setLatestScan(scanSnapshot.status==="fulfilled" ? scanSnapshot.value : null);
       if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
@@ -347,6 +349,38 @@ export default function App() {
         {stat("Open Positions", openPositions.length, "Paper positions")}
         {stat("Qualified Scanner Results", scanner?.candidate_count ?? opportunities.length, "Candidate coins returned")}
         {stat("Closed Trades", closed.length, "History returned by backend")}
+      </div>
+      <div className="panel">
+        <div className="panel-title"><h2>Live Trading Funnel</h2><span className="subtle">Latest completed scan · refreshed every 10 seconds</span></div>
+        {latestScan?.snapshot?.funnel ? <>
+          <div className="stats-grid">
+            {stat("Symbols scanned",latestScan.snapshot.funnel.market_scanner?.symbols_scanned??"--","Current scan")}
+            {stat("Scanner shortlisted",latestScan.snapshot.funnel.scanner_filter?.shortlisted??"--","Passed operator filters")}
+            {stat("Nine-layer evaluated",latestScan.snapshot.funnel.nine_layer?.evaluated??"--","Pairs handed to decision engine")}
+            {stat("Qualified opportunities",latestScan.snapshot.funnel.opportunity?.qualified??"--","Eligible Demo candidates")}
+          </div>
+          <div className="stats-grid">
+            {stat("BUY",latestScan.snapshot.funnel.nine_layer?.buy??"--","Current scan")}
+            {stat("SELL",latestScan.snapshot.funnel.nine_layer?.sell??"--","Current scan")}
+            {stat("HOLD",latestScan.snapshot.funnel.nine_layer?.hold??"--","Current scan")}
+            {stat("REJECT",latestScan.snapshot.funnel.nine_layer?.reject??"--","Current scan")}
+          </div>
+          <div className="stats-grid">
+            {stat("Risk blocked",latestScan.snapshot.funnel.risk_gate?.blocked??"--","Risk / execution gate")}
+            {stat("Demo attempts",latestScan.snapshot.funnel.demo_execution?.attempted??"--","Current scan")}
+            {stat("Demo fills",latestScan.snapshot.funnel.demo_execution?.filled??"--","Protected Demo positions")}
+            {stat("Demo rejected / halted",latestScan.snapshot.funnel.demo_execution?.rejected_or_halted??"--","Current scan")}
+          </div>
+          <div className="list-row"><div><b>Last successful scan</b><small>{timeText(latestScan.last_successful_scan_at)}</small></div><span className="status-chip good">SCAN #{latestScan.scan_count}</span></div>
+          <div className="list-row"><div><b>Snapshot persistence</b><small>One PostgreSQL row replaced after each completed scan</small></div><span className={"status-chip "+(latestScan.snapshot.persistence_status==="PERSISTED"?"good":"bad")}>{latestScan.snapshot.persistence_status||"UNKNOWN"}</span></div>
+        </> : <div className="empty-state">No persisted scan snapshot yet. Start the engine and wait for its first completed scan.</div>}
+        <div className="stats-grid">
+          {stat("Open Demo positions",demoPositions?.position_count??"--","Current Binance Futures Demo account")}
+          {stat("Closed Demo trades",demoPositions?.closed_trades?.length??"--","Recent durable closed-trade records")}
+          {stat("Demo realized P&L",money((demoPositions?.closed_trades||[]).reduce((sum,t)=>sum+Number(t.net_pnl||0),0)),"Sum of returned closed Demo trades")}
+          {stat("Winning Demo trades",(demoPositions?.closed_trades||[]).filter(t=>Number(t.net_pnl||0)>0).length,"Recent closed trades")}
+        </div>
+        <p className="subtle">Scan figures represent only the latest completed scan and are replaced by the next one. Actual Demo trade execution evidence is retained separately.</p>
       </div>
       <div className="panel">
         <div className="panel-title"><h2>Engine Controls</h2><span className="subtle">Command state is backend-confirmed</span></div>
