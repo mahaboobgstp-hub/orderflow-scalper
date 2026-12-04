@@ -72,6 +72,20 @@ class TradeFlowMomentumDetector:
                     continue
                 normalized.append({"price":p,"quantity":q,"side":side,"ts":ts_int})
         normalized.sort(key=lambda x:x["ts"])
+        # Independent 5s / 30s / 60s aggressor-flow windows.
+        flow_windows = {}
+        for window_seconds in (5, 30, 60):
+            window_trades = [t for t in normalized if t["ts"] >= now - window_seconds * 1000]
+            window_buy = sum(t["quantity"] for t in window_trades if t["side"] == "buy")
+            window_sell = sum(t["quantity"] for t in window_trades if t["side"] == "sell")
+            window_total = window_buy + window_sell
+            flow_windows[str(window_seconds)] = {
+                "trade_count": len(window_trades),
+                "buy_quantity": round(window_buy, 8),
+                "sell_quantity": round(window_sell, 8),
+                "net_delta": round(window_buy - window_sell, 8),
+                "delta_ratio": round((window_buy - window_sell) / window_total, 6) if window_total else None,
+            }
         buys=[t for t in normalized if t["side"]=="buy"];sells=[t for t in normalized if t["side"]=="sell"]
         buy_qty=sum(t["quantity"] for t in buys);sell_qty=sum(t["quantity"] for t in sells);total=buy_qty+sell_qty
         delta=buy_qty-sell_qty
@@ -112,10 +126,10 @@ class TradeFlowMomentumDetector:
         prior=hist[-2] if len(hist)>1 else None
         delta_acceleration=(delta-prior["delta"]) if prior else None
         return {"engine":"phase8_trade_flow_momentum","exchange":exchange,"symbol":symbol,"timestamp_ms":now,
-            "lookback_seconds":lookback,"trade_count":len(normalized),
+            "lookback_seconds":lookback,"trade_count":len(normalized),"flow_windows":flow_windows,
             "flow_classification":flow,"momentum_activity":activity,"flow_strength_score":score,
             "metrics":{"buy_quantity":round(buy_qty,8),"sell_quantity":round(sell_qty,8),"total_quantity":round(total,8),
-            "net_delta":round(delta,8),"delta_ratio":round(ratio,6),"buy_trade_count":len(buys),"sell_trade_count":len(sells),
+            "net_delta":round(delta,8),"delta_ratio":round(ratio,6),"flow_windows":flow_windows,"buy_trade_count":len(buys),"sell_trade_count":len(sells),
             "buy_vwap":round(buy_vwap,8) if buy_vwap is not None else None,"sell_vwap":round(sell_vwap,8) if sell_vwap is not None else None,
             "price_move_pct":round(price_move_pct,6),"buy_price_progress_pct":round(buy_progress_pct,6) if buy_progress_pct is not None else None,
             "sell_price_progress_pct":round(sell_progress_pct,6) if sell_progress_pct is not None else None,
