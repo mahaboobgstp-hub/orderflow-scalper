@@ -12,11 +12,11 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(CoinMarketScanner._clamp(150), 100)
         self.assertEqual(CoinMarketScanner._clamp(-2), 0)
 
-    def test_scanner_config_bounds(self):
-        scanner = CoinMarketScanner(shortlist_for_activity=999)
-        self.assertEqual(scanner.shortlist_for_activity, 50)
-        scanner = CoinMarketScanner(shortlist_for_activity=-1)
-        self.assertEqual(scanner.shortlist_for_activity, 0)
+    def test_activity_request_concurrency_is_bounded(self):
+        scanner = CoinMarketScanner(activity_request_concurrency=999)
+        self.assertEqual(scanner.activity_request_concurrency, 20)
+        scanner = CoinMarketScanner(activity_request_concurrency=0)
+        self.assertEqual(scanner.activity_request_concurrency, 1)
 
     def test_scan_filters_unlisted_non_perpetual_and_bad_ticker_rows(self):
         class Response:
