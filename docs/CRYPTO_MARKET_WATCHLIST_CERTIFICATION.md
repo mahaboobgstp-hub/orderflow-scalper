@@ -52,8 +52,8 @@ The passing suite includes tests proving:
 
 ## Deployment and live-validation boundary
 
-The Render service `orderflow-scalper` is configured to deploy the repository's `main` branch. The certified changes are on `stage6-1-safety-audit`; this work did **not** deploy the branch or change the live service.
+The Render service `orderflow-scalper` is configured to deploy the repository's `main` branch. The tested changes are on `stage6-1-safety-audit`; this work did **not** deploy the branch or change the live service.
 
-The feeder currently maintains a Binance WebSocket stream per symbol. There is no fixed application-level 20/50-symbol cap, but practical simultaneous capacity is still constrained by Binance connection/rate limits and Render CPU/memory. The repository now includes an opt-in GitHub Actions smoke job that selects 21 liquid USDT perpetuals from Binance Demo, waits for all 21 books to synchronize and remain fresh, passes them through the unified market-data engine, and verifies Layer 1 grouping. This job is deliberately separate from ordinary regression runs.
+The feeder currently maintains a Binance WebSocket stream per symbol. There is no fixed application-level 20/50-symbol cap, but practical simultaneous capacity is still constrained by Binance connection/rate limits and Render CPU/memory. The opt-in GitHub Actions smoke job was executed, but the runner's request to Binance Demo `/fapi/v1/exchangeInfo` returned HTTP 451 (regional restriction) before any WebSocket test could begin. This is an environment restriction, not a passing live smoke test. Independently, Render application logs from the Singapore-hosted `main` deployment show Binance Demo REST 200 responses and snapshot-bridge synchronization for 32 distinct symbols during a 10-minute interval. That log sample proves Demo connectivity and synchronization on the existing deployment, but does not prove 32 simultaneous active books or validate the new branch.
 
 No live orders are placed by these changes.
