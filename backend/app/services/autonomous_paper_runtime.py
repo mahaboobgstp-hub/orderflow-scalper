@@ -115,7 +115,10 @@ class AutonomousPaperRuntime:
         enabled=cfg.get("strategy_enabled",{})
         if book:
             if enabled.get("order_book_imbalance",True):
-                inputs["imbalance"]=self._detect(self.imbalance,book,trades,10)
+                try:
+                    inputs["imbalance"]=self.imbalance.analyze(book, levels=10) if self.imbalance else None
+                except (ValueError,TypeError,KeyError,OverflowError):
+                    inputs["imbalance"]=None
             if enabled.get("absorption",True):
                 inputs["absorption"]=self._detect(self.absorption,book,trades,15)
             if enabled.get("liquidity_zones",True):
