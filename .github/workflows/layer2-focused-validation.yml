@@ -5,7 +5,11 @@ on:
     branches: [main]
     paths:
       - "backend/app/services/absorption_detector.py"
+      - "backend/app/services/nine_layer_decision_engine.py"
+      - "backend/app/services/autonomous_paper_runtime.py"
       - "backend/tests/test_phase6_absorption_detector.py"
+      - "backend/tests/test_combined_nine_layer_integration.py"
+      - "backend/tests/test_autonomous_paper_runtime_integration.py"
       - ".github/workflows/layer2-focused-validation.yml"
   pull_request:
     paths:
@@ -20,15 +24,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Install backend test dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt pytest
       - name: Compile detector and focused test
-        run: python -m compileall -q backend/app/services/absorption_detector.py backend/tests/test_phase6_absorption_detector.py
+        run: python -m compileall -q backend/app/services/absorption_detector.py backend/app/services/nine_layer_decision_engine.py backend/app/services/autonomous_paper_runtime.py backend/tests/test_phase6_absorption_detector.py backend/tests/test_combined_nine_layer_integration.py backend/tests/test_autonomous_paper_runtime_integration.py
       - name: Run Layer 2 absorption tests with verbose evidence
         working-directory: backend
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
-        run: pytest -vv tests/test_phase6_absorption_detector.py
+        run: pytest -vv tests/test_phase6_absorption_detector.py tests/test_combined_nine_layer_integration.py tests/test_autonomous_paper_runtime_integration.py
