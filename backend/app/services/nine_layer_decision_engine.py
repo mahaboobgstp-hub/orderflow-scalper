@@ -81,14 +81,21 @@ class NineLayerDecisionEngine:
         # L3: zone breakout/rejection classifications.
         zo=inputs.get("zones"); zones=(zo or {}).get("zones",[]) if isinstance(zo,dict) else []
         z_score=0; z_reasons=[]
-        if zones:
+        breakout_signal=str((zo or {}).get("breakout_signal","")) if isinstance(zo,dict) else ""
+        if breakout_signal=="CONFIRMED_BULLISH_BREAKOUT":
+            z_score=80; z_reasons.append("Ask-wall depletion correlated with aggressive buying and price beyond buffered wall")
+        elif breakout_signal=="CONFIRMED_BEARISH_BREAKDOWN":
+            z_score=-80; z_reasons.append("Bid-wall depletion correlated with aggressive selling and price beyond buffered wall")
+        elif breakout_signal=="EARLY_BULLISH_WARNING":
+            z_score=20; z_reasons.append("Ask wall weakening: early warning only, not a confirmed breakout")
+        elif breakout_signal=="EARLY_BEARISH_WARNING":
+            z_score=-20; z_reasons.append("Bid wall weakening: early warning only, not a confirmed breakdown")
+        elif zones:
             near=zones[0]
             state=str(near.get("interaction_state",""))
-            if state=="BREAKOUT_UP": z_score=70; z_reasons.append("Price above inferred liquidity zone")
-            elif state=="BREAKOUT_DOWN": z_score=-70; z_reasons.append("Price below inferred liquidity zone")
-            elif state=="POSSIBLE_REJECTION": z_score=0; z_reasons.append("Possible rejection is non-directional without confirmation")
-            else: z_reasons.append("No clear breakout state in nearest zone")
-        put("liquidity_breakout",z_score if zones else None,60 if zones else 0,z_reasons,zones[:3],available=bool(zones))
+            if state=="POSSIBLE_REJECTION": z_reasons.append("Possible rejection is non-directional without confirmation")
+            else: z_reasons.append("No execution-confirmed wall breakout")
+        put("liquidity_breakout",z_score if zones or breakout_signal else None,75 if breakout_signal.startswith("CONFIRMED_") else 35 if breakout_signal.startswith("EARLY_") else 40 if zones else 0,z_reasons,{"breakout_signal":breakout_signal,"wall_events":(zo or {}).get("wall_events",[]) if isinstance(zo,dict) else [],"zones":zones[:3]},available=bool(zones or breakout_signal))
         # L4: directional delta from the aggressive-flow detector.
         tf=inputs.get("trade_flow"); tm=(tf or {}).get("metrics",{}) if isinstance(tf,dict) else {}
         delta_ratio=_finite(tm.get("delta_ratio"))
