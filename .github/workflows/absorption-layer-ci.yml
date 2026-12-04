@@ -1,0 +1,41 @@
+name: Absorption Layer Regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/app/services/absorption_detector.py"
+      - "backend/app/services/nine_layer_decision_engine.py"
+      - "backend/tests/test_phase6_absorption_detector.py"
+      - ".github/workflows/absorption-layer-ci.yml"
+  push:
+    branches: ["fix/absorption-live-scoring"]
+
+permissions:
+  contents: read
+
+jobs:
+  absorption-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pytest
+      - name: Compile backend
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m compileall -q app
+      - name: Absorption detector regression
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests/test_phase6_absorption_detector.py tests/test_combined_nine_layer_integration.py tests/test_autonomous_paper_runtime_integration.py
