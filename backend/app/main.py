@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -507,8 +508,10 @@ async def market_data_observability():
     primary=app.state.multi_symbol_feeder.status()
     unified=app.state.unified_market_data.get_status()
     exchanges=await app.state.exchange_manager.status()
-    probe_book=app.state.unified_market_data.get_book("binance","BTCUSDT")
-    probe_trades=app.state.unified_market_data.get_recent_trades("binance","BTCUSDT",500)
+    get_probe_book=getattr(app.state.unified_market_data,"get_book",None)
+    get_probe_trades=getattr(app.state.unified_market_data,"get_recent_trades",None)
+    probe_book=get_probe_book("binance","BTCUSDT") if callable(get_probe_book) else None
+    probe_trades=get_probe_trades("binance","BTCUSDT",500) if callable(get_probe_trades) else []
     if probe_book is None:
         absorption_probe={"symbol":"BTCUSDT","score_available":False,"score_reason":"NO_NORMALIZED_BOOK",
             "trade_buffer_count":len(probe_trades)}
