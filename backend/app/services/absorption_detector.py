@@ -22,6 +22,7 @@ class AbsorptionLiquidityDetector:
         self.min_trades=max(3,min(int(min_trades),500))
         self.absorption_threshold=max(0.1,min(threshold,0.95))
         self._history: dict[str,deque[dict[str,Any]]]={}
+        self._book_snapshots: dict[str,dict[str,dict[float,float]]]={}
 
     @staticmethod
     def _valid_levels(raw):
@@ -70,6 +71,52 @@ class AbsorptionLiquidityDetector:
             if ts>=cutoff and ts<=now_ms+5000: normalized.append({"price":price,"quantity":qty,"side":side,"ts":ts})
         # Sort by timestamp so temporal diagnostics are independent of arrival ordering.
         normalized.sort(key=lambda t: t["ts"])
+        # Reconcile sampled per-price depth changes against actual aggTrade prints.
+        # This is an estimate: separate exchange streams do not provide a perfect
+        # one-to-one execution-to-depth event mapping.
+        current_levels = {
+            "bids": {p: q for p, q in bids},
+            "asks": {p: q for p, q in asks},
+        }
+        previous_levels = self._book_snapshots.get(key) if "key" in locals() else None
+        executed = {"bids": {}, "asks": {}}
+        for trade in normalized:
+            resting_side = "asks" if trade["side"] == "buy" else "bids"
+            price = trade["price"]
+            executed[resting_side][price] = executed[resting_side].get(price, 0.0) + trade["quantity"]
+        level_reconciliation = {"available": previous_levels is not None, "sides": {}}
+        if previous_levels is not None:
+            for resting_side in ("bids", "asks"):
+                old_side = previous_levels.get(resting_side, {})
+                new_side = current_levels[resting_side]
+                changes = []
+                execution_correlated = likely_cancelled = unexplained = replenished = 0.0
+                for price in set(old_side) | set(new_side):
+                    old_qty = old_side.get(price, 0.0)
+                    new_qty = new_side.get(price, 0.0)
+                    if new_qty < old_qty:
+                        depletion_qty = old_qty - new_qty
+                        traded_qty = executed[resting_side].get(price, 0.0)
+                        matched = min(depletion_qty, traded_qty)
+                        residual = depletion_qty - matched
+                        execution_correlated += matched
+                        likely_cancelled += residual
+                        unexplained += residual if traded_qty > 0 else 0.0
+                        changes.append({"price": price, "previous_quantity": old_qty, "current_quantity": new_qty,
+                            "depletion": depletion_qty, "executed_at_price": traded_qty,
+                            "execution_correlated": matched, "unmatched_depletion": residual,
+                            "classification": "EXECUTION_CORRELATED" if matched >= depletion_qty * 0.8 else "LIKELY_CANCEL_OR_UNEXPLAINED"})
+                    elif new_qty > old_qty:
+                        replenished += new_qty - old_qty
+                changes.sort(key=lambda row: row["depletion"], reverse=True)
+                level_reconciliation["sides"][resting_side] = {
+                    "execution_correlated_depletion": round(execution_correlated, 8),
+                    "unmatched_depletion": round(likely_cancelled, 8),
+                    "unexplained_after_trade_matching": round(unexplained, 8),
+                    "replenishment_quantity": round(replenished, 8),
+                    "largest_level_changes": changes[:10],
+                }
+        self._book_snapshots[key] = current_levels
         buy_qty=sum(t["quantity"] for t in normalized if t["side"]=="buy")
         sell_qty=sum(t["quantity"] for t in normalized if t["side"]=="sell")
         buy_count=sum(1 for t in normalized if t["side"]=="buy"); sell_count=len(normalized)-buy_count
@@ -132,9 +179,10 @@ class AbsorptionLiquidityDetector:
             "buy_absorption_score":round(buy_absorption_score,6),"sell_absorption_score":round(sell_absorption_score,6),
             "buy_absorption_candidate":buy_absorbed,"sell_absorption_candidate":sell_absorbed,
             "top5_bid_depth":round(bid_depth,8),"top5_ask_depth":round(ask_depth,8)},
-            "liquidity_observation":{"previous_sample_available":prior is not None,"replenishment":replenishment,"depletion":depletion},
+            "liquidity_observation":{"previous_sample_available":prior is not None,"replenishment":replenishment,"depletion":depletion,"per_price_execution_reconciliation":level_reconciliation},
             "flow_exhaustion":exhaustion,"quality":{"score":confidence_quality,"note":"Evidence-quality heuristic, not a prediction or win probability."},
-            "diagnostics":["Absorption is a hypothesis based on aggressive flow and sampled temporal midpoint progress.","VWAP-versus-mid metrics are spatial context, not temporal price progress.","Absorption candidates require a recent prior midpoint baseline; without it scores remain zero.","Liquidity changes are sampled on API requests; not continuous order-level tracking.","This detector is not an entry or reversal signal.","Trade-side interpretation depends on exchange feed correctness."]}
+            "diagnostics":["Absorption is a hypothesis based on aggressive flow and sampled temporal midpoint progress.","VWAP-versus-mid metrics are spatial context, not temporal price progress.","Absorption candidates require a recent prior midpoint baseline; without it scores remain zero.","Liquidity changes are sampled on API requests; not continuous order-level tracking.",
+            "Per-price trade/depth reconciliation is estimated across separate streams; unmatched depletion may be cancellation or unexplained change.","This detector is not an entry or reversal signal.","Trade-side interpretation depends on exchange feed correctness."]}
     def status(self):
         return {"phase":6,"engine":"absorption_liquidity_behavior_detector","tracked_symbols":len(self._history),
                 "min_trades":self.min_trades,"absorption_threshold":self.absorption_threshold,
