@@ -283,7 +283,7 @@ class AutonomousPaperRuntime:
                     scanned=int(scan.get("total_symbols_scanned",len(markets)) or 0)
                     self._last_scan["funnel"]={
                         "market_scanner":{"symbols_scanned":scanned,"scan_candidates":int(scan.get("candidate_count",0) or 0)},
-                        "scanner_filter":{"passed":len(filtered),"shortlisted":len(filtered),"not_shortlisted":max(0,scanned-len(filtered))},
+                        "scanner_filter":{"passed":int(scan.get("candidate_count",0) or 0),"shortlisted":int(scan.get("selected_count",len(markets)) or 0),"not_shortlisted":max(0,scanned-int(scan.get("candidate_count",0) or 0)),"suitability_passed":len(filtered)},
                         "nine_layer":{"evaluated":len(decision_rows),"buy":ds["buy"],"sell":ds["sell"],"hold":ds["hold"],"reject":ds["reject"]},
                         "opportunity":{"qualified":len(qualified),"not_qualified":max(0,len(decision_rows)-len(qualified))},
                         "risk_gate":{"blocked":blocked,"not_blocked":max(0,len(qualified)-blocked)},
