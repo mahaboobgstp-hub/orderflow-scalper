@@ -93,6 +93,56 @@ class AutonomousPaperRuntime:
         try: return detector.analyze(book,trades,*args)
         except (ValueError,TypeError,KeyError,OverflowError): return None
 
+    def _order_book_ready(self, symbol):
+        """Return true only when the normalized Binance Demo book is usable."""
+        if not self.market_data:
+            return False
+        book = self.market_data.get_book("binance", symbol)
+        if not isinstance(book, dict):
+            return False
+        if not book.get("synchronized") or book.get("stale") or book.get("integrity_error"):
+            return False
+        try:
+            age = float(book.get("age_seconds"))
+        except (TypeError, ValueError):
+            return False
+        bids, asks = book.get("bids"), book.get("asks")
+        return (
+            0 <= age <= 3.0
+            and isinstance(bids, list) and bool(bids)
+            and isinstance(asks, list) and bool(asks)
+        )
+
+    async def _wait_for_order_books(self, symbols, timeout_seconds=6.0, poll_seconds=0.2):
+        """Allow newly subscribed streams a bounded time to sync their REST snapshot."""
+        pending = set(symbols)
+        deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+        while pending and time.monotonic() < deadline:
+            pending = {symbol for symbol in pending if not self._order_book_ready(symbol)}
+            if pending:
+                await asyncio.sleep(max(0.05, float(poll_seconds)))
+        return sorted(set(symbols) - pending), sorted(pending)
+
+    def _select_order_book_feed_symbols(self, qualified_markets):
+        """Select scanner-qualified futures candidates without watchlist interference."""
+        configured = self.config.get("multi_symbol_feed_limit", 20)
+        try:
+            configured_limit = int(configured)
+        except (TypeError, ValueError):
+            configured_limit = 20
+        feeder_limit = int(getattr(self.feeder, "max_symbols", 20)) if self.feeder else 20
+        capacity = max(1, min(20, configured_limit, feeder_limit))
+        symbols = []
+        seen = set()
+        for market in qualified_markets:
+            symbol = str(market.get("symbol", "")).upper().strip()
+            if symbol and symbol.isalnum() and symbol.endswith("USDT") and symbol not in seen:
+                seen.add(symbol)
+                symbols.append(symbol)
+                if len(symbols) >= capacity:
+                    break
+        return symbols
+
     def _evaluate_symbol(self, market, broader_context):
         symbol=str(market.get("symbol","")).upper()
         if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine: return None
@@ -251,9 +301,15 @@ class AutonomousPaperRuntime:
                     # Maintain bounded synchronized order-book streams for the top scan
                     # shortlist plus the operator watchlist. Streams need time to sync;
                     # entries are blocked until each selected book is synchronized and fresh.
-                    feed_symbols=list(dict.fromkeys(self.watchlist + [m.get("symbol") for m in filtered[:min(20, int(self.config.get("multi_symbol_feed_limit", 20)))] if m.get("symbol")]))
+                    # Automated futures scanning owns feeder slots; the independent
+                    # watchlist must never crowd qualified scanner candidates out.
+                    feed_symbols = self._select_order_book_feed_symbols(filtered)
                     if self.feeder:
                         await self.feeder.set_symbols(feed_symbols)
+                    ready_book_symbols, pending_book_symbols = await self._wait_for_order_books(
+                        feed_symbols,
+                        timeout_seconds=float(self.config.get("order_book_sync_wait_seconds", 6.0)),
+                    )
                     for market in markets:
                         symbol=market.get("symbol"); price=market.get("last_price")
                         if symbol and price:
@@ -270,7 +326,14 @@ class AutonomousPaperRuntime:
                     broader={"score":max(-50,min(50,float(btc.get("price_change_24h_pct",0))*2)),
                         "confidence":35,"reasons":["BTC 24h ticker context proxy"],"source":"scanner_ticker_proxy"} if btc else None
                     decision_rows=[]
-                    for market in filtered[:min(20,int(self.config.get("decision_scan_limit",20)))]:
+                    # Evaluate only the exact candidate set subscribed by the feeder.
+                    feed_symbol_set = set(feed_symbols)
+                    evaluation_limit = min(20, max(1, int(self.config.get("decision_scan_limit", 20))))
+                    evaluation_markets = [
+                        market for market in filtered
+                        if str(market.get("symbol", "")).upper() in feed_symbol_set
+                    ][:evaluation_limit]
+                    for market in evaluation_markets:
                         result=self._evaluate_symbol(market,broader)
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
@@ -303,6 +366,7 @@ class AutonomousPaperRuntime:
                         "shortlist_count":len(filtered),"watchlist_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in watched],
                         "top_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in filtered[:10]],
                         "entry_status":"Nine-layer Demo candidates are routed only through the guarded Binance Futures Demo coordinator; server-side feature flag, PostgreSQL risk ledger and persistent kill switch remain mandatory",
+                        "order_book_input":{"requested_symbols":len(feed_symbols),"ready_symbols":ready_book_symbols,"pending_symbols":pending_book_symbols,"ready_count":len(ready_book_symbols),"pending_count":len(pending_book_symbols),"sync_wait_seconds":float(self.config.get("order_book_sync_wait_seconds",6.0))},
                         "decision_summary":{"evaluated":len(decision_rows),"buy":sum(x["decision"]=="BUY" for x in decision_rows),"sell":sum(x["decision"]=="SELL" for x in decision_rows),"hold":sum(x["decision"]=="HOLD" for x in decision_rows),"reject":sum(x["decision"]=="REJECT" for x in decision_rows)}}
                     self._last_scan_time=time.time(); self._scan_count+=1; self._last_error=None
                     ds=self._last_scan["decision_summary"]
