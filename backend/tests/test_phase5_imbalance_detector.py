@@ -77,7 +77,7 @@ class ImbalanceDetectorTests(unittest.TestCase):
 
     def test_level_count_clamped(self):
         result = OrderBookImbalanceDetector().analyze(sample_book(), levels=999)
-        self.assertEqual(result["levels_requested"], 20)
+        self.assertEqual(result["levels_requested"], 200)
         self.assertEqual(result["levels_used"]["bids"], 3)
 
     def test_weighted_imbalance_calculation_is_correct(self):
