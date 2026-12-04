@@ -110,7 +110,8 @@ class AutonomousPaperRuntime:
             except (TypeError,ValueError,IndexError,OverflowError):
                 depth_usd=None
         market_data={"spread_pct":market.get("spread_pct"),"quote_volume_24h":market.get("quote_volume_24h"),
-            "liquidity_usd":depth_usd,"range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct")}
+            "liquidity_usd":depth_usd,"range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct"),
+            "momentum_5m_pct":market.get("momentum_5m_pct"),"momentum_15m_pct":market.get("momentum_15m_pct")}
         inputs={"market":market_data,"broader_context":broader_context}
         enabled=cfg.get("strategy_enabled",{})
         if book:
