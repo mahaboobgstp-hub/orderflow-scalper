@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -206,6 +207,8 @@ async def lifespan(app: FastAPI):
     app.state.opportunity_ranker=OpportunityRanker()
     app.state.imbalance_detector=OrderBookImbalanceDetector()
     app.state.absorption_detector=AbsorptionLiquidityDetector()
+    # Separate read-only probe avoids coupling dashboard diagnostics to the runtime detector's history.
+    app.state.absorption_live_probe=AbsorptionLiquidityDetector()
     app.state.liquidity_zone_detector=LiquidityZoneDetector()
     app.state.trade_flow_momentum_detector=TradeFlowMomentumDetector()
     app.state.market_context_dummy_api=DummyMarketContextAPI()
@@ -278,8 +281,33 @@ async def lifespan(app: FastAPI):
         DeltaPublicAdapter(enabled=settings.delta_public_enabled,symbol=settings.delta_public_symbol,on_message=callback),
     ])
     app.state.exchange_manager=manager
+    absorption_probe_task=None
+    async def run_absorption_probe():
+        # Read-only BTCUSDT probe. This continues even when the decision engine is stopped,
+        # allowing us to verify Demo aggTrade ingestion and Layer 2 scoring independently.
+        while True:
+            await asyncio.sleep(20)
+            probe_book=engine.get_book("binance","BTCUSDT")
+            probe_trades=engine.get_recent_trades("binance","BTCUSDT",500)
+            if probe_book is None:
+                logger.info("L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=False reason=NO_NORMALIZED_BOOK buffered_trades=%s",len(probe_trades))
+                continue
+            try:
+                result=app.state.absorption_live_probe.analyze(probe_book,probe_trades,lookback_seconds=15)
+                metrics=result.get("metrics",{})
+                logger.info(
+                    "L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=%s reason=%s progress_source=%s "
+                    "classification=%s valid_trades=%s buffered_trades=%s buy_qty=%s sell_qty=%s buy_score=%s sell_score=%s",
+                    result.get("score_available"),result.get("score_reason"),result.get("progress_source"),
+                    result.get("classification"),result.get("trade_count",0),len(probe_trades),
+                    metrics.get("aggressive_buy_quantity"),metrics.get("aggressive_sell_quantity"),
+                    metrics.get("buy_absorption_score"),metrics.get("sell_absorption_score"),
+                )
+            except ValueError as exc:
+                logger.info("L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=False reason=%s buffered_trades=%s",str(exc),len(probe_trades))
     try:
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
+        absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':3,'supabase_connected':database.connected})
         await repository.engine_state(mode='DEMO_PAPER_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'PAPER_ONLY'})
@@ -289,6 +317,10 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        if absorption_probe_task is not None:
+            absorption_probe_task.cancel()
+            try: await absorption_probe_task
+            except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
         try: await repository.engine_state(mode='DEMO_PAPER_ONLY',status='stopped',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
@@ -476,9 +508,33 @@ async def market_data_observability():
     primary=app.state.multi_symbol_feeder.status()
     unified=app.state.unified_market_data.get_status()
     exchanges=await app.state.exchange_manager.status()
+    get_probe_book=getattr(app.state.unified_market_data,"get_book",None)
+    get_probe_trades=getattr(app.state.unified_market_data,"get_recent_trades",None)
+    probe_book=get_probe_book("binance","BTCUSDT") if callable(get_probe_book) else None
+    probe_trades=get_probe_trades("binance","BTCUSDT",500) if callable(get_probe_trades) else []
+    if probe_book is None:
+        absorption_probe={"symbol":"BTCUSDT","score_available":False,"score_reason":"NO_NORMALIZED_BOOK",
+            "trade_buffer_count":len(probe_trades)}
+    else:
+        try:
+            absorption_probe=app.state.absorption_live_probe.analyze(probe_book,probe_trades,lookback_seconds=15)
+            absorption_probe["trade_buffer_count"]=len(probe_trades)
+        except ValueError as exc:
+            absorption_probe={"symbol":"BTCUSDT","score_available":False,"score_reason":str(exc),
+                "trade_buffer_count":len(probe_trades)}
+    probe_metrics=absorption_probe.get("metrics",{})
+    logger.info(
+        "L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=%s reason=%s progress_source=%s "
+        "classification=%s valid_trades=%s buffered_trades=%s buy_qty=%s sell_qty=%s buy_score=%s sell_score=%s",
+        absorption_probe.get("score_available"),absorption_probe.get("score_reason"),
+        absorption_probe.get("progress_source"),absorption_probe.get("classification"),
+        absorption_probe.get("trade_count",0),absorption_probe.get("trade_buffer_count",0),
+        probe_metrics.get("aggressive_buy_quantity"),probe_metrics.get("aggressive_sell_quantity"),
+        probe_metrics.get("buy_absorption_score"),probe_metrics.get("sell_absorption_score"),
+    )
     return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY","market_data_venue":"BINANCE_FUTURES_DEMO",
         "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
-        "unified_market_data":unified,"exchange_connections":exchanges,
+        "unified_market_data":unified,"exchange_connections":exchanges,"absorption_live_probe":absorption_probe,
         "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
           "unified_book_count":len(unified.get("books",{})),
           "synchronized_book_count":sum(1 for b in unified.get("books",{}).values() if b.get("synchronized") and not b.get("stale")),
