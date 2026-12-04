@@ -39,22 +39,32 @@ async def load_persisted_config():
             raise RuntimeError("Persisted operator configuration is not a JSON object.")
         state["config"].update(stored)
         config_version = int(row["version"])
+    else:
+        # First boot: create a durable, conservative baseline rather than
+        # silently running with process-only defaults after every restart.
+        baseline = dict(state["config"])
+        await config_store.insert("strategy_config", {
+            "version": 1, "config": baseline,
+            "is_active": True, "created_by": "system_safe_default"
+        })
+        config_version = 1
     if runtime is not None:
         runtime.apply_config(state["config"])
-    return {"loaded": bool(rows), "version": config_version, "config": state["config"]}
+    return {"loaded": config_version is not None, "version": config_version, "config": state["config"]}
 state: dict[str, Any] = {
     "engine_state": "STOPPED",
     "mode": "PAPER_ONLY",
     "config": {
         "risk_per_trade_pct": 0.5,
-        "max_daily_loss_pct": 2.0,
-        "max_open_positions": 3,
-        "max_leverage": 5,
-        "max_total_exposure_pct": 25.0,
-        "max_position_notional_pct": 25.0,
-        "max_total_open_risk_pct": 3.0,
-        "max_trades_per_day": 20,
-        "max_consecutive_losses": 3,
+        "max_daily_loss_pct": 1.0,
+        "max_open_positions": 1,
+        "max_leverage": 3,  # legacy paper-risk cap; synchronized with requested_leverage for older clients
+        "requested_leverage": 3,
+        "max_total_exposure_pct": 10.0,
+        "max_position_notional_pct": 10.0,
+        "max_total_open_risk_pct": 0.5,
+        "max_trades_per_day": 3,
+        "max_consecutive_losses": 2,
         "initial_stop_loss_pct": 1.0,
         "min_risk_reward": 1.5,
         "cooldown_seconds": 300,
@@ -69,9 +79,9 @@ state: dict[str, Any] = {
         "demo_auto_execution_enabled": False,
         "min_opportunity_score": 70,
         "min_liquidity_usd": 50000,
-        "min_24h_volume_usd": 1000000,
-        "scanner_interval_seconds": 60,
-        "max_watchlist_symbols": 100,
+        "min_24h_volume_usd": 10000000,
+        "scanner_interval_seconds": 30,
+        "max_watchlist_symbols": 30,
         "market_regime_filter_enabled": True,
         "exchange_enabled": {"binance": True, "bybit": False, "delta": False},
         "strategy_enabled": {
@@ -162,7 +172,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
     allowed = set(state["config"])
     numeric_limits = {
         "risk_per_trade_pct": (0.01, 5), "max_daily_loss_pct": (0.1, 20),
-        "max_open_positions": (1, 50), "max_leverage": (1, 5),
+        "max_open_positions": (1, 50), "max_leverage": (1, 5), "requested_leverage": (1, 125),
         "max_total_exposure_pct": (1, 100), "max_position_notional_pct": (1, 100), "max_total_open_risk_pct": (0.1, 20), "max_trades_per_day": (1, 500),
         "max_consecutive_losses": (1, 20), "initial_stop_loss_pct": (0.05, 20), "min_risk_reward": (0.1, 20),
         "cooldown_seconds": (0, 86400), "trailing_stop_pct": (0.05, 50),
@@ -191,6 +201,8 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise HTTPException(status_code=422, detail=f"{key} must be numeric.")
+            if key == "requested_leverage" and not float(value).is_integer():
+                raise HTTPException(status_code=422, detail="requested_leverage must be a whole-number multiplier.")
             if key in numeric_limits and not numeric_limits[key][0] <= float(value) <= numeric_limits[key][1]:
                 raise HTTPException(status_code=422, detail=f"{key} must be between {numeric_limits[key][0]} and {numeric_limits[key][1]}.")
     if "exchange_enabled" in request.config:
@@ -204,6 +216,11 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             next_config[key] = {**next_config[key], **value}
         else:
             next_config[key] = value
+    # Backward compatibility: the currently installed mobile UI submits
+    # max_leverage. Mirror it into the Demo-specific requested_leverage field
+    # unless a newer client explicitly sends requested_leverage.
+    if "max_leverage" in request.config and "requested_leverage" not in request.config:
+        next_config["requested_leverage"] = int(request.config["max_leverage"])
     if next_config.get("demo_auto_execution_enabled") is True and next_config.get("entry_mode") != "AUTONOMOUS_DEMO":
         raise HTTPException(status_code=422, detail="Autonomous Demo execution can only be enabled in AUTONOMOUS_DEMO entry mode.")
     if next_config.get("entry_mode") == "AUTONOMOUS_DEMO" and next_config.get("exchange_enabled", {}).get("binance") is not True:

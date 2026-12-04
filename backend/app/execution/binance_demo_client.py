@@ -189,10 +189,43 @@ class BinanceDemoClient:
             raise BinanceDemoError("Position-mode response is invalid; protective order placement fails closed.")
         return result
 
+    async def get_leverage_bracket_for_notional(self, *, symbol: str, notional: float) -> dict:
+        """Fetch the symbol's signed Binance Futures leverage brackets and resolve the tier for notional."""
+        sym = self._validate_symbol(symbol)
+        try:
+            amount = float(notional)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Invalid notional for leverage-bracket lookup.") from exc
+        if not math.isfinite(amount) or amount <= 0:
+            raise BinanceDemoError("Notional for leverage-bracket lookup must be positive and finite.")
+        payload = await self._signed_request("GET", "/fapi/v1/leverageBracket", {"symbol": sym})
+        rows = payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else []
+        row = next((item for item in rows if isinstance(item, dict) and str(item.get("symbol", "")).upper() == sym), None)
+        brackets = row.get("brackets") if row else None
+        if not isinstance(brackets, list) or not brackets:
+            raise BinanceDemoError("Binance did not return leverage brackets for the selected symbol.")
+        parsed = []
+        for item in brackets:
+            if not isinstance(item, dict):
+                continue
+            try:
+                floor = float(item["notionalFloor"])
+                cap = float(item["notionalCap"])
+                initial = int(item["initialLeverage"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(floor) and math.isfinite(cap) and floor >= 0 and cap > floor and initial >= 1:
+                parsed.append((floor, cap, initial, item))
+        parsed.sort(key=lambda entry: entry[0])
+        match = next((entry for entry in parsed if entry[0] <= amount <= entry[1]), None)
+        if match is None:
+            raise BinanceDemoError("Order notional does not fit any Binance leverage bracket; execution blocked.")
+        return {"symbol": sym, "notional": amount, "max_leverage": match[2], "bracket": match[3]}
+
     async def set_leverage(self, *, symbol: str, leverage: int) -> dict:
         sym = self._validate_symbol(symbol)
-        if isinstance(leverage, bool) or not isinstance(leverage, int) or not 1 <= leverage <= 20:
-            raise BinanceDemoError("Demo leverage must be an integer between 1 and 20.")
+        if isinstance(leverage, bool) or not isinstance(leverage, int) or not 1 <= leverage <= 125:
+            raise BinanceDemoError("Demo leverage must be an integer between 1 and 125.")
         result = await self._signed_request("POST", "/fapi/v1/leverage", {"symbol": sym, "leverage": leverage})
         if not isinstance(result, dict) or str(result.get("symbol", "")).upper() != sym:
             raise BinanceDemoError("Binance Demo leverage acknowledgement is invalid.")

@@ -78,6 +78,42 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.runtime.applied["demo_auto_execution_enabled"])
         self.assertTrue(self.runtime.applied["exchange_enabled"]["binance"])
 
+    async def test_requested_leverage_is_persisted_as_operator_preference(self):
+        request = controls.ConfigRequest(config={"requested_leverage": 20})
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            result = await controls.update_config(request, "test-control-token")
+        self.assertTrue(result["persisted"])
+        self.assertEqual(result["config"]["requested_leverage"], 20)
+        self.assertEqual(self.store.rows[0]["config"]["requested_leverage"], 20)
+
+    async def test_legacy_mobile_max_leverage_updates_demo_requested_leverage(self):
+        request = controls.ConfigRequest(config={"max_leverage": 3})
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            result = await controls.update_config(request, "test-control-token")
+        self.assertEqual(result["config"]["max_leverage"], 3)
+        self.assertEqual(result["config"]["requested_leverage"], 3)
+        self.assertEqual(self.store.rows[0]["config"]["requested_leverage"], 3)
+
+    async def test_first_boot_seeds_durable_safe_configuration(self):
+        result = await controls.load_persisted_config()
+        self.assertTrue(result["loaded"])
+        self.assertEqual(result["version"], 1)
+        self.assertEqual(len(self.store.rows), 1)
+        seeded = self.store.rows[0]["config"]
+        self.assertEqual(seeded["max_daily_loss_pct"], 1.0)
+        self.assertEqual(seeded["max_open_positions"], 1)
+        self.assertEqual(seeded["requested_leverage"], 3)
+        self.assertEqual(seeded["max_trades_per_day"], 3)
+        self.assertFalse(seeded["demo_auto_execution_enabled"])
+
+    async def test_requested_leverage_rejects_fractional_multiplier(self):
+        from fastapi import HTTPException
+        request = controls.ConfigRequest(config={"requested_leverage": 20.5})
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            with self.assertRaises(HTTPException) as raised:
+                await controls.update_config(request, "test-control-token")
+        self.assertEqual(raised.exception.status_code, 422)
+
     async def test_latest_active_configuration_is_loaded_before_runtime(self):
         self.store.rows = [
             {

@@ -46,7 +46,7 @@ async def test_demo_set_leverage_uses_signed_demo_endpoint_and_checks_ack(monkey
     assert calls == [("POST","/fapi/v1/leverage",{"symbol":"BTCUSDT","leverage":3})]
 
 
-@pytest.mark.parametrize("leverage",[0,1.5,21,True])
+@pytest.mark.parametrize("leverage",[0,1.5,126,True])
 @pytest.mark.asyncio
 async def test_demo_set_leverage_rejects_invalid_leverage(leverage):
     client = BinanceDemoClient()
@@ -64,3 +64,53 @@ async def test_demo_set_leverage_rejects_unconfirmed_ack(monkeypatch):
     monkeypatch.setattr(client,"_signed_request",signed)
     with pytest.raises(BinanceDemoError,match="did not confirm"):
         await client.set_leverage(symbol="BTCUSDT",leverage=3)
+
+
+@pytest.mark.asyncio
+async def test_demo_leverage_bracket_uses_notional_specific_tier(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def signed(method, path, params):
+        calls.append((method, path, params))
+        return [{
+            "symbol": "ALTUSDT",
+            "brackets": [
+                {"bracket": 1, "initialLeverage": 75, "notionalFloor": 0, "notionalCap": 10000},
+                {"bracket": 2, "initialLeverage": 25, "notionalFloor": 10000, "notionalCap": 50000},
+            ],
+        }]
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    result = await client.get_leverage_bracket_for_notional(symbol="ALTUSDT", notional=25000)
+    assert result["symbol"] == "ALTUSDT"
+    assert result["max_leverage"] == 25
+    assert result["bracket"]["bracket"] == 2
+    assert calls == [("GET", "/fapi/v1/leverageBracket", {"symbol": "ALTUSDT"})]
+
+
+@pytest.mark.asyncio
+async def test_demo_leverage_bracket_rejects_notional_outside_all_tiers(monkeypatch):
+    client = BinanceDemoClient()
+
+    async def signed(*args, **kwargs):
+        return [{"symbol": "ALTUSDT", "brackets": [
+            {"bracket": 1, "initialLeverage": 50, "notionalFloor": 0, "notionalCap": 10000}
+        ]}]
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    with pytest.raises(BinanceDemoError, match="does not fit"):
+        await client.get_leverage_bracket_for_notional(symbol="ALTUSDT", notional=20000)
+
+
+@pytest.mark.asyncio
+async def test_demo_set_leverage_accepts_125_when_exchange_confirms(monkeypatch):
+    client = BinanceDemoClient()
+
+    async def signed(method, path, params):
+        assert params["leverage"] == 125
+        return {"symbol": "BTCUSDT", "leverage": 125, "maxNotionalValue": "10000"}
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    result = await client.set_leverage(symbol="BTCUSDT", leverage=125)
+    assert result["leverage"] == 125
