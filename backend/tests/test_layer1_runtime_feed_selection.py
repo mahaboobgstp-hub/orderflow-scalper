@@ -49,3 +49,66 @@ def test_order_book_feed_selection_respects_configured_capacity_without_exceedin
     ])
 
     assert selected == ["COIN0USDT", "COIN1USDT", "COIN2USDT"]
+
+
+def test_order_book_readiness_requires_fresh_synchronized_two_sided_book():
+    runtime = object.__new__(AutonomousPaperRuntime)
+
+    class MarketData:
+        value = {
+            "synchronized": True,
+            "stale": False,
+            "integrity_error": None,
+            "age_seconds": 0.5,
+            "bids": [[100, 2]],
+            "asks": [[101, 3]],
+        }
+
+        def get_book(self, exchange, symbol):
+            assert exchange == "binance"
+            return self.value
+
+    runtime.market_data = MarketData()
+    assert runtime._order_book_ready("BTCUSDT") is True
+
+    runtime.market_data.value["synchronized"] = False
+    assert runtime._order_book_ready("BTCUSDT") is False
+
+    runtime.market_data.value.update({
+        "synchronized": True,
+        "age_seconds": 3.1,
+    })
+    assert runtime._order_book_ready("BTCUSDT") is False
+
+    runtime.market_data.value.update({
+        "age_seconds": 0.2,
+        "asks": [],
+    })
+    assert runtime._order_book_ready("BTCUSDT") is False
+
+
+def test_wait_for_order_books_returns_ready_and_pending_symbols():
+    import asyncio
+
+    runtime = object.__new__(AutonomousPaperRuntime)
+    ready = {"BTCUSDT"}
+
+    class MarketData:
+        def get_book(self, exchange, symbol):
+            if symbol in ready:
+                return {
+                    "synchronized": True,
+                    "stale": False,
+                    "integrity_error": None,
+                    "age_seconds": 0.2,
+                    "bids": [[100, 1]],
+                    "asks": [[101, 1]],
+                }
+            return None
+
+    runtime.market_data = MarketData()
+    got_ready, pending = asyncio.run(
+        runtime._wait_for_order_books(["BTCUSDT", "ETHUSDT"], timeout_seconds=0.05, poll_seconds=0.01)
+    )
+    assert got_ready == ["BTCUSDT"]
+    assert pending == ["ETHUSDT"]
