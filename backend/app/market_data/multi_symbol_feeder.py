@@ -150,7 +150,9 @@ class MultiSymbolOrderBookFeeder:
         return {
             "mode": "BINANCE_USDM_DEMO_PUBLIC_BOOKS",
             "observed_at_ms": int(now * 1000),
-            "max_symbols": None,\n            "symbol_limit_enabled": False,\n            "startup_concurrency": self.startup_concurrency,
+            "max_symbols": None,
+            "symbol_limit_enabled": False,
+            "startup_concurrency": self.startup_concurrency,
             "active_symbols": sorted(self.streams),
             "symbol_status": {
                 symbol: self._stream_diagnostics(stream, now)
