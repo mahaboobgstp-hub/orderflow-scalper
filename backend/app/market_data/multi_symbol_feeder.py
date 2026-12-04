@@ -14,10 +14,13 @@ from app.market_data.backend_stream import BinanceOrderBookStream
 
 
 class MultiSymbolOrderBookFeeder:
-    def __init__(self, on_book: Callable[[dict[str, Any]], None], on_trade: Callable[[dict[str, Any]], None] | None = None, max_symbols: int = 20):
+    def __init__(self, on_book: Callable[[dict[str, Any]], None], on_trade: Callable[[dict[str, Any]], None] | None = None, max_symbols: int | None = None, startup_concurrency: int = 8):
         self.on_book = on_book
         self.on_trade = on_trade
-        self.max_symbols = max(1, min(int(max_symbols), 50))
+        # max_symbols is retained for source compatibility only. Qualified symbols
+        # are never truncated; startup concurrency controls resource pressure.
+        self.max_symbols = None
+        self.startup_concurrency = max(1, min(int(startup_concurrency), 32))
         self.streams: dict[str, BinanceOrderBookStream] = {}
         self._lock = asyncio.Lock()
 
@@ -31,17 +34,19 @@ class MultiSymbolOrderBookFeeder:
             symbol = self.normalize(raw)
             if symbol and symbol.isalnum() and symbol.endswith("USDT") and symbol not in requested:
                 requested.append(symbol)
-        requested = requested[: self.max_symbols]
         async with self._lock:
             to_stop = [s for s in self.streams if s not in requested]
             to_start = [s for s in requested if s not in self.streams]
             for symbol in to_stop:
                 stream = self.streams.pop(symbol)
                 await stream.stop()
-            for symbol in to_start:
-                stream = BinanceOrderBookStream(symbol=symbol, on_book=self.on_book, on_trade=self.on_trade)
-                self.streams[symbol] = stream
-                await stream.start()
+            semaphore = asyncio.Semaphore(self.startup_concurrency)
+            async def start_stream(symbol: str):
+                async with semaphore:
+                    stream = BinanceOrderBookStream(symbol=symbol, on_book=self.on_book, on_trade=self.on_trade)
+                    self.streams[symbol] = stream
+                    await stream.start()
+            await asyncio.gather(*(start_stream(symbol) for symbol in to_start))
         return {"requested": requested, "started": to_start, "stopped": to_stop, "active": sorted(self.streams)}
 
     async def start(self, symbols: list[str] | None = None):
@@ -145,7 +150,7 @@ class MultiSymbolOrderBookFeeder:
         return {
             "mode": "BINANCE_USDM_DEMO_PUBLIC_BOOKS",
             "observed_at_ms": int(now * 1000),
-            "max_symbols": self.max_symbols,
+            "max_symbols": None,\n            "symbol_limit_enabled": False,\n            "startup_concurrency": self.startup_concurrency,
             "active_symbols": sorted(self.streams),
             "symbol_status": {
                 symbol: self._stream_diagnostics(stream, now)
