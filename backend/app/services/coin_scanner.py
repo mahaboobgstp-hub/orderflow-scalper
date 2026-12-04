@@ -82,8 +82,9 @@ class CoinMarketScanner:
     def _clamp(x, lo=0, hi=100):
         return max(lo, min(hi, x))
 
-    async def scan(self, limit: int = 20, include_rejected: bool = False):
-        limit = max(1, min(int(limit), 100))
+    async def scan(self, limit: int | None = None, include_rejected: bool = False):
+        # None means return every eligible market. Explicit limits are caller-requested pagination only.
+        limit = max(1, int(limit)) if limit is not None else None
         async with httpx.AsyncClient(timeout=self.request_timeout) as client:
             info, tickers, book_tickers = await asyncio.gather(
                 self._get(client, "/fapi/v1/exchangeInfo"),
@@ -210,9 +211,10 @@ class CoinMarketScanner:
 
             markets.sort(key=lambda x: x["suitability_score"], reverse=True)
             candidates = [m for m in markets if m["status"] == "CANDIDATE"]
-            selected = candidates[:limit]
+            selected = candidates if limit is None else candidates[:limit]
             if include_rejected:
-                selected += [m for m in markets if m["status"] == "REJECT"][:limit]
+                rejected = [m for m in markets if m["status"] == "REJECT"]
+                selected += rejected if limit is None else rejected[:limit]
             result = {
                 "scanner": "phase4_coin_market_selection",
                 "exchange": "binance_usdm",
