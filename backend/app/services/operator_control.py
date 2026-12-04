@@ -50,7 +50,7 @@ async def load_persisted_config():
         config_version = 1
     if runtime is not None:
         runtime.apply_config(state["config"])
-    return {"loaded": bool(rows), "version": config_version, "config": state["config"]}
+    return {"loaded": config_version is not None, "version": config_version, "config": state["config"]}
 state: dict[str, Any] = {
     "engine_state": "STOPPED",
     "mode": "PAPER_ONLY",
