@@ -111,7 +111,7 @@ class OrderBookImbalanceDetector:
         depth_views = {}
         for depth in (1, 5, 10, 20, 50, 100, 200):
             db, da = all_bids[:depth], all_asks[:depth]
-            if db and da:
+            if len(db) >= depth and len(da) >= depth:
                 bq, aq = sum(q for _, q in db), sum(q for _, q in da)
                 depth_views[str(depth)] = {
                     "bid_quantity": round(bq, 8),
