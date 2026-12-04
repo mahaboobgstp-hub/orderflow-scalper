@@ -81,6 +81,7 @@ state: dict[str, Any] = {
         "min_liquidity_usd": 50000,
         "min_24h_volume_usd": 10000000,
         "scanner_interval_seconds": 30,
+        "run_duration_seconds": 3600,
         "max_watchlist_symbols": 30,
         "market_regime_filter_enabled": True,
         "exchange_enabled": {"binance": True, "bybit": False, "delta": False},
@@ -195,6 +196,9 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             current_keys = set(state["config"][key])
             if not isinstance(value, dict) or set(value) - current_keys or any(not isinstance(v, bool) for v in value.values()):
                 raise HTTPException(status_code=422, detail=f"{key} must contain known keys with boolean values.")
+        elif key == "run_duration_seconds":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not float(value).is_integer() or int(value) not in {3600, 7200, 86400, 604800}:
+                raise HTTPException(status_code=422, detail="run_duration_seconds must be 3600 (1 hour), 7200 (2 hours), 86400 (24 hours), or 604800 (7 days).")
         elif key.endswith("_enabled"):
             if not isinstance(value, bool):
                 raise HTTPException(status_code=422, detail=f"{key} must be boolean.")
