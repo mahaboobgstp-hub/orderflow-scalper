@@ -120,25 +120,44 @@ class NineLayerDecisionEngine:
         # Delta/flow activity may support confidence, but cannot set L5 direction.
         momentum_metrics=tm if isinstance(tm,dict) else {}
         price_move=_finite(momentum_metrics.get("price_move_pct"))
+        momentum_market=inputs.get("market",{}) if isinstance(inputs.get("market"),dict) else {}
+        momentum_5m=_finite(momentum_market.get("momentum_5m_pct"))
+        momentum_15m=_finite(momentum_market.get("momentum_15m_pct"))
         trade_count=_finite((tf or {}).get("trade_count")) if isinstance(tf,dict) else None
         configured_min=_finite(self.config.get("momentum_min_trades",8))
         min_momentum_trades=max(3,min(500,int(configured_min))) if configured_min is not None else 8
         scale=_finite(self.config.get("momentum_price_move_scale_pct"))
         scale=scale if scale is not None and scale>0 else 0.5
-        momentum_available=price_move is not None and trade_count is not None and trade_count>=min_momentum_trades
-        momentum_score=max(-100,min(100,(price_move/scale)*100)) if momentum_available else None
+        momentum_available=(momentum_5m is not None and momentum_15m is not None) or (price_move is not None and trade_count is not None and trade_count>=min_momentum_trades)
+        if momentum_5m is not None and momentum_15m is not None:
+            momentum_conflict=(momentum_5m>0.02 and momentum_15m< -0.02) or (momentum_5m< -0.02 and momentum_15m>0.02)
+            momentum_value=momentum_5m*0.4+momentum_15m*0.6
+            if price_move is not None:
+                momentum_value=momentum_value*0.8+price_move*0.2
+            momentum_score=max(-100,min(100,(momentum_value/scale)*100))
+        else:
+            momentum_conflict=False
+            momentum_value=price_move
+            momentum_score=max(-100,min(100,(price_move/scale)*100)) if momentum_available else None
         momentum_activity=str((tf or {}).get("momentum_activity","Momentum activity unavailable"))
         momentum_conf=0
         if momentum_available:
-            momentum_conf=min(100,50+min(30,trade_count-min_momentum_trades)*2+
-                (20 if momentum_activity=="ACCELERATING" else 0))
-        momentum_reasons=["Price-progress momentum, not aggressive-trade delta"]
+            momentum_conf=65 if momentum_5m is not None and momentum_15m is not None else min(80,50+min(15,(trade_count or 0)-min_momentum_trades))
+            if momentum_conflict:
+                momentum_conf*=0.6
+                momentum_score*=0.7
+            if momentum_activity=="ACCELERATING":
+                momentum_conf=min(100,momentum_conf+10)
+        momentum_reasons=["5m and 15m closed-candle price momentum; 60s trade-price progress is secondary"]
+        if momentum_conflict:
+            momentum_reasons.append("5m and 15m momentum disagree; confidence reduced")
         if momentum_activity!="Momentum activity unavailable":
             momentum_reasons.append("Volume activity used for confidence support only")
         put("momentum",momentum_score,momentum_conf,momentum_reasons,
-            {"price_move_pct":price_move,"score_scale_pct":scale,"trade_count":trade_count,
+            {"price_move_pct":price_move,"momentum_5m_pct":momentum_5m,"momentum_15m_pct":momentum_15m,
+             "combined_momentum_pct":momentum_value,"score_scale_pct":scale,"trade_count":trade_count,
              "minimum_trades":min_momentum_trades,"activity":momentum_activity,
-             "direction_source":"price_move_pct"},available=momentum_available)
+             "direction_source":"5m_15m_closed_candles" if momentum_5m is not None and momentum_15m is not None else "60s_trade_price_progress"},available=momentum_available)
         # L6: strict spread/liquidity gate and a bounded score.
         market=inputs.get("market",{}) if isinstance(inputs.get("market"),dict) else {}
         spread=_finite(market.get("spread_pct")); qv=_finite(market.get("quote_volume_24h"))
