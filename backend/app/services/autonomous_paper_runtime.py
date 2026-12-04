@@ -2,7 +2,6 @@
 from __future__ import annotations
 import asyncio, time
 from datetime import datetime, timezone
-from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
 
