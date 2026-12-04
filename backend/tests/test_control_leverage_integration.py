@@ -98,6 +98,14 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
             "requested_leverage": 20,
             "initial_stop_loss_pct": 1.0,
             "min_risk_reward": 1.5,
+            "risk_per_trade_pct": 0.5,
+            "max_daily_loss_pct": 1.0,
+            "max_open_positions": 1,
+            "max_total_exposure_pct": 10.0,
+            "max_position_notional_pct": 10.0,
+            "max_total_open_risk_pct": 0.5,
+            "max_trades_per_day": 3,
+            "max_consecutive_losses": 2,
         },
     )
 
@@ -108,3 +116,11 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
     assert result["leverage_fallback_applied"] is True
     assert risk_engine.leverage_inputs == [20, 10]
     assert order_service.execution_args["leverage"] == 10
+    assert risk_engine.limits.max_daily_loss_pct == 1.0
+    assert risk_engine.limits.max_total_exposure_pct == 10.0
+    assert risk_engine.limits.max_position_notional_pct == 10.0
+    assert risk_engine.limits.max_total_open_risk_pct == 0.5
+    assert risk_engine.limits.max_trades_per_day == 3
+    assert risk_engine.limits.max_open_positions == 1
+    assert risk_engine.limits.max_consecutive_losses == 2
+    assert risk_engine.limits.max_risk_per_trade_pct == 0.5
