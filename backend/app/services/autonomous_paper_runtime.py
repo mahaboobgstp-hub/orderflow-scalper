@@ -116,7 +116,7 @@ class AutonomousPaperRuntime:
         if book:
             if enabled.get("order_book_imbalance",True):
                 try:
-                    inputs["imbalance"] = self.imbalance.analyze(book, levels=20) if self.imbalance else None
+                    inputs["imbalance"] = self.imbalance.analyze(book, 20) if self.imbalance else None
                 except (ValueError, TypeError, KeyError, OverflowError):
                     inputs["imbalance"] = None
             if enabled.get("absorption",True):
