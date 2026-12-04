@@ -12,6 +12,10 @@ from typing import Any
 
 
 class OrderBookImbalanceDetector:
+    SUPPORTED_PRICE_GROUPING_INCREMENTS = (
+        0.00001, 0.001, 0.01, 0.1, 10.0, 50.0, 100.0, 1000.0, 10000.0, 100000.0,
+    )
+
     def __init__(
         self,
         *,
@@ -59,6 +63,46 @@ class OrderBookImbalanceDetector:
             "largest_level_concentration": round(largest / total, 6) if total else 0.0,
         }
 
+    @staticmethod
+    def _grouped_levels(levels: list[tuple[float, float]], increment: float) -> list[dict[str, float]]:
+        """Aggregate quantity into absolute price buckets without binary-float drift."""
+        buckets: dict[int, float] = {}
+        for price, quantity in levels:
+            bucket_index = math.floor(price / increment + 1e-12)
+            buckets[bucket_index] = buckets.get(bucket_index, 0.0) + quantity
+        precision = max(0, min(12, int(math.ceil(-math.log10(increment))) + 2))
+        return [
+            {"price": round(index * increment, precision), "quantity": round(quantity, 8)}
+            for index, quantity in sorted(buckets.items(), reverse=True)
+        ]
+
+    def _price_grouping(self, bids: list[tuple[float, float]], asks: list[tuple[float, float]],
+                        requested_increment: float | None) -> list[dict[str, Any]]:
+        increments = self.SUPPORTED_PRICE_GROUPING_INCREMENTS
+        if requested_increment is not None:
+            selected = next((value for value in increments if math.isclose(
+                float(requested_increment), value, rel_tol=1e-9, abs_tol=1e-12)), None)
+            if selected is None:
+                raise ValueError(f"Unsupported price grouping increment. Supported values: {list(increments)}")
+            increments = (selected,)
+        results = []
+        for increment in increments:
+            bid_groups = self._grouped_levels(bids, increment)
+            ask_groups = self._grouped_levels(asks, increment)
+            bid_total = sum(row["quantity"] for row in bid_groups)
+            ask_total = sum(row["quantity"] for row in ask_groups)
+            results.append({
+                "increment": increment,
+                "bid_bucket_count": len(bid_groups),
+                "ask_bucket_count": len(ask_groups),
+                "bid_quantity": round(bid_total, 8),
+                "ask_quantity": round(ask_total, 8),
+                "imbalance": round(self._ratio(bid_total, ask_total), 6),
+                "bids": bid_groups[:20],
+                "asks": list(reversed(ask_groups[-20:])),
+            })
+        return results
+
     def _record(self, key: str, score: float, now: float) -> list[dict[str, Any]]:
         history = self._history.setdefault(key, deque(maxlen=self.history_size))
         history.append({"timestamp": now, "score": score})
@@ -67,7 +111,7 @@ class OrderBookImbalanceDetector:
             history.popleft()
         return list(history)
 
-    def analyze(self, book: dict[str, Any], levels: int = 10) -> dict[str, Any]:
+    def analyze(self, book: dict[str, Any], levels: int = 20, price_grouping_increment: float | None = None) -> dict[str, Any]:
         if not isinstance(book, dict):
             raise ValueError("Normalized order book is required.")
         exchange = str(book.get("exchange", "")).lower()
@@ -87,7 +131,7 @@ class OrderBookImbalanceDetector:
             raise ValueError("Order book exceeds allowed age or has invalid age; analysis refused.")
         if book.get("integrity_error"):
             raise ValueError(f"Order book integrity error: {book['integrity_error']}")
-        requested_levels = max(1, min(int(levels), 20))
+        requested_levels = max(1, min(int(levels), 200))
         bids = self._levels(book.get("bids"), "bids")[:requested_levels]
         asks = self._levels(book.get("asks"), "asks")[:requested_levels]
         if not bids or not asks:
@@ -110,6 +154,7 @@ class OrderBookImbalanceDetector:
         # windows and pressure velocity calculations. Wall time is only for output.
         now = time.monotonic()
         analyzed_at_ms = int(time.time() * 1000)
+        price_grouping = self._price_grouping(bids, asks, price_grouping_increment)
         history = self._record(key, weighted_score, now)
         pressure_change_per_second = None
         pressure_acceleration_per_second2 = None
@@ -153,6 +198,8 @@ class OrderBookImbalanceDetector:
             "analyzed_at_ms": analyzed_at_ms,
             "levels_requested": requested_levels,
             "levels_used": {"bids": len(bids), "asks": len(asks)},
+            "supported_price_grouping_increments": list(self.SUPPORTED_PRICE_GROUPING_INCREMENTS),
+            "price_grouping": price_grouping,
             "metrics": {
                 "raw_bid_quantity": round(raw_bid_qty, 8),
                 "raw_ask_quantity": round(raw_ask_qty, 8),
@@ -203,6 +250,7 @@ class OrderBookImbalanceDetector:
             "engine": "order_book_imbalance_detector",
             "pressure_threshold": self.pressure_threshold,
             "history_size": self.history_size,
+            "supported_price_grouping_increments": list(self.SUPPORTED_PRICE_GROUPING_INCREMENTS),
             "persistence_window_seconds": self.persistence_window_seconds,
             "max_book_age_seconds": self.max_book_age_seconds,
             "tracked_streams": len(self._history),
