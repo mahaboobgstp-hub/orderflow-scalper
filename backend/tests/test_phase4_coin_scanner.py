@@ -89,16 +89,17 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(result["selected_count"], 2)  # limit=10 never truncates discovery.
         good = next(m for m in result["markets"] if m["symbol"] == "GOODUSDT")
         self.assertEqual(good["status"], "CANDIDATE")
-        self.assertEqual(good["volume_acceleration_ratio_5m"], 1.5)
-        self.assertEqual(good["activity_acceleration_label"], "Accelerating")
+        self.assertIsNone(good["volume_acceleration_ratio_5m"])
+        self.assertEqual(good["activity_acceleration_label"], "NOT_REQUESTED_IN_STAGE_1")
         self.assertGreater(good["suitability_score"], 0)
         components = good["score_components"]
         self.assertEqual(components["liquidity"], 35)
         self.assertEqual(components["spread"], 15)
         self.assertEqual(components["volatility"], 10)
         self.assertEqual(components["trade_activity"], 20)
-        self.assertEqual(good["activity_acceleration_score"], 10)
-        self.assertLessEqual(good["suitability_score"], 115)
+        self.assertIsNone(good["activity_acceleration_score"])
+        self.assertLessEqual(good["suitability_score"], 95)
+        self.assertEqual(result["criteria"]["per_symbol_requests"], 0)
         self.assertEqual(scanner.last_scan, result)
 
     def test_get_retries_transient_5xx_and_succeeds(self):
