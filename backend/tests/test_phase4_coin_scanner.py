@@ -18,7 +18,7 @@ class ScannerTests(unittest.TestCase):
         scanner = CoinMarketScanner(activity_request_concurrency=0)
         self.assertEqual(scanner.activity_request_concurrency, 1)
 
-    def test_scan_filters_unlisted_non_perpetual_and_bad_ticker_rows(self):
+    def test_scan_includes_all_trading_contracts_without_symbol_or_quality_filters(self):
         class Response:
             def __init__(self, data):
                 self.data = data
@@ -82,10 +82,11 @@ class ScannerTests(unittest.TestCase):
 
         symbols = [m["symbol"] for m in result["markets"]]
         self.assertIn("GOODUSDT", symbols)
-        self.assertNotIn("BADUSDT", symbols)
-        self.assertNotIn("NONPERPUSDT", symbols)
-        self.assertEqual(result["total_symbols_scanned"], 1)
-        self.assertEqual(result["candidate_count"], 1)
+        self.assertNotIn("BADUSDT", symbols)  # Exchange status is not TRADING.
+        self.assertIn("NONPERPUSDT", symbols)  # Contract type is not restricted.
+        self.assertEqual(result["total_symbols_scanned"], 2)
+        self.assertEqual(result["candidate_count"], 2)
+        self.assertEqual(result["selected_count"], 2)  # limit=10 never truncates discovery.
         good = next(m for m in result["markets"] if m["symbol"] == "GOODUSDT")
         self.assertEqual(good["status"], "CANDIDATE")
         self.assertEqual(good["volume_acceleration_ratio_5m"], 1.5)
@@ -207,17 +208,13 @@ class ScannerTests(unittest.TestCase):
 
         by_symbol = {m["symbol"]: m for m in result["markets"]}
         self.assertEqual(result["total_symbols_scanned"], 5)
-        self.assertEqual(result["candidate_count"], 1)
-        self.assertEqual(by_symbol["BOUNDARYUSDT"]["status"], "CANDIDATE")
-        self.assertEqual(by_symbol["BOUNDARYUSDT"]["rejection_reasons"], [])
-        self.assertEqual(by_symbol["LOWVOLUSDT"]["rejection_reasons"], ["Low 24h quote volume"])
-        self.assertEqual(by_symbol["WIDEUSDT"]["rejection_reasons"], ["Spread too wide"])
-        self.assertEqual(by_symbol["LOWRANGEUSDT"]["rejection_reasons"], ["Insufficient daily movement"])
-        self.assertEqual(by_symbol["EXTREMEUSDT"]["rejection_reasons"], ["Extreme daily range"])
-        for symbol in symbols[1:]:
-            self.assertEqual(by_symbol[symbol]["status"], "REJECT")
-        for market in result["markets"]:
-            self.assertEqual(market["status"] == "CANDIDATE", not market["rejection_reasons"])
+        self.assertEqual(result["candidate_count"], 5)
+        self.assertEqual(result["selected_count"], 5)  # limit=100 is compatibility-only.
+        for symbol in symbols:
+            self.assertEqual(by_symbol[symbol]["status"], "CANDIDATE")
+            self.assertEqual(by_symbol[symbol]["rejection_reasons"], [])
+        self.assertEqual(result["criteria"]["stage1_quality_filters"], "DISABLED")
+        self.assertEqual(result["criteria"]["symbol_limit"], "NONE")
 
 if __name__ == "__main__":
     unittest.main()
