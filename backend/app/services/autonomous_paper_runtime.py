@@ -181,10 +181,20 @@ class AutonomousPaperRuntime:
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
                     filtered=[m for m in markets if float(m.get("suitability_score",0))>=min_score]
-                    # Maintain bounded synchronized order-book streams for the top scan
-                    # shortlist plus the operator watchlist. Streams need time to sync;
-                    # entries are blocked until each selected book is synchronized and fresh.
-                    feed_symbols=list(dict.fromkeys(self.watchlist + [m.get("symbol") for m in filtered[:min(20, int(self.config.get("multi_symbol_feed_limit", 20)))] if m.get("symbol")]))
+                    # Automated futures scanning owns the feeder subscription set.
+                    # The independent spot watchlist must never consume futures book slots.
+                    # Keep the runtime evaluation batch aligned exactly with the feeder's
+                    # actual capacity; the feeder still enforces the 20-symbol safety bound.
+                    feeder_capacity = min(
+                        20,
+                        max(1, int(self.config.get("multi_symbol_feed_limit", 20))),
+                        int(getattr(self.feeder, "max_symbols", 20)) if self.feeder else 20,
+                    )
+                    feed_symbols = list(dict.fromkeys(
+                        str(m.get("symbol", "")).upper()
+                        for m in filtered
+                        if m.get("symbol")
+                    ))[:feeder_capacity]
                     if self.feeder:
                         await self.feeder.set_symbols(feed_symbols)
                     for market in markets:
