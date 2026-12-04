@@ -126,7 +126,7 @@ class AutonomousPaperRuntime:
             if enabled.get("liquidity_zones",True):
                 inputs["zones"]=self._detect(self.zones,book,trades,300)
             if enabled.get("trade_flow_momentum",True):
-                inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
+                inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,60)
         account=self.paper_engine.account()
         equity=float(account.get("equity",0)); risk_basis=float(account.get("initial_equity",equity)); positions=len(self.paper_engine.positions); cfg=self.config
         risk=self.risk_engine.evaluate_runtime_gate(account_equity=equity,closed_trades=self.paper_engine.closed_trades,
