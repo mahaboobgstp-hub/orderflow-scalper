@@ -28,7 +28,7 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
             result = await feeder.set_symbols(symbols)
             self.assertEqual(len(result["requested"]), 75)
             self.assertEqual(len(result["active"]), 75)
-            self.assertIsNone(feeder.status()["max_symbols"])
+            self.assertIsNone(feeder.max_symbols)
             await feeder.stop()
 
     async def test_scanner_returns_all_candidates_when_limit_is_omitted(self):
