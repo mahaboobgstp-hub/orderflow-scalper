@@ -55,6 +55,10 @@ export default function App() {
   const [control, setControl] = useState(null);
   const [events, setEvents] = useState([]);
   const [scanner, setScanner] = useState(null);
+  const [imbalanceSymbol, setImbalanceSymbol] = useState("BTCUSDT");
+  const [imbalanceAnalysis, setImbalanceAnalysis] = useState(null);
+  const [imbalanceLoading, setImbalanceLoading] = useState(false);
+  const [imbalanceError, setImbalanceError] = useState("");
   const [phaseCScanner, setPhaseCScanner] = useState(null);
   const [configDraft, setConfigDraft] = useState({});
   const [symbolInput, setSymbolInput] = useState("");
@@ -75,6 +79,20 @@ export default function App() {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || data.message || "API request failed (" + response.status + ")");
     return data;
+  }
+
+  async function refreshImbalance(symbol = imbalanceSymbol) {
+    const normalized = String(symbol || "").trim().toUpperCase();
+    if (!base || !normalized) return;
+    setImbalanceLoading(true); setImbalanceError("");
+    try {
+      const result = await api(`/api/imbalance/binance/${encodeURIComponent(normalized)}?levels=20`);
+      setImbalanceAnalysis(result);
+      setImbalanceSymbol(normalized);
+    } catch (error) {
+      setImbalanceAnalysis(null);
+      setImbalanceError(error?.message || "Order-book imbalance is not available for this symbol yet.");
+    } finally { setImbalanceLoading(false); }
   }
 
   async function refreshAll() {
@@ -260,6 +278,7 @@ export default function App() {
     const unified=payload.unified_market_data||{};
     const adapterList=payload.exchange_connections?.exchanges||[];
     const books=unified.books||{};
+    const bookSymbols=Object.keys(books).filter(key=>key.startsWith("binance:")).map(key=>key.split(":")[1]).sort();
     const primary=payload.primary_binance_demo_stream||{};
     const primaryStale=primary.stale??(primary.last_event_age_seconds==null||primary.last_event_age_seconds>(primary.stale_after_seconds??3));
     const healthy=(x)=>x.connected && x.last_message_age_seconds!=null && x.last_message_age_seconds<= (unified.stale_after_seconds||3);
@@ -269,6 +288,8 @@ export default function App() {
         {stat("Synchronized Books",summary.synchronized_book_count??0,"Fresh synchronized books")}
         {stat("Unified Books",summary.unified_book_count??0,"Book entries currently tracked")}
         {stat("Feed Errors",summary.feed_errors??0,"Adapters reporting errors")}
+        {stat("Active Order Books",bookSymbols.length,"All active Binance symbols · no 20-symbol cap")}
+        {stat("Scanner Candidates",scanner?.candidate_count??"--","Full scanner result count")}
       </div>
       <div className="panel"><div className="panel-title"><h2>Safety & Runtime Boundary</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
         <div className="list-row"><b>Market data mode</b><span>{payload.mode||"Unknown"}</span></div>
@@ -302,6 +323,22 @@ export default function App() {
           <div className="decision-metrics"><span>Best Bid <b>{value(b.best_bid)}</b></span><span>Best Ask <b>{value(b.best_ask)}</b></span><span>Bid Depth <b>{b.bid_depth_top10??"--"}</b></span><span>Ask Depth <b>{b.ask_depth_top10??"--"}</b></span></div>
           <div className="decision-outcome">Integrity: {b.integrity_error||"No error reported"}</div>
         </div>)}
+      </div>
+      <div className="panel"><div className="panel-title"><h2>Order Book Imbalance</h2><span className="subtle">Live analysis · synchronized books only</span></div>
+        <div className="control-buttons">
+          <label>Binance Demo symbol <select value={bookSymbols.includes(imbalanceSymbol)?imbalanceSymbol:(bookSymbols[0]||imbalanceSymbol)} onChange={e=>{setImbalanceSymbol(e.target.value);refreshImbalance(e.target.value);}}>
+            {bookSymbols.length===0?<option value={imbalanceSymbol}>{imbalanceSymbol}</option>:bookSymbols.map(symbol=><option key={symbol} value={symbol}>{symbol}</option>)}
+          </select></label>
+          <button className="btn secondary" onClick={()=>refreshImbalance(bookSymbols.includes(imbalanceSymbol)?imbalanceSymbol:(bookSymbols[0]||imbalanceSymbol))} disabled={imbalanceLoading||!connected}>{imbalanceLoading?"Analyzing…":"Analyze / Refresh"}</button>
+        </div>
+        {imbalanceError?<div className="notice warning">{imbalanceError}</div>:!imbalanceAnalysis?<div className="empty-state">Select an active synchronized order book and tap Analyze / Refresh. The detector will refuse stale or unsynchronized books.</div>:<>
+          <div className="status-strip"><b>{imbalanceAnalysis.symbol}</b><span className={"status-chip "+(imbalanceAnalysis.classification==="BUY_PRESSURE"?"paper":imbalanceAnalysis.classification==="SELL_PRESSURE"?"negative":"")}>{imbalanceAnalysis.classification}</span><span className="status-chip">Quality {imbalanceAnalysis.quality?.score??"--"}/100</span><span className="subtle">{imbalanceAnalysis.levels_used?.bids??0} bid / {imbalanceAnalysis.levels_used?.asks??0} ask levels</span></div>
+          <div className="decision-metrics"><span>Weighted imbalance <b>{imbalanceAnalysis.metrics?.weighted_imbalance==null?"--":(imbalanceAnalysis.metrics.weighted_imbalance*100).toFixed(2)+"%"}</b></span><span>Raw imbalance <b>{imbalanceAnalysis.metrics?.raw_imbalance==null?"--":(imbalanceAnalysis.metrics.raw_imbalance*100).toFixed(2)+"%"}</b></span><span>Top of book <b>{imbalanceAnalysis.metrics?.top_of_book_imbalance==null?"--":(imbalanceAnalysis.metrics.top_of_book_imbalance*100).toFixed(2)+"%"}</b></span><span>Pressure score <b>{imbalanceAnalysis.metrics?.pressure_score??"--"}</b></span></div>
+          <div className="decision-metrics"><span>Bid quantity <b>{imbalanceAnalysis.metrics?.raw_bid_quantity??"--"}</b></span><span>Ask quantity <b>{imbalanceAnalysis.metrics?.raw_ask_quantity??"--"}</b></span><span>Persistence <b>{imbalanceAnalysis.persistence?.current_pressure_persistence==null?"--":(imbalanceAnalysis.persistence.current_pressure_persistence*100).toFixed(1)+"%"}</b></span><span>Samples <b>{imbalanceAnalysis.persistence?.samples??0}</b></span></div>
+          <h3 className="subsection-title">Price-Grouped Imbalance · All Supported Increments</h3>
+          <div className="table-wrap"><table><thead><tr><th>Price increment</th><th>Bid quantity</th><th>Ask quantity</th><th>Imbalance</th><th>Bid buckets</th><th>Ask buckets</th></tr></thead><tbody>{(imbalanceAnalysis.price_grouping||[]).map(group=><tr key={group.increment}><td>{group.increment}</td><td>{group.bid_quantity}</td><td>{group.ask_quantity}</td><td>{(Number(group.imbalance)*100).toFixed(2)}%</td><td>{group.bid_bucket_count}</td><td>{group.ask_bucket_count}</td></tr>)}</tbody></table></div>
+          <p className="subtle">Descriptive market-depth evidence only; not a standalone entry signal. Stale, crossed, invalid or unsynchronized books are rejected.</p>
+        </>}
       </div>
       <div className="panel"><h2>Exchange Message Activity</h2>{Object.entries(unified.exchanges||{}).length===0?<div className="empty-state">No unified exchange messages recorded.</div>:Object.entries(unified.exchanges).map(([name,stats])=><div className="list-row" key={name}><b>{name.toUpperCase()}</b><span>Messages {stats.messages_received} · Last seen {stats.last_message_age_seconds==null?"--":stats.last_message_age_seconds+"s ago"}</span></div>)}
         <p className="subtle">This page refreshes with the existing polling cadence. Counts and timestamps are taken from backend diagnostics.</p>
