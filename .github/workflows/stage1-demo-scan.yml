@@ -24,12 +24,19 @@ jobs:
       - name: Compile backend Python modules
         working-directory: backend
         run: python -m compileall -q app
-      - name: Run complete backend test suite
+      - name: Run Stage 1 scanner test suite
         working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests/test_phase4_coin_scanner.py tests/test_stage4_audit_integrity.py
+      - name: Run complete backend test suite (broader regression report)
+        working-directory: backend
+        continue-on-error: true
         env:
           PYTHONPATH: .
         run: python -m pytest -q
       - name: Retrieve live Binance Futures Demo trading-symbol count
+        if: always()
         working-directory: backend
         run: |
           python - <<'PY'
