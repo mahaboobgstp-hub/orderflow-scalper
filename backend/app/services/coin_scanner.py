@@ -106,6 +106,7 @@ class CoinMarketScanner:
                 for q in book_tickers
                 if isinstance(q, dict) and isinstance(q.get("symbol"), str) and q.get("symbol")
             }
+            symbol_info = {s["symbol"]: s for s in info["symbols"] if isinstance(s, dict) and isinstance(s.get("symbol"), str)}
             valid = {
                 s["symbol"]
                 for s in info["symbols"]
@@ -124,6 +125,14 @@ class CoinMarketScanner:
                 if symbol not in valid:
                     continue
                 quote = book_by_symbol.get(symbol, {})
+                symbol_filters = symbol_info.get(symbol, {}).get("filters", [])
+                price_tick_size = None
+                for symbol_filter in symbol_filters if isinstance(symbol_filters, list) else []:
+                    if isinstance(symbol_filter, dict) and symbol_filter.get("filterType") == "PRICE_FILTER":
+                        price_tick_size = self._number(symbol_filter.get("tickSize"), 0.0)
+                        if price_tick_size <= 0:
+                            price_tick_size = None
+                        break
                 last = self._number(t.get("lastPrice"))
                 bid = self._number(quote.get("bidPrice"))
                 ask = self._number(quote.get("askPrice"))
@@ -164,6 +173,7 @@ class CoinMarketScanner:
                 markets.append({
                     "symbol": symbol,
                     "last_price": last,
+                    "price_tick_size": price_tick_size,
                     "quote_volume_24h": qv,
                     "trade_count_24h": int(trades),
                     "spread_pct": round(spread_pct, 5),
