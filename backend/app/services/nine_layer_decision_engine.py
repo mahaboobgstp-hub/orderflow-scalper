@@ -92,9 +92,21 @@ class NineLayerDecisionEngine:
         # L4: directional delta from the aggressive-flow detector.
         tf=inputs.get("trade_flow"); tm=(tf or {}).get("metrics",{}) if isinstance(tf,dict) else {}
         delta_ratio=_finite(tm.get("delta_ratio"))
+        flow_windows=tm.get("flow_windows",{}) if isinstance(tm.get("flow_windows"),dict) else {}
+        window_ratios=[_finite(flow_windows.get(k,{}).get("delta_ratio")) for k in ("5","30","60") if isinstance(flow_windows.get(k),dict)]
+        window_ratios=[v for v in window_ratios if v is not None]
+        if window_ratios:
+            window_consensus=sum(window_ratios)/len(window_ratios)
+            delta_ratio=(delta_ratio+window_consensus)/2 if delta_ratio is not None else window_consensus
+        window_conflict=bool(window_ratios and any(v>0.05 for v in window_ratios) and any(v< -0.05 for v in window_ratios))
+        flow_confidence=min(100,(tf or {}).get("trade_count",0)*8) if isinstance(tf,dict) else 0
+        if window_conflict:
+            flow_confidence*=0.65
+            if delta_ratio is not None:
+                delta_ratio*=0.7
         put("aggressive_order_flow",delta_ratio*100 if delta_ratio is not None else None,
-            min(100,(tf or {}).get("trade_count",0)*8) if isinstance(tf,dict) else 0,
-            ["Aggressive trade delta"],tm,available=delta_ratio is not None)
+            flow_confidence,
+            ["Aggressive trade delta","5s/30s/60s order-flow windows conflict; confidence reduced" if window_conflict else "Multi-window aggressor-flow evidence"],tm,available=delta_ratio is not None)
         # L5: momentum is price progress, deliberately independent of L4's trade delta.
         # Delta/flow activity may support confidence, but cannot set L5 direction.
         momentum_metrics=tm if isinstance(tm,dict) else {}
