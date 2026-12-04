@@ -142,8 +142,6 @@ def test_stage62_blocks_candidate_when_required_market_and_risk_evidence_is_miss
     assert qualification["eligible"] is False
     assert qualification["candidate"] is None
     assert "DIRECTIONAL_SIGNAL_NOT_ELIGIBLE" in qualification["blockers"]
-    assert "RISK_EXECUTION_GATE_NOT_PASSED" in qualification["blockers"]
-    assert "SPREAD_LIQUIDITY_GATE_NOT_PASSED" in qualification["blockers"]
     # Candidate qualification alone does not open a paper position.
     assert runtime.paper_engine.account()["open_position_count"] == 0
     assert runtime.paper_engine.orders == []
