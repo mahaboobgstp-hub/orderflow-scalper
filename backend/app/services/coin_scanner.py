@@ -18,14 +18,14 @@ class CoinMarketScanner:
         max_spread_pct: float = 0.12,
         min_24h_range_pct: float = 1.0,
         max_24h_range_pct: float = 35.0,
-        shortlist_for_activity: int = 30,
+        shortlist_for_activity: int | None = None,
         request_timeout: float = 8.0,
     ):
         self.min_quote_volume_usdt = min_quote_volume_usdt
         self.max_spread_pct = max_spread_pct
         self.min_24h_range_pct = min_24h_range_pct
         self.max_24h_range_pct = max_24h_range_pct
-        self.shortlist_for_activity = max(0, min(shortlist_for_activity, 50))
+        self.shortlist_for_activity = max(0, int(shortlist_for_activity)) if shortlist_for_activity is not None else None
         self.request_timeout = request_timeout
         self.last_scan: dict[str, Any] | None = None
         self.last_scan_at: float | None = None
@@ -82,7 +82,8 @@ class CoinMarketScanner:
     def _clamp(x, lo=0, hi=100):
         return max(lo, min(hi, x))
 
-    async def scan(self, limit: int = 20, include_rejected: bool = False):
+    async def scan(self, limit: int | None = None, include_rejected: bool = False):
+        limit = max(1, int(limit)) if limit is not None else None
         limit = max(1, min(int(limit), 100))
         async with httpx.AsyncClient(timeout=self.request_timeout) as client:
             info, tickers, book_tickers = await asyncio.gather(
@@ -180,20 +181,24 @@ class CoinMarketScanner:
                 })
 
             markets.sort(key=lambda x: x["suitability_score"], reverse=True)
-            shortlist = [m for m in markets if m["status"] == "CANDIDATE"][:self.shortlist_for_activity]
+            candidates_for_activity = [m for m in markets if m["status"] == "CANDIDATE"]
+            shortlist = candidates_for_activity if self.shortlist_for_activity is None else candidates_for_activity[:self.shortlist_for_activity]
             activity = {}
 
+            kline_semaphore = asyncio.Semaphore(10)
+
             async def kline(symbol):
-                try:
-                    rows = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
-                    if isinstance(rows, list) and len(rows) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows[-3:]):
-                        prev = self._number(rows[-3][7])
-                        recent = self._number(rows[-2][7])
-                        if prev > 0 and recent >= 0:
-                            return symbol, round(recent / prev, 3)
-                except Exception:
+                async with kline_semaphore:
+                    try:
+                        rows = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
+                        if isinstance(rows, list) and len(rows) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows[-3:]):
+                            prev = self._number(rows[-3][7])
+                            recent = self._number(rows[-2][7])
+                            if prev > 0 and recent >= 0:
+                                return symbol, round(recent / prev, 3)
+                    except Exception:
+                        return symbol, None
                     return symbol, None
-                return symbol, None
 
             results = await asyncio.gather(*(kline(m["symbol"]) for m in shortlist))
             activity = dict(results)
@@ -210,9 +215,10 @@ class CoinMarketScanner:
 
             markets.sort(key=lambda x: x["suitability_score"], reverse=True)
             candidates = [m for m in markets if m["status"] == "CANDIDATE"]
-            selected = candidates[:limit]
+            selected = candidates if limit is None else candidates[:limit]
             if include_rejected:
-                selected += [m for m in markets if m["status"] == "REJECT"][:limit]
+                rejected = [m for m in markets if m["status"] == "REJECT"]
+                selected += rejected if limit is None else rejected[:limit]
             result = {
                 "scanner": "phase4_coin_market_selection",
                 "exchange": "binance_usdm_demo",
@@ -225,7 +231,7 @@ class CoinMarketScanner:
                     "max_spread_pct": self.max_spread_pct,
                     "min_24h_range_pct": self.min_24h_range_pct,
                     "max_24h_range_pct": self.max_24h_range_pct,
-                    "activity_acceleration": "5m quote volume comparison on bounded candidate shortlist; ratio >1 indicates increase",
+                    "activity_acceleration": "5m quote volume comparison across all candidates by default; concurrency is bounded; ratio >1 indicates increase",
                 },
                 "score_note": "Suitability score is a ranking heuristic, not a probability, prediction, or trade signal.",
                 "markets": selected,
