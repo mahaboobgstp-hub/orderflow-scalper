@@ -251,7 +251,9 @@ class AutonomousPaperRuntime:
                     # Maintain bounded synchronized order-book streams for the top scan
                     # shortlist plus the operator watchlist. Streams need time to sync;
                     # entries are blocked until each selected book is synchronized and fresh.
-                    feed_symbols=list(dict.fromkeys(self.watchlist + [m.get("symbol") for m in filtered[:min(20, int(self.config.get("multi_symbol_feed_limit", 20)))] if m.get("symbol")]))
+                    # Every Stage 4-qualified candidate is handed to the feeder.
+                    # The feeder applies bounded startup concurrency, not a symbol cap.
+                    feed_symbols=list(dict.fromkeys(self.watchlist + [m.get("symbol") for m in filtered if m.get("symbol")]))
                     if self.feeder:
                         await self.feeder.set_symbols(feed_symbols)
                     for market in markets:
@@ -270,7 +272,8 @@ class AutonomousPaperRuntime:
                     broader={"score":max(-50,min(50,float(btc.get("price_change_24h_pct",0))*2)),
                         "confidence":35,"reasons":["BTC 24h ticker context proxy"],"source":"scanner_ticker_proxy"} if btc else None
                     decision_rows=[]
-                    for market in filtered[:min(20,int(self.config.get("decision_scan_limit",20)))]:
+                    # Evaluate the complete Stage 4 shortlist; never silently truncate it.
+                    for market in filtered:
                         result=self._evaluate_symbol(market,broader)
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
