@@ -87,9 +87,11 @@ class OrderBookImbalanceDetector:
             raise ValueError("Order book exceeds allowed age or has invalid age; analysis refused.")
         if book.get("integrity_error"):
             raise ValueError(f"Order book integrity error: {book['integrity_error']}")
-        requested_levels = max(1, min(int(levels), 20))
-        bids = self._levels(book.get("bids"), "bids")[:requested_levels]
-        asks = self._levels(book.get("asks"), "asks")[:requested_levels]
+        requested_levels = max(1, min(int(levels), 200))
+        all_bids = self._levels(book.get("bids"), "bids")
+        all_asks = self._levels(book.get("asks"), "asks")
+        bids = all_bids[:requested_levels]
+        asks = all_asks[:requested_levels]
         if not bids or not asks:
             raise ValueError("Both bid and ask sides must contain valid levels.")
         best_bid, best_ask = bids[0][0], asks[0][0]
@@ -105,6 +107,48 @@ class OrderBookImbalanceDetector:
         raw_score = self._ratio(raw_bid_qty, raw_ask_qty)
         top_score = self._ratio(top_bid_qty, top_ask_qty)
         weighted_score = self._ratio(bid_weighted, ask_weighted)
+        # Compare multiple depth horizons using the same synchronized raw book.
+        depth_views = {}
+        for depth in (1, 5, 10, 20, 50, 100, 200):
+            db, da = all_bids[:depth], all_asks[:depth]
+            if db and da:
+                bq, aq = sum(q for _, q in db), sum(q for _, q in da)
+                depth_views[str(depth)] = {
+                    "bid_quantity": round(bq, 8),
+                    "ask_quantity": round(aq, 8),
+                    "imbalance": round(self._ratio(bq, aq), 6),
+                    "levels_used": min(len(db), len(da)),
+                }
+        # Aggregate prices into multiples of the symbol's exchange tick size.
+        # These are analytical groupings; the exchange tick size is unchanged.
+        tick = None
+        try:
+            candidate_tick = float(book.get("price_tick_size"))
+            if math.isfinite(candidate_tick) and candidate_tick > 0:
+                tick = candidate_tick
+        except (TypeError, ValueError, OverflowError):
+            tick = None
+        aggregation_views = {}
+        if tick is not None:
+            for multiplier in (1, 5, 10, 50, 100):
+                bucket_size = tick * multiplier
+                bid_groups, ask_groups = {}, {}
+                for price, quantity in all_bids[:200]:
+                    bucket = math.floor(price / bucket_size)
+                    bid_groups[bucket] = bid_groups.get(bucket, 0.0) + quantity
+                for price, quantity in all_asks[:200]:
+                    bucket = math.floor(price / bucket_size)
+                    ask_groups[bucket] = ask_groups.get(bucket, 0.0) + quantity
+                bq, aq = sum(bid_groups.values()), sum(ask_groups.values())
+                aggregation_views[str(multiplier)] = {
+                    "tick_multiplier": multiplier,
+                    "bucket_size": round(bucket_size, 12),
+                    "bid_group_count": len(bid_groups),
+                    "ask_group_count": len(ask_groups),
+                    "imbalance": round(self._ratio(bq, aq), 6),
+                }
+        depth_signs = {1 if v["imbalance"] > 0.02 else -1 if v["imbalance"] < -0.02 else 0 for v in depth_views.values()}
+        depth_conflict = 1 in depth_signs and -1 in depth_signs
         key = f"{exchange}:{symbol}"
         # Monotonic time prevents wall-clock adjustments from corrupting persistence
         # windows and pressure velocity calculations. Wall time is only for output.
@@ -152,6 +196,7 @@ class OrderBookImbalanceDetector:
             "symbol": symbol,
             "analyzed_at_ms": analyzed_at_ms,
             "levels_requested": requested_levels,
+            "multi_depth_levels_available": [int(k) for k in depth_views],
             "levels_used": {"bids": len(bids), "asks": len(asks)},
             "metrics": {
                 "raw_bid_quantity": round(raw_bid_qty, 8),
@@ -161,6 +206,10 @@ class OrderBookImbalanceDetector:
                 "weighted_bid_quantity": round(bid_weighted, 8),
                 "weighted_ask_quantity": round(ask_weighted, 8),
                 "weighted_imbalance": round(weighted_score, 6),
+                "multi_depth_views": depth_views,
+                "price_aggregation_views": aggregation_views,
+                "multi_depth_direction_conflict": depth_conflict,
+                "multi_depth_confidence_note": "Conflicting depth horizons must reduce directional confidence.",
                 "pressure_score": round(weighted_score * 100, 2),
                 "bid_wall_concentration": self._side_metrics(bids)["largest_level_concentration"],
                 "ask_wall_concentration": self._side_metrics(asks)["largest_level_concentration"],
