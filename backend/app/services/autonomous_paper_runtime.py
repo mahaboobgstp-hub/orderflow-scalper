@@ -93,6 +93,30 @@ class AutonomousPaperRuntime:
         try: return detector.analyze(book,trades,*args)
         except (ValueError,TypeError,KeyError,OverflowError): return None
 
+    def _order_book_ready(self, symbol):
+        """Accept only a synchronized, fresh, valid two-sided Binance Demo book."""
+        if not self.market_data:
+            return False
+        book = self.market_data.get_book("binance", symbol)
+        if not isinstance(book, dict) or not book.get("synchronized") or book.get("stale") or book.get("integrity_error"):
+            return False
+        try:
+            age = float(book.get("age_seconds"))
+        except (TypeError, ValueError):
+            return False
+        bids, asks = book.get("bids"), book.get("asks")
+        return 0 <= age <= 3.0 and isinstance(bids, list) and bool(bids) and isinstance(asks, list) and bool(asks)
+
+    async def _wait_for_order_books(self, symbols, timeout_seconds=6.0, poll_seconds=0.2):
+        """Wait briefly for newly subscribed Demo books; unresolved inputs stay unavailable."""
+        pending = set(symbols)
+        deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+        while pending and time.monotonic() < deadline:
+            pending = {symbol for symbol in pending if not self._order_book_ready(symbol)}
+            if pending:
+                await asyncio.sleep(max(0.05, float(poll_seconds)))
+        return sorted(set(symbols) - pending), sorted(pending)
+
     def _evaluate_symbol(self, market, broader_context):
         symbol=str(market.get("symbol","")).upper()
         if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine: return None
@@ -248,12 +272,20 @@ class AutonomousPaperRuntime:
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
                     filtered=[m for m in markets if float(m.get("suitability_score",0))>=min_score]
-                    # Maintain bounded synchronized order-book streams for the top scan
-                    # shortlist plus the operator watchlist. Streams need time to sync;
-                    # entries are blocked until each selected book is synchronized and fresh.
-                    feed_symbols=list(dict.fromkeys(self.watchlist + [m.get("symbol") for m in filtered[:min(20, int(self.config.get("multi_symbol_feed_limit", 20)))] if m.get("symbol")]))
+                    # Subscribe every suitability-qualified candidate. The independent
+                    # watchlist never consumes automated futures feeder capacity.
+                    feed_symbols = list(dict.fromkeys(
+                        str(m.get("symbol", "")).upper().strip()
+                        for m in filtered
+                        if str(m.get("symbol", "")).upper().strip().isalnum()
+                        and str(m.get("symbol", "")).upper().strip().endswith("USDT")
+                    ))
                     if self.feeder:
                         await self.feeder.set_symbols(feed_symbols)
+                    ready_book_symbols, pending_book_symbols = await self._wait_for_order_books(
+                        feed_symbols,
+                        timeout_seconds=float(self.config.get("order_book_sync_wait_seconds", 6.0)),
+                    )
                     for market in markets:
                         symbol=market.get("symbol"); price=market.get("last_price")
                         if symbol and price:
@@ -270,7 +302,12 @@ class AutonomousPaperRuntime:
                     broader={"score":max(-50,min(50,float(btc.get("price_change_24h_pct",0))*2)),
                         "confidence":35,"reasons":["BTC 24h ticker context proxy"],"source":"scanner_ticker_proxy"} if btc else None
                     decision_rows=[]
-                    for market in filtered[:min(20,int(self.config.get("decision_scan_limit",20)))]:
+                    ready_book_set = set(ready_book_symbols)
+                    for market in filtered:
+                        if str(market.get("symbol", "")).upper() not in ready_book_set:
+                            # Do not manufacture a Layer 1 result for a missing/stale book.
+                            # The symbol remains visible in pending book diagnostics.
+                            continue
                         result=self._evaluate_symbol(market,broader)
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
@@ -303,6 +340,7 @@ class AutonomousPaperRuntime:
                         "shortlist_count":len(filtered),"watchlist_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in watched],
                         "top_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in filtered[:10]],
                         "entry_status":"Nine-layer Demo candidates are routed only through the guarded Binance Futures Demo coordinator; server-side feature flag, PostgreSQL risk ledger and persistent kill switch remain mandatory",
+                        "order_book_input":{"requested_symbols":len(feed_symbols),"ready_symbols":ready_book_symbols,"pending_symbols":pending_book_symbols,"ready_count":len(ready_book_symbols),"pending_count":len(pending_book_symbols),"sync_wait_seconds":float(self.config.get("order_book_sync_wait_seconds",6.0))},
                         "decision_summary":{"evaluated":len(decision_rows),"buy":sum(x["decision"]=="BUY" for x in decision_rows),"sell":sum(x["decision"]=="SELL" for x in decision_rows),"hold":sum(x["decision"]=="HOLD" for x in decision_rows),"reject":sum(x["decision"]=="REJECT" for x in decision_rows)}}
                     self._last_scan_time=time.time(); self._scan_count+=1; self._last_error=None
                     ds=self._last_scan["decision_summary"]
