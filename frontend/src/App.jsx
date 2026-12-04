@@ -119,7 +119,7 @@ export default function App() {
       setDemoPositions(demoReads[1].status==="fulfilled" ? demoReads[1].value : null);
       const failed = [...results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null), ...demoReads.map((result,index) => result.status === "rejected" ? (index===0?"Demo readiness":"Demo positions") + ": " + (result.reason?.message || "request failed") : null)].filter(Boolean);
       setEvidenceLastUpdated(new Date());
-      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 16 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
+      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 17 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
     } catch (error) {
       setEvidenceLastUpdated(new Date());
       setEvidenceRefreshSummary({ ok: false, message: "Refresh failed: " + (error?.message || "unexpected error"), errors: [error?.message || "Unexpected error"] });
