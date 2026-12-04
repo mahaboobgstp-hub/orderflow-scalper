@@ -313,7 +313,7 @@ async def unified_trades(exchange:str,symbol:str,limit:int=100):
 async def imbalance_status():
     return app.state.imbalance_detector.status()
 @app.get("/api/imbalance/{exchange}/{symbol}")
-async def analyze_imbalance(exchange:str,symbol:str,levels:int=Query(default=20,ge=1,le=200),price_grouping_increment:float|None=Query(default=None,gt=0)):
+async def analyze_imbalance(exchange:str,symbol:str,levels:int=Query(default=20,ge=1,le=200),price_grouping_increment:float|None=None):
     if exchange.lower() not in {"binance","bybit","delta"}:
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
