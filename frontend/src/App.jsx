@@ -183,9 +183,15 @@ export default function App() {
   async function saveConfig() {
     setBusy(true); setNotice("");
     try {
+      // Submit the complete visible draft so nested strategy/exchange switches
+      // and all numeric controls are saved as one coherent configuration.
       const result = await api("/api/control/config", { method:"PUT", body:JSON.stringify({config:configDraft}) });
-      setNotice(result.message || "Configuration response received.");
-      setControl((prev) => ({...prev, config:result.config}));
+      if (!result.persisted || !result.accepted || !result.config) {
+        throw new Error("Backend did not confirm durable configuration persistence.");
+      }
+      setControl((prev) => ({...prev, config:result.config, config_version:result.config_version, config_persisted:true}));
+      setConfigDraft(result.config);
+      setNotice("Saved as configuration version "+result.config_version+" and applied to the running backend engine.");
     } catch(e) { setNotice(e.message); }
     finally { setBusy(false); }
   }
@@ -426,7 +432,16 @@ export default function App() {
     return <>{header("Watchlist","Symbols the operator has added to the control list")}<div className="panel"><div className="panel-title"><h2>Tracked Symbols</h2><span className="subtle">{list.length} listed</span></div><div className="add-symbol"><input placeholder="Enter symbol e.g. XRPUSDT" value={symbolInput} onChange={e=>setSymbolInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addCoin()}/><button className="btn primary" onClick={addCoin} disabled={busy||!connected}>Add Symbol</button></div>{list.length===0?<div className="empty-state">Watchlist empty.</div>:list.map(s=><div className="list-row" key={s}><div><b>{s}</b><small>Operator watchlist · does not authorize a trade</small></div><button className="btn danger-outline small" onClick={()=>removeCoin(s)} disabled={busy||!connected}>Remove</button></div>)}</div><div className="notice">Watchlist changes currently update the backend control service's in-memory list. Scanner/strategy integration and persistence are not yet connected.</div></>;
   }
   function renderControls() {
-    const cfg=control?.config||configDraft;
+    // Inputs must render the operator's draft, not only the last server
+    // snapshot. The old expression control?.config || configDraft made every
+    // field look fixed after the first successful status refresh.
+    const serverConfig=control?.config||{};
+    const cfg={
+      ...serverConfig,
+      ...configDraft,
+      strategy_enabled:{...(serverConfig.strategy_enabled||{}),...(configDraft.strategy_enabled||{})},
+      exchange_enabled:{...(serverConfig.exchange_enabled||{}),...(configDraft.exchange_enabled||{})},
+    };
     return <>{header("Controls & Settings","Operator decisions sent to and validated by the backend")}
       <div className="panel connection-panel"><h2>Backend Connection</h2><label>Backend API URL<input placeholder="https://your-backend-host" value={apiBase} onChange={e=>setApiBase(e.target.value)}/></label><label>Control API token<input type="password" placeholder="Backend CONTROL_API_TOKEN" value={token} onChange={e=>setToken(e.target.value)}/></label><div className="control-buttons"><button className="btn primary" onClick={refreshAll}>Test / Refresh Connection</button></div><p className="subtle">Token is saved in this browser's local storage. Configure CONTROL_API_TOKEN on your backend before using controls.</p></div>
       <div className="panel"><div className="panel-title"><h2>Engine State</h2><span className="status-chip">{engineLabel}</span></div><p className="notice warning">Nine-layer scanning is integrated. Binance Futures Demo execution is a separate guarded path; live-money execution is disabled.</p><div className="list-row"><b>Emergency risk halt</b><span className="status-chip">{control?.runtime?.risk_kill_switch?.active ? "ACTIVE — ENTRIES BLOCKED" : "CLEAR"}</span></div>{control?.runtime?.risk_kill_switch?.active && <button className="btn warn wide" onClick={resetEmergencyRiskHalt} disabled={busy||!connected||control?.runtime?.state!=="STOPPED"}>Reset Emergency Risk Halt (runtime must be stopped)</button>}<div className="control-buttons"><button className="btn primary" onClick={()=>command("START")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Start</button><button className="btn warn" onClick={()=>command("PAUSE")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Pause New Entries</button><button className="btn secondary" onClick={()=>command("RESUME")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Resume</button><button className="btn danger" onClick={()=>command("STOP")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Stop</button><button className="btn danger-outline" onClick={()=>command("EMERGENCY_HALT")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Emergency Halt</button></div></div>
