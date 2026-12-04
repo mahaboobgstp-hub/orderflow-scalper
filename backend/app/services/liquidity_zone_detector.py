@@ -25,6 +25,7 @@ class LiquidityZoneDetector:
         self.breakout_buffer_pct=max(0.01,min(float(breakout_buffer_pct),0.5))
         self.max_zones=max(2,min(int(max_zones),30))
         self._previous_state: dict[str,dict[str,str]]={}
+        self._previous_books: dict[str,dict[str,dict[float,float]]]={}
 
     @staticmethod
     def _valid_levels(raw):
@@ -154,11 +155,82 @@ class LiquidityZoneDetector:
         askwalls=sorted(asks,key=lambda x:x[1],reverse=True)[:5]
         depth_refs={"bid_liquidity_levels":[{"price":p,"quantity":q} for p,q in sorted(bidwalls,reverse=True)],
                     "ask_liquidity_levels":[{"price":p,"quantity":q} for p,q in sorted(askwalls)]}
+        # Wall-behaviour evidence: compare the same displayed price levels across
+        # synchronized samples and correlate depletion with actual aggressor trades.
+        # This is conservative sampled evidence, not a tick-perfect exchange event ledger.
+        previous_book = self._previous_books.get(key)
+        current_book = {
+            "bids": {p: q for p, q in bids},
+            "asks": {p: q for p, q in asks},
+        }
+        wall_events = []
+        if previous_book:
+            for side_name, aggressor, direction, breakout_test in (
+                ("asks", "buy", "BULLISH", lambda price: mid > price * (1 + self.breakout_buffer_pct / 100)),
+                ("bids", "sell", "BEARISH", lambda price: mid < price * (1 - self.breakout_buffer_pct / 100)),
+            ):
+                old_side = previous_book.get(side_name, {})
+                new_side = current_book[side_name]
+                old_quantities = sorted(old_side.values())
+                median_qty = old_quantities[len(old_quantities) // 2] if old_quantities else 0.0
+                if median_qty <= 0:
+                    continue
+                for wall_price, old_qty in old_side.items():
+                    if old_qty < median_qty * 3.0:
+                        continue
+                    new_qty = new_side.get(wall_price, 0.0)
+                    depletion = max(0.0, old_qty - new_qty)
+                    if depletion <= 0:
+                        continue
+                    executed_at_wall = 0.0
+                    beyond_wall_trades = []
+                    for trade in trades or []:
+                        if not isinstance(trade, dict) or str(trade.get("side", "")).lower() != aggressor:
+                            continue
+                        try:
+                            trade_price = float(trade.get("price", 0))
+                            trade_qty = float(trade.get("quantity", 0))
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                        if not (math.isfinite(trade_price) and math.isfinite(trade_qty)) or trade_qty <= 0:
+                            continue
+                        if abs(trade_price - wall_price) <= max(wall_price * 1e-8, 1e-12):
+                            executed_at_wall += trade_qty
+                        if (direction == "BULLISH" and trade_price > wall_price * (1 + self.breakout_buffer_pct / 100)) or (direction == "BEARISH" and trade_price < wall_price * (1 - self.breakout_buffer_pct / 100)):
+                            beyond_wall_trades.append(trade_price)
+                    depletion_pct = depletion / old_qty * 100 if old_qty else 0.0
+                    if depletion_pct < 25.0:
+                        continue
+                    matched_ratio = min(1.0, executed_at_wall / depletion) if depletion else 0.0
+                    if breakout_test(wall_price) and matched_ratio >= 0.5 and beyond_wall_trades:
+                        state = "CONFIRMED_BULLISH_BREAKOUT" if direction == "BULLISH" else "CONFIRMED_BEARISH_BREAKDOWN"
+                    else:
+                        state = "EARLY_BULLISH_WARNING" if direction == "BULLISH" else "EARLY_BEARISH_WARNING"
+                    wall_events.append({
+                        "side": side_name, "price": wall_price, "previous_quantity": old_qty,
+                        "current_quantity": new_qty, "depletion_pct": round(depletion_pct, 4),
+                        "executed_quantity_at_wall": round(executed_at_wall, 8),
+                        "execution_match_ratio": round(matched_ratio, 4), "state": state,
+                        "direction": direction, "confirmed": state.startswith("CONFIRMED_"),
+                    })
+        self._previous_books[key] = current_book
+        wall_events.sort(key=lambda event: (event["confirmed"], event["depletion_pct"]), reverse=True)
+        confirmed_states = [event["state"] for event in wall_events if event["confirmed"]]
+        if "CONFIRMED_BULLISH_BREAKOUT" in confirmed_states:
+            breakout_signal = "CONFIRMED_BULLISH_BREAKOUT"
+        elif "CONFIRMED_BEARISH_BREAKDOWN" in confirmed_states:
+            breakout_signal = "CONFIRMED_BEARISH_BREAKDOWN"
+        elif any(event["state"] == "EARLY_BULLISH_WARNING" for event in wall_events):
+            breakout_signal = "EARLY_BULLISH_WARNING"
+        elif any(event["state"] == "EARLY_BEARISH_WARNING" for event in wall_events):
+            breakout_signal = "EARLY_BEARISH_WARNING"
+        else:
+            breakout_signal = "NO_CONFIRMED_WALL_EVENT"
         zones.sort(key=lambda z:z["distance_to_zone_pct"])
         return {"detector":"phase7_liquidity_zone_breakout","exchange":exchange,"symbol":symbol,
             "analysis_timestamp_ms":int(time.time()*1000),"lookback_seconds":lookback_value,
             "current_price_reference":{"mid":round(mid,8),"best_bid":round(bid,8),"best_ask":round(ask,8)},
-            "zone_count":len(zones),"zones":zones,"current_displayed_depth_references":depth_refs,
+            "zone_count":len(zones),"zones":zones,"wall_events":wall_events,"breakout_signal":breakout_signal,"current_displayed_depth_references":depth_refs,
             "interaction_legend":{"APPROACHING":"Price is near the zone, but not inside it.","IN_ZONE":"Price is trading within the inferred zone.",
             "BREAKOUT_UP":"Mid price is above the zone plus breakout buffer.","BREAKOUT_DOWN":"Mid price is below the zone minus breakout buffer.",
             "ZONE_RETEST_OR_REENTRY":"Price returned inside after a previously observed break/rejection state.",
@@ -168,6 +240,8 @@ class LiquidityZoneDetector:
             "Breakout labels are based on current mid price relative to a configurable buffer; candle-close confirmation is not available in this engine.",
             "Possible rejection uses captured trade sequence and is heuristic; no candle-close confirmation is available.",
             "Displayed depth references are current top-level book quantities and can cancel or move.",
+            "Wall events compare sampled depth snapshots with aggressor trades and are conservative hypotheses, not exact exchange event reconciliation.",
+            "A weakening wall is an early warning; confirmed breakout additionally requires execution correlation and price beyond the buffered wall.",
             "No entry, exit, reversal, or profitability signal is generated."]}
     def status(self):
         return {"phase":7,"engine":"liquidity_zone_breakout_detector","tracked_symbols":len(self._previous_state),
