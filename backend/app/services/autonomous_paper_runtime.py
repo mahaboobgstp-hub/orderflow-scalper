@@ -115,7 +115,10 @@ class AutonomousPaperRuntime:
         enabled=cfg.get("strategy_enabled",{})
         if book:
             if enabled.get("order_book_imbalance",True):
-                inputs["imbalance"]=self._detect(self.imbalance,book,trades,10)
+                try:
+                    inputs["imbalance"] = self.imbalance.analyze(book, levels=20) if self.imbalance else None
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    inputs["imbalance"] = None
             if enabled.get("absorption",True):
                 inputs["absorption"]=self._detect(self.absorption,book,trades,15)
             if enabled.get("liquidity_zones",True):
@@ -235,6 +238,17 @@ class AutonomousPaperRuntime:
             result["signal_persistence"]={"status":"NOT_REPORTED","record_id":None}
             self._last_error=f"Decision persistence: {type(exc).__name__}"
 
+    def _select_order_book_feed_symbols(self, qualified_markets):
+        """Return every unique qualified USDT symbol without a top-N cap."""
+        symbols = []
+        seen = set()
+        for market in qualified_markets:
+            symbol = str(market.get("symbol", "")).upper().strip()
+            if symbol and symbol.isalnum() and symbol.endswith("USDT") and symbol not in seen:
+                seen.add(symbol)
+                symbols.append(symbol)
+        return symbols
+
     async def _loop(self):
         while self._running:
             if self._finish_if_expired():
@@ -243,15 +257,15 @@ class AutonomousPaperRuntime:
                 try:
                     if hasattr(self.scanner,"min_quote_volume_usdt"):
                         self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
-                    scan=await self.scanner.scan(limit=min(100,int(self.config.get("max_watchlist_symbols",100))),include_rejected=False)
+                    scan=await self.scanner.scan(limit=None,include_rejected=False)
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
                     filtered=[m for m in markets if float(m.get("suitability_score",0))>=min_score]
-                    # Maintain bounded synchronized order-book streams for the top scan
-                    # shortlist plus the operator watchlist. Streams need time to sync;
-                    # entries are blocked until each selected book is synchronized and fresh.
-                    feed_symbols=list(dict.fromkeys(self.watchlist + [m.get("symbol") for m in filtered[:min(20, int(self.config.get("multi_symbol_feed_limit", 20)))] if m.get("symbol")]))
+                    # Subscribe every qualified scanner symbol. The feeder has no
+                    # implicit symbol ceiling; order-entry gates still require a fresh,
+                    # synchronized book for each candidate.
+                    feed_symbols=self._select_order_book_feed_symbols(filtered)
                     if self.feeder:
                         await self.feeder.set_symbols(feed_symbols)
                     for market in markets:
@@ -270,7 +284,7 @@ class AutonomousPaperRuntime:
                     broader={"score":max(-50,min(50,float(btc.get("price_change_24h_pct",0))*2)),
                         "confidence":35,"reasons":["BTC 24h ticker context proxy"],"source":"scanner_ticker_proxy"} if btc else None
                     decision_rows=[]
-                    for market in filtered[:min(20,int(self.config.get("decision_scan_limit",20)))]:
+                    for market in filtered:
                         result=self._evaluate_symbol(market,broader)
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
