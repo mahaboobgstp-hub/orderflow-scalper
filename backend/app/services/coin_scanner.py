@@ -84,7 +84,7 @@ class CoinMarketScanner:
 
     async def scan(self, limit: int | None = None, include_rejected: bool = False):
         limit = max(1, int(limit)) if limit is not None else None
-        limit = max(1, min(int(limit), 100))
+        limit = max(1, int(limit)) if limit is not None else None
         async with httpx.AsyncClient(timeout=self.request_timeout) as client:
             info, tickers, book_tickers = await asyncio.gather(
                 self._get(client, "/fapi/v1/exchangeInfo"),
