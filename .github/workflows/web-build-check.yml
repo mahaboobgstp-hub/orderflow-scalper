@@ -6,6 +6,7 @@ on:
       - stage6-1-safety-audit
     paths:
       - 'frontend/**'
+      - '.github/workflows/web-build-check.yml'
   pull_request:
     branches:
       - main
