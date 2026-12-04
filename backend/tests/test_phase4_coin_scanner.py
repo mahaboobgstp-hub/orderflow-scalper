@@ -217,5 +217,56 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(result["criteria"]["stage1_quality_filters"], "DISABLED")
         self.assertEqual(result["criteria"]["symbol_limit"], "NONE")
 
+
+    def test_scan_returns_more_than_100_trading_symbols_even_when_legacy_limit_is_100(self):
+        class Response:
+            def __init__(self, data):
+                self.data = data
+            def raise_for_status(self):
+                pass
+            def json(self):
+                return self.data
+
+        symbols = [f"PAIR{i:03d}USDT" for i in range(137)]
+        exchange_info = {"symbols": [
+            {"symbol": symbol, "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"}
+            for symbol in symbols
+        ]}
+        tickers = [
+            {"symbol": symbol, "lastPrice": "10", "highPrice": "11", "lowPrice": "9",
+             "quoteVolume": "1000", "count": "10", "priceChangePercent": "0"}
+            for symbol in symbols
+        ]
+        books = [
+            {"symbol": symbol, "bidPrice": "9.99", "askPrice": "10.01"}
+            for symbol in symbols
+        ]
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def get(self, url, params=None):
+                if url.endswith("/fapi/v1/exchangeInfo"):
+                    return Response(exchange_info)
+                if url.endswith("/fapi/v1/ticker/24hr"):
+                    return Response(tickers)
+                if url.endswith("/fapi/v1/ticker/bookTicker"):
+                    return Response(books)
+                raise AssertionError("Unexpected Stage 1 request: " + url)
+
+        scanner = CoinMarketScanner()
+        with patch("app.services.coin_scanner.httpx.AsyncClient", FakeClient):
+            result = __import__("asyncio").run(scanner.scan(limit=100))
+
+        self.assertEqual(result["total_symbols_scanned"], 137)
+        self.assertEqual(result["candidate_count"], 137)
+        self.assertEqual(result["selected_count"], 137)
+        self.assertEqual({m["symbol"] for m in result["markets"]}, set(symbols))
+        self.assertEqual(result["criteria"]["symbol_limit"], "NONE")
+
 if __name__ == "__main__":
     unittest.main()
