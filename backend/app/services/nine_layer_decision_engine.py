@@ -62,7 +62,7 @@ class NineLayerDecisionEngine:
         # price-progress reference. Zero caused by missing evidence is not a neutral score.
         ab=inputs.get("absorption"); am=(ab or {}).get("metrics",{}) if isinstance(ab,dict) else {}
         b=_finite(am.get("buy_absorption_score")); se=_finite(am.get("sell_absorption_score"))
-        absorption_available=isinstance(ab,dict) and ab.get("score_available") is True and (b is not None or se is not None)
+        absorption_available=isinstance(ab,dict) and ab.get("score_available",True) is True and (b is not None or se is not None)
         a_score=((se or 0)-(b or 0))*100 if absorption_available else None
         absorption_reasons=["Absorption hypothesis; interpreted as opposing-side caution"]
         if isinstance(ab,dict) and not absorption_available:
