@@ -56,8 +56,22 @@ class NineLayerDecisionEngine:
         im=inputs.get("imbalance")
         im_metrics=(im or {}).get("metrics",{}) if isinstance(im,dict) else {}
         s=_finite(im_metrics.get("weighted_imbalance"))
-        put("order_book_imbalance",s*100 if s is not None else None,(im or {}).get("quality",{}).get("score",0),
-            ["Weighted bid/ask depth imbalance"],im_metrics,available=s is not None)
+        depth_views=im_metrics.get("multi_depth_views",{}) if isinstance(im_metrics.get("multi_depth_views"),dict) else {}
+        depth_scores=[_finite(v.get("imbalance")) for v in depth_views.values() if isinstance(v,dict)]
+        depth_scores=[v for v in depth_scores if v is not None]
+        # Multi-depth agreement moderates the base weighted signal. A conflicting
+        # near/far book must not be presented as clean directional confirmation.
+        if depth_scores:
+            depth_consensus=sum(depth_scores)/len(depth_scores)
+            s=(s+depth_consensus)/2 if s is not None else depth_consensus
+        depth_conflict=bool(im_metrics.get("multi_depth_direction_conflict"))
+        l1_quality=(im or {}).get("quality",{}).get("score",0)
+        if depth_conflict:
+            l1_quality=float(l1_quality or 0)*0.6
+            if s is not None:
+                s*=0.75
+        put("order_book_imbalance",s*100 if s is not None else None,l1_quality,
+            ["Weighted bid/ask depth imbalance","Multi-depth views included; conflicting horizons reduce confidence" if depth_conflict else "Multi-depth horizons reviewed"],im_metrics,available=s is not None)
         # L2: aggressive volume that fails to progress may indicate absorption.
         ab=inputs.get("absorption"); am=(ab or {}).get("metrics",{}) if isinstance(ab,dict) else {}
         b=_finite(am.get("buy_absorption_score")); se=_finite(am.get("sell_absorption_score"))
