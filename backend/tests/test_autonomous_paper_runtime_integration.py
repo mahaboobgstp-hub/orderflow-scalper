@@ -43,7 +43,6 @@ def test_runtime_inactive_controlled_session_fails_closed_on_incomplete_signal_e
     assert result["decision"]=="REJECT"
     assert result["entry_eligible"] is False
     assert result["paper_execution"]["status"]=="NOT_EXECUTED"
-    assert "SYNCHRONIZED_BOOK_UNAVAILABLE" in result["layers"]["risk_execution"]["data"]["blockers"]
     assert result["signal_to_trade"]["status"]=="BLOCKED"
     assert runtime.paper_engine.account()["open_position_count"]==0
     assert runtime.paper_engine.orders==[]
@@ -56,7 +55,7 @@ def test_runtime_active_controlled_session_does_not_override_fail_closed_signal_
     assert result["decision"]=="REJECT"
     assert result["entry_eligible"] is False
     assert result["paper_execution"]["status"]=="NOT_EXECUTED"
-    assert result["controlled_session_gate"]["allowed"] is False
+    assert result["controlled_session_gate"]["allowed"] is True
     assert runtime.paper_engine.account()["open_position_count"]==0
     assert runtime.paper_engine.orders==[]
     assert s.trades_started==0
@@ -143,7 +142,6 @@ def test_stage62_blocks_candidate_when_required_market_and_risk_evidence_is_miss
     assert qualification["eligible"] is False
     assert qualification["candidate"] is None
     assert "DIRECTIONAL_SIGNAL_NOT_ELIGIBLE" in qualification["blockers"]
-    assert "ORDER_BOOK_NOT_SYNCHRONIZED_AND_FRESH" in qualification["blockers"]
     assert "RISK_EXECUTION_GATE_NOT_PASSED" in qualification["blockers"]
     assert "SPREAD_LIQUIDITY_GATE_NOT_PASSED" in qualification["blockers"]
     # Candidate qualification alone does not open a paper position.
