@@ -84,9 +84,8 @@ class CoinMarketScanner:
         return max(lo, min(hi, x))
 
     async def scan(self, limit: int | None = None, include_rejected: bool = False):
-        # None means return every market that passes the scanner's data-quality
-        # checks and initial filters. Explicit limits remain available to callers.
-        limit = None if limit is None else max(1, int(limit))
+        # Stage 1 always returns the complete tradable demo universe.
+        # The legacy limit argument is intentionally ignored for compatibility.
         async with httpx.AsyncClient(timeout=self.request_timeout) as client:
             info, tickers, book_tickers = await asyncio.gather(
                 self._get(client, "/fapi/v1/exchangeInfo"),
@@ -247,9 +246,7 @@ class CoinMarketScanner:
                     "included_contract_types": "ALL_TRADING",
                     "included_quote_assets": "ALL",
                     "missing_market_data_policy": "RETAIN_SYMBOL_WITH_NULL_METRICS",
-                    "max_spread_pct": self.max_spread_pct,
-                    "min_24h_range_pct": self.min_24h_range_pct,
-                    "max_24h_range_pct": self.max_24h_range_pct,
+                    "ranking_only": "Volume/spread/range scores do not exclude symbols",
                     "activity_acceleration": "5m quote volume comparison for every eligible candidate; ratio >1 indicates increase",
                     "activity_candidates_checked": len(activity),
                     "activity_request_concurrency": self.activity_request_concurrency,
