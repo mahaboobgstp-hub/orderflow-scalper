@@ -40,3 +40,25 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m pytest -q tests
+
+  demo-market-data-smoke:
+    name: Live Binance Demo 21-symbol market-data smoke
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[demo-integration]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt
+      - name: Verify 21 synchronized Binance Demo books and Layer 1 grouping
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python scripts/binance_demo_multisymbol_smoke.py
