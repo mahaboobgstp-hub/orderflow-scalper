@@ -54,6 +54,6 @@ The passing suite includes tests proving:
 
 The Render service `orderflow-scalper` is configured to deploy the repository's `main` branch. The certified changes are on `stage6-1-safety-audit`; this work did **not** deploy the branch or change the live service.
 
-The feeder currently maintains a Binance WebSocket stream per symbol. There is no fixed application-level 20/50-symbol cap, but practical simultaneous capacity is still constrained by Binance connection/rate limits and Render CPU/memory. The passing CI uses deterministic tests and mocked stream creation; a controlled live Binance Demo test with more than 20 synchronized symbols remains a separate runtime validation step.
+The feeder currently maintains a Binance WebSocket stream per symbol. There is no fixed application-level 20/50-symbol cap, but practical simultaneous capacity is still constrained by Binance connection/rate limits and Render CPU/memory. The repository now includes an opt-in GitHub Actions smoke job that selects 21 liquid USDT perpetuals from Binance Demo, waits for all 21 books to synchronize and remain fresh, passes them through the unified market-data engine, and verifies Layer 1 grouping. This job is deliberately separate from ordinary regression runs.
 
 No live orders are placed by these changes.
