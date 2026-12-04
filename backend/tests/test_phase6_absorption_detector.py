@@ -47,7 +47,8 @@ class Phase6DetectorTests(unittest.TestCase):
 
     def test_no_clear_absorption_when_tape_below_minimum(self):
         result=AbsorptionLiquidityDetector().analyze(book(),trades(count=2),15)
-        self.assertEqual(result["classification"],"NO_CLEAR_ABSORPTION")
+        self.assertEqual(result["classification"],"INSUFFICIENT_EVIDENCE")
+        self.assertFalse(result["score_available"])
         self.assertEqual(result["trade_count"],2)
 
     def test_refuses_unsynced_and_stale_book(self):
