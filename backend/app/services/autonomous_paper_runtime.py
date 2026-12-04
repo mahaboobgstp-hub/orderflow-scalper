@@ -222,7 +222,16 @@ class AutonomousPaperRuntime:
                     broader={"score":max(-50,min(50,float(btc.get("price_change_24h_pct",0))*2)),
                         "confidence":35,"reasons":["BTC 24h ticker context proxy"],"source":"scanner_ticker_proxy"} if btc else None
                     decision_rows=[]
-                    for market in filtered[:min(20,int(self.config.get("decision_scan_limit",20)))]:
+                    # Evaluate only the exact candidate set subscribed by the feeder.
+                    # This prevents a scanner candidate outside the active book set
+                    # from being presented as if Layer 1 had a chance to receive data.
+                    feed_symbol_set = set(feed_symbols)
+                    evaluation_limit = min(20, max(1, int(self.config.get("decision_scan_limit", 20))))
+                    evaluation_markets = [
+                        market for market in filtered
+                        if str(market.get("symbol", "")).upper() in feed_symbol_set
+                    ][:evaluation_limit]
+                    for market in evaluation_markets:
                         result=self._evaluate_symbol(market,broader)
                         if result:
                             decision_rows.append(result); self._last_decisions_by_symbol[result["symbol"]]=result
