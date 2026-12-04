@@ -98,7 +98,10 @@ class AutonomousPaperRuntime:
             "range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct")}
         inputs={"market":market_data,"broader_context":broader_context}
         if book:
-            inputs["imbalance"]=self._detect(self.imbalance,book,trades,10)
+            try:
+                inputs["imbalance"] = self.imbalance.analyze(book, levels=20) if self.imbalance else None
+            except (ValueError, TypeError, KeyError, OverflowError):
+                inputs["imbalance"] = None
             inputs["absorption"]=self._detect(self.absorption,book,trades,15)
             inputs["zones"]=self._detect(self.zones,book,trades,300)
             inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
@@ -203,14 +206,7 @@ class AutonomousPaperRuntime:
             self._last_error=f"Decision persistence: {type(exc).__name__}"
 
     def _select_order_book_feed_symbols(self, qualified_markets):
-        """Select scanner-qualified futures candidates without watchlist interference."""
-        configured = self.config.get("multi_symbol_feed_limit", 20)
-        try:
-            configured_limit = int(configured)
-        except (TypeError, ValueError):
-            configured_limit = 20
-        feeder_limit = int(getattr(self.feeder, "max_symbols", 20)) if self.feeder else 20
-        capacity = max(1, min(20, configured_limit, feeder_limit))
+        """Return every unique scanner-qualified USDT symbol; no top-N selection."""
         symbols = []
         seen = set()
         for market in qualified_markets:
@@ -218,15 +214,13 @@ class AutonomousPaperRuntime:
             if symbol and symbol.isalnum() and symbol.endswith("USDT") and symbol not in seen:
                 seen.add(symbol)
                 symbols.append(symbol)
-                if len(symbols) >= capacity:
-                    break
         return symbols
 
     async def _loop(self):
         while self._running:
             if not self._paused:
                 try:
-                    scan=await self.scanner.scan(limit=min(100,int(self.config.get("max_watchlist_symbols",100))),include_rejected=False)
+                    scan=await self.scanner.scan(include_rejected=False)
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
@@ -260,11 +254,10 @@ class AutonomousPaperRuntime:
                     # This prevents a scanner candidate outside the active book set
                     # from being presented as if Layer 1 had a chance to receive data.
                     feed_symbol_set = set(feed_symbols)
-                    evaluation_limit = min(20, max(1, int(self.config.get("decision_scan_limit", 20))))
                     evaluation_markets = [
                         market for market in filtered
                         if str(market.get("symbol", "")).upper() in feed_symbol_set
-                    ][:evaluation_limit]
+                    ]
                     for market in evaluation_markets:
                         result=self._evaluate_symbol(market,broader)
                         if result:
