@@ -290,11 +290,11 @@ class AutonomousPaperRuntime:
                         "demo_execution":{"attempted":attempted,"filled":filled,"rejected_or_halted":rejected}}
                     self._last_scan["scan_count"]=self._scan_count
                     self._last_scan["last_scan_at"]=scan_at
+                    self._last_scan["persistence_status"]="PERSISTED" if self.repository else "NOT_CONFIGURED"
                     if self.repository:
                         ok=await self.repository.save_monitoring_snapshot(self._last_scan,self._scan_count,scan_at)
-                        self._last_scan["persistence_status"]="PERSISTED" if ok else "ERROR"
-                    else:
-                        self._last_scan["persistence_status"]="NOT_CONFIGURED"
+                        if not ok:
+                            self._last_scan["persistence_status"]="ERROR"
                 except Exception as exc:
                     self._last_error=f"{type(exc).__name__}: {str(exc)[:250]}"
             await asyncio.sleep(max(5,int(self.config.get("scanner_interval_seconds",60))))
