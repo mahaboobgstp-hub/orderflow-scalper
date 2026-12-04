@@ -194,6 +194,12 @@ class LiquidityZoneDetector:
                             continue
                         if not (math.isfinite(trade_price) and math.isfinite(trade_qty)) or trade_qty <= 0:
                             continue
+                        try:
+                            trade_ts = int(trade.get("received_timestamp_ms") or trade.get("exchange_timestamp_ms") or 0)
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                        if trade_ts < cutoff or trade_ts > now_ms + 5000:
+                            continue
                         if abs(trade_price - wall_price) <= max(wall_price * 1e-8, 1e-12):
                             executed_at_wall += trade_qty
                         if (direction == "BULLISH" and trade_price > wall_price * (1 + self.breakout_buffer_pct / 100)) or (direction == "BEARISH" and trade_price < wall_price * (1 - self.breakout_buffer_pct / 100)):
