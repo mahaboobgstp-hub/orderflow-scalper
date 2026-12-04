@@ -197,25 +197,41 @@ class CoinMarketScanner:
             activity_semaphore = asyncio.Semaphore(self.activity_request_concurrency)
 
             async def kline(symbol):
-                # Every eligible candidate is checked; the semaphore only limits
-                # simultaneous requests so the scanner respects upstream capacity.
+                # Every eligible candidate is checked; concurrency is bounded,
+                # but no candidate is omitted from 5m/15m momentum enrichment.
                 async with activity_semaphore:
                     try:
-                        rows = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
-                        if isinstance(rows, list) and len(rows) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows[-3:]):
-                            prev = self._number(rows[-3][7])
-                            recent = self._number(rows[-2][7])
+                        rows_5m, rows_15m = await asyncio.gather(
+                            self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3}),
+                            self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "15m", "limit": 2}),
+                        )
+                        ratio = momentum_5m = momentum_15m = None
+                        if isinstance(rows_5m, list) and len(rows_5m) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows_5m[-3:]):
+                            prev = self._number(rows_5m[-3][7])
+                            recent = self._number(rows_5m[-2][7])
                             if prev > 0 and recent >= 0:
-                                return symbol, round(recent / prev, 3)
+                                ratio = round(recent / prev, 3)
+                            candle = rows_5m[-2]
+                            candle_open, candle_close = self._number(candle[1]), self._number(candle[4])
+                            if candle_open > 0 and candle_close > 0:
+                                momentum_5m = round((candle_close / candle_open - 1) * 100, 6)
+                        if isinstance(rows_15m, list) and len(rows_15m) >= 2 and all(isinstance(row, (list, tuple)) and len(row) > 4 for row in rows_15m[-2:]):
+                            candle = rows_15m[-2]
+                            candle_open, candle_close = self._number(candle[1]), self._number(candle[4])
+                            if candle_open > 0 and candle_close > 0:
+                                momentum_15m = round((candle_close / candle_open - 1) * 100, 6)
+                        return symbol, {"ratio": ratio, "momentum_5m_pct": momentum_5m, "momentum_15m_pct": momentum_15m}
                     except Exception:
-                        return symbol, None
-                    return symbol, None
+                        return symbol, {"ratio": None, "momentum_5m_pct": None, "momentum_15m_pct": None}
 
             activity_results = await asyncio.gather(*(kline(m["symbol"]) for m in eligible_candidates))
             activity = dict(activity_results)
             for m in markets:
-                ratio = activity.get(m["symbol"])
+                activity_data = activity.get(m["symbol"]) or {}
+                ratio = activity_data.get("ratio") if isinstance(activity_data, dict) else None
                 m["volume_acceleration_ratio_5m"] = ratio
+                m["momentum_5m_pct"] = activity_data.get("momentum_5m_pct") if isinstance(activity_data, dict) else None
+                m["momentum_15m_pct"] = activity_data.get("momentum_15m_pct") if isinstance(activity_data, dict) else None
                 if ratio is not None and math.isfinite(ratio):
                     m["activity_acceleration_score"] = self._clamp(max(ratio - 1.0, 0.0) * 20, 0, 20)
                     m["suitability_score"] = round(m["suitability_score"] + m["activity_acceleration_score"], 2)
