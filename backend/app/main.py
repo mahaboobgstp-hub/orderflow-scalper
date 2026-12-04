@@ -280,8 +280,33 @@ async def lifespan(app: FastAPI):
         DeltaPublicAdapter(enabled=settings.delta_public_enabled,symbol=settings.delta_public_symbol,on_message=callback),
     ])
     app.state.exchange_manager=manager
+    absorption_probe_task=None
+    async def run_absorption_probe():
+        # Read-only BTCUSDT probe. This continues even when the decision engine is stopped,
+        # allowing us to verify Demo aggTrade ingestion and Layer 2 scoring independently.
+        while True:
+            await asyncio.sleep(20)
+            probe_book=engine.get_book("binance","BTCUSDT")
+            probe_trades=engine.get_recent_trades("binance","BTCUSDT",500)
+            if probe_book is None:
+                logger.info("L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=False reason=NO_NORMALIZED_BOOK buffered_trades=%s",len(probe_trades))
+                continue
+            try:
+                result=app.state.absorption_live_probe.analyze(probe_book,probe_trades,lookback_seconds=15)
+                metrics=result.get("metrics",{})
+                logger.info(
+                    "L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=%s reason=%s progress_source=%s "
+                    "classification=%s valid_trades=%s buffered_trades=%s buy_qty=%s sell_qty=%s buy_score=%s sell_score=%s",
+                    result.get("score_available"),result.get("score_reason"),result.get("progress_source"),
+                    result.get("classification"),result.get("trade_count",0),len(probe_trades),
+                    metrics.get("aggressive_buy_quantity"),metrics.get("aggressive_sell_quantity"),
+                    metrics.get("buy_absorption_score"),metrics.get("sell_absorption_score"),
+                )
+            except ValueError as exc:
+                logger.info("L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=False reason=%s buffered_trades=%s",str(exc),len(probe_trades))
     try:
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
+        absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':3,'supabase_connected':database.connected})
         await repository.engine_state(mode='DEMO_PAPER_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'PAPER_ONLY'})
@@ -291,6 +316,10 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        if absorption_probe_task is not None:
+            absorption_probe_task.cancel()
+            try: await absorption_probe_task
+            except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
         try: await repository.engine_state(mode='DEMO_PAPER_ONLY',status='stopped',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
