@@ -201,7 +201,16 @@ def test_nine_layer_engine_consumes_layer3_breakout_as_directional_evidence():
     layer=result["layers"]["liquidity_breakout"]
     assert layer["available"] is True
     assert layer["direction"]=="BUY"
-    assert layer["score"]==70
+    assert layer["score"]==20
+
+
+def test_nine_layer_engine_uses_confirmed_wall_breakout_as_stronger_evidence():
+    engine=NineLayerDecisionEngine()
+    result=engine.evaluate("ETHUSDT",{"zones":{"zones":[],"breakout_signal":"CONFIRMED_BULLISH_BREAKOUT","wall_events":[{"confirmed":True}]}},risk={"allowed":True,"blockers":[]})
+    layer=result["layers"]["liquidity_breakout"]
+    assert layer["available"] is True
+    assert layer["direction"]=="BUY"
+    assert layer["score"]==80
 
 
 def test_nine_layer_engine_keeps_possible_rejection_non_directional():
