@@ -28,6 +28,7 @@ from app.services.paper_persistence import PaperPersistenceWorker
 from app.services.backtesting import BacktestEngine
 from app.services.monitoring import MonitoringService
 from app.services.operator_control import router as operator_control_router, set_runtime, set_config_store, load_persisted_config, state as operator_control_state, _auth as control_auth
+from app.services import operator_control as operator_control_module
 from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 from app.services.trade_management import TradeManagementEngine, TradeManagementConfig
 from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
@@ -37,6 +38,7 @@ from app.services.protective_exit import ProtectiveExitEngine
 from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
 import logging
+from datetime import datetime, timezone
 import hashlib
 import math
 import os
@@ -149,6 +151,18 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             take_profit_price=protection["plan"]["take_profit_price"],
             leverage=leverage, equity=equity, limits=limits,
         )
+        audit_persisted = False
+        if execution.get("status") == "PROTECTED":
+            audit_persisted = await repository.demo_trade_audit(
+                idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
+                candidate_id=candidate.get("candidate_id"), execution_status="PROTECTED",
+                config_version=operator_control_module.config_version,
+                decision_snapshot={"candidate":candidate,"operator_config":config,
+                    "requested_leverage":requested_leverage,"effective_leverage":leverage,
+                    "binance_max_leverage_for_notional":int(bracket["max_leverage"]),
+                    "risk_sizing":sizing,"protective_plan":protection,"risk_reservation":reserved,
+                    "execution":execution,"entry_reference_price":reference_price,"equity_at_entry":equity,
+                    "captured_at":datetime.now(timezone.utc).isoformat()})
         return {
             "status": "PROTECTED_DEMO_POSITION" if execution.get("status") == "PROTECTED" else execution.get("status"),
             "mode": "BINANCE_FUTURES_DEMO_ONLY", "candidate_id": candidate.get("candidate_id"),
@@ -156,7 +170,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             "binance_max_leverage_for_notional": int(bracket["max_leverage"]),
             "leverage_fallback_applied": leverage < requested_leverage,
             "risk_sizing": sizing, "risk_reservation": reserved,
-            "protective_plan": protection, "execution": execution, "live_execution_enabled": False,
+            "protective_plan": protection, "execution": execution, "trade_audit_persisted": audit_persisted, "live_execution_enabled": False,
         }
     except (OrderRejected, BinanceDemoError) as exc:
         return {"status": "REJECTED", "reason": str(exc)[:240]}
@@ -542,6 +556,11 @@ async def analyze_trade_flow(exchange:str,symbol:str,lookback_seconds:float=Quer
         return app.state.trade_flow_momentum_detector.analyze(book,trades,lookback_seconds=lookback_seconds)
     except ValueError as exc:
         raise HTTPException(status_code=422,detail=str(exc))
+@app.get("/api/monitoring/latest-scan")
+async def latest_scan_monitoring(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return await repository.latest_monitoring_snapshot()
+
 @app.get("/api/decision-engine/status")
 async def decision_engine_status():
     return {"engine":"nine_layer_decision_engine","mode":"PAPER_ONLY","live_exchange_execution":False,"decision_engine_config":app.state.nine_layer_decision_engine.config,"runtime":app.state.autonomous_paper_runtime.status()}

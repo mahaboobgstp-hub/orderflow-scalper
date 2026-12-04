@@ -73,6 +73,35 @@ class OrderFlowRepository:
     async def save_paper_state(self, snapshot: dict[str, Any]) -> bool:
         return await self.engine_state(mode="DEMO_PAPER_ONLY", status="running", execution_enabled=False, state={"paper_account":snapshot})
 
+    async def save_monitoring_snapshot(self, snapshot: dict[str, Any], scan_count: int, last_successful_scan_at: str) -> bool:
+        """Replace the single latest-scan snapshot; never append one row per scan."""
+        try:
+            await self.db.upsert("engine_monitoring_state", {"singleton_id": 1, "snapshot": snapshot,
+                "scan_count": max(0, int(scan_count)), "last_successful_scan_at": last_successful_scan_at,
+                "updated_at": datetime.now(timezone.utc).isoformat()}, on_conflict="singleton_id")
+            return True
+        except Exception:
+            return False
+
+    async def latest_monitoring_snapshot(self) -> dict[str, Any]:
+        rows = await self.db.select("engine_monitoring_state", columns="snapshot,scan_count,last_successful_scan_at,updated_at",
+            filters={"singleton_id": "eq.1"}, limit=1)
+        return rows[0] if rows else {"snapshot": {"status": "NOT_SCANNED"}, "scan_count": 0,
+            "last_successful_scan_at": None, "updated_at": None}
+
+    async def demo_trade_audit(self, *, idempotency_key: str, symbol: str, side: str, candidate_id: str | None,
+                               execution_status: str, config_version: int | None,
+                               decision_snapshot: dict[str, Any]) -> bool:
+        """Persist exact config and decision evidence for a protected Demo entry."""
+        try:
+            await self.db.upsert("demo_trade_audit", {"idempotency_key": idempotency_key, "symbol": symbol.upper(),
+                "side": side.upper(), "candidate_id": candidate_id, "execution_status": execution_status,
+                "config_version": config_version, "decision_snapshot": decision_snapshot,
+                "updated_at": datetime.now(timezone.utc).isoformat()}, on_conflict="idempotency_key")
+            return True
+        except Exception:
+            return False
+
     async def decision(self, symbol: str, decision: str, *, score: float | None = None,
                       layers: dict[str, Any] | list[Any] | None = None,
                       rationale: dict[str, Any] | list[Any] | None = None,
