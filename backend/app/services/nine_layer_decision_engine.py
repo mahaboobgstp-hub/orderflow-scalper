@@ -58,12 +58,19 @@ class NineLayerDecisionEngine:
         s=_finite(im_metrics.get("weighted_imbalance"))
         put("order_book_imbalance",s*100 if s is not None else None,(im or {}).get("quality",{}).get("score",0),
             ["Weighted bid/ask depth imbalance"],im_metrics,available=s is not None)
-        # L2: aggressive volume that fails to progress may indicate absorption.
+        # L2: only score absorption when the detector has enough valid tape and a
+        # price-progress reference. Zero caused by missing evidence is not a neutral score.
         ab=inputs.get("absorption"); am=(ab or {}).get("metrics",{}) if isinstance(ab,dict) else {}
         b=_finite(am.get("buy_absorption_score")); se=_finite(am.get("sell_absorption_score"))
-        a_score=((se or 0)-(b or 0))*100 if b is not None or se is not None else None
+        absorption_available=isinstance(ab,dict) and ab.get("score_available",True) is True and (b is not None or se is not None)
+        a_score=((se or 0)-(b or 0))*100 if absorption_available else None
+        absorption_reasons=["Absorption hypothesis; interpreted as opposing-side caution"]
+        if isinstance(ab,dict) and not absorption_available:
+            absorption_reasons.append("Evidence unavailable: "+str(ab.get("score_reason","insufficient detector evidence")))
+        elif absorption_available:
+            absorption_reasons.append("Progress reference: "+str(ab.get("progress_source","unknown")))
         put("absorption",a_score,(ab or {}).get("quality",{}).get("score",0),
-            ["Absorption hypothesis; interpreted as opposing-side caution"],am,available=a_score is not None)
+            absorption_reasons,am,available=absorption_available)
         # L3: zone breakout/rejection classifications.
         zo=inputs.get("zones"); zones=(zo or {}).get("zones",[]) if isinstance(zo,dict) else []
         z_score=0; z_reasons=[]

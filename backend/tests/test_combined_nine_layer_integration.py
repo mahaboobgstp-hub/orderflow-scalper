@@ -118,3 +118,25 @@ def test_nine_layer_trace_schema_is_complete_and_bounded(engine):
         if record["score"] is not None:
             assert type(record["score"]) in (int, float)
             assert -100 <= record["score"] <= 100
+
+
+def test_absorption_insufficient_evidence_is_unavailable_not_zero(engine):
+    x=strong_buy_inputs()
+    x["absorption"]["score_available"]=False
+    x["absorption"]["score_reason"]="INSUFFICIENT_VALID_TRADES"
+    r=engine.evaluate("BTCUSDT",x,allow_risk())
+    layer=r["layers"]["absorption"]
+    assert layer["available"] is False
+    assert layer["score"] is None
+    assert any("INSUFFICIENT_VALID_TRADES" in reason for reason in layer["reasons"])
+
+
+def test_absorption_current_tape_score_is_exposed_to_layer(engine):
+    x=strong_buy_inputs()
+    x["absorption"]["score_available"]=True
+    x["absorption"]["progress_source"]="CURRENT_WINDOW_TRADE_TAPE"
+    r=engine.evaluate("BTCUSDT",x,allow_risk())
+    layer=r["layers"]["absorption"]
+    assert layer["available"] is True
+    assert layer["score"]==80.0
+    assert any("CURRENT_WINDOW_TRADE_TAPE" in reason for reason in layer["reasons"])

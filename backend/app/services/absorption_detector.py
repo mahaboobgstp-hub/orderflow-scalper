@@ -63,13 +63,17 @@ class AbsorptionLiquidityDetector:
         normalized=[]
         for t in trades or []:
             if not isinstance(t,dict): continue
-            try: price=float(t.get("price",0)); qty=float(t.get("quantity",0)); ts=int(t.get("received_timestamp_ms") or t.get("exchange_timestamp_ms") or 0)
+            try:
+                price=float(t.get("price",0)); qty=float(t.get("quantity",0))
+                raw_ts=t.get("received_timestamp_ms")
+                if raw_ts is None: raw_ts=t.get("exchange_timestamp_ms")
+                ts=int(raw_ts or 0)
             except (TypeError,ValueError,OverflowError): continue
             side=str(t.get("side","")).lower()
             if side not in ("buy","sell") or price<=0 or qty<=0 or not math.isfinite(price) or not math.isfinite(qty): continue
-            if ts>=cutoff and ts<=now_ms+5000: normalized.append({"price":price,"quantity":qty,"side":side,"ts":ts})
-        # Sort by timestamp so temporal diagnostics are independent of arrival ordering.
-        normalized.sort(key=lambda t: t["ts"])
+            if ts>=cutoff and ts<=now_ms+5000:
+                normalized.append({"price":price,"quantity":qty,"side":side,"ts":ts})
+        normalized.sort(key=lambda t:t["ts"])
         buy_qty=sum(t["quantity"] for t in normalized if t["side"]=="buy")
         sell_qty=sum(t["quantity"] for t in normalized if t["side"]=="sell")
         buy_count=sum(1 for t in normalized if t["side"]=="buy"); sell_count=len(normalized)-buy_count
@@ -78,64 +82,83 @@ class AbsorptionLiquidityDetector:
         flow_ratio=self._safe_ratio(abs(delta),total_qty)
         buy_avg=self._safe_ratio(sum(t["price"]*t["quantity"] for t in normalized if t["side"]=="buy"),buy_qty)
         sell_avg=self._safe_ratio(sum(t["price"]*t["quantity"] for t in normalized if t["side"]=="sell"),sell_qty)
-        # VWAP-versus-mid is a spatial comparison, not temporal price progress.
         buy_vwap_vs_mid_pct=(buy_avg-mid)/mid*100 if buy_avg and mid else 0.0
         sell_vwap_vs_mid_pct=(mid-sell_avg)/mid*100 if sell_avg and mid else 0.0
-        # Current displayed liquidity at the touch, and concentration in first 5 levels.
         bid5=sorted(bids,key=lambda x:x[0],reverse=True)[:5]; ask5=sorted(asks,key=lambda x:x[0])[:5]
         bid_depth=sum(q for p,q in bid5); ask_depth=sum(q for p,q in ask5)
         key=f"{exchange}:{symbol}"; history=self._history.setdefault(key,deque(maxlen=self.history_size))
         prior=history[-1] if history else None
-        history.append({"timestamp":now_ms,"mid":mid,"bid5":bid_depth,"ask5":ask_depth,"buy_qty":buy_qty,"sell_qty":sell_qty})
+        history.append({"timestamp":now_ms,"mid":mid,"bid5":bid_depth,"ask5":ask_depth})
         replenishment=None; depletion=None
         if prior:
-            # Compare quantities at the same top-5 aggregate scope across requested observations.
             replenishment={"bid_depth_change":round(bid_depth-prior["bid5"],8),"ask_depth_change":round(ask_depth-prior["ask5"],8),
-                          "bid_replenished":bid_depth>prior["bid5"],"ask_replenished":ask_depth>prior["ask5"]}
+                "bid_replenished":bid_depth>prior["bid5"],"ask_replenished":ask_depth>prior["ask5"]}
             depletion={"bid_depth_change_pct":round((bid_depth-prior["bid5"])/prior["bid5"]*100,4) if prior["bid5"] else None,
-                      "ask_depth_change_pct":round((ask_depth-prior["ask5"])/prior["ask5"]*100,4) if prior["ask5"] else None,
-                      "bid_depleted":bid_depth<prior["bid5"],"ask_depleted":ask_depth<prior["ask5"]}
-        buy_absorption_score=0.0; sell_absorption_score=0.0
-        buy_progress_pct=0.0; sell_progress_pct=0.0
+                "ask_depth_change_pct":round((ask_depth-prior["ask5"])/prior["ask5"]*100,4) if prior["ask5"] else None,
+                "bid_depleted":bid_depth<prior["bid5"],"ask_depleted":ask_depth<prior["ask5"]}
         prior_sample_age_ms=(now_ms-prior["timestamp"]) if prior else None
-        # Temporal progress requires a recent prior midpoint sample.
-        has_recent_baseline=prior is not None and 0 <= prior_sample_age_ms <= lookback*1000
+        has_recent_baseline=prior is not None and 0<=prior_sample_age_ms<=lookback*1000
+        buy_progress_pct=0.0; sell_progress_pct=0.0
+        progress_source="UNAVAILABLE"
         if has_recent_baseline and prior["mid"]>0:
-            buy_progress_pct=max(0.0,(mid-prior["mid"])/prior["mid"]*100)
-            sell_progress_pct=max(0.0,(prior["mid"]-mid)/prior["mid"]*100)
-        # Without a temporal baseline, scores remain zero to avoid false absorption.
-        if has_recent_baseline and len(normalized)>=self.min_trades and total_qty>0:
+            mid_move_pct=(mid-prior["mid"])/prior["mid"]*100
+            buy_progress_pct=max(0.0,mid_move_pct)
+            sell_progress_pct=max(0.0,-mid_move_pct)
+            progress_source="BOOK_MIDPOINT_BASELINE"
+        elif len(normalized)>=2 and normalized[0]["price"]>0:
+            # The scanner revisits a symbol on its configured interval (60s by default),
+            # while this detector uses a short trade lookback (15s). A prior book sample
+            # is therefore commonly too old. Use the current-window trade tape instead
+            # of forcing every first/current observation to a zero score.
+            tape_move_pct=(normalized[-1]["price"]-normalized[0]["price"])/normalized[0]["price"]*100
+            buy_progress_pct=max(0.0,tape_move_pct)
+            sell_progress_pct=max(0.0,-tape_move_pct)
+            progress_source="CURRENT_WINDOW_TRADE_TAPE"
+        score_available=len(normalized)>=self.min_trades and total_qty>0 and progress_source!="UNAVAILABLE"
+        buy_absorption_score=0.0; sell_absorption_score=0.0
+        if score_available:
             buy_share=self._safe_ratio(buy_qty,total_qty); sell_share=self._safe_ratio(sell_qty,total_qty)
             buy_absorption_score=buy_share*max(0.0,1.0-min(buy_progress_pct/0.10,1.0))
             sell_absorption_score=sell_share*max(0.0,1.0-min(sell_progress_pct/0.10,1.0))
-        buy_absorbed=buy_absorption_score>=self.absorption_threshold
-        sell_absorbed=sell_absorption_score>=self.absorption_threshold
+        buy_absorbed=score_available and buy_absorption_score>=self.absorption_threshold
+        sell_absorbed=score_available and sell_absorption_score>=self.absorption_threshold
         if buy_absorbed and sell_absorbed: label="MIXED_ABSORPTION"
-        elif buy_absorbed: label="POSSIBLE_BUY_ABSORPTION" # buy aggression may be absorbed by passive sellers
-        elif sell_absorbed: label="POSSIBLE_SELL_ABSORPTION" # sell aggression may be absorbed by passive buyers
+        elif buy_absorbed: label="POSSIBLE_BUY_ABSORPTION"
+        elif sell_absorbed: label="POSSIBLE_SELL_ABSORPTION"
+        elif not score_available: label="INSUFFICIENT_EVIDENCE"
         else: label="NO_CLEAR_ABSORPTION"
-        confidence_quality=min(100, round(30*(len(normalized)/self.min_trades if normalized else 0)+25*(prior is not None)+25*(book.get("synchronized") is True)+20*(book.get("stale") is False),2))
+        confidence_quality=min(100,round(30*(len(normalized)/self.min_trades if normalized else 0)+
+            25*(progress_source!="UNAVAILABLE")+25*(book.get("synchronized") is True)+20*(book.get("stale") is False),2))
         exhaustion="INSUFFICIENT_TRADE_DATA"
         if len(normalized)>=self.min_trades:
             recent=normalized[-max(3,len(normalized)//3):]
             earlier=normalized[:max(1,len(normalized)-len(recent))]
             recent_vol=sum(t["quantity"] for t in recent); earlier_vol=sum(t["quantity"] for t in earlier)
             exhaustion="FLOW_WEAKENING" if earlier and recent_vol<earlier_vol else "FLOW_STABLE_OR_INCREASING"
+        score_reason=("SCORED" if score_available else
+            "INSUFFICIENT_VALID_TRADES" if len(normalized)<self.min_trades else "NO_PRICE_PROGRESS_REFERENCE")
         return {"detector":"phase6_absorption_liquidity_behavior","exchange":exchange,"symbol":symbol,
             "analysis_timestamp_ms":now_ms,"lookback_seconds":lookback,"trade_count":len(normalized),
-            "classification":label,"metrics":{"aggressive_buy_quantity":round(buy_qty,8),"aggressive_sell_quantity":round(sell_qty,8),
+            "classification":label,"score_available":score_available,"score_reason":score_reason,
+            "progress_source":progress_source,"metrics":{"aggressive_buy_quantity":round(buy_qty,8),"aggressive_sell_quantity":round(sell_qty,8),
             "buy_trade_count":buy_count,"sell_trade_count":sell_count,"net_aggressive_delta":round(delta,8),
             "aggressive_delta_ratio":round(delta/total_qty,6) if total_qty else 0.0,"absolute_flow_imbalance":round(flow_ratio,6),
             "buy_vwap":round(buy_avg,8) if buy_qty else None,"sell_vwap":round(sell_avg,8) if sell_qty else None,
             "mid_price":round(mid,8),"buy_price_progress_pct":round(buy_progress_pct,6),"sell_price_progress_pct":round(sell_progress_pct,6),
-            "buy_vwap_vs_mid_pct":round(buy_vwap_vs_mid_pct,6),"sell_vwap_vs_mid_pct":round(sell_vwap_vs_mid_pct,6),
+            "trade_tape_price_progress_pct":round((normalized[-1]["price"]-normalized[0]["price"])/normalized[0]["price"]*100,6) if len(normalized)>=2 and normalized[0]["price"] else None,
+            "progress_source":progress_source,"buy_vwap_vs_mid_pct":round(buy_vwap_vs_mid_pct,6),"sell_vwap_vs_mid_pct":round(sell_vwap_vs_mid_pct,6),
             "buy_absorption_score":round(buy_absorption_score,6),"sell_absorption_score":round(sell_absorption_score,6),
             "buy_absorption_candidate":buy_absorbed,"sell_absorption_candidate":sell_absorbed,
             "top5_bid_depth":round(bid_depth,8),"top5_ask_depth":round(ask_depth,8)},
-            "liquidity_observation":{"previous_sample_available":prior is not None,"replenishment":replenishment,"depletion":depletion},
+            "liquidity_observation":{"previous_sample_available":prior is not None,"previous_sample_age_ms":prior_sample_age_ms,
+                "recent_book_baseline_available":has_recent_baseline,"replenishment":replenishment,"depletion":depletion},
             "flow_exhaustion":exhaustion,"quality":{"score":confidence_quality,"note":"Evidence-quality heuristic, not a prediction or win probability."},
-            "diagnostics":["Absorption is a hypothesis based on aggressive flow and sampled temporal midpoint progress.","VWAP-versus-mid metrics are spatial context, not temporal price progress.","Absorption candidates require a recent prior midpoint baseline; without it scores remain zero.","Liquidity changes are sampled on API requests; not continuous order-level tracking.","This detector is not an entry or reversal signal.","Trade-side interpretation depends on exchange feed correctness."]}
+            "diagnostics":["Absorption is a hypothesis based on aggressive flow and price progress.","Current-window trade-tape progress is used when the previous book sample is older than the lookback window.",
+                "Absorption score is unavailable until the minimum valid trade count and a price-progress reference are present.",
+                "Liquidity changes are sampled on API requests; not continuous order-level tracking.",
+                "This detector is not an entry or reversal signal.","Trade-side interpretation depends on exchange feed correctness."]}
+
     def status(self):
         return {"phase":6,"engine":"absorption_liquidity_behavior_detector","tracked_symbols":len(self._history),
-                "min_trades":self.min_trades,"absorption_threshold":self.absorption_threshold,
-                "max_book_age_seconds":self.max_book_age_seconds,"history_size":self.history_size}
+            "min_trades":self.min_trades,"absorption_threshold":self.absorption_threshold,
+            "max_book_age_seconds":self.max_book_age_seconds,"history_size":self.history_size}

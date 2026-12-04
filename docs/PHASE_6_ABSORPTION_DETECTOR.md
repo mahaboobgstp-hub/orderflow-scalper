@@ -1,6 +1,6 @@
 # Phase 6 — Absorption & Liquidity Behavior Engine
 
-**Status:** Implementation committed; runtime tests and live feed validation pending.  
+**Status:** Detector scoring fix implemented; CI and live Binance Demo feed validation pending.  
 **Mode:** Read-only analysis; no trading actions.
 
 ## Detection modules
@@ -9,7 +9,9 @@
 - Net aggressive delta and absolute flow imbalance.
 - Trade-side VWAP.
 - Mid-price versus side VWAP price-progress estimate.
-- Possible buy/sell absorption candidates: minimum sample count, dominant aggressor side, and limited VWAP-to-mid price progress.
+- Possible buy/sell absorption candidates: minimum valid trade count, dominant aggressor side, and limited price progress.
+- Price-progress reference uses a recent book-midpoint baseline when available; otherwise it uses first-to-last trade price movement inside the current lookback window. This avoids the prior 15-second baseline requirement permanently suppressing scores when the scanner revisits symbols on a 60-second interval.
+- Explicit `score_available`, `score_reason`, and `progress_source` fields distinguish insufficient evidence from a genuine neutral score.
 - Flow weakening/stability heuristic based on volume in recent versus earlier portion of the captured trade list.
 - Top-five displayed bid/ask liquidity observation.
 - Sample-to-sample top-five depth changes, labeled replenishment/depletion observations.
@@ -27,7 +29,8 @@ The endpoint uses the Phase 3 normalized book and trade history. Supported excha
 - `POSSIBLE_BUY_ABSORPTION`: aggressive buys dominate the captured tape while estimated price progress is limited. This can indicate passive sell liquidity absorbing buys.
 - `POSSIBLE_SELL_ABSORPTION`: aggressive sells dominate the tape while estimated price progress is limited. This can indicate passive buy liquidity absorbing sells.
 - `MIXED_ABSORPTION`: both sides meet the candidate threshold.
-- `NO_CLEAR_ABSORPTION`: no candidate meets the configured threshold/sample criteria.
+- `NO_CLEAR_ABSORPTION`: sufficient evidence exists, but neither side meets the configured threshold.
+- `INSUFFICIENT_EVIDENCE`: there are too few valid trades or no usable price-progress reference; the decision layer reports this as unavailable, not as a zero/neutral score.
 
 These are research hypotheses, not reversal/entry signals.
 
@@ -36,7 +39,7 @@ These are research hypotheses, not reversal/entry signals.
 - Requires a synchronized, fresh, non-crossed book.
 - Trade sides are accepted only as buy/sell; unknown sides are excluded.
 - The unified engine's captured trades are capped history and are not guaranteed to fully represent the requested lookback.
-- The current detector estimates price progress from trade-side VWAP against the current mid; this is a coarse proxy, not a true interval start/end price displacement.
+- The trade-tape fallback estimates interval progress from the first and last captured trade prices. It is a short-window proxy and can be noisy in thin markets; a synchronized book baseline is preferred when it falls inside the lookback.
 - Liquidity changes are sampled on API requests. They are not yet linked to individual consumed orders, and aggregate depth increases alone do not prove replenishment.
 - Flow weakening uses the currently captured trade list order and is a heuristic; true rolling-time buckets are a future improvement.
 - Quality score is evidence coverage only; no profitability prediction.
@@ -44,4 +47,4 @@ These are research hypotheses, not reversal/entry signals.
 
 ## Tests added
 
-`backend/tests/test_phase6_absorption_detector.py` contains deterministic tests for buy/sell candidates, minimum trade count, invalid book rejection, sample-to-sample depth change, and output fields. Full backend test execution and live exchange validation remain pending.
+`backend/tests/test_phase6_absorption_detector.py` covers buy/sell candidates, current-tape fallback, rising-price suppression, stale baseline fallback, insufficient evidence, invalid books, and depth observations. CI and live exchange validation are pending.

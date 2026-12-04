@@ -28,10 +28,12 @@ class Phase6DetectorTests(unittest.TestCase):
         self.assertEqual(result["classification"],"POSSIBLE_SELL_ABSORPTION")
         self.assertTrue(result["metrics"]["sell_absorption_candidate"])
 
-    def test_first_sample_does_not_infer_absorption_without_temporal_baseline(self):
+    def test_first_sample_uses_current_trade_tape_when_book_baseline_is_missing(self):
         result=AbsorptionLiquidityDetector().analyze(book(),trades("buy"),15)
-        self.assertEqual(result["classification"],"NO_CLEAR_ABSORPTION")
-        self.assertEqual(result["metrics"]["buy_absorption_score"],0.0)
+        self.assertEqual(result["classification"],"POSSIBLE_BUY_ABSORPTION")
+        self.assertTrue(result["score_available"])
+        self.assertEqual(result["progress_source"],"CURRENT_WINDOW_TRADE_TAPE")
+        self.assertEqual(result["metrics"]["buy_absorption_score"],1.0)
 
     def test_buy_and_sell_progress_are_temporal_and_directional(self):
         detector=AbsorptionLiquidityDetector()
@@ -45,7 +47,8 @@ class Phase6DetectorTests(unittest.TestCase):
 
     def test_no_clear_absorption_when_tape_below_minimum(self):
         result=AbsorptionLiquidityDetector().analyze(book(),trades(count=2),15)
-        self.assertEqual(result["classification"],"NO_CLEAR_ABSORPTION")
+        self.assertEqual(result["classification"],"INSUFFICIENT_EVIDENCE")
+        self.assertFalse(result["score_available"])
         self.assertEqual(result["trade_count"],2)
 
     def test_refuses_unsynced_and_stale_book(self):
@@ -125,14 +128,29 @@ class Phase6DetectorTests(unittest.TestCase):
         result=detector.analyze(book(),late+early,15)
         self.assertEqual(result["flow_exhaustion"],"FLOW_WEAKENING")
 
-    def test_absorption_requires_baseline_within_lookback(self):
+    def test_old_book_baseline_falls_back_to_current_trade_tape(self):
         detector=AbsorptionLiquidityDetector()
         detector.analyze(book(),trades("buy"),lookback_seconds=1)
-        # Simulate a previous observation older than the requested lookback.
         detector._history["bybit:BTCUSDT"][-1]["timestamp"]-=2000
         result=detector.analyze(book(),trades("buy"),lookback_seconds=1)
+        self.assertTrue(result["score_available"])
+        self.assertEqual(result["progress_source"],"CURRENT_WINDOW_TRADE_TAPE")
+        self.assertEqual(result["classification"],"POSSIBLE_BUY_ABSORPTION")
+
+    def test_trade_tape_price_progress_reduces_absorption_score(self):
+        now=int(__import__("time").time()*1000)
+        tape=[{"side":"buy","quantity":1,"price":100+i*0.02,"received_timestamp_ms":now-100+i} for i in range(8)]
+        result=AbsorptionLiquidityDetector().analyze(book(),tape,15)
+        self.assertTrue(result["score_available"])
+        self.assertGreater(result["metrics"]["trade_tape_price_progress_pct"],0)
+        self.assertLess(result["metrics"]["buy_absorption_score"],1.0)
         self.assertEqual(result["classification"],"NO_CLEAR_ABSORPTION")
-        self.assertEqual(result["metrics"]["buy_absorption_score"],0.0)
+
+    def test_insufficient_tape_is_unavailable_not_a_zero_score(self):
+        result=AbsorptionLiquidityDetector().analyze(book(),trades(count=2),15)
+        self.assertFalse(result["score_available"])
+        self.assertEqual(result["score_reason"],"INSUFFICIENT_VALID_TRADES")
+        self.assertEqual(result["classification"],"INSUFFICIENT_EVIDENCE")
 
 if __name__=="__main__":
     unittest.main()
