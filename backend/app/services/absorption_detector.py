@@ -74,11 +74,12 @@ class AbsorptionLiquidityDetector:
         # Reconcile sampled per-price depth changes against actual aggTrade prints.
         # This is an estimate: separate exchange streams do not provide a perfect
         # one-to-one execution-to-depth event mapping.
+        key=f"{exchange}:{symbol}"
         current_levels = {
             "bids": {p: q for p, q in bids},
             "asks": {p: q for p, q in asks},
         }
-        previous_levels = self._book_snapshots.get(key) if "key" in locals() else None
+        previous_levels = self._book_snapshots.get(key)
         executed = {"bids": {}, "asks": {}}
         for trade in normalized:
             resting_side = "asks" if trade["side"] == "buy" else "bids"
