@@ -274,8 +274,21 @@ class AutonomousPaperRuntime:
                         self._session_closed_trade_cursor=len(closed)
                     # Broader context is sourced from a live scanner BTC ticker when present.
                     btc=next((m for m in markets if m.get("symbol")=="BTCUSDT"),None)
-                    broader={"score":max(-50,min(50,float(btc.get("price_change_24h_pct",0))*2)),
-                        "confidence":35,"reasons":["BTC 24h ticker context proxy"],"source":"scanner_ticker_proxy"} if btc else None
+                    eth=next((m for m in markets if m.get("symbol")=="ETHUSDT"),None)
+                    breadth_rows=[m for m in markets if isinstance(m,dict)]
+                    advancers=sum(1 for m in breadth_rows if float(m.get("price_change_24h_pct",0) or 0)>0)
+                    decliners=sum(1 for m in breadth_rows if float(m.get("price_change_24h_pct",0) or 0)<0)
+                    breadth_score=((advancers-decliners)/len(breadth_rows))*30 if breadth_rows else 0.0
+                    btc_score=max(-30,min(30,float(btc.get("price_change_24h_pct",0))*1.0)) if btc else 0.0
+                    eth_score=max(-20,min(20,float(eth.get("price_change_24h_pct",0))*0.75)) if eth else 0.0
+                    context_parts=[v for v,available in ((btc_score,btc is not None),(eth_score,eth is not None),(breadth_score,bool(breadth_rows))) if available]
+                    broader={"score":round(sum(context_parts)/len(context_parts),3),
+                        "confidence":45 if btc and eth and breadth_rows else 30,
+                        "reasons":["BTC 24h direction","ETH 24h direction","candidate-universe advancing/declining breadth"],
+                        "source":"scanner_btc_eth_candidate_breadth_proxy",
+                        "metrics":{"btc_change_24h_pct":btc.get("price_change_24h_pct") if btc else None,
+                            "eth_change_24h_pct":eth.get("price_change_24h_pct") if eth else None,
+                            "advancers":advancers,"decliners":decliners,"candidate_universe_count":len(breadth_rows)}} if context_parts else None
                     decision_rows=[]
                     # Evaluate the complete Stage 4 shortlist; never silently truncate it.
                     for market in filtered:
