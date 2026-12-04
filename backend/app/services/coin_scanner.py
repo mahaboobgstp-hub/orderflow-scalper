@@ -18,14 +18,14 @@ class CoinMarketScanner:
         max_spread_pct: float = 0.12,
         min_24h_range_pct: float = 1.0,
         max_24h_range_pct: float = 35.0,
-        shortlist_for_activity: int = 30,
+        shortlist_for_activity: int | None = None,
         request_timeout: float = 8.0,
     ):
         self.min_quote_volume_usdt = min_quote_volume_usdt
         self.max_spread_pct = max_spread_pct
         self.min_24h_range_pct = min_24h_range_pct
         self.max_24h_range_pct = max_24h_range_pct
-        self.shortlist_for_activity = max(0, min(shortlist_for_activity, 50))
+        self.shortlist_for_activity = max(0, int(shortlist_for_activity)) if shortlist_for_activity is not None else None
         self.request_timeout = request_timeout
         self.last_scan: dict[str, Any] | None = None
         self.last_scan_at: float | None = None
@@ -181,20 +181,24 @@ class CoinMarketScanner:
                 })
 
             markets.sort(key=lambda x: x["suitability_score"], reverse=True)
-            shortlist = [m for m in markets if m["status"] == "CANDIDATE"][:self.shortlist_for_activity]
+            candidate_markets = [m for m in markets if m["status"] == "CANDIDATE"]
+            shortlist = candidate_markets if self.shortlist_for_activity is None else candidate_markets[:self.shortlist_for_activity]
             activity = {}
 
+            kline_semaphore = asyncio.Semaphore(10)
+
             async def kline(symbol):
-                try:
-                    rows = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
-                    if isinstance(rows, list) and len(rows) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows[-3:]):
-                        prev = self._number(rows[-3][7])
-                        recent = self._number(rows[-2][7])
-                        if prev > 0 and recent >= 0:
-                            return symbol, round(recent / prev, 3)
-                except Exception:
+                async with kline_semaphore:
+                    try:
+                        rows = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
+                        if isinstance(rows, list) and len(rows) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows[-3:]):
+                            prev = self._number(rows[-3][7])
+                            recent = self._number(rows[-2][7])
+                            if prev > 0 and recent >= 0:
+                                return symbol, round(recent / prev, 3)
+                    except Exception:
+                        return symbol, None
                     return symbol, None
-                return symbol, None
 
             results = await asyncio.gather(*(kline(m["symbol"]) for m in shortlist))
             activity = dict(results)
