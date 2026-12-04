@@ -225,7 +225,7 @@ class LiquidityZoneDetector:
         elif any(event["state"] == "EARLY_BEARISH_WARNING" for event in wall_events):
             breakout_signal = "EARLY_BEARISH_WARNING"
         else:
-            breakout_signal = "NO_CONFIRMED_WALL_EVENT"
+            breakout_signal = "NO_CONFIRMED_WALL_EVENT" if previous_book else "INSUFFICIENT_DATA"
         zones.sort(key=lambda z:z["distance_to_zone_pct"])
         return {"detector":"phase7_liquidity_zone_breakout","exchange":exchange,"symbol":symbol,
             "analysis_timestamp_ms":int(time.time()*1000),"lookback_seconds":lookback_value,
