@@ -31,7 +31,8 @@ class MultiSymbolOrderBookFeeder:
             symbol = self.normalize(raw)
             if symbol and symbol.isalnum() and symbol.endswith("USDT") and symbol not in requested:
                 requested.append(symbol)
-        if self.max_symbols is not None:\n            requested = requested[: self.max_symbols]
+        if self.max_symbols is not None:
+            requested = requested[: self.max_symbols]
         async with self._lock:
             to_stop = [s for s in self.streams if s not in requested]
             to_start = [s for s in requested if s not in self.streams]
