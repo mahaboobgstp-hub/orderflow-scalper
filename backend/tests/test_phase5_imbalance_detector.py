@@ -77,7 +77,7 @@ class ImbalanceDetectorTests(unittest.TestCase):
 
     def test_level_count_clamped(self):
         result = OrderBookImbalanceDetector().analyze(sample_book(), levels=999)
-        self.assertEqual(result["levels_requested"], 20)
+        self.assertEqual(result["levels_requested"], 200)
         self.assertEqual(result["levels_used"]["bids"], 3)
 
     def test_weighted_imbalance_calculation_is_correct(self):
@@ -92,6 +92,19 @@ class ImbalanceDetectorTests(unittest.TestCase):
         # Rank-decayed quantities: 4 + 2/2 = 5 vs 2 + 2/2 = 3.
         self.assertAlmostEqual(metrics["weighted_imbalance"], 0.25, places=6)
         self.assertEqual(result["classification"], "BUY_PRESSURE")
+
+    def test_multi_depth_and_tick_aggregation_views_are_reported(self):
+        book = sample_book(
+            bids=[[100.0, 10.0], [99.9, 8.0], [99.8, 6.0]],
+            asks=[[100.1, 2.0], [100.2, 2.0], [100.3, 1.0]],
+            price_tick_size=0.01,
+        )
+        result = OrderBookImbalanceDetector().analyze(book, levels=200)
+        metrics = result["metrics"]
+        self.assertIn("1", metrics["multi_depth_views"])
+        self.assertIn("5", metrics["price_aggregation_views"])
+        self.assertIn("100", metrics["price_aggregation_views"])
+        self.assertEqual(result["levels_requested"], 200)
 
     def test_directional_quality_does_not_ignore_neutral_raw_imbalance(self):
         book = sample_book(
