@@ -122,7 +122,12 @@ def _event(event: str, details: dict[str, Any] | None = None):
 
 @router.get("/status")
 def control_status():
-    return {k: state[k] for k in ("engine_state", "mode", "config", "watchlist", "updated_at", "autonomous_engine_integrated")} | {"config_version": config_version, "config_persisted": config_version is not None, "runtime": runtime.status() if runtime else {"connected": False}}
+    runtime_status = runtime.status() if runtime else {"connected": False}
+    if runtime:
+        # Runtime status is authoritative: time-based expiry can stop the loop
+        # without a separate operator command.
+        state["engine_state"] = runtime_status.get("state", "STOPPED")
+    return {k: state[k] for k in ("engine_state", "mode", "config", "watchlist", "updated_at", "autonomous_engine_integrated")} | {"config_version": config_version, "config_persisted": config_version is not None, "runtime": runtime_status}
 
 @router.get("/events")
 def control_events(limit: int = 100):
