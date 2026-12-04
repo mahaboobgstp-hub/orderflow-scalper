@@ -44,7 +44,7 @@ async def test_scan_fails_closed_for_malformed_exchange_info(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_scan_skips_malformed_and_crossed_market_records(monkeypatch):
+async def test_scan_retains_trading_symbol_when_book_data_is_crossed(monkeypatch):
     scanner = CoinMarketScanner()
     async def fake_get(client, path, params=None):
         if path.endswith("exchangeInfo"):
@@ -57,8 +57,9 @@ async def test_scan_skips_malformed_and_crossed_market_records(monkeypatch):
     monkeypatch.setattr(scanner, "_get", fake_get)
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: ScanClient({}))
     result = await scanner.scan()
-    assert result["markets"] == []
-    assert result["candidate_count"] == 0
+    assert len(result["markets"]) == 1
+    assert result["candidate_count"] == 1
+    assert result["markets"][0]["spread_pct"] is None
 
 
 @pytest.mark.asyncio
@@ -80,13 +81,13 @@ async def test_scan_handles_malformed_kline_rows_without_crashing(monkeypatch):
     assert len(result["markets"]) == 1
     market = result["markets"][0]
     assert market["volume_acceleration_ratio_5m"] is None
-    assert market["activity_acceleration_label"] == "Unavailable"
+    assert market["activity_acceleration_label"] == "NOT_REQUESTED_IN_STAGE_1"
 
 
 
 @pytest.mark.asyncio
-async def test_scan_checks_five_minute_activity_for_every_eligible_candidate(monkeypatch):
-    scanner = CoinMarketScanner(activity_request_concurrency=4)
+async def test_stage1_does_not_make_per_symbol_kline_requests(monkeypatch):
+    scanner = CoinMarketScanner()
     symbols = [f"COIN{i}USDT" for i in range(35)]
     exchange_info = {"symbols": [
         {"symbol": symbol, "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"}
@@ -101,31 +102,25 @@ async def test_scan_checks_five_minute_activity_for_every_eligible_candidate(mon
         {"symbol": symbol, "bidPrice": "9.999", "askPrice": "10.001"}
         for symbol in symbols
     ]
-    checked = []
+    requested_paths = []
 
     async def fake_get(client, path, params=None):
+        requested_paths.append(path)
         if path.endswith("exchangeInfo"):
             return exchange_info
         if path.endswith("ticker/24hr"):
             return tickers
         if path.endswith("bookTicker"):
             return books
-        if path.endswith("klines"):
-            checked.append(params["symbol"])
-            return [
-                [0, "10", "10.1", "9.9", "10", "1", 0, "100"],
-                [0, "10", "10.1", "9.9", "10", "1", 0, "150"],
-                [0, "10", "10.1", "9.9", "10", "1", 0, "200"],
-            ]
-        raise AssertionError(f"Unexpected path: {path}")
+        raise AssertionError(f"Unexpected Stage 1 request: {path}")
 
     monkeypatch.setattr(scanner, "_get", fake_get)
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: ScanClient({}))
-    result = await scanner.scan()
+    result = await scanner.scan(limit=1)
 
+    assert result["total_symbols_scanned"] == 35
     assert result["candidate_count"] == 35
-    assert result["criteria"]["activity_candidates_checked"] == 35
-    assert result["criteria"]["activity_measurements_unavailable"] == 0
-    assert len(checked) == 35
-    assert set(checked) == set(symbols)
-    assert all(market["volume_acceleration_ratio_5m"] == 1.5 for market in result["markets"])
+    assert result["selected_count"] == 35
+    assert result["criteria"]["per_symbol_requests"] == 0
+    assert len(requested_paths) == 3
+    assert all(market["activity_acceleration_label"] == "NOT_REQUESTED_IN_STAGE_1" for market in result["markets"])
