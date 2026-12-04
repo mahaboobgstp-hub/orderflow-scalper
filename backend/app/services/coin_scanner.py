@@ -261,7 +261,7 @@ class CoinMarketScanner:
                     "activity_acceleration": "5m quote volume comparison for every eligible candidate; ratio >1 indicates increase",
                     "activity_candidates_checked": len(activity),
                     "activity_request_concurrency": self.activity_request_concurrency,
-                    "activity_measurements_unavailable": sum(1 for value in activity.values() if value is None),
+                    "activity_measurements_unavailable": sum(1 for value in activity.values() if not isinstance(value, dict) or value.get("ratio") is None),
                 },
                 "score_note": "Suitability score is a ranking heuristic, not a probability, prediction, or trade signal.",
                 "markets": selected,
