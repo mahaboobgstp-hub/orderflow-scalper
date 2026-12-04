@@ -7,7 +7,7 @@ def test_layer5_direction_comes_from_price_progress_not_l4_delta():
     assert l4["direction"]=="BUY"
     assert l5["direction"]=="BUY"
     assert l5["score"]==50
-    assert l5["data"]["direction_source"]=="price_move_pct"
+    assert l5["data"]["direction_source"]=="60s_trade_price_progress"
 
 def test_layer5_can_conflict_with_layer4_when_price_moves_opposite():
     e=NineLayerDecisionEngine()
