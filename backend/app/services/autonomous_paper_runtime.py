@@ -99,7 +99,7 @@ class AutonomousPaperRuntime:
         inputs={"market":market_data,"broader_context":broader_context}
         if book:
             try:
-                inputs["imbalance"] = self.imbalance.analyze(book, levels=20) if self.imbalance else None
+                inputs["imbalance"] = self.imbalance.analyze(book, 20) if self.imbalance else None
             except (ValueError, TypeError, KeyError, OverflowError):
                 inputs["imbalance"] = None
             inputs["absorption"]=self._detect(self.absorption,book,trades,15)
