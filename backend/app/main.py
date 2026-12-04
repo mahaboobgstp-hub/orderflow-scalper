@@ -50,7 +50,7 @@ async def lifespan(app: FastAPI):
         symbol=book.get("symbol","BTCUSDT")
         engine.process("binance", {"topic":f"orderbook.{symbol}","type":"snapshot","data":{
             "s":symbol,"b":book.get("bids",[]),"a":book.get("asks",[]),"u":book.get("last_update_id")}})
-    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=lambda trade: engine.process('binance',trade),max_symbols=20); app.state.multi_symbol_feeder=feeder
+    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=lambda trade: engine.process('binance',trade),max_symbols=None); app.state.multi_symbol_feeder=feeder
     app.state.coin_scanner=CoinMarketScanner()
     app.state.opportunity_ranker=OpportunityRanker()
     app.state.imbalance_detector=OrderBookImbalanceDetector()
@@ -313,14 +313,14 @@ async def unified_trades(exchange:str,symbol:str,limit:int=100):
 async def imbalance_status():
     return app.state.imbalance_detector.status()
 @app.get("/api/imbalance/{exchange}/{symbol}")
-async def analyze_imbalance(exchange:str,symbol:str,levels:int=Query(default=10,ge=1,le=20)):
+async def analyze_imbalance(exchange:str,symbol:str,levels:int=Query(default=20,ge=1,le=200),price_grouping_increment:float|None=Query(default=None,gt=0)):
     if exchange.lower() not in {"binance","bybit","delta"}:
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:
         raise HTTPException(status_code=404,detail="No normalized book data available for this exchange/symbol.")
     try:
-        return app.state.imbalance_detector.analyze(book,levels=levels)
+        return app.state.imbalance_detector.analyze(book,levels=levels,price_grouping_increment=price_grouping_increment)
     except ValueError as exc:
         raise HTTPException(status_code=422,detail=str(exc))
 @app.get("/api/absorption/status")
@@ -402,7 +402,7 @@ async def paper_validation_stop():
     except ValueError as exc: raise HTTPException(status_code=400,detail=str(exc))
 
 @app.get("/api/scanner/coins")
-async def scan_coins(limit:int=Query(default=20,ge=1,le=100),include_rejected:bool=False):
+async def scan_coins(limit:int|None=Query(default=None,ge=1),include_rejected:bool=False):
     """On-demand market scan. It calls public Binance USD-M endpoints."""
     try:
         return await app.state.coin_scanner.scan(limit=limit,include_rejected=include_rejected)
@@ -411,7 +411,7 @@ async def scan_coins(limit:int=Query(default=20,ge=1,le=100),include_rejected:bo
 
 @app.get("/api/scanner/opportunities")
 async def scan_opportunities(
-    limit:int=Query(default=20,ge=1,le=100),
+    limit:int|None=Query(default=None,ge=1),
     min_score:float=Query(default=0,ge=0,le=100),
     min_volume_usdt:float=Query(default=0,ge=0),
     max_spread_pct:float=Query(default=100,ge=0),
@@ -419,7 +419,7 @@ async def scan_opportunities(
 ):
     """Read-only Phase C scan with transparent ranking and quality filters."""
     try:
-        raw=await app.state.coin_scanner.scan(limit=100,include_rejected=True)
+        raw=await app.state.coin_scanner.scan(limit=None,include_rejected=True)
         ranked=app.state.opportunity_ranker.rank(raw.get("markets",[]))
         markets=ranked.get("markets",[])
         filtered=[]
@@ -429,7 +429,7 @@ async def scan_opportunities(
             if row.get("spread_pct",0)>max_spread_pct: continue
             if not include_filtered and row.get("phase_c_review_status")!="REVIEW_CANDIDATE": continue
             filtered.append(row)
-        filtered=filtered[:limit]
+        filtered=filtered if limit is None else filtered[:limit]
         return {
             **ranked,
             "markets":filtered,
