@@ -47,6 +47,33 @@ def test_disabled_controlled_session_does_not_block_demo_runtime_or_create_paper
     assert runtime.paper_engine.account()["open_position_count"]==0
     assert runtime.paper_engine.orders==[]
 
+
+def test_autonomous_scan_risk_gate_fails_closed_without_authenticated_demo_account():
+    runtime=build_runtime(None)
+    book=runtime.market_data.get_book("binance","BTCUSDT")
+    evidence={"book":book,"trades":runtime.market_data.get_recent_trades("binance","BTCUSDT",500),
+        "provenance":{"scan_id":"scan-no-account","book_received_at_ms":int(__import__("time").time()*1000)}}
+    result=runtime._evaluate_symbol(market_fixture(),{"score":40,"confidence":70},evidence_snapshot=evidence)
+    risk_layer=result["layers"]["risk_execution"]
+    assert result["decision"]=="REJECT"
+    assert risk_layer["data"]["gate_status"]=="BLOCK"
+    assert "BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE" in risk_layer["data"]["blockers"]
+
+
+def test_autonomous_scan_risk_gate_uses_binance_demo_account_snapshot_not_simulator_equity():
+    runtime=build_runtime(None)
+    book=runtime.market_data.get_book("binance","BTCUSDT")
+    evidence={"book":book,"trades":runtime.market_data.get_recent_trades("binance","BTCUSDT",500),
+        "provenance":{"scan_id":"scan-demo-account","book_received_at_ms":int(__import__("time").time()*1000)}}
+    demo_snapshot={"account_equity":5000,"risk_limit_basis_equity":4500,"positions":{},
+        "closed_trades":[],"orders":[],"fee_rate":0.0004}
+    result=runtime._evaluate_symbol(market_fixture(),{"score":40,"confidence":70},
+        evidence_snapshot=evidence,demo_risk_snapshot=demo_snapshot)
+    risk_layer=result["layers"]["risk_execution"]
+    assert risk_layer["data"]["equity"]==5000
+    assert risk_layer["data"]["risk_limit_basis_equity"]==4500
+    assert risk_layer["data"]["mode"]=="BINANCE_FUTURES_DEMO_ONLY"
+
 class TraceRepository:
     def __init__(self, fail_first_decision=False):
         self.decision_calls = 0
