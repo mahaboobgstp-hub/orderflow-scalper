@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from app.execution.order_service import DemoOrderService, OrderRejected
@@ -190,6 +192,87 @@ async def test_startup_reconciliation_releases_only_exchange_confirmed_zero_fill
     assert ledger.kill_switch_status()["active"] is True
     assert result["kill_switch_cleared"] is False
 
+
+
+@pytest.mark.asyncio
+async def test_restart_reconciles_manually_closed_demo_position_from_complete_trade_evidence(tmp_path):
+    class ExternallyClosedClient(FakeRecoveryClient):
+        api_key = "demo-test-key"
+        api_secret = "demo-test-secret"
+
+        async def get_position_risk(self, **kwargs):
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
+
+        async def get_open_orders(self, **kwargs):
+            return []
+
+        async def get_user_trades(self, **kwargs):
+            return [
+                {"orderId": 501, "buyer": True, "qty": "0.01", "realizedPnl": "0", "commission": "0.04"},
+                {"orderId": 502, "buyer": False, "qty": "0.01", "realizedPnl": "1.5", "commission": "0.04"},
+            ]
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-close-reconcile.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    now_ms = int(time.time() * 1000)
+    ledger.reserve_entry(
+        idempotency_key="manual-close-reconcile",
+        client_order_id="manual_close_entry",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, now_ms=now_ms,
+    )
+    ledger.mark_submitted("manual-close-reconcile", "501", now_ms=now_ms + 1)
+    ledger.record_fill(
+        "manual-close-reconcile", fill_id="entry-fill-501",
+        quantity=0.01, notional=1000, order_id="501", now_ms=now_ms + 2,
+    )
+    service = DemoOrderService(client=ExternallyClosedClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is True, result
+    assert ledger.get_reservation("manual-close-reconcile")["status"] == "CLOSED"
+    assert ledger.kill_switch_status()["active"] is True
+    assert result["kill_switch_cleared"] is False
+
+
+@pytest.mark.asyncio
+async def test_restart_does_not_close_external_position_without_exact_offsetting_trade_quantity(tmp_path):
+    class IncompleteCloseClient(FakeRecoveryClient):
+        api_key = "demo-test-key"
+        api_secret = "demo-test-secret"
+
+        async def get_position_risk(self, **kwargs):
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
+
+        async def get_open_orders(self, **kwargs):
+            return []
+
+        async def get_user_trades(self, **kwargs):
+            return [
+                {"orderId": 501, "buyer": True, "qty": "0.01", "realizedPnl": "0", "commission": "0.04"},
+                {"orderId": 502, "buyer": False, "qty": "0.009", "realizedPnl": "1.5", "commission": "0.04"},
+            ]
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-close-incomplete.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    now_ms = int(time.time() * 1000)
+    ledger.reserve_entry(
+        idempotency_key="manual-close-incomplete",
+        client_order_id="manual_close_incomplete",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, now_ms=now_ms,
+    )
+    ledger.mark_submitted("manual-close-incomplete", "501", now_ms=now_ms + 1)
+    ledger.record_fill(
+        "manual-close-incomplete", fill_id="entry-fill-501",
+        quantity=0.01, notional=1000, order_id="501", now_ms=now_ms + 2,
+    )
+    service = DemoOrderService(client=IncompleteCloseClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is False
+    assert ledger.get_reservation("manual-close-incomplete")["status"] == "OPEN"
+    assert ledger.kill_switch_status()["active"] is True
 
 @pytest.mark.asyncio
 async def test_startup_reconciliation_without_credentials_keeps_reservation_and_halt(tmp_path):

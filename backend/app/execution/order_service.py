@@ -646,6 +646,97 @@ class DemoOrderService:
         )
         return True
 
+    async def _reconcile_external_flattened_position(self, row: dict, *, now_ms: int | None = None) -> dict:
+        """Close a durable OPEN reservation only when Binance Demo proves a full external close."""
+        symbol = str(row.get("symbol", "")).upper()
+        key = str(row["idempotency_key"])
+        entry_order_id = str(row.get("exchange_order_id") or "")
+        created_ms = int(row.get("created_ms") or 0)
+        expected_qty = self._decimal(row.get("filled_quantity", 0), "durable filled quantity")
+        if not entry_order_id or created_ms <= 0 or expected_qty <= 0:
+            raise OrderRejected("External-close reconciliation lacks a verifiable entry order, timestamp, or filled quantity.")
+        ts = int(now_ms if now_ms is not None else time.time() * 1000)
+        if created_ms < ts - 7 * 24 * 60 * 60 * 1000:
+            raise OrderRejected("External-close trade history is outside Binance's verifiable order-history window.")
+
+        positions = await self.client.get_position_risk(symbol=symbol)
+        matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
+        if len(matching) != 1:
+            raise OrderRejected("External-close position snapshot is missing or ambiguous.")
+        amount = self._decimal(matching[0].get("positionAmt", 0), "exchange position amount")
+        tolerance = max(Decimal("1e-10"), expected_qty * Decimal("1e-8"))
+        if abs(amount) > tolerance:
+            raise OrderRejected("External-close reconciliation requires Binance to confirm a flat position.")
+
+        open_orders = await self.client.get_open_orders(symbol=symbol)
+        if open_orders:
+            raise OrderRejected("External-close reconciliation found outstanding symbol orders; protection/order state must be resolved first.")
+
+        trades = await self.client.get_user_trades(
+            symbol=symbol, start_time_ms=max(0, created_ms - 1000), end_time_ms=ts, limit=1000
+        )
+        if len(trades) >= 1000:
+            raise OrderRejected("Trade-history window is truncated; external close cannot be proven.")
+        if not trades:
+            raise OrderRejected("Binance returned no trade evidence for the persisted position.")
+
+        def trade_side(item):
+            buyer = item.get("buyer")
+            if buyer is True or str(buyer).lower() == "true":
+                return "BUY"
+            if buyer is False or str(buyer).lower() == "false":
+                return "SELL"
+            raise OrderRejected("Trade history contains an invalid buyer-side field.")
+
+        entry_trades = [t for t in trades if str(t.get("orderId")) == entry_order_id]
+        if not entry_trades:
+            raise OrderRejected("Original entry fills are missing from Binance trade history.")
+        expected_entry_side = str(row["side"]).upper()
+        if any(trade_side(t) != expected_entry_side for t in entry_trades):
+            raise OrderRejected("Original entry trade direction does not match the durable reservation.")
+        entry_qty = sum((self._decimal(t.get("qty"), "entry trade quantity") for t in entry_trades), Decimal("0"))
+        if abs(entry_qty - expected_qty) > tolerance:
+            raise OrderRejected("Binance entry trade quantity does not match the durable filled quantity.")
+
+        exit_trades = [t for t in trades if str(t.get("orderId")) != entry_order_id]
+        if not exit_trades or any(trade_side(t) == expected_entry_side for t in exit_trades):
+            raise OrderRejected("Closing trade evidence is missing or includes unexpected same-direction trades.")
+        exit_qty = sum((self._decimal(t.get("qty"), "closing trade quantity") for t in exit_trades), Decimal("0"))
+        if abs(exit_qty - expected_qty) > tolerance:
+            raise OrderRejected("Closing trade quantity does not exactly offset the durable position.")
+
+        net_pnl = Decimal("0")
+        for trade in trades:
+            realized = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
+            commission = self._decimal(trade.get("commission", 0), "trade commission")
+            net_pnl += realized - commission
+
+        protection = self.risk_ledger.protection_status(key)
+        for item in protection.get("orders", []):
+            exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
+            status = str(exchange_order.get("status") or "").upper()
+            exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
+            if not exchange_id or status not in {"CANCELED", "EXPIRED", "FILLED"}:
+                raise OrderRejected("External-close protective order is not in an exchange-confirmed terminal state.")
+            self.reconcile_protection(
+                item["protection_id"],
+                reconciliation_id=f"EXTERNAL-CLOSE:{item['protection_id']}:{status}:{exchange_id}",
+                client_order_id=item["client_order_id"],
+                exchange_status=status,
+                exchange_order_id=exchange_id,
+                now_ms=ts,
+            )
+
+        closed = self.close_position_confirmed(key, net_pnl=float(net_pnl), now_ms=ts)
+        return {
+            "status": "CLOSED",
+            "symbol": symbol,
+            "net_realized_pnl": float(net_pnl),
+            "exchange_position_flat": True,
+            "reconciliation": closed,
+            "source": "BINANCE_DEMO_TRADE_HISTORY",
+        }
+
     async def reconcile_persisted_state(self) -> dict:
         """Reconcile durable reservations and protections against Binance Demo.
 
@@ -803,6 +894,13 @@ class DemoOrderService:
                     expected = float(row["filled_quantity"]) * (1 if row["side"] == "BUY" else -1)
                     tolerance = max(1e-10, abs(expected) * 1e-8)
                     if abs(amount - expected) > tolerance:
+                        if abs(amount) <= tolerance:
+                            external_close = await self._reconcile_external_flattened_position(row)
+                            row = self.risk_ledger.get_reservation(key)
+                            if not row or row.get("status") != "CLOSED":
+                                raise OrderRejected("External-close evidence was processed but durable closure was not confirmed.")
+                            reconciled += 1
+                            continue
                         raise OrderRejected("Exchange position quantity/side does not match the durable ledger.")
 
                     protection = self.risk_ledger.protection_status(key)
