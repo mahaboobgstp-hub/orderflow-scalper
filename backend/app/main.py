@@ -626,7 +626,7 @@ async def latest_scan_monitoring(x_control_token: str | None = Header(default=No
 
 @app.get("/api/decision-engine/status")
 async def decision_engine_status():
-    return {"engine":"nine_layer_decision_engine","mode":"PAPER_ONLY","live_exchange_execution":False,"decision_engine_config":app.state.nine_layer_decision_engine.config,"runtime":app.state.autonomous_paper_runtime.status()}
+    return {"engine":"nine_layer_decision_engine","mode":"BINANCE_FUTURES_DEMO_ONLY","live_exchange_execution":False,"decision_engine_config":app.state.nine_layer_decision_engine.config,"runtime":app.state.autonomous_paper_runtime.status()}
 
 @app.get("/api/signal-to-trade/status")
 async def signal_to_trade_status():
