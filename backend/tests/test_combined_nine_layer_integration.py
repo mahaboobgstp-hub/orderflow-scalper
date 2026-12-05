@@ -200,3 +200,38 @@ def test_l3_breakout_score_grades_extension_persistence_and_volume(engine):
     assert layer["score"]>0
     assert layer["data"]["score_components"]["extension"]>0
     assert 0<=layer["confidence"]<=100
+
+
+def test_l3_does_not_assign_arbitrary_directional_score_without_buffer_evidence(engine):
+    x=strong_buy_inputs()
+    layer=engine.evaluate("BTCUSDT",x,allow_risk())["layers"]["liquidity_breakout"]
+    assert layer["available"] is False
+    assert layer["score"] is None
+    assert any("incomplete" in reason.lower() for reason in layer["reasons"])
+
+
+def test_l8_rejects_legacy_btc_only_score_without_full_market_context(engine):
+    x=strong_buy_inputs()
+    x["broader_context"]={"score":85,"confidence":95,"reasons":["Legacy ticker proxy"]}
+    layer=engine.evaluate("BTCUSDT",x,allow_risk())["layers"]["broader_market_context"]
+    assert layer["available"] is False
+    assert layer["score"] is None
+    assert any("all three" in reason.lower() for reason in layer["reasons"])
+
+
+def test_l3_and_l5_use_shared_evidence_confidence_framework(engine):
+    x=strong_buy_inputs()
+    x["zones"]={
+        "current_price_reference":{"mid":101.0},
+        "trade_count":20,
+        "analysis_timestamp_ms":__import__("time").time()*1000,
+        "zones":[{"interaction_state":"BREAKOUT_UP","breakout_buffer_high":100.8,
+                  "breakout_buffer_low":99.0,"touch_count":4,
+                  "trade_volume_in_cluster":50,"distance_to_zone_pct":0.1}],
+    }
+    x["market"]["volume_acceleration_ratio_5m"]=1.5
+    result=engine.evaluate("BTCUSDT",x,allow_risk())
+    assert result["layers"]["liquidity_breakout"]["confidence"] > 0
+    assert result["layers"]["momentum"]["confidence"] > 0
+    assert result["layers"]["liquidity_breakout"]["confidence"] <= 100
+    assert result["layers"]["momentum"]["confidence"] <= 100
