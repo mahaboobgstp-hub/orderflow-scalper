@@ -279,9 +279,9 @@ async def lifespan(app: FastAPI):
         client=app.state.demo_order_service.client
         account=await client.get_account()
         exchange_positions=await client.get_position_risk()
-        ledger_state=app.state.demo_risk_ledger.status()
+        ledger_state=await asyncio.to_thread(app.state.demo_risk_ledger.status)
         reservations=ledger_state.get("reservations",[]) if isinstance(ledger_state,dict) else []
-        closed_rows=ledger_state.get("closed_trades",[]) if isinstance(ledger_state,dict) else []
+        closed_rows=ledger_state.get("closed_trades",[]) if isinstance(ledger_state,dict) else []\n        closed_rows=sorted((row for row in closed_rows if isinstance(row,dict)),key=lambda row:int(row.get("closed_ms") or 0))
         active_by_symbol={}
         for row in reservations:
             if isinstance(row,dict):
