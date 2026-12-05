@@ -29,6 +29,10 @@ class FakeDemoClient:
         self.events.append("open_orders")
         return self.open_orders
 
+    async def get_book_ticker(self, symbol):
+        self.events.append("book_ticker")
+        return {"symbol": symbol, "bidPrice": "100000", "askPrice": "100000"}
+
     async def set_leverage(self, **kwargs):
         self.events.append("set_leverage")
         return {"symbol": kwargs["symbol"], "leverage": kwargs["leverage"]}
@@ -121,6 +125,24 @@ async def test_guarded_demo_coordinator_reserves_fills_and_confirms_both_protect
     assert ledger.get_reservation("coordinator-success")["status"] == "OPEN"
     assert ledger.kill_switch_status()["active"] is False
 
+
+
+@pytest.mark.asyncio
+async def test_pretrade_slippage_guard_rejects_adverse_quote_before_reservation_or_order(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    async def adverse_quote(symbol):
+        return {"symbol": symbol, "bidPrice": "100000", "askPrice": "100500"}
+    client.get_book_ticker = adverse_quote
+    with pytest.raises(OrderRejected, match="slippage guard"):
+        await service.execute_protected_demo_order(
+            idempotency_key="slippage-rejected",
+            client_order_id="entry_slippage_rejected",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+        )
+    assert ledger.get_reservation("slippage-rejected") is None
+    assert "place_market_order" not in client.events
 
 @pytest.mark.asyncio
 async def test_guarded_demo_coordinator_keeps_unknown_submission_reserved_and_halted(tmp_path):
