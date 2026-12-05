@@ -20,7 +20,7 @@ class AutonomousPaperRuntime:
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         self._task=None; self._running=False; self._paused=False
-        self._run_duration_seconds=int(self.config.get("run_duration_seconds",3600))
+        self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
         self._run_deadline_monotonic=None; self._run_remaining_seconds=float(self._run_duration_seconds)
         self._run_expires_at=None; self._stop_reason=None
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None; self._scan_started_at=None
