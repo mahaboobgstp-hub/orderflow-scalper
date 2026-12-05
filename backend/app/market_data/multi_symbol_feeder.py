@@ -6,11 +6,18 @@ implementation. This module manages symbol streams only; it never places orders.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import logging
 import math
 import time
+
+import websockets
 from typing import Callable, Any
 
 from app.market_data.backend_stream import BinanceOrderBookStream
+
+logger = logging.getLogger(__name__)
 
 
 class MultiSymbolOrderBookFeeder:
@@ -26,12 +33,30 @@ class MultiSymbolOrderBookFeeder:
         self.max_symbols = max(1, int(max_symbols)) if max_symbols is not None else None
         self.max_concurrent_handshakes = max(1, int(max_concurrent_handshakes))
         self.connection_semaphore = asyncio.Semaphore(self.max_concurrent_handshakes)
+        self.snapshot_semaphore = asyncio.Semaphore(8)
         self.streams: dict[str, BinanceOrderBookStream] = {}
+        self._group_symbols: dict[int, list[str]] = {}
+        self._group_tasks: dict[int, asyncio.Task] = {}
+        self._group_stop_events: dict[int, asyncio.Event] = {}
         self._lock = asyncio.Lock()
 
     @staticmethod
     def normalize(symbol: str) -> str:
         return str(symbol or "").upper().strip()
+
+    @staticmethod
+    def _group_for_symbol(symbol: str) -> int:
+        # Stable hashing keeps symbols in the same shared socket group between scans.
+        return hashlib.sha1(symbol.encode("utf-8")).digest()[0] % 8
+
+    async def _stop_group(self, group_id: int):
+        stop_event = self._group_stop_events.pop(group_id, None)
+        task = self._group_tasks.pop(group_id, None)
+        if stop_event:
+            stop_event.set()
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def set_symbols(self, symbols: list[str]) -> dict[str, Any]:
         requested = []
@@ -41,29 +66,146 @@ class MultiSymbolOrderBookFeeder:
                 requested.append(symbol)
         if self.max_symbols is not None:
             requested = requested[: self.max_symbols]
+
+        desired: dict[int, list[str]] = {}
+        for symbol in requested:
+            desired.setdefault(self._group_for_symbol(symbol), []).append(symbol)
+        for members in desired.values():
+            members.sort()
+
         async with self._lock:
-            to_stop = [s for s in self.streams if s not in requested]
-            to_start = [s for s in requested if s not in self.streams]
-            for symbol in to_stop:
-                stream = self.streams.pop(symbol)
-                await stream.stop()
-            for symbol in to_start:
-                stream = BinanceOrderBookStream(
-                    symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
-                    connection_semaphore=self.connection_semaphore,
+            all_groups = set(self._group_symbols) | set(desired)
+            started, stopped = [], []
+            for group_id in sorted(all_groups):
+                old_symbols = self._group_symbols.get(group_id, [])
+                new_symbols = desired.get(group_id, [])
+                if old_symbols == new_symbols:
+                    continue
+                await self._stop_group(group_id)
+                for symbol in old_symbols:
+                    stream = self.streams.get(symbol)
+                    if stream:
+                        stream._record_disconnect("subscription_group_reconfigured")
+                        stream._stop_event.clear()
+                for symbol in old_symbols:
+                    if symbol not in new_symbols:
+                        stream = self.streams.pop(symbol, None)
+                        if stream:
+                            await stream.stop()
+                            stopped.append(symbol)
+                for symbol in new_symbols:
+                    if symbol not in self.streams:
+                        self.streams[symbol] = BinanceOrderBookStream(
+                            symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
+                        )
+                        started.append(symbol)
+                    self.streams[symbol]._stop_event.clear()
+                if new_symbols:
+                    stop_event = asyncio.Event()
+                    self._group_stop_events[group_id] = stop_event
+                    self._group_symbols[group_id] = list(new_symbols)
+                    self._group_tasks[group_id] = asyncio.create_task(
+                        self._run_group_forever(group_id, list(new_symbols), stop_event)
+                    )
+                else:
+                    self._group_symbols.pop(group_id, None)
+
+        return {
+            "requested": requested, "started": started, "stopped": stopped,
+            "active": sorted(self.streams), "websocket_group_count": len(self._group_tasks),
+        }
+
+    async def _run_group_forever(self, group_id: int, symbols: list[str], stop_event: asyncio.Event):
+        """One Binance combined-stream socket carries depth and aggTrade for a symbol group."""
+        queues = {symbol: asyncio.Queue() for symbol in symbols}
+        streams = {symbol: self.streams[symbol] for symbol in symbols}
+        stream_names = []
+        for symbol in symbols:
+            lower = symbol.lower()
+            stream_names.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
+        stream_url = "wss://demo-fstream.binance.com/stream?streams=" + "/".join(stream_names)
+
+        while not stop_event.is_set():
+            consumers = []
+            reader_task = None
+            try:
+                for stream in streams.values():
+                    stream._record_connection_attempt()
+                async with self.connection_semaphore:
+                    websocket_connection = await websockets.connect(
+                        stream_url, ping_interval=20, ping_timeout=20,
+                        close_timeout=5, max_size=2**22,
+                    )
+                async with websocket_connection as websocket:
+                    for stream in streams.values():
+                        stream._record_connection_success()
+                    consumers = [
+                        asyncio.create_task(
+                            streams[symbol].consume_external_events(queues[symbol], self.snapshot_semaphore)
+                        )
+                        for symbol in symbols
+                    ]
+
+                    async def dispatch_events():
+                        async for message in websocket:
+                            payload = json.loads(message)
+                            if not isinstance(payload, dict):
+                                continue
+                            event = payload.get("data", payload)
+                            stream_name = str(payload.get("stream", "")).lower()
+                            if not isinstance(event, dict):
+                                continue
+                            symbol = str(event.get("s") or stream_name.split("@", 1)[0]).upper()
+                            stream = streams.get(symbol)
+                            if stream is None:
+                                continue
+                            stream.messages_received += 1
+                            stream.last_event_at = time.time()
+                            if stream_name.endswith("@aggtrade") or event.get("e") == "aggTrade":
+                                if self.on_trade:
+                                    self.on_trade(event)
+                            elif "@depth" in stream_name or ("U" in event and "u" in event):
+                                await queues[symbol].put(event)
+
+                    reader_task = asyncio.create_task(dispatch_events())
+                    done, _ = await asyncio.wait([reader_task, *consumers], return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                    if not stop_event.is_set():
+                        raise RuntimeError("Binance Demo multiplexed stream group ended or a symbol required resynchronization")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Binance Demo multiplexed stream group failed group=%s symbols=%s error=%s",
+                    group_id, len(symbols), type(exc).__name__,
                 )
-                self.streams[symbol] = stream
-                await stream.start()
-        return {"requested": requested, "started": to_start, "stopped": to_stop, "active": sorted(self.streams)}
+                for stream in streams.values():
+                    stream.last_error = str(exc)[:240]
+                    stream._record_disconnect(str(exc)[:240])
+            finally:
+                if reader_task:
+                    reader_task.cancel()
+                    await asyncio.gather(reader_task, return_exceptions=True)
+                for task in consumers:
+                    task.cancel()
+                if consumers:
+                    await asyncio.gather(*consumers, return_exceptions=True)
+            if not stop_event.is_set():
+                await asyncio.sleep(2.0)
 
     async def start(self, symbols: list[str] | None = None):
         await self.set_symbols(symbols or ["BTCUSDT"])
 
     async def stop(self):
         async with self._lock:
+            groups = list(self._group_tasks)
+            await asyncio.gather(*(self._stop_group(group_id) for group_id in groups), return_exceptions=True)
             streams = list(self.streams.values())
             self.streams.clear()
-            await asyncio.gather(*(s.stop() for s in streams), return_exceptions=True)
+            self._group_symbols.clear()
+            for stream in streams:
+                await stream.stop()
 
     @staticmethod
     def _stream_diagnostics(stream: BinanceOrderBookStream, now: float) -> dict[str, Any]:
@@ -164,6 +306,9 @@ class MultiSymbolOrderBookFeeder:
             "observed_at_ms": int(now * 1000),
             "max_symbols": self.max_symbols,
             "max_concurrent_handshakes": self.max_concurrent_handshakes,
+            "subscription_architecture": "BINANCE_COMBINED_STREAMS",
+            "websocket_group_count": len(self._group_tasks),
+            "symbols_per_group": {str(group): len(symbols) for group, symbols in self._group_symbols.items()},
             "active_symbols": sorted(list(self.streams.keys())),
             "symbol_status": {
                 symbol: self._stream_diagnostics(stream, now)
