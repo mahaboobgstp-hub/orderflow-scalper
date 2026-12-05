@@ -383,9 +383,20 @@ class DemoOrderService:
                 await self.client.cancel_order(symbol=sym, order_id=order_id)
                 final_order = await self.client.get_order(symbol=sym, order_id=order_id)
                 status = str(final_order.get("status") or "").upper()
-            except Exception as exc:
-                self.mark_entry_unknown(idempotency_key)
-                raise OrderRejected("Could not establish terminal entry state after cancellation; durable kill switch activated.") from exc
+            except Exception as cancel_exc:
+                # Market orders can fill between the initial ACK and our
+                # cancel request. Binance may reject cancellation because the
+                # order is already FILLED; that is not an unknown outcome.
+                # Always query the authoritative order record before halting.
+                try:
+                    final_order = await self.client.get_order(symbol=sym, order_id=order_id)
+                    status = str(final_order.get("status") or "").upper()
+                except Exception as lookup_exc:
+                    self.mark_entry_unknown(idempotency_key)
+                    raise OrderRejected("Could not establish terminal entry state after cancellation; durable kill switch activated.") from lookup_exc
+                if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                    self.mark_entry_unknown(idempotency_key)
+                    raise OrderRejected("Entry remains non-terminal after cancellation; durable kill switch activated.") from cancel_exc
 
         try:
             filled_qty = self._decimal(final_order.get("executedQty", "0"), "executed quantity")

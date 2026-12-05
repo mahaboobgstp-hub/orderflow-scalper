@@ -20,6 +20,27 @@ async def test_demo_book_ticker_validates_bid_ask_and_uses_demo_host(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_demo_market_order_requests_result_response(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def signed(method, path, params):
+        calls.append((method, path, params))
+        return {"orderId": 77, "status": "FILLED", "executedQty": "1", "cumQuote": "100"}
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    result = await client.place_market_order(
+        symbol="BTCUSDT", side="SELL", quantity=1, client_order_id="market_result_test"
+    )
+    assert result["status"] == "FILLED"
+    assert calls == [("POST", "/fapi/v1/order", {
+        "symbol": "BTCUSDT", "side": "SELL", "type": "MARKET",
+        "quantity": 1.0, "newOrderRespType": "RESULT",
+        "newClientOrderId": "market_result_test",
+    })]
+
+
+@pytest.mark.asyncio
 async def test_demo_book_ticker_rejects_crossed_or_invalid_market(monkeypatch):
     client = BinanceDemoClient()
 

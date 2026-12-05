@@ -58,13 +58,19 @@ class FakeDemoClient:
         self.position_amount = filled if kwargs["side"] == "BUY" else "-" + filled
         if self.mode == "PARTIAL":
             return {"orderId": 101, "status": "PARTIALLY_FILLED", "executedQty": filled, "cumQuote": "500"}
+        if self.mode == "CANCEL_RACE":
+            return {"orderId": 101, "status": "NEW", "executedQty": "0", "cumQuote": "0"}
         return {"orderId": 101, "status": "FILLED", "executedQty": filled, "cumQuote": "1000"}
 
     async def cancel_order(self, **kwargs):
         self.cancelled = True
+        if self.mode == "CANCEL_RACE":
+            raise BinanceDemoError("Binance rejected cancellation because order is no longer open.")
         return {"status": "CANCELED"}
 
     async def get_order(self, **kwargs):
+        if self.mode == "CANCEL_RACE":
+            return {"orderId": 101, "status": "FILLED", "executedQty": "0.01", "cumQuote": "1000"}
         return {
             "orderId": 101, "status": "CANCELED",
             "executedQty": "0.005", "cumQuote": "500",
@@ -145,6 +151,23 @@ async def test_guarded_demo_coordinator_cancels_remainder_and_protects_partial_f
     assert reservation["status"] == "OPEN"
     assert reservation["filled_quantity"] == pytest.approx(0.005)
     assert result["protection"]["protected"] is True
+
+
+@pytest.mark.asyncio
+async def test_market_order_cancel_race_recovers_authoritative_filled_order(tmp_path):
+    service, ledger, client = _service(tmp_path, "CANCEL_RACE")
+    result = await service.execute_protected_demo_order(
+        idempotency_key="coordinator-cancel-race",
+        client_order_id="entry_coordinator_cancel_race",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+    )
+    assert client.cancelled is True
+    assert result["status"] == "PROTECTED"
+    assert ledger.get_reservation("coordinator-cancel-race")["status"] == "OPEN"
+    assert ledger.get_reservation("coordinator-cancel-race")["filled_quantity"] == pytest.approx(0.01)
+    assert ledger.kill_switch_status()["active"] is False
 
 
 class FakeRecoveryClient:
