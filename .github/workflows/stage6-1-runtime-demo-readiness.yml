@@ -66,7 +66,7 @@ jobs:
               time.sleep(10)
           if not isinstance(candidate, dict) or candidate.get("stage") != "6.2":
               raise SystemExit("Stage 6.2 runtime endpoint is not active")
-          if candidate.get("engine") != "signal_to_trade_qualification" or candidate.get("mode") != "PAPER_ONLY":
+          if candidate.get("engine") != "signal_to_trade_qualification" or candidate.get("mode") != "BINANCE_FUTURES_DEMO_CANDIDATE":
               raise SystemExit("Stage 6.2 candidate engine identity or mode mismatch")
           if candidate.get("exchange_order_submission") is not False or candidate.get("paper_order_submission") is not False or candidate.get("live_execution_enabled") is not False:
               raise SystemExit("Stage 6.2 candidate engine crossed the read-only execution boundary")
