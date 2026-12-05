@@ -181,6 +181,7 @@ class DemoReadinessLedger:
 
 def ready_demo_runtime():
     runtime=trace_runtime(None)
+    runtime.risk_engine=RiskManagementEngine()
     runtime.config.update({
         "entry_mode":"AUTONOMOUS_DEMO",
         "demo_auto_execution_enabled":True,
