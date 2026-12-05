@@ -100,7 +100,16 @@ class NineLayerDecisionEngine:
             for z in breakout_zones:
                 state=str(z.get("interaction_state"))
                 upper=_finite(z.get("breakout_buffer_high")); lower=_finite(z.get("breakout_buffer_low"))
-                extension=((zone_mid-upper)/zone_mid*100) if state=="BREAKOUT_UP" and upper else ((lower-zone_mid)/zone_mid*100) if state=="BREAKOUT_DOWN" and lower else 0
+                if state=="BREAKOUT_UP" and upper is not None:
+                    extension=(zone_mid-upper)/zone_mid*100
+                elif state=="BREAKOUT_DOWN" and lower is not None:
+                    extension=(lower-zone_mid)/zone_mid*100
+                else:
+                    continue
+                # A detector label alone is insufficient: require a positive,
+                # measurable extension beyond the actual breakout buffer.
+                if extension<=0:
+                    continue
                 extension_strength=max(0,min(100,extension/0.15*100))
                 touches=max(0,_finite(z.get("touch_count")) or 0)
                 persistence_strength=max(0,min(100,touches/5*100))
@@ -116,21 +125,23 @@ class NineLayerDecisionEngine:
             z_score=magnitude if state=="BREAKOUT_UP" else -magnitude
             z_reasons=["Breakout score grades extension, repeat interactions, relative cluster volume and activity acceleration"]
         elif breakout_zones:
-            selected_breakout=breakout_zones[0]
-            state=str(selected_breakout.get("interaction_state"))
-            z_score=70 if state=="BREAKOUT_UP" else -70
-            z_reasons=["Detector-confirmed breakout; graded components unavailable, using conservative baseline score"]
+            # Never substitute an arbitrary high score when the buffer extension
+            # cannot be measured. Keep the layer unavailable until evidence exists.
+            z_reasons=["Breakout state reported, but price reference/buffer extension evidence is incomplete"]
         elif valid_zones:
             z_score=0
             z_reasons=["Liquidity zones detected; no confirmed breakout beyond the buffer"]
-        breakout_conf=0
+        breakout_age=None
         if selected_breakout:
-            trades_count=max(0,_finite((zo or {}).get("trade_count")) or 0)
             age_ms=_finite((zo or {}).get("analysis_timestamp_ms"))
-            freshness=max(0,min(100,100-(max(0,(__import__("time").time()*1000-age_ms))/1000 if age_ms else 100)))
-            breakout_conf=min(100,25+min(35,trades_count*2)+min(25,(_finite(selected_breakout.get("touch_count")) or 0)*5)+0.15*freshness)
-        elif valid_zones:
-            breakout_conf=25
+            breakout_age=max(0,(__import__("time").time()*1000-age_ms)/1000) if age_ms is not None else None
+        breakout_conf=evidence_confidence(
+            (zo or {}).get("trade_count",0),20,breakout_age,
+            corroboration=20 if selected_breakout and
+                _finite(selected_breakout.get("touch_count")) is not None and
+                _finite(selected_breakout.get("trade_volume_in_cluster")) is not None else 0,
+            base=10 if selected_breakout else 0
+        )
         zone_layer_data={
             "zone_count":len(valid_zones),"nearest_zone_state":str(valid_zones[0].get("interaction_state","UNKNOWN")) if valid_zones else None,
             "breakout_candidate_count":len(breakout_zones),"selected_breakout":selected_breakout,
@@ -139,7 +150,8 @@ class NineLayerDecisionEngine:
                 "relative_cluster_volume":round(volume_strength,2) if breakout_zones and zone_mid else 0},
             "zones":valid_zones[:5],
         }
-        put("liquidity_breakout",z_score,breakout_conf,z_reasons,zone_layer_data,available=bool(valid_zones))
+        breakout_available=bool(valid_zones) and (not breakout_zones or selected_breakout is not None)
+        put("liquidity_breakout",z_score,breakout_conf,z_reasons,zone_layer_data,available=breakout_available)
         # L4: directional delta from the aggressive-flow detector.
         tf=inputs.get("trade_flow"); tm=(tf or {}).get("metrics",{}) if isinstance(tf,dict) else {}
         delta_ratio=_finite(tm.get("delta_ratio"))
@@ -165,14 +177,11 @@ class NineLayerDecisionEngine:
         momentum_score=(base_momentum*(0.75+0.25*path_efficiency) if base_momentum is not None and path_efficiency is not None else base_momentum)
         bucket_change=_finite(momentum_metrics.get("last_bucket_volume_change_pct"))
         momentum_activity=str((tf or {}).get("momentum_activity",momentum_metrics.get("momentum_activity","Momentum activity unavailable")))
-        momentum_conf=0
-        if momentum_available:
-            sample_quality=min(40,trade_count/min_momentum_trades*20)
-            bucket_quality=20 if bucket_change is not None else 0
-            path_quality=20*path_efficiency if path_efficiency is not None else 0
-            freshness=_finite((tf or {}).get("data_age_seconds"))
-            freshness_quality=max(0,20-(freshness or 0)*4) if freshness is not None else 10
-            momentum_conf=min(100,sample_quality+bucket_quality+path_quality+freshness_quality)
+        momentum_conf=evidence_confidence(
+            trade_count,min_momentum_trades,_finite(momentum_metrics.get("data_age_seconds")),
+            corroboration=(10 if bucket_change is not None else 0)+(10 if path_efficiency is not None else 0),
+            base=10 if momentum_available else 0
+        )
         momentum_reasons=["Momentum uses short-window price progress; L4 trade delta does not set its direction"]
         if path_efficiency is not None: momentum_reasons.append("Price-path efficiency adjusts the score for directional consistency")
         put("momentum",momentum_score,momentum_conf,momentum_reasons,
@@ -216,25 +225,31 @@ class NineLayerDecisionEngine:
                 if not isinstance(candle,dict): continue
                 o,h,l,cl=(_finite(candle.get(k)) for k in ("open","high","low","close"))
                 if all(v is not None and v>0 for v in (o,h,l,cl)) and h>=max(o,cl) and l<=min(o,cl):
-                    valid.append({"open":o,"high":h,"low":l,"close":cl})
+                    valid.append({"open":o,"high":h,"low":l,"close":cl,
+                                  "timestamp_ms":_finite(candle.get("timestamp_ms"))})
             if len(valid)>=40:
                 closes=[x["close"] for x in valid]
                 ranges=[(x["high"]-x["low"])/x["close"]*100 for x in valid]
                 returns=[(closes[i]-closes[i-1])/closes[i-1]*100 for i in range(1,len(closes))]
-                recent=returns[-12:]; baseline=returns[-36:]
+                recent=returns[-12:]
+                # Compare the latest 12 one-minute returns with the preceding
+                # non-overlapping baseline window (up to 36 returns).
+                baseline=returns[-48:-12]
+                recent_ranges=ranges[-12:]
+                baseline_ranges=ranges[-48:-12]
                 rv=math.sqrt(sum(x*x for x in recent)/len(recent)) if recent else 0
                 bv=math.sqrt(sum(x*x for x in baseline)/len(baseline)) if baseline else 0
-                rr=sum(ranges[-12:])/min(12,len(ranges))
-                br=sum(ranges[-36:])/min(36,len(ranges))
+                rr=sum(recent_ranges)/len(recent_ranges) if recent_ranges else 0
+                br=sum(baseline_ranges)/len(baseline_ranges) if baseline_ranges else 0
                 vr=rv/bv if bv>0 else None; range_ratio=rr/br if br>0 else None
-                spike=bool(range_ratio is not None and ranges[-1]>br*2.5)
+                spike=bool(range_ratio is not None and br>0 and ranges[-1]>br*2.5)
                 high_vol=spike or (vr is not None and vr>=1.5) or (range_ratio is not None and range_ratio>=1.5)
                 low_vol=(range_ratio is not None and range_ratio<=0.8 and (vr is None or vr<=0.7))
                 vol_state="HIGH" if high_vol else "LOW" if low_vol else "NORMAL"
-                drift=(sum(closes[-12:])/12-sum(closes[-36:])/36)/(sum(closes[-36:])/36)*100 if sum(closes[-36:]) else 0
+                drift=(closes[-1]/closes[-13]-1)*100 if len(closes)>=13 and closes[-13]>0 else 0
                 trend="UPTREND" if drift>=0.12 else "DOWNTREND" if drift<=-0.12 else "RANGING"
                 regime=vol_state
-                candle_ts=_finite(candles[-1].get("timestamp_ms")) if isinstance(candles[-1],dict) else None
+                candle_ts=valid[-1].get("timestamp_ms")
                 age=max(0,(__import__("time").time()*1000-candle_ts)/1000) if candle_ts else None
                 agreement=20 if vr is not None and range_ratio is not None and ((vr>=1.5 and range_ratio>=1.5) or (vr<=0.7 and range_ratio<=0.8) or vol_state=="NORMAL") else 5
                 regime_conf=evidence_confidence(len(valid),40,age,agreement,base=10)
@@ -262,9 +277,9 @@ class NineLayerDecisionEngine:
                 c_reasons=["Composite broader-market score: BTC 45%, market breadth 35%, average market return 20%"]
                 context_data={**context,"components":{"btc":round(btc_component,2),"breadth":round(breadth_component,2),"average_return":round(average_component,2)}}
             else:
-                c_score=_finite(context.get("score"))
-                c_conf=_finite(context.get("confidence")) or 0
-                c_reasons=context.get("reasons",c_reasons)
+                # Do not fall back to the legacy BTC-only ticker proxy. The
+                # redesigned L8 requires all three broader-market components.
+                c_reasons=["Broader-market evidence incomplete: BTC direction, breadth and average return are all required"]
         put("broader_market_context",c_score,c_conf,c_reasons,context_data,available=c_score is not None)
         # L9: hard execution/risk gate, not a directional signal.
         risk=risk if isinstance(risk,dict) else {}
