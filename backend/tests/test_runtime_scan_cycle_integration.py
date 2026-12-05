@@ -69,7 +69,7 @@ class CycleFeeder:
         self.market_data.book["received_timestamp_ms"] = now_ms
         self.market_data.trades = [
             {"price": 100.0 + i * 0.01, "quantity": 1.0, "side": "buy",
-             "received_timestamp_ms": now_ms + i}
+             "received_timestamp_ms": now_ms}
             for i in range(20)
         ]
         return {"requested": symbols, "active": symbols}
