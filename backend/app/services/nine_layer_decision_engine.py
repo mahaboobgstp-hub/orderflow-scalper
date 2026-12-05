@@ -199,7 +199,7 @@ class NineLayerDecisionEngine:
              "liquidity_usd":depth_liquidity,"liquidity_minimum_usd":min_liquidity,"depth_valid":depth_valid,
              "passed":liquidity_ok,"spread_valid":spread_valid,"volume_valid":volume_valid,
              "gate_status":"PASS" if liquidity_ok else "BLOCK","directional_contribution":0},
-            available=l6score is not None,direction=l6direction)
+            available=True,direction=l6direction)
         # L7: true candle-derived volatility regime. No directional score/weight.
         candles=market.get("candles_1m") or inputs.get("candles")
         regime=None; regime_conf=0; regime_data={"regime":"UNAVAILABLE","volatility_state":None,"trend":None,"candle_count":0}
@@ -289,7 +289,7 @@ class NineLayerDecisionEngine:
         side="BUY" if buy_weight>sell_weight else "SELL" if sell_weight>buy_weight else "NEUTRAL"
         if decision!="REJECT" and active_count>=minimum_layers and consensus>=conflict_threshold and abs(score)>=threshold:
             decision=side
-        return {"engine":"nine_layer_decision_engine","version":1,"mode":"PAPER_ONLY","live_execution_enabled":False,
+        return {"engine":"nine_layer_decision_engine","version":2,"mode":"PAPER_ONLY","live_execution_enabled":False,
             "symbol":symbol.upper(),"decision":decision,"side":side if decision in ("BUY","SELL") else "NEUTRAL",
             "score":round(score,2),"consensus_ratio":round(consensus,4),"directional_layers_available":active_count,
             "minimum_layers_required":minimum_layers,"layers":layers,"weights":self.weights.copy(),
