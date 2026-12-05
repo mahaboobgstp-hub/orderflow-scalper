@@ -184,3 +184,19 @@ def test_l6_l7_l9_never_contribute_to_directional_score(engine):
         assert layer["score"]==0
         assert layer["direction"]=="NEUTRAL"
         assert layer["data"].get("directional_contribution",0)==0
+
+
+def test_l3_breakout_score_grades_extension_persistence_and_volume(engine):
+    x=strong_buy_inputs()
+    x["zones"]={
+        "current_price_reference":{"mid":101.0},
+        "trade_count":20,"analysis_timestamp_ms":__import__("time").time()*1000,
+        "zones":[{"interaction_state":"BREAKOUT_UP","breakout_buffer_high":100.8,"breakout_buffer_low":99.0,
+                  "touch_count":4,"trade_volume_in_cluster":50,"distance_to_zone_pct":0.1}],
+    }
+    x["market"]["volume_acceleration_ratio_5m"]=1.5
+    layer=engine.evaluate("BTCUSDT",x,allow_risk())["layers"]["liquidity_breakout"]
+    assert layer["available"] is True
+    assert layer["score"]>0
+    assert layer["data"]["score_components"]["extension"]>0
+    assert 0<=layer["confidence"]<=100
