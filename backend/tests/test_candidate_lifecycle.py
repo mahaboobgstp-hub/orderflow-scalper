@@ -60,7 +60,9 @@ def test_stale_or_unsynchronized_book_is_rejected():
 def test_signal_price_move_beyond_limit_is_rejected():
     now = int(time.time() * 1000)
     quote = {"bidPrice": "1.03", "askPrice": "1.031", "observed_at_ms": now}
-    result = validate_candidate_freshness(candidate(), quote, fresh_book(now), now_ms=now)
+    book = fresh_book(now)
+    book.update({"best_bid": 1.03, "best_ask": 1.031})
+    result = validate_candidate_freshness(candidate(), quote, book, now_ms=now)
     assert result["valid"] is False
     assert result["reason"] == "SIGNAL_PRICE_MOVED_BEYOND_REVALIDATION_LIMIT"
 
