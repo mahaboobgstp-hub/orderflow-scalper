@@ -241,87 +241,74 @@ export default function App() {
   function stat(label, val, foot, tone="") {
     return <div className="stat-card"><span className="stat-label">{label}</span><strong className={tone}>{value(val)}</strong><small>{foot || ""}</small></div>;
   }
-  async function validationCommand(action) {
-    setBusy(true); setNotice("");
-    const endpoint={START:"/api/paper/validation/start",PAUSE:"/api/paper/validation/pause",RESUME:"/api/paper/validation/resume",STOP:"/api/paper/validation/stop"}[action];
-    try { const result=await api(endpoint,{method:"POST"}); setTestSession(result); setNotice("Paper validation session: "+(result.state||action)); await refreshAll(); }
-    catch(e){setNotice(e.message)} finally {setBusy(false)}
-  }
   function renderTestCenter() {
+    const readiness=demoStatus?.demo_readiness || {};
+    const ledger=demoStatus?.persistent_risk_ledger || {};
     const decisions=decisionStatus?.runtime?.recent_decisions || [];
     const last=decisions.length ? decisions[decisions.length-1] : null;
-    const orderList=testOrders?.orders || testOrders?.data?.orders || [];
-    const sessionEvents=testSession?.events || [];
     const layerEntries=last?.layers ? Object.entries(last.layers) : [];
-    const fmtDate=(v)=>v ? new Date(v).toLocaleString() : "--";
+    const ready=readiness.book_ticker==="CONNECTED" && readiness.account==="CONNECTED"
+      && readiness.exchange_filters==="VALID" && ledger.status==="VERIFIED";
     return <>
-      {header("Test Center","Observe actual paper-session events, orders, decisions, risk and recovery data")}
-      <div className="status-strip"><span className="status-chip paper">PAPER ONLY</span><span className="status-chip">{testSession?.state || "SESSION STATUS UNAVAILABLE"}</span><span className="subtle">No live exchange orders are possible from this console.</span></div>
+      {header("Binance Demo Test Center","Verify the actual Binance Futures Demo connection, account, market evidence and protected execution readiness")}
+      <div className="status-strip"><span className="status-chip">BINANCE FUTURES DEMO ONLY</span><span className={"status-chip "+(ready?"good":"negative")}>{ready?"DEMO CONNECTION CHECKS PASSED":"DEMO CONNECTION NOT READY"}</span><span className="subtle">Live trading is disabled.</span></div>
       <div className="stats-grid">
-        {stat("Validation Session",testSession?.state || "Unavailable","Controller status")}
-        {stat("Trades Started",testSession?.trades_started ?? "--","Session entry count")}
-        {stat("Closed Session Trades",testSession?.closed_trades ?? "--","Session tracked exits")}
-        {stat("Session Realized P&L",money(testSession?.realized_pnl),"Controller-reported value")}
+        {stat("Demo Credentials",demoStatus?.demo_credentials_configured?"CONFIGURED":"MISSING","Binance Demo API credentials")}
+        {stat("Demo Market Read",readiness.book_ticker||"NOT CHECKED","Demo REST market endpoint")}
+        {stat("Demo Account",readiness.account||"NOT CHECKED","Authenticated Demo account")}
+        {stat("Symbol Filters",readiness.exchange_filters||"NOT CHECKED","Demo exchange filters")}
       </div>
-      <div className="panel"><div className="panel-title"><h2>Controlled Paper Session</h2><span className="subtle">Session controls only</span></div>
-        <div className="control-buttons">
-          <button className="btn primary" onClick={()=>validationCommand("START")} disabled={busy||!connected||testSession?.state==="ACTIVE"}>Start Session</button>
-          <button className="btn warn" onClick={()=>validationCommand("PAUSE")} disabled={busy||testSession?.state!=="ACTIVE"}>Pause</button>
-          <button className="btn secondary" onClick={()=>validationCommand("RESUME")} disabled={busy||testSession?.state!=="PAUSED"}>Resume</button>
-          <button className="btn danger" onClick={()=>validationCommand("STOP")} disabled={busy||!["ACTIVE","PAUSED"].includes(testSession?.state)}>Stop Session</button>
-          <button className="btn secondary" onClick={refreshAll} disabled={busy||refreshingEvidence}>{refreshingEvidence ? "Refreshing Evidence…" : "Refresh Evidence"}</button>
-        </div>
-        <div className="evidence-refresh-feedback" style={{marginTop:12,padding:12,borderRadius:10,border:"1px solid var(--border, #334155)",background:"var(--panel-soft, #0f1c2d)"}} role="status" aria-live="polite">
-          <strong>{refreshingEvidence ? "Refresh in progress" : evidenceRefreshSummary ? (evidenceRefreshSummary.ok ? "Refresh successful" : "Refresh completed with issues") : "Refresh evidence status"}</strong>
-          <div style={{marginTop:6}}>{refreshingEvidence ? "Requesting live evidence from backend endpoints…" : evidenceRefreshSummary?.message || "Tap Refresh Evidence to fetch and verify the latest test evidence."}</div>
-          {evidenceLastUpdated && <div style={{marginTop:6,opacity:.8}}>Last refresh attempt: {evidenceLastUpdated.toLocaleString()}</div>}
-          {evidenceRefreshSummary?.errors?.length > 0 && <ul style={{marginTop:8,marginBottom:0,paddingLeft:20}}>{evidenceRefreshSummary.errors.map((err,i)=><li key={i}>{err}</li>)}</ul>}
-        </div>
-        <div className="notice warning">Starting a session enables the controlled paper-validation runtime. This is not live trading. Do not start until we explicitly begin the test phase.</div>
-        <div className="diagnostic">{JSON.stringify(testSession?.config || {},null,2)}</div>
+      <div className="panel"><div className="panel-title"><h2>Binance Futures Demo Connection</h2><button className="btn small secondary" onClick={refreshAll} disabled={busy||refreshingEvidence}>{refreshingEvidence?"Refreshing…":"Refresh Demo Checks"}</button></div>
+        <div className="list-row"><b>Exchange mode</b><span>BINANCE FUTURES DEMO ONLY</span></div>
+        <div className="list-row"><b>Demo API endpoint</b><span>{demoStatus?.demo_base_url||"--"}</span></div>
+        <div className="list-row"><b>Demo execution feature flag</b><span>{demoStatus?.demo_execution_feature_flag?"ENABLED":"DISABLED"}</span></div>
+        <div className="list-row"><b>Persistent risk ledger</b><span>{ledger.status||"UNAVAILABLE"}</span></div>
+        <div className="list-row"><b>Persistent kill switch</b><span>{ledger.kill_switch_active===false?"CLEAR":"ACTIVE / UNVERIFIED"}</span></div>
+        <div className="list-row"><b>Protected execution route</b><span>{demoStatus?.execution_route_enabled?"READY":"BLOCKED"}</span></div>
+        <div className="notice warning">The Test Center is now a Binance Demo connection and safety monitor. It does not start a simulated paper session or submit an order from this screen.</div>
+        <pre className="diagnostic">{JSON.stringify(demoStatus||{},null,2)}</pre>
       </div>
-      <div className="split-grid">
-        <div className="panel"><h2>Actual Simulated Orders</h2><p className="subtle">Read-only records returned by the paper simulator</p>
-          {!testOrders ? <div className="empty-state">Order records unavailable or API not connected.</div> : orderList.length===0 ? <div className="empty-state">No simulator orders recorded.</div> : orderList.slice().reverse().map((o,i)=><div className="list-row" key={o.order_id||i}><div><b>{o.symbol} · {String(o.side||"").toUpperCase()}</b><small>{o.status} · {fmtDate(o.created_at_ms)}</small></div><div className="align-right"><b>{value(o.quantity)}</b><small>Entry {value(o.entry_price)} · {o.leverage}x</small></div></div>)}
-        </div>
-        <div className="panel"><h2>Paper Account Snapshot</h2>{paper ? <pre className="diagnostic">{JSON.stringify({cash_balance:paper.cash_balance,equity:paper.equity,realized_pnl:paper.realized_pnl,unrealized_pnl:paper.unrealized_pnl,open_position_count:paper.open_position_count},null,2)}</pre> : <div className="empty-state">Account snapshot unavailable.</div>}</div>
-      </div>
-      <div className="panel"><div className="panel-title"><h2>Nine-Layer Decision Trace</h2><span className="subtle">Latest runtime decision, if available</span></div>
-        {!last ? <div className="empty-state">No recent decision trace returned by runtime yet.</div> : <><div className="list-row"><b>{last.symbol} · {last.decision}</b><span className="status-chip">{last.score ?? "--"} score</span></div><div className="layer-grid">{layerEntries.map(([key,l])=><div className="layer-card" key={key}><b>{key.replaceAll("_"," ")}</b><span className="status-chip">{l.direction||"N/A"}</span><small>Score: {l.score??"--"} · Confidence: {l.confidence??"--"}</small><p>{(l.reasons||[]).join(" | ")||"No reason detail"}</p></div>)}</div><pre className="diagnostic">{JSON.stringify(last,null,2)}</pre></>}
+      <div className="panel"><div className="panel-title"><h2>Nine-Layer Decision Trace</h2><span className="subtle">Latest autonomous runtime decision</span></div>
+        {!last?<div className="empty-state">No runtime decision trace is available yet.</div>:<>
+          <div className="list-row"><b>{last.symbol} · {last.decision}</b><span className="status-chip">{last.score??"--"} score</span></div>
+          {last.market_evidence&&<pre className="diagnostic">{JSON.stringify(last.market_evidence,null,2)}</pre>}
+          <div className="layer-grid">{layerEntries.map(([key,l])=><div className="layer-card" key={key}><b>{key.replaceAll("_"," ")}</b><span className="status-chip">{l.direction||"N/A"}</span><small>Score: {l.score??"--"} · Confidence: {l.confidence??"--"}</small><p>{(l.reasons||[]).join(" | ")||"No reason detail"}</p></div>)}</div>
+          <pre className="diagnostic">{JSON.stringify(last,null,2)}</pre>
+        </>}
       </div>
       <div className="split-grid">
         <div className="panel"><h2>Risk Monitor</h2>{riskStatus?<pre className="diagnostic">{JSON.stringify(riskStatus,null,2)}</pre>:<div className="empty-state">Risk status unavailable.</div>}</div>
         <div className="panel"><h2>Persistence & Recovery</h2>{persistenceStatus?<pre className="diagnostic">{JSON.stringify(persistenceStatus,null,2)}</pre>:<div className="empty-state">Persistence diagnostics unavailable.</div>}</div>
       </div>
-      <div className="panel"><h2>Session Event Timeline</h2>{sessionEvents.length===0?<div className="empty-state">No controlled-session events reported yet.</div>:sessionEvents.slice().reverse().map((e,i)=><div className="event-row full" key={i}><span className="event-time">{e.at?fmtDate(e.at):"--"}</span><b>{e.event||"Session event"}</b><small>{JSON.stringify(e.data||{})}</small></div>)}</div>
     </>;
   }
   function renderMarketData() {
     const payload=marketObs||{};
     const summary=payload.summary||{};
     const unified=payload.unified_market_data||{};
-    const adapterList=payload.exchange_connections?.exchanges||[];
     const books=unified.books||{};
     const bookSymbols=Object.keys(books).filter(key=>key.startsWith("binance:")).map(key=>key.split(":")[1]).sort();
     const primary=payload.primary_binance_demo_stream||{};
-    const primaryStale=primary.stale??(primary.last_event_age_seconds==null||primary.last_event_age_seconds>(primary.stale_after_seconds??3));
+    const primarySymbols=Object.values(primary.symbol_status||{});
+    const healthyPrimary=primarySymbols.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid);
+    const stalePrimary=primarySymbols.filter(x=>x.stale||!x.connected||!x.synchronized);
     const healthy=(x)=>x.connected && x.last_message_age_seconds!=null && x.last_message_age_seconds<= (unified.stale_after_seconds||3);
     const layer3=liquidityAnalysis?.layer3_evaluation||{};
     const liquidityZones=liquidityAnalysis?.zones||[];
     return <>{header("Live Market & Feed Monitor","Read-only diagnostics: feed connectivity, freshness, book sync and integrity")}
       <div className="stats-grid">
-        {stat("Connected Feeds",summary.healthy_feed_count??0,"Fresh messages within stale threshold")}
-        {stat("Synchronized Books",summary.synchronized_book_count??0,"Fresh synchronized books")}
+        {stat("Healthy Binance Demo Feeds",healthyPrimary.length,"Connected, synchronized and fresh symbol streams")}
+        {stat("Synchronized Demo Books",healthyPrimary.length,"Fresh validated Binance Demo order books")}
         {stat("Unified Books",summary.unified_book_count??0,"Book entries currently tracked")}
-        {stat("Feed Errors",summary.feed_errors??0,"Adapters reporting errors")}
+        {stat("Unhealthy Demo Streams",stalePrimary.length,"Disconnected, stale or unsynchronized symbols")}
         {stat("Active Order Books",bookSymbols.length,"All active Binance symbols · no 20-symbol cap")}
         {stat("Scanner Candidates",scanner?.candidate_count??"--","Full scanner result count")}
       </div>
       <div className="panel"><div className="panel-title"><h2>Safety & Runtime Boundary</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
-        <div className="list-row"><b>Market data mode</b><span>{payload.mode||"Unknown"}</span></div>
+        <div className="list-row"><b>Market data mode</b><span>BINANCE FUTURES DEMO · PUBLIC MARKET DATA</span></div>
         <div className="list-row"><b>Real exchange execution</b><span className="negative">Disabled</span></div>
-        <div className="list-row"><b>Primary Binance demo book</b><span>{primary.synchronized&&!primaryStale?"SYNCHRONIZED & FRESH":primary.synchronized&&primaryStale?"SYNCHRONIZED / STALE":primary.connected?"CONNECTED / WAITING FOR SYNC":"NOT CONNECTED"}</span></div>
-        <div className="list-row"><b>Binance demo last update ID</b><span>{value(payload.primary_binance_demo_stream?.last_update_id)}</span></div>
+        <div className="list-row"><b>Binance Demo stream health</b><span>{healthyPrimary.length}/{primarySymbols.length} SYMBOLS HEALTHY</span></div>
+        <div className="list-row"><b>Binance demo last update ID</b><span>{primarySymbols.reduce((n,x)=>n+(x.last_update_id?1:0),0)} symbols with update IDs</span></div>
         <div className="list-row"><b>Primary stream freshness</b><span className={"status-chip "+(primaryStale?"bad":"good")}>{primaryStale?"STALE":"FRESH"} · {primary.last_event_age_seconds==null?"--":primary.last_event_age_seconds+"s age"}</span></div>
         <div className="list-row"><b>Connected for</b><span>{primary.connected_duration_seconds==null?"--":primary.connected_duration_seconds+"s"}</span></div>
         <div className="list-row"><b>Synchronized for</b><span>{primary.synchronized_duration_seconds==null?"--":primary.synchronized_duration_seconds+"s"}</span></div>
@@ -330,17 +317,17 @@ export default function App() {
         <div className="list-row"><b>Last recovery</b><span>{primary.last_recovery_age_seconds==null?"Never":primary.last_recovery_age_seconds+"s ago"}</span></div>
         <div className="list-row"><b>REST snapshots loaded</b><span>{primary.snapshot_count??0}</span></div>
         <div className="list-row"><b>Last disconnect reason</b><span>{primary.last_disconnect_reason||"None recorded"}</span></div>
-        <div className="list-row"><b>Sequence gaps</b><span className={payload.primary_binance_demo_stream?.sequence_gap_count?"negative":""}>{payload.primary_binance_demo_stream?.sequence_gap_count??0}</span></div>
-        <div className="list-row"><b>Depth events received</b><span>{payload.primary_binance_demo_stream?.messages_received??0}</span></div>
-        <div className="list-row"><b>Primary stream error</b><span>{payload.primary_binance_demo_stream?.last_error||"None reported"}</span></div>
+        <div className="list-row"><b>Sequence gaps</b><span className={payload.primary_binance_demo_stream?.sequence_gap_count?"negative":""}>{primarySymbols.reduce((n,x)=>n+(x.sequence_gaps||0),0)}</span></div>
+        <div className="list-row"><b>Depth events received</b><span>{primarySymbols.reduce((n,x)=>n+(x.messages_received||0),0)}</span></div>
+        <div className="list-row"><b>Primary stream error</b><span>{primarySymbols.filter(x=>x.error).length} symbol streams reporting errors</span></div>
         <div className="list-row"><b>Safety</b><span>{payload.summary?.safety||"PUBLIC FEEDS ONLY"}</span></div>
       </div>
-      <div className="panel"><div className="panel-title"><h2>Exchange Feed Connections</h2></div>
-        {adapterList.length===0?<div className="empty-state">No exchange feed diagnostics available. Connect to backend and refresh.</div>:adapterList.map(x=><div className="event-row full" key={x.exchange}>
-          <b>{String(x.exchange||"Exchange").toUpperCase()}</b><span className={"status-chip "+(healthy(x)?"paper":"")}>{x.connected?"CONNECTED":"DISCONNECTED"}</span>
-          <small>Enabled {String(x.enabled)} · Symbol {x.symbol} · Message age {x.last_message_age_seconds==null?"--":x.last_message_age_seconds+"s"} · Reconnects {x.reconnect_count??0}</small>
-          <small>Error: {x.last_error||"None"}</small>
-        </div>)}
+      <div className="panel"><div className="panel-title"><h2>Binance Futures Demo Symbol Streams</h2></div>
+        {primarySymbols.length===0?<div className="empty-state">No Binance Demo symbol streams are active yet.</div>:primary.active_symbols?.map(symbol=>{const x=primary.symbol_status?.[symbol]||{};return <div className="event-row full" key={symbol}>
+          <b>{symbol}</b><span className={"status-chip "+(x.connected&&x.synchronized&&!x.stale&&x.book_valid?"good":"negative")}>{x.connected&&x.synchronized&&!x.stale&&x.book_valid?"CONNECTED · SYNCED · FRESH":"NOT READY"}</span>
+          <small>Book age {x.last_book_update_age_seconds==null?"--":x.last_book_update_age_seconds+"s"} · Update ID {x.last_update_id??"--"} · Sequence gaps {x.sequence_gaps??0}</small>
+          <small>{x.error||x.last_disconnect_reason||"No stream error reported"}</small>
+        </div>})}
       </div>
       <div className="panel"><div className="panel-title"><h2>Unified Order Books</h2></div>
         {Object.keys(books).length===0?<div className="empty-state">No normalized books received yet. This is a live status, not simulated sample data.</div>:Object.entries(books).map(([key,b])=><div className="decision-card" key={key}>
@@ -402,13 +389,13 @@ export default function App() {
       {header("Dashboard","A concise live view of the trading system")}
       <div className="status-strip">
         <div><span className={connected?"dot green":"dot red"}/><b>{connected?"Backend reachable":"Backend unavailable"}</b></div>
-        <span className="status-chip">{engineLabel}</span><span className="status-chip paper">PAPER ONLY</span>
+        <span className="status-chip">{engineLabel}</span><span className="status-chip">BINANCE FUTURES DEMO ONLY</span>
       </div>
-      {!connected && <div className="notice warning">Backend is not connected. Enter the API URL under Controls & Settings. No live exchange data or engine state is available yet.</div>}
+      {!connected && <div className="notice warning">Backend is not connected. Enter the API URL under Controls & Settings. No Binance Futures Demo data or engine state is available yet.</div>}
       {diagnostics && diagnostics.status !== "ok" && <div className="notice warning">Backend reports degraded component initialization. Check Diagnostics.</div>}
       <div className="stats-grid">
-        {stat("Total P&L", money(totalPnl), "Realized + unrealized from paper account", totalPnl>=0?"positive":"negative")}
-        {stat("Open Positions", openPositions.length, "Paper positions")}
+        {stat("Total P&L", money(totalPnl), "Realized + unrealized from Binance Demo account", totalPnl>=0?"positive":"negative")}
+        {stat("Open Positions", openPositions.length, "Binance Demo positions")}
         {stat("Qualified Scanner Results", scanner?.candidate_count ?? opportunities.length, "Candidate coins returned")}
         {stat("Closed Trades", closed.length, "History returned by backend")}
       </div>
@@ -425,7 +412,7 @@ export default function App() {
       </div>
       <div className="split-grid">
         <div className="panel"><div className="panel-title"><h2>Open Positions</h2><button className="link-button" onClick={()=>setPage("positions")}>View all</button></div>
-          {openPositions.length===0 ? <div className="empty-state">No open paper positions returned.</div> : openPositions.slice(0,5).map(p=><div className="list-row" key={p.symbol}><div><b>{p.symbol}</b><small>{String(p.side||"").toUpperCase()} · {p.quantity}</small></div><div className="align-right"><b>{money(p.unRealizedProfit)}</b><small>Mark: {value(p.markPrice)}</small></div></div>)}
+          {openPositions.length===0 ? <div className="empty-state">No open Binance Demo positions returned.</div> : openPositions.slice(0,5).map(p=><div className="list-row" key={p.symbol}><div><b>{p.symbol}</b><small>{String(p.side||"").toUpperCase()} · {p.quantity}</small></div><div className="align-right"><b>{money(p.unRealizedProfit)}</b><small>Mark: {value(p.markPrice)}</small></div></div>)}
         </div>
         <div className="panel"><div className="panel-title"><h2>Backend & Feed</h2><button className="link-button" onClick={()=>setPage("controls")}>Details</button></div>
           <div className="list-row"><div><b>API Health</b><small>Last refresh {timeText(Date.now())}</small></div><span className={connected?"status-chip good":"status-chip bad"}>{connected?"OK":"OFFLINE"}</span></div>
@@ -466,7 +453,7 @@ export default function App() {
     return <>
       {header("Live Activity","Live nine-layer decisions, Binance Futures Demo execution outcomes and backend events")}
       <div className="stats-grid">
-        {stat("Runtime State",runtime.state||"Unavailable","Autonomous paper runtime")}
+        {stat("Runtime State",runtime.state||"Unavailable","Autonomous Binance Futures Demo runtime")}
         {stat("Decision Count",runtime.decision_count??"--","Runtime decision records")}
         {stat("Last Scan",decisionTime,"Latest scan timestamp")}
         {stat("Mode",runtime.mode||"BINANCE_FUTURES_DEMO_ONLY","Binance Futures Demo only")}
@@ -510,5 +497,5 @@ export default function App() {
   }
 
   const pages={dashboard:renderDashboard,marketdata:renderMarketData,activity:renderActivity,positions:renderPositions,watchlist:renderWatchlist,controls:renderControls};
-  return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>setPage(n.key)}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Remote Operator Console · Paper trading only</footer></main><nav className="mobile-nav">{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>setPage(n.key)}><span>{n.icon}</span><small>{n.label.split(" ")[0]}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
+  return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>setPage(n.key)}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Remote Operator Console · Binance Futures Demo only</footer></main><nav className="mobile-nav">{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>setPage(n.key)}><span>{n.icon}</span><small>{n.label.split(" ")[0]}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
 }
