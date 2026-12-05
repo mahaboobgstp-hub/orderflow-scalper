@@ -90,9 +90,11 @@ class FakeDemoClient:
 
     async def get_user_trades(self, **kwargs):
         if str(kwargs.get("order_id")) == "101":
-            return [{"realizedPnl":"0","commission":"0.04"}]
+            qty = "0.005" if self.mode == "PARTIAL" else "0.01"
+            quote = "500" if self.mode == "PARTIAL" else "1000"
+            return [{"id": 9001, "orderId": 101, "qty": qty, "price": str(float(quote) / float(qty)), "quoteQty": quote, "realizedPnl":"0","commission":"0.04"}]
         if str(kwargs.get("order_id")) == "303":
-            return [{"realizedPnl":"1","commission":"0.04"}]
+            return [{"id": 9002, "orderId": 303, "qty":"0.01","price":"101","quoteQty":"1.01","realizedPnl":"1","commission":"0.04"}]
         return []
 
 
