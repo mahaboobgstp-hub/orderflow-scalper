@@ -75,7 +75,7 @@ state: dict[str, Any] = {
         "trailing_take_profit_pct": 0.5,
         "break_even_enabled": True,
         "trading_direction": "BOTH",
-        "entry_mode": "AUTONOMOUS_PAPER",
+        "entry_mode": "AUTONOMOUS_DEMO",
         "demo_auto_execution_enabled": False,
         "min_opportunity_score": 70,
         "min_liquidity_usd": 50000,
