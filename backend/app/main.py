@@ -38,6 +38,7 @@ from app.services.entry_simulator import EntrySimulator
 from app.services.protective_exit import ProtectiveExitEngine
 from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
+from app.services.candidate_lifecycle import CandidateLifecycle, validate_candidate_freshness
 import logging
 from datetime import datetime, timezone
 import hashlib
@@ -69,16 +70,49 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
     side = str(candidate.get("side", "")).upper()
     if side not in {"BUY", "SELL"} or candidate.get("exchange") != "binance":
         return {"status": "BLOCKED", "reason": "BINANCE_FUTURES_DEMO_ONLY"}
+    lifecycle = CandidateLifecycle(candidate)
+    lifecycle.transition("QUEUED")
     try:
         client = app.state.demo_order_service.client
-        book = await client.get_book_ticker(symbol)
-        reference_price = float(book["askPrice"] if side == "BUY" else book["bidPrice"])
-        live_candidate = {**candidate, "exchange": "binance", "reference_price": reference_price}
-        filters = await app.state.demo_order_service.get_symbol_filters(symbol)
-        account = await client.get_account()
+        lifecycle.transition("PREFLIGHT")
+        # These reads do not depend on one another. Run them concurrently so
+        # network latency is paid once rather than serially three times.
+        timeout_seconds = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
+        book, filters, account = await asyncio.wait_for(
+            asyncio.gather(
+                client.get_book_ticker(symbol),
+                app.state.demo_order_service.get_symbol_filters(symbol),
+                client.get_account(),
+            ),
+            timeout=timeout_seconds,
+        )
+        quote_observed_at_ms = int(time.time() * 1000)
         equity = float(account.get("totalWalletBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
-            return {"status": "REJECTED", "reason": "BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE"}
+            return lifecycle.reject("BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE")
+
+        lifecycle.transition("REVALIDATING")
+        market_book = app.state.unified_market_data.get_book("binance", symbol)
+        max_drift = max(0.1, min(5.0, float(config.get("candidate_max_price_drift_pct", 1.0))))
+        freshness = validate_candidate_freshness(
+            candidate,
+            {**book, "observed_at_ms": quote_observed_at_ms},
+            market_book,
+            now_ms=quote_observed_at_ms,
+            max_price_drift_pct=max_drift,
+        )
+        if freshness.get("valid") is not True:
+            return lifecycle.reject(freshness.get("reason", "CANDIDATE_FRESHNESS_REVALIDATION_FAILED"))
+        reference_price = float(freshness["execution_price"])
+        # The original signal expiry is retained for audit. Only a successful
+        # live quote + synchronized-book revalidation grants a short execution
+        # lease for risk sizing; this does not extend stale market evidence.
+        live_candidate = lifecycle.execution_lease(
+            now_ms=quote_observed_at_ms,
+            ttl_ms=int(config.get("execution_lease_ttl_ms", 15000)),
+            reference_price=reference_price,
+        )
+        live_candidate["freshness_validation"] = freshness
 
         raw_requested_leverage = config.get("requested_leverage", 10)
         if isinstance(raw_requested_leverage, bool) or not isinstance(raw_requested_leverage, (int, float)) or not float(raw_requested_leverage).is_integer() or not 1 <= float(raw_requested_leverage) <= 125:
@@ -118,17 +152,52 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 filters=filters, now_ms=now_ms,
             )
             if sizing.get("status") != "SIZED":
-                return {"status": "REJECTED", "reason": "PHASE_6_6_RISK_SIZING_REJECTED", "risk_sizing": sizing}
+                return lifecycle.reject("PHASE_6_6_RISK_SIZING_REJECTED")
             size = sizing["sizing"]
             bracket = await client.get_leverage_bracket_for_notional(symbol=symbol, notional=float(size["notional"]))
             effective = min(requested_leverage, int(bracket["max_leverage"]), leverage)
             if effective == leverage:
                 break
             leverage = effective
+            # A bracket lookup can itself be slow. Before another sizing pass,
+            # refresh the independent preflight inputs and grant a new lease
+            # only if the original directional signal still matches fresh data.
+            refreshed_quote, filters, account = await asyncio.wait_for(
+                asyncio.gather(
+                    client.get_book_ticker(symbol),
+                    app.state.demo_order_service.get_symbol_filters(symbol),
+                    client.get_account(),
+                ),
+                timeout=timeout_seconds,
+            )
+            refreshed_at_ms = int(time.time() * 1000)
+            refreshed_book = app.state.unified_market_data.get_book("binance", symbol)
+            refreshed = validate_candidate_freshness(
+                candidate,
+                {**refreshed_quote, "observed_at_ms": refreshed_at_ms},
+                refreshed_book,
+                now_ms=refreshed_at_ms,
+                max_price_drift_pct=max_drift,
+            )
+            if refreshed.get("valid") is not True:
+                return lifecycle.reject(refreshed.get("reason", "CANDIDATE_REVALIDATION_FAILED"))
+            reference_price = float(refreshed["execution_price"])
+            equity = float(account.get("totalWalletBalance", 0))
+            if not math.isfinite(equity) or equity <= 0:
+                return lifecycle.reject("BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE")
+            live_candidate = lifecycle.renew_execution_lease(
+                now_ms=refreshed_at_ms,
+                ttl_ms=int(config.get("execution_lease_ttl_ms", 15000)),
+                reference_price=reference_price,
+            )
+            now_ms = refreshed_at_ms
+            live_candidate["freshness_validation"] = refreshed
+            freshness = refreshed
         else:
             return {"status": "REJECTED", "reason": "LEVERAGE_BRACKET_DID_NOT_STABILIZE"}
         if not sizing or not size or not bracket:
-            return {"status": "REJECTED", "reason": "LEVERAGE_PREFLIGHT_INCOMPLETE"}
+            return lifecycle.reject("LEVERAGE_PREFLIGHT_INCOMPLETE")
+        lifecycle.transition("RISK_APPROVED")
         synthetic_fill = {
             "simulation_id": "phase67_" + str(candidate.get("candidate_id")),
             "candidate_id": candidate.get("candidate_id"), "symbol": symbol, "side": side,
@@ -141,10 +210,26 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             price_tick=filters["price_tick"],
         )
         if protection.get("status") != "PROTECTION_PLANNED":
-            return {"status": "REJECTED", "reason": "PROTECTIVE_PLAN_REJECTED", "protective_plan": protection}
-        reserved = risk_engine.reserve(live_candidate, sizing, now_ms=now_ms)
+            return lifecycle.reject("PROTECTIVE_PLAN_REJECTED")
+        lifecycle.transition("FINAL_REVALIDATION")
+        final_quote = await client.get_book_ticker(symbol)
+        final_observed_at_ms = int(time.time() * 1000)
+        final_book = app.state.unified_market_data.get_book("binance", symbol)
+        final_drift_limit = max(0.05, min(max_drift, float(config.get("candidate_final_price_drift_pct", 0.2))))
+        final_freshness = validate_candidate_freshness(
+            live_candidate,
+            {**final_quote, "observed_at_ms": final_observed_at_ms},
+            final_book,
+            now_ms=final_observed_at_ms,
+            max_price_drift_pct=final_drift_limit,
+        )
+        if final_freshness.get("valid") is not True:
+            return lifecycle.reject(final_freshness.get("reason", "FINAL_CANDIDATE_REVALIDATION_FAILED"))
+        reserved = risk_engine.reserve(live_candidate, sizing, now_ms=final_observed_at_ms)
         if reserved.get("status") != "RESERVED":
-            return {"status": "BLOCKED", "reason": "DURABLE_RISK_RESERVATION_REJECTED", "risk_reservation": reserved}
+            return lifecycle.reject("DURABLE_RISK_RESERVATION_REJECTED")
+        lifecycle.transition("RESERVED")
+        lifecycle.transition("ORDER_SUBMITTED")
         execution = await app.state.demo_order_service.execute_protected_demo_order(
             idempotency_key=reserved["idempotency_key"], client_order_id=reserved["client_order_id"],
             symbol=symbol, side=side, quantity=size["quantity"], entry_price=reference_price,
@@ -164,16 +249,23 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                     "risk_sizing":sizing,"protective_plan":protection,"risk_reservation":reserved,
                     "execution":execution,"entry_reference_price":reference_price,"equity_at_entry":equity,
                     "captured_at":datetime.now(timezone.utc).isoformat()})
+        if execution.get("status") == "PROTECTED":
+            lifecycle.transition("PROTECTED")
+        else:
+            return lifecycle.reject(execution.get("status") or "DEMO_EXECUTION_NOT_PROTECTED")
         return {
             "status": "PROTECTED_DEMO_POSITION" if execution.get("status") == "PROTECTED" else execution.get("status"),
             "mode": "BINANCE_FUTURES_DEMO_ONLY", "candidate_id": candidate.get("candidate_id"),
+            "candidate_lifecycle": lifecycle.snapshot(), "freshness_validation": freshness, "final_freshness_validation": final_freshness,
             "requested_leverage": requested_leverage, "effective_leverage": leverage,
             "binance_max_leverage_for_notional": int(bracket["max_leverage"]),
             "leverage_fallback_applied": leverage < requested_leverage,
             "risk_sizing": sizing, "risk_reservation": reserved,
             "protective_plan": protection, "execution": execution, "trade_audit_persisted": audit_persisted, "live_execution_enabled": False,
         }
-    except (OrderRejected, BinanceDemoError) as exc:
+    except (OrderRejected, BinanceDemoError, asyncio.TimeoutError) as exc:
+        if lifecycle is not None:
+            return lifecycle.reject("BINANCE_PREFLIGHT_TIMEOUT" if isinstance(exc, asyncio.TimeoutError) else str(exc)[:200])
         return {"status": "REJECTED", "reason": str(exc)[:240]}
     except Exception as exc:
         logger.exception("Autonomous Binance Demo execution failed")
@@ -181,6 +273,10 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             app.state.demo_risk_ledger.set_kill_switch(True, "AUTONOMOUS_DEMO_EXECUTION_FAILURE")
         except Exception:
             pass
+        if lifecycle is not None:
+            result = lifecycle.reject(type(exc).__name__, status="HALTED")
+            result["risk_kill_switch_requested"] = True
+            return result
         return {"status": "HALTED", "reason": type(exc).__name__, "risk_kill_switch_requested": True}
 
 @asynccontextmanager
