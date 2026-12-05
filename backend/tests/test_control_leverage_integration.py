@@ -20,6 +20,15 @@ class FakeDemoClient:
         return {"symbol": symbol, "notional": notional, "max_leverage": 10}
 
 
+class FakeUnifiedMarketData:
+    def get_book(self, exchange, symbol):
+        now = int(__import__("time").time() * 1000)
+        return {
+            "synchronized": True, "stale": False, "integrity_error": None,
+            "received_timestamp_ms": now, "best_bid": 99.9, "best_ask": 100.1,
+        }
+
+
 class FakeRiskEngine:
     def __init__(self):
         self.limits = None
@@ -83,6 +92,7 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
     monkeypatch.setattr(app.state, "demo_order_service", order_service, raising=False)
     monkeypatch.setattr(app.state, "phase6_risk_engine", risk_engine, raising=False)
     monkeypatch.setattr(app.state, "protective_exit_engine", FakeProtectiveExit(), raising=False)
+    monkeypatch.setattr(app.state, "unified_market_data", FakeUnifiedMarketData(), raising=False)
 
     result = await execute_autonomous_demo_candidate(
         {
