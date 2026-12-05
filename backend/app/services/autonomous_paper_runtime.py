@@ -112,7 +112,8 @@ class AutonomousPaperRuntime:
             except (TypeError,ValueError,IndexError,OverflowError):
                 depth_usd=None
         market_data={"spread_pct":market.get("spread_pct"),"quote_volume_24h":market.get("quote_volume_24h"),
-            "liquidity_usd":depth_usd,"range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct")}
+            "liquidity_usd":depth_usd,"range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct"),
+            "candles_1m":market.get("candles_1m"),"volume_acceleration_ratio_5m":market.get("volume_acceleration_ratio_5m")}
         inputs={"market":market_data,"broader_context":broader_context}
         enabled=cfg.get("strategy_enabled",{})
         if book:
@@ -280,10 +281,24 @@ class AutonomousPaperRuntime:
                         new_closed=closed[self._session_closed_trade_cursor:]
                         for trade in new_closed: self.validation_session.record_exit(trade)
                         self._session_closed_trade_cursor=len(closed)
-                    # Broader context is sourced from a live scanner BTC ticker when present.
+                    # L8 context combines BTC direction with cross-market breadth and average return.
+                    # Breadth is measured over the current eligible Demo USDT perpetual universe.
                     btc=next((m for m in markets if m.get("symbol")=="BTCUSDT"),None)
-                    broader={"score":max(-50,min(50,float(btc.get("price_change_24h_pct",0))*2)),
-                        "confidence":35,"reasons":["BTC 24h ticker context proxy"],"source":"scanner_ticker_proxy"} if btc else None
+                    changes=[]
+                    for item in markets:
+                        try:
+                            change=float(item.get("price_change_24h_pct"))
+                            if math.isfinite(change): changes.append(change)
+                        except (TypeError,ValueError,OverflowError):
+                            pass
+                    positive=sum(1 for change in changes if change>0)
+                    broader={
+                        "btc_change_pct":btc.get("price_change_24h_pct") if btc else None,
+                        "breadth_pct":(positive/len(changes)*100) if changes else None,
+                        "average_change_pct":(sum(changes)/len(changes)) if changes else None,
+                        "coverage_count":len(changes),"age_seconds":0,
+                        "source":"binance_demo_usdt_perpetual_market_breadth",
+                    } if btc and changes else None
                     decision_rows=[]
                     for market in filtered:
                         result=self._evaluate_symbol(market,broader)
