@@ -1,4 +1,5 @@
 import asyncio
+import time
 import unittest
 from unittest.mock import patch
 
@@ -191,6 +192,45 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["ready"], [])
         self.assertEqual(result["waiting"], ["BTCUSDT"])
+
+
+    def test_feeder_status_reports_a_consistent_book_snapshot(self):
+        class DiagnosticStream:
+            symbol = "BTCUSDT"
+            connected = True
+            synchronized = True
+            stale_after_seconds = 3.0
+            last_book_update_at = time.time()
+            last_event_at = time.time()
+            last_sync_at = time.time()
+            connected_at = time.time()
+            synchronized_since = time.time()
+            last_sync_at = time.time()
+            last_disconnect_at = None
+            last_disconnect_reason = None
+            last_reconnect_at = None
+            last_recovery_at = None
+            connection_attempt_count = 1
+            successful_connection_count = 1
+            reconnect_count = 0
+            recovery_count = 0
+            messages_received = 2
+            snapshot_count = 1
+            sequence_gap_count = 0
+            last_update_id = 10
+            last_error = None
+            bids = {100.0: 2.0, 99.0: 1.0}
+            asks = {101.0: 3.0, 102.0: 1.0}
+
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        feeder.streams["BTCUSDT"] = DiagnosticStream()
+        status = feeder.status()
+        btc = status["symbol_status"]["BTCUSDT"]
+        self.assertTrue(btc["book_valid"])
+        self.assertEqual(btc["best_bid"], 100.0)
+        self.assertEqual(btc["best_ask"], 101.0)
+        self.assertEqual(btc["bid_level_count"], 2)
+        self.assertEqual(btc["ask_level_count"], 2)
 
 
 if __name__ == "__main__":
