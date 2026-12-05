@@ -20,6 +20,9 @@ class AutonomousPaperRuntime:
         self.demo_account_provider=demo_account_provider
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
+        # Deployment facts are injected by main.py; defaults remain fail-closed.
+        self.demo_execution_server_enabled=False
+        self.demo_risk_storage_ready=False
         self._task=None; self._running=False; self._paused=False
         self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
         self._run_deadline_monotonic=None; self._run_remaining_seconds=float(self._run_duration_seconds)
@@ -38,9 +41,43 @@ class AutonomousPaperRuntime:
         except Exception:
             return {"active": True, "reason": "PERSISTENT_RISK_LEDGER_UNAVAILABLE", "verified": False}
 
+    def _automatic_demo_execution_readiness(self):
+        """Report the same fail-closed gates used by the Demo entry callback."""
+        blockers=[]
+        if not self._running or self._paused:
+            blockers.append("AUTONOMOUS_RUNTIME_NOT_RUNNING")
+        if self.config.get("demo_auto_execution_enabled") is not True or self.config.get("entry_mode") != "AUTONOMOUS_DEMO":
+            blockers.append("OPERATOR_DEMO_EXECUTION_SWITCH_OFF")
+        if self.config.get("exchange_enabled", {}).get("binance", True) is not True:
+            blockers.append("BINANCE_DEMO_FEED_DISABLED")
+        if not self.demo_execution_server_enabled:
+            blockers.append("SERVER_DEMO_EXECUTION_FEATURE_FLAG_OFF")
+        if self.demo_execution_callback is None:
+            blockers.append("DEMO_EXECUTION_COORDINATOR_NOT_CONFIGURED")
+        if self.demo_risk_storage_ready is not True:
+            blockers.append("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
+        ledger=self._demo_risk_status()
+        if ledger.get("verified") is not True:
+            blockers.append("PERSISTENT_RISK_LEDGER_UNAVAILABLE")
+        if ledger.get("active") is not False:
+            blockers.append("PERSISTENT_RISK_KILL_SWITCH_ACTIVE")
+        reconciliation=getattr(self,"demo_risk_reconciliation",None) or {}
+        if reconciliation.get("complete") is not True:
+            blockers.append("BINANCE_DEMO_RECONCILIATION_INCOMPLETE")
+        try:
+            paper_halt=self.risk_engine.kill_switch_status() if self.risk_engine else {"active":True}
+            if paper_halt.get("active") is not False:
+                blockers.append("RISK_ENGINE_HALT_ACTIVE")
+        except Exception:
+            blockers.append("RISK_ENGINE_STATUS_UNAVAILABLE")
+        return {"enabled":not blockers,"blockers":blockers}
+
     def status(self):
+        execution_readiness=self._automatic_demo_execution_readiness()
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":False,"demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
+            "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
+            "automatic_demo_execution_blockers":execution_readiness["blockers"],
+            "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
             "last_scan_started_at":self._scan_started_at,
             "last_scan_age_seconds":max(0.0,time.time()-self._last_scan_time) if self._last_scan_time else None,
