@@ -256,3 +256,111 @@ async def test_phase_e_exchange_enabled_config_uses_exchange_keys(monkeypatch):
         operator_control.state["config"].update(old_config)
         operator_control.state["events"]=old_events
         operator_control.state["updated_at"]=old_updated
+
+
+@pytest.mark.anyio
+async def test_phase_e_reset_clears_demo_lock_only_after_complete_reconciliation(monkeypatch):
+    from app.services import operator_control
+    old_runtime=operator_control.runtime
+    old_state=operator_control.state["engine_state"]
+    old_events=list(operator_control.state["events"])
+    old_updated=operator_control.state["updated_at"]
+    risk=RiskManagementEngine(); risk.set_kill_switch(True,"paper halt")
+    class RepoStub:
+        async def engine_state(self,**kwargs): return True
+    class DemoLedgerStub:
+        def __init__(self): self.active=True; self.calls=[]
+        def status(self): return {"active_reservations":0,"open_positions":0}
+        def set_kill_switch(self,active,reason):
+            self.calls.append((active,reason)); self.active=active
+            return {"active":active,"reason":reason}
+        def kill_switch_status(self): return {"active":self.active,"reason":None}
+    class RuntimeStub:
+        def __init__(self):
+            self.risk_engine=risk
+            self.repository=RepoStub()
+            self.demo_risk_ledger=DemoLedgerStub()
+            self.demo_risk_storage_ready=True
+            self.demo_risk_reconciliation={"complete":True}
+        def status(self): return {"state":"STOPPED"}
+    stub=RuntimeStub(); operator_control.set_runtime(stub)
+    monkeypatch.setenv("CONTROL_API_TOKEN","test-control-token")
+    try:
+        result=await operator_control.reset_risk_kill_switch("test-control-token")
+        assert result["reset"] is True
+        assert stub.demo_risk_ledger.active is False
+        assert stub.demo_risk_ledger.calls[0][0] is False
+        assert risk.kill_switch_status()["active"] is False
+    finally:
+        operator_control.set_runtime(old_runtime)
+        operator_control.state["engine_state"]=old_state
+        operator_control.state["events"]=old_events
+        operator_control.state["updated_at"]=old_updated
+
+
+@pytest.mark.anyio
+async def test_phase_e_demo_reset_refuses_unresolved_reservations(monkeypatch):
+    from app.services import operator_control
+    old_runtime=operator_control.runtime
+    old_state=operator_control.state["engine_state"]
+    old_events=list(operator_control.state["events"])
+    old_updated=operator_control.state["updated_at"]
+    risk=RiskManagementEngine(); risk.set_kill_switch(True,"paper halt")
+    class RepoStub:
+        async def engine_state(self,**kwargs): return True
+    class DemoLedgerStub:
+        def status(self): return {"active_reservations":1,"open_positions":0}
+        def set_kill_switch(self,*args,**kwargs): raise AssertionError("must not reset")
+    class RuntimeStub:
+        risk_engine=risk
+        repository=RepoStub()
+        demo_risk_ledger=DemoLedgerStub()
+        demo_risk_storage_ready=True
+        demo_risk_reconciliation={"complete":True}
+        def status(self): return {"state":"STOPPED"}
+    operator_control.set_runtime(RuntimeStub())
+    monkeypatch.setenv("CONTROL_API_TOKEN","test-control-token")
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await operator_control.reset_risk_kill_switch("test-control-token")
+        assert exc.value.status_code==409
+        assert risk.kill_switch_status()["active"] is True
+    finally:
+        operator_control.set_runtime(old_runtime)
+        operator_control.state["engine_state"]=old_state
+        operator_control.state["events"]=old_events
+        operator_control.state["updated_at"]=old_updated
+
+
+@pytest.mark.anyio
+async def test_phase_e_demo_reset_refuses_incomplete_restart_reconciliation(monkeypatch):
+    from app.services import operator_control
+    old_runtime=operator_control.runtime
+    old_state=operator_control.state["engine_state"]
+    old_events=list(operator_control.state["events"])
+    old_updated=operator_control.state["updated_at"]
+    risk=RiskManagementEngine(); risk.set_kill_switch(True,"paper halt")
+    class RepoStub:
+        async def engine_state(self,**kwargs): return True
+    class DemoLedgerStub:
+        def status(self): return {"active_reservations":0,"open_positions":0}
+        def set_kill_switch(self,*args,**kwargs): raise AssertionError("must not reset")
+    class RuntimeStub:
+        risk_engine=risk
+        repository=RepoStub()
+        demo_risk_ledger=DemoLedgerStub()
+        demo_risk_storage_ready=True
+        demo_risk_reconciliation={"complete":False}
+        def status(self): return {"state":"STOPPED"}
+    operator_control.set_runtime(RuntimeStub())
+    monkeypatch.setenv("CONTROL_API_TOKEN","test-control-token")
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await operator_control.reset_risk_kill_switch("test-control-token")
+        assert exc.value.status_code==409
+        assert risk.kill_switch_status()["active"] is True
+    finally:
+        operator_control.set_runtime(old_runtime)
+        operator_control.state["engine_state"]=old_state
+        operator_control.state["events"]=old_events
+        operator_control.state["updated_at"]=old_updated
