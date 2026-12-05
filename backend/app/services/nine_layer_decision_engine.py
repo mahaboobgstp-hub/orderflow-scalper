@@ -121,7 +121,7 @@ class NineLayerDecisionEngine:
                     candidates,key=lambda x: (0.45*x[1]+0.25*x[2]+0.20*x[3])
                 )
                 acceleration=_finite(market.get("volume_acceleration_ratio_5m"))
-                activity_strength=max(0,min(100,((acceleration or 1.0)-0.8)/0.8*100))
+                activity_strength=max(0,min(100,(acceleration-0.8)/0.8*100)) if acceleration is not None else 0
                 magnitude=max(0,min(100,0.45*extension_strength+0.25*persistence_strength+0.20*volume_strength+0.10*activity_strength))
                 z_score=magnitude if state=="BREAKOUT_UP" else -magnitude
                 z_reasons=["Breakout score grades extension, repeat interactions, relative cluster volume and activity acceleration"]
@@ -277,7 +277,7 @@ class NineLayerDecisionEngine:
         if isinstance(context,dict):
             btc_change=_finite(context.get("btc_change_pct")); breadth=_finite(context.get("breadth_pct"))
             avg_change=_finite(context.get("average_change_pct")); coverage=_finite(context.get("coverage_count"))
-            if btc_change is not None and breadth is not None and avg_change is not None:
+            if btc_change is not None and breadth is not None and avg_change is not None and coverage is not None and coverage>0:
                 btc_component=max(-100,min(100,btc_change/2.0*100))
                 breadth_component=max(-100,min(100,(breadth-50)*2))
                 average_component=max(-100,min(100,avg_change/1.0*100))
