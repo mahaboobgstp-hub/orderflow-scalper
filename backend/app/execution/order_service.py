@@ -708,7 +708,7 @@ class DemoOrderService:
         net_pnl = Decimal("0")
         for trade in trades:
             realized = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
-            commission = self._decimal(trade.get("commission", 0), "trade commission", allow_zero=True)
+            commission = self._decimal(trade.get("commission", 0), "trade commission")
             net_pnl += realized - commission
 
         protection = self.risk_ledger.protection_status(key)
