@@ -169,6 +169,24 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unexpected account open-orders response shape.")
         return result
 
+    async def get_all_orders(self, *, symbol: str, start_time_ms: int, end_time_ms: int, limit: int = 1000) -> list:
+        """Read authoritative order history for a bounded reconciliation window."""
+        sym = self._validate_symbol(symbol)
+        if isinstance(start_time_ms, bool) or isinstance(end_time_ms, bool):
+            raise BinanceDemoError("Order-history timestamps must be integers.")
+        start = int(start_time_ms)
+        end = int(end_time_ms)
+        size = int(limit)
+        if start < 0 or end < start or not 1 <= size <= 1000:
+            raise BinanceDemoError("Invalid order-history query window.")
+        result = await self._signed_request(
+            "GET", "/fapi/v1/allOrders",
+            {"symbol": sym, "startTime": start, "endTime": end, "limit": size},
+        )
+        if not isinstance(result, list):
+            raise BinanceDemoError("Unexpected order-history response shape.")
+        return result
+
 
     async def cancel_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
         sym = self._validate_symbol(symbol)
@@ -330,13 +348,22 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unexpected position-risk response shape.")
         return result
 
-    async def get_user_trades(self, *, symbol: str, order_id: str | int | None = None) -> list:
+    async def get_user_trades(self, *, symbol: str, order_id: str | int | None = None,
+                              start_time_ms: int | None = None, end_time_ms: int | None = None,
+                              limit: int = 1000) -> list:
         sym = self._validate_symbol(symbol)
         params = {"symbol": sym}
         if order_id is not None:
             if not str(order_id).strip():
                 raise BinanceDemoError("order_id must be non-empty.")
             params["orderId"] = str(order_id)
+        if start_time_ms is not None:
+            params["startTime"] = int(start_time_ms)
+        if end_time_ms is not None:
+            params["endTime"] = int(end_time_ms)
+        if not 1 <= int(limit) <= 1000:
+            raise BinanceDemoError("Trade-history limit must be between 1 and 1000.")
+        params["limit"] = int(limit)
         result = await self._signed_request("GET", "/fapi/v1/userTrades", params)
         if not isinstance(result, list):
             raise BinanceDemoError("Unexpected user-trades response shape.")
