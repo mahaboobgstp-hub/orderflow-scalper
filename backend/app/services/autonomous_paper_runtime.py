@@ -129,8 +129,9 @@ class AutonomousPaperRuntime:
                 except Exception:
                     book = None
                 received_ms = book.get("received_timestamp_ms") if isinstance(book, dict) else None
-                same_cycle = isinstance(received_ms, (int, float)) and math.isfinite(float(received_ms)) and (
-                    scan_started_at_ms is None or float(received_ms) >= float(scan_started_at_ms)
+                same_cycle = scan_started_at_ms is None or (
+                    isinstance(received_ms, (int, float)) and math.isfinite(float(received_ms))
+                    and float(received_ms) >= float(scan_started_at_ms)
                 )
                 if isinstance(book, dict) and book.get("synchronized") is True and book.get("stale") is False and not book.get("integrity_error") and same_cycle:
                     ready.add(symbol)
