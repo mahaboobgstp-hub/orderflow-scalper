@@ -311,7 +311,7 @@ async def lifespan(app: FastAPI):
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':3,'supabase_connected':database.connected})
-        await repository.engine_state(mode='DEMO_PAPER_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
+        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'PAPER_ONLY'})
         yield
     except Exception as exc:
