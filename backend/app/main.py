@@ -122,7 +122,11 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         stop_pct = float(config.get("initial_stop_loss_pct", 1.0))
         rr = float(config.get("min_risk_reward", 1.5))
         take_pct = min(99.0, stop_pct * rr)
-        requested_qty = min(float(settings.max_order_quantity), float(filters.get("max_quantity") or settings.max_order_quantity))
+        # Let the risk engine calculate the largest quantity allowed by the
+        # operator risk budget and notional cap. A global base-asset quantity
+        # ceiling is not portable across symbols (especially low-priced contracts).
+        # The exchange-specific max_quantity filter is enforced in Phase6RiskEngine.
+        requested_qty = None
         now_ms = int(time.time() * 1000)
 
         # Resolve leverage against the actual symbol-specific notional tier.
@@ -152,7 +156,17 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 filters=filters, now_ms=now_ms,
             )
             if sizing.get("status") != "SIZED":
-                return lifecycle.reject("PHASE_6_6_RISK_SIZING_REJECTED")
+                rejection = lifecycle.reject("PHASE_6_6_RISK_SIZING_REJECTED")
+                rejection["risk_sizing"] = sizing
+                rejection["risk_configuration"] = {
+                    "account_equity": equity, "risk_per_trade_pct": limits.max_risk_per_trade_pct,
+                    "max_position_notional_pct": limits.max_position_notional_pct,
+                    "requested_quantity_cap": requested_qty, "exchange_max_quantity": filters.get("max_quantity"),
+                    "min_quantity": filters.get("min_quantity"), "min_notional": filters.get("min_notional"),
+                    "quantity_step": filters.get("quantity_step"), "stop_loss_pct": stop_pct,
+                    "leverage": leverage,
+                }
+                return rejection
             size = sizing["sizing"]
             bracket = await client.get_leverage_bracket_for_notional(symbol=symbol, notional=float(size["notional"]))
             effective = min(requested_leverage, int(bracket["max_leverage"]), leverage)
