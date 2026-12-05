@@ -511,6 +511,7 @@ async def test_restart_reconciliation_rejects_nonfinite_exchange_position_amount
 @pytest.mark.asyncio
 async def test_historical_breach_prevents_overall_complete_when_no_active_positions(tmp_path):
     ledger = SQLiteRiskLedger(str(tmp_path / "historical-breach.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
     ledger.reserve_entry(
         idempotency_key="historical-breach",
         client_order_id="historical_breach_order",
