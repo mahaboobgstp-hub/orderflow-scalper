@@ -312,7 +312,15 @@ class AutonomousPaperRuntime:
         # Stage 6.2 converts only fully-qualified nine-layer signals into short-lived
         # Demo candidates. This boundary is read-only and cannot submit paper or
         # exchange orders; Stage 6.3 onward consumes the candidate separately.
-        candidate_market={**market,"book_update_id":book.get("last_update_id") if isinstance(book,dict) else None}
+        candidate_market={**market,"book_update_id":book.get("sequence") if isinstance(book,dict) else None}
+        if provenance:
+            candidate_market.update({
+                "scan_id":provenance.get("scan_id"),
+                "book_received_at_ms":provenance.get("book_received_at_ms"),
+                "trade_window_start_ms":provenance.get("trade_window_start_ms"),
+                "trade_window_end_ms":provenance.get("trade_window_end_ms"),
+            })
+            result["market_evidence"]=dict(provenance)
         result["signal_to_trade"]=self.signal_to_trade_engine.build_candidate(
             result,candidate_market,exchange=exchange,
             book_synchronized=bool(book and book.get("synchronized") is True and not book.get("integrity_error")),
