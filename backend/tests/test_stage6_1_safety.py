@@ -134,8 +134,8 @@ async def test_demo_client_lookup_cancel_and_position_reconciliation(monkeypatch
     assert await client.get_position_risk(symbol="BTCUSDT") == []
     assert calls[0] == ("GET", "/fapi/v1/order", {"symbol":"BTCUSDT","orderId":"123"})
     assert calls[1][2]["origClientOrderId"] == "entry_abc"
-    assert calls[3][0] == "DELETE"
-    assert calls[4][1] == "/fapi/v2/positionRisk"
+    assert calls[4][0] == "DELETE"
+    assert calls[5][1] == "/fapi/v2/positionRisk"
 
 
 @pytest.mark.asyncio
