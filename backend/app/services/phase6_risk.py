@@ -130,8 +130,11 @@ class Phase6RiskEngine:
         step = _finite(filters.get("quantity_step", 0.000001))
         min_qty = _finite(filters.get("min_quantity", 0.0))
         min_notional = _finite(filters.get("min_notional", 0.0))
-        if step is None or step <= 0 or min_qty is None or min_qty < 0 or min_notional is None or min_notional < 0:
+        max_qty = _finite(filters.get("max_quantity")) if filters.get("max_quantity") is not None else None
+        if step is None or step <= 0 or min_qty is None or min_qty < 0 or min_notional is None or min_notional < 0 or (filters.get("max_quantity") is not None and (max_qty is None or max_qty <= 0)):
             return self._rejected(["INVALID_EXCHANGE_FILTERS"])
+        if max_qty is not None:
+            quantity = min(quantity, max_qty)
         quantity = _floor_step(quantity, step)
         notional = quantity * entry
         risk_cash = quantity * unit_risk

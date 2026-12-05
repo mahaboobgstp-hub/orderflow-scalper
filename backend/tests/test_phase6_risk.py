@@ -123,3 +123,27 @@ def test_status_is_demo_only_and_execution_disabled():
     assert status["exchange_order_submission"] is False
     assert status["paper_order_submission"] is False
     assert status["live_execution_enabled"] is False
+
+
+def test_exchange_max_quantity_is_enforced_without_global_symbol_blind_cap():
+    data = candidate()
+    data["symbol"] = "LOWPRICEUSDT"
+    data["reference_price"] = 0.01
+    result = Phase6RiskEngine(limits=RiskLimits(max_risk_per_trade_pct=0.5, max_position_notional_pct=25)).calculate(
+        data, account_equity=10000, stop_loss_pct=1, leverage=3,
+        filters={"quantity_step":"1","min_quantity":"1","max_quantity":"100000","min_notional":"5","price_tick":"0.0001"},
+        now_ms=1000,
+    )
+    assert result["status"] == "SIZED"
+    assert result["sizing"]["quantity"] <= 100000
+    assert result["sizing"]["notional"] >= 5
+
+
+def test_exchange_max_quantity_filter_is_fail_closed_when_invalid():
+    result = Phase6RiskEngine().calculate(
+        candidate(), account_equity=10000,
+        filters={"quantity_step":"0.01","min_quantity":"0.01","min_notional":"10","max_quantity":"0"},
+        now_ms=1000,
+    )
+    assert result["status"] == "BLOCKED"
+    assert "INVALID_EXCHANGE_FILTERS" in result["blockers"]
