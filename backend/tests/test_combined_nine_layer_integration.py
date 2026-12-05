@@ -62,7 +62,11 @@ def test_l6_conditions_block_entry(engine,market):
 def test_risk_blocker_rejects_strong_signal(engine):
     r=engine.evaluate("BTCUSDT",strong_buy_inputs(),{"allowed":False,"blockers":["DAILY_LOSS_LIMIT_REACHED"]})
     assert r["decision"]=="REJECT"
-    assert r["layers"]["risk_execution"]["direction"]=="BLOCK"
+    gate=r["layers"]["risk_execution"]
+    assert gate["direction"]=="NEUTRAL"
+    assert gate["score"]==0 and gate["confidence"]==0
+    assert gate["data"]["gate_status"]=="BLOCK"
+    assert gate["data"]["directional_contribution"]==0
 
 def test_momentum_direction_independent_of_trade_delta(engine):
     x=strong_buy_inputs()
@@ -140,3 +144,24 @@ def test_absorption_current_tape_score_is_exposed_to_layer(engine):
     assert layer["available"] is True
     assert layer["score"]==80.0
     assert any("CURRENT_WINDOW_TRADE_TAPE" in reason for reason in layer["reasons"])
+
+
+def test_l9_never_changes_directional_score_or_consensus(engine):
+    inputs=strong_buy_inputs()
+    allowed=engine.evaluate("BTCUSDT",inputs,allow_risk())
+    blocked=engine.evaluate("BTCUSDT",inputs,{"allowed":False,"blockers":["DAILY_LOSS_LIMIT_REACHED"]})
+    assert allowed["score"]==blocked["score"]
+    assert allowed["consensus_ratio"]==blocked["consensus_ratio"]
+    assert allowed["decision"]=="BUY"
+    assert blocked["decision"]=="REJECT"
+    for result,status in ((allowed,"PASS"),(blocked,"BLOCK")):
+        gate=result["layers"]["risk_execution"]
+        assert gate["score"]==0
+        assert gate["direction"]=="NEUTRAL"
+        assert gate["data"]["gate_status"]==status
+        assert gate["data"]["directional_contribution"]==0
+
+
+def test_l9_weight_is_forced_to_zero_even_for_legacy_config():
+    e=NineLayerDecisionEngine({"layer_weights":{"risk_execution":8}})
+    assert e.weights["risk_execution"]==0
