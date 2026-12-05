@@ -73,6 +73,7 @@ class Phase6RiskEngine:
         requested_quantity: Any = None,
         filters: dict[str, Any] | None = None,
         now_ms: int | None = None,
+        max_adverse_slippage_pct: Any = 0.25,
     ) -> dict[str, Any]:
         now = int(now_ms if now_ms is not None else time.time() * 1000)
         filters = filters if isinstance(filters, dict) else {}
@@ -104,7 +105,11 @@ class Phase6RiskEngine:
         if blockers:
             return self._rejected(blockers)
 
+        slippage_pct = _finite(max_adverse_slippage_pct)
+        if slippage_pct is None or not 0 <= slippage_pct <= 2:
+            return self._rejected(["INVALID_MAX_ADVERSE_SLIPPAGE_PERCENT"])
         stop = entry * (1 - stop_pct / 100) if side == "BUY" else entry * (1 + stop_pct / 100)
+        worst_entry = entry * (1 + slippage_pct / 100) if side == "BUY" else entry * (1 - slippage_pct / 100)
         tick = _finite(filters.get("price_tick", 0.0))
         if tick is None or tick < 0:
             return self._rejected(["INVALID_EXCHANGE_FILTERS"])
@@ -116,11 +121,20 @@ class Phase6RiskEngine:
             stop = float((stop_dec / tick_dec).to_integral_value(rounding=rounding) * tick_dec)
         if (side == "BUY" and not 0 < stop < entry) or (side == "SELL" and not 0 < entry < stop):
             return self._rejected(["STOP_NOT_PROTECTIVE_AFTER_TICK_ROUNDING"])
-        unit_risk = abs(entry - stop) + (entry + stop) * self.fee_rate
+        # Size against an adverse executable fill, not the optimistic reference.
+        # This leaves headroom so a modest market-order slip cannot breach the
+        # durable exposure or per-trade risk ceilings after the fill.
+        unit_risk = abs(worst_entry - stop) + (worst_entry + stop) * self.fee_rate
         risk_budget = equity * self.limits.max_risk_per_trade_pct / 100
-        notional_cap = equity * self.limits.max_position_notional_pct / 100
+        # A single position must fit both its own notional ceiling and the
+        # account-wide exposure ceiling; the durable reservation remains the
+        # atomic arbiter when other positions consume part of that budget.
+        notional_cap = equity * min(
+            self.limits.max_position_notional_pct,
+            self.limits.max_total_exposure_pct,
+        ) / 100
         qty_by_risk = risk_budget / unit_risk
-        qty_by_notional = notional_cap / entry
+        qty_by_notional = notional_cap / worst_entry
         quantity = min(qty_by_risk, qty_by_notional)
         requested = _finite(requested_quantity) if requested_quantity is not None else None
         if requested_quantity is not None and (requested is None or requested <= 0):
@@ -136,7 +150,7 @@ class Phase6RiskEngine:
         if max_qty is not None:
             quantity = min(quantity, max_qty)
         quantity = _floor_step(quantity, step)
-        notional = quantity * entry
+        notional = quantity * worst_entry
         risk_cash = quantity * unit_risk
         if quantity <= 0 or quantity < min_qty:
             return self._rejected(["RISK_SIZED_QUANTITY_BELOW_EXCHANGE_MINIMUM"])
@@ -154,6 +168,8 @@ class Phase6RiskEngine:
                 "symbol": str(candidate.get("symbol", "")).upper(),
                 "side": side,
                 "entry_price": entry,
+                "worst_case_entry_price": worst_entry,
+                "max_adverse_slippage_pct": slippage_pct,
                 "stop_loss_price": stop,
                 "quantity": quantity,
                 "leverage": lev,

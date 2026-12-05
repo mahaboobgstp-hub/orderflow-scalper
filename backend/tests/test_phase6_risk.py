@@ -43,11 +43,25 @@ def test_risk_sizing_caps_by_risk_budget_and_position_notional():
                               now_ms=1000)
     assert result["status"] == "SIZED"
     sizing = result["sizing"]
-    assert sizing["quantity"] == 25.0
-    assert sizing["notional"] == 2500
+    assert sizing["quantity"] <= 25.0
+    assert sizing["notional"] <= 2500
+    assert sizing["worst_case_entry_price"] == pytest.approx(100.25)
+    assert sizing["max_adverse_slippage_pct"] == pytest.approx(0.25)
     assert sizing["risk_cash"] <= sizing["risk_budget_cash"]
     assert sizing["stop_loss_price"] == 99
     assert result["exchange_order_submission"] is False
+
+
+def test_adverse_slippage_buffer_caps_quantity_below_exposure_ceiling():
+    result = Phase6RiskEngine(limits=RiskLimits(max_position_notional_pct=10)).calculate(
+        candidate(), account_equity=10000, stop_loss_pct=1,
+        filters={"quantity_step":"0.001","min_quantity":"0.001","min_notional":"1"},
+        now_ms=1000, max_adverse_slippage_pct=0.25,
+    )
+    assert result["status"] == "SIZED"
+    sizing = result["sizing"]
+    assert sizing["quantity"] * sizing["worst_case_entry_price"] <= sizing["max_position_notional_cash"] + 1e-8
+    assert sizing["quantity"] * 100.20 <= sizing["max_position_notional_cash"] + 1e-8
 
 
 @pytest.mark.parametrize("patch,expected", [
