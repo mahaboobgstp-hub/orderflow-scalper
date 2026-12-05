@@ -154,5 +154,44 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decision.captured["imbalance"]["metrics"]["weighted_imbalance"], 0.25)
 
 
+    async def test_runtime_waits_for_fresh_synchronized_books_before_evaluation(self):
+        class MarketData:
+            def __init__(self):
+                self.ready = {"BTCUSDT": False, "ETHUSDT": True}
+
+            def get_book(self, exchange, symbol):
+                if not self.ready.get(symbol):
+                    return {"synchronized": False, "stale": False}
+                return {"synchronized": True, "stale": False, "integrity_error": None}
+
+        runtime = object.__new__(AutonomousPaperRuntime)
+        runtime.market_data = MarketData()
+
+        async def make_ready():
+            await asyncio.sleep(0.05)
+            runtime.market_data.ready["BTCUSDT"] = True
+
+        task = asyncio.create_task(make_ready())
+        result = await runtime._wait_for_order_books(
+            ["BTCUSDT", "ETHUSDT"], timeout_seconds=0.5
+        )
+        await task
+        self.assertEqual(result["ready"], ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(result["waiting"], [])
+
+    async def test_runtime_reports_symbols_whose_books_do_not_synchronize(self):
+        class MarketData:
+            def get_book(self, exchange, symbol):
+                return {"synchronized": False, "stale": False}
+
+        runtime = object.__new__(AutonomousPaperRuntime)
+        runtime.market_data = MarketData()
+        result = await runtime._wait_for_order_books(
+            ["BTCUSDT"], timeout_seconds=0.01
+        )
+        self.assertEqual(result["ready"], [])
+        self.assertEqual(result["waiting"], ["BTCUSDT"])
+
+
 if __name__ == "__main__":
     unittest.main()
