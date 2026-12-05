@@ -19,7 +19,7 @@ Every resulting decision carries its scan ID, book update sequence, book receive
 
 ## Subscription startup
 
-The qualified symbol set remains unbounded by a fixed top-N ceiling. WebSocket/TLS handshakes are throttled to a bounded concurrency of 12 to avoid launching a large burst of simultaneous connections. This is a connection-startup safeguard, not a symbol limit. The current transport still maintains per-symbol streams; a shared multiplexed-stream implementation is a separate architectural step and must be proven against Binance's Futures Demo depth-sequence rules before replacing the validated per-symbol synchronizer.
+The qualified symbol set remains unbounded by a fixed top-N ceiling. Symbols are assigned to eight stable hash buckets; each bucket uses one Binance Futures Demo combined WebSocket carrying depth and aggregate-trade streams for its members. Only buckets whose membership changes are restarted between scans. TLS/WebSocket handshakes are bounded to 12 concurrent attempts, and REST depth snapshots are bounded to 8 concurrent requests. Each symbol retains its own REST snapshot, sequence bridge, continuity checks, stale timer, and recovery state. Reconnects create empty per-symbol event queues so deltas from an old socket cannot leak into a new snapshot. The 8 buckets are connection groups, not an 8-symbol or 20-symbol limit.
 
 ## Operator visibility
 
