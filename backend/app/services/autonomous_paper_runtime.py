@@ -28,7 +28,7 @@ class AutonomousPaperRuntime:
 
     def status(self):
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY","automatic_exchange_order_execution":False,"demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"automatic_paper_execution":self.config.get("entry_mode")=="AUTONOMOUS_PAPER","demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
+            "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":False,"demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"automatic_paper_execution":False,"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,"last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
@@ -99,7 +99,7 @@ class AutonomousPaperRuntime:
         symbol=str(market.get("symbol","")).upper()
         if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine: return None
         cfg=self.config
-        exchange_order=["binance"] if cfg.get("entry_mode") == "AUTONOMOUS_DEMO" else [x for x in ("binance","bybit","delta") if self.config.get("exchange_enabled",{}).get(x,True)]
+        exchange_order=["binance"]
         book=None; trades=[]; exchange=None
         for ex in exchange_order:
             candidate=self.market_data.get_book(ex,symbol)
@@ -182,45 +182,10 @@ class AutonomousPaperRuntime:
             book_synchronized=bool(book and book.get("synchronized") is True and not book.get("integrity_error")),
             book_stale=bool(not book or book.get("stale") is True),
         )
-        # Convert decision into a guarded PAPER-only simulated order. No exchange
-        # API or demo/live order endpoint is called from this runtime.
-        session_allowed=True; session_blockers=[]
-        if self.validation_session:
-            session_allowed,session_blockers=self.validation_session.entry_gate(result.get("side","NEUTRAL"),bool(book),equity,positions)
-        result["controlled_session_gate"]={"allowed":session_allowed,"blockers":session_blockers,"session_state":self.validation_session.state if self.validation_session else "NOT_CONFIGURED"}
-        if result.get("entry_eligible") and not risk_blockers and session_allowed and cfg.get("entry_mode", "AUTONOMOUS_PAPER") == "AUTONOMOUS_PAPER":
-            side="long" if result.get("side")=="BUY" else "short"
-            price=float(market.get("last_price") or 0)
-            stop_pct=float(cfg.get("initial_stop_loss_pct",cfg.get("trailing_stop_pct",1.0)))
-            stop_price=price*(1-stop_pct/100) if side=="long" else price*(1+stop_pct/100)
-            sizing=self.risk_engine.calculate({"symbol":symbol,"account_equity":equity,"entry_price":price,
-                "stop_loss_price":stop_price,"side":side,"risk_per_trade_pct":min(float(cfg.get("risk_per_trade_pct",0.5)),float(self.validation_session.config_values.get("max_single_trade_risk_pct",0.5)) if self.validation_session else 0.5),
-                "leverage":min(float(cfg.get("max_leverage",1)),5,float(self.validation_session.config_values.get("max_leverage",5)) if self.validation_session else 5),"max_position_notional_pct":cfg.get("max_position_notional_pct",25),"fee_rate":self.paper_engine.fee_rate})
-            if sizing.get("position_quantity",0)>0:
-                qty=float(sizing["position_quantity"])
-                post_sizing_gate=self.risk_engine.evaluate_runtime_gate(account_equity=equity,closed_trades=self.paper_engine.closed_trades,
-                    orders=self.paper_engine.orders,positions=self.paper_engine.positions,symbol=symbol,config=cfg,synchronized_book=bool(book),
-                    proposed_trade_risk_cash=abs(price-stop_price)*qty+qty*(price+stop_price)*self.paper_engine.fee_rate,proposed_notional=price*qty,proposed_leverage=float(sizing.get("leverage",1)),risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
-                result["post_sizing_risk_gate"]=post_sizing_gate
-                if not post_sizing_gate["allowed"]:
-                    result["paper_execution"]={"status":"REJECTED","reason":"Post-sizing risk gate rejected the entry","blockers":post_sizing_gate["blockers"],"sizing":sizing}
-                else:
-                    try:
-                        self.paper_engine.submit({"symbol":symbol,"side":side,"quantity":qty,"price":price,
-                            "leverage":sizing["leverage"],"stop_loss_price":stop_price,
-                            "tsl_enabled":bool(cfg.get("trailing_stop_enabled",True)),
-                            "tsl_distance_pct":float(cfg.get("trailing_stop_pct",1.0)),
-                            "ttp_enabled":bool(cfg.get("trailing_take_profit_enabled",True)),
-                            "ttp_activation_pct":float(cfg.get("trailing_take_profit_activation_pct",1.0)),
-                            "ttp_trail_pct":float(cfg.get("trailing_take_profit_pct",0.5))})
-                        result["paper_execution"]={"status":"SIMULATED_OPEN","sizing":sizing,"final_risk_gate":"PASSED"}
-                        if self.validation_session: self.validation_session.record_entry(symbol,side,{"decision_score":result.get("score")})
-                    except (ValueError,TypeError) as exc:
-                        result["paper_execution"]={"status":"REJECTED","reason":str(exc)}
-            else:
-                result["paper_execution"]={"status":"REJECTED","reason":"Risk sizing returned zero quantity","sizing":sizing}
-        else:
-            result["paper_execution"]={"status":"NOT_EXECUTED","reason":"Decision, risk gate, or controlled-session gate did not permit entry","session_blockers":session_blockers}
+        # Binance Futures Demo is the only autonomous execution mode.
+        # Controlled paper-session gating and simulated paper order submission
+        # are intentionally excluded from this runtime.
+        result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Awaiting Demo candidate qualification"}
         result["evaluated_at"] = time.time()
         return result
 
@@ -324,7 +289,7 @@ class AutonomousPaperRuntime:
                         result=self._evaluate_symbol(market,broader)
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
-                            if (self.demo_execution_callback and self.config.get("entry_mode") == "AUTONOMOUS_DEMO"
+                            if (self.demo_execution_callback
                                 and self.config.get("demo_auto_execution_enabled") is True
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                                 symbol=str(candidate.get("symbol","")).upper()
