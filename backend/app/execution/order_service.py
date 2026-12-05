@@ -654,7 +654,12 @@ class DemoOrderService:
         orders, API errors, or any mismatch remain unresolved and fail closed.
         """
         snapshot = self.risk_ledger.recover_after_restart()
-        reservations = snapshot.get("active_reservations", [])
+        # SQLite and PostgreSQL adapters expose the same active rows under
+        # different legacy keys; normalize both so UNKNOWN reservations are
+        # never skipped during startup recovery.
+        reservations = snapshot.get("active_reservations")
+        if reservations is None:
+            reservations = snapshot.get("reservations", [])
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
