@@ -1,6 +1,6 @@
 """Operator-controlled nine-layer runtime for Binance Futures Demo execution."""
 from __future__ import annotations
-import asyncio, time, logging, math
+import asyncio, time, logging, math, uuid
 from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
@@ -115,8 +115,8 @@ class AutonomousPaperRuntime:
         try: return detector.analyze(book,trades,*args)
         except (ValueError,TypeError,KeyError,OverflowError): return None
 
-    async def _wait_for_order_books(self, symbols, timeout_seconds=3.0):
-        """Wait briefly for newly subscribed books to become synchronized and fresh."""
+    async def _wait_for_order_books(self, symbols, timeout_seconds=5.0, scan_started_at_ms=None):
+        """Wait for synchronized books that have advanced during this scan cycle."""
         requested = list(dict.fromkeys(str(s).upper() for s in symbols if s))
         deadline = time.monotonic() + max(0.0, float(timeout_seconds))
         ready = set()
@@ -128,24 +128,85 @@ class AutonomousPaperRuntime:
                     book = self.market_data.get_book("binance", symbol) if self.market_data else None
                 except Exception:
                     book = None
-                if (isinstance(book, dict) and book.get("synchronized") is True
-                    and book.get("stale") is False and not book.get("integrity_error")):
+                received_ms = book.get("received_timestamp_ms") if isinstance(book, dict) else None
+                same_cycle = isinstance(received_ms, (int, float)) and math.isfinite(float(received_ms)) and (
+                    scan_started_at_ms is None or float(received_ms) >= float(scan_started_at_ms)
+                )
+                if isinstance(book, dict) and book.get("synchronized") is True and book.get("stale") is False and not book.get("integrity_error") and same_cycle:
                     ready.add(symbol)
             if len(ready) == len(requested) or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(0.1)
         return {"ready": sorted(ready), "waiting": sorted(set(requested) - ready)}
 
-    def _evaluate_symbol(self, market, broader_context):
-        symbol=str(market.get("symbol","")).upper()
-        if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine: return None
-        cfg=self.config
-        exchange_order=["binance"]
-        book=None; trades=[]; exchange=None
-        for ex in exchange_order:
-            candidate=self.market_data.get_book(ex,symbol)
+    def _capture_cycle_evidence(self, symbols, scan_id, scan_started_at_ms):
+        """Freeze book and trade evidence once for a scan; reject pre-scan book snapshots."""
+        captured_at_ms = int(time.time() * 1000)
+        snapshots, rejected = {}, {}
+        for raw_symbol in symbols:
+            symbol = str(raw_symbol).upper()
+            book = self.market_data.get_book("binance", symbol) if self.market_data else None
+            if not isinstance(book, dict):
+                rejected[symbol] = "BOOK_MISSING"
+                continue
+            received_ms = book.get("received_timestamp_ms")
+            if book.get("synchronized") is not True or book.get("stale") is not False or book.get("integrity_error"):
+                rejected[symbol] = "BOOK_NOT_SYNCHRONIZED_FRESH"
+                continue
+            if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
+                rejected[symbol] = "BOOK_TIMESTAMP_MISSING"
+                continue
+            if float(received_ms) < float(scan_started_at_ms):
+                rejected[symbol] = "BOOK_FROM_PREVIOUS_SCAN_CYCLE"
+                continue
+            if float(received_ms) > captured_at_ms + 1000:
+                rejected[symbol] = "BOOK_TIMESTAMP_IN_FUTURE"
+                continue
+            recent = self.market_data.get_recent_trades("binance", symbol, 500) if self.market_data else []
+            trades = [
+                t for t in recent if isinstance(t, dict)
+                and isinstance(t.get("received_timestamp_ms"), (int, float))
+                and math.isfinite(float(t["received_timestamp_ms"]))
+                and float(scan_started_at_ms) <= float(t["received_timestamp_ms"]) <= captured_at_ms
+            ]
+            snapshots[symbol] = {
+                "book": book, "trades": trades,
+                "provenance": {
+                    "scan_id": scan_id, "scan_started_at_ms": int(scan_started_at_ms),
+                    "book_received_at_ms": int(received_ms), "book_update_id": book.get("sequence"),
+                    "trade_window_start_ms": int(scan_started_at_ms),
+                    "trade_window_end_ms": captured_at_ms, "trade_count": len(trades),
+                    "captured_at_ms": captured_at_ms,
+                },
+            }
+        return {"snapshots": snapshots, "rejected": rejected, "captured_at_ms": captured_at_ms}
+
+    def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None):
+        symbol = str(market.get("symbol", "")).upper()
+        if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine:
+            return None
+        cfg = self.config
+        book = None
+        trades = []
+        exchange = None
+        provenance = {}
+        if isinstance(evidence_snapshot, dict):
+            book = evidence_snapshot.get("book")
+            trades = evidence_snapshot.get("trades", [])
+            provenance = evidence_snapshot.get("provenance", {})
+            if (not isinstance(book, dict) or book.get("synchronized") is not True
+                or book.get("stale") is not False or book.get("integrity_error")
+                or not provenance.get("scan_id")):
+                return None
+            exchange = "binance"
+        else:
+            # Direct diagnostic/test invocation only. The autonomous scan loop always
+            # supplies a frozen, scan-scoped evidence snapshot.
+            candidate = self.market_data.get_book("binance", symbol)
             if candidate and candidate.get("synchronized") and not candidate.get("stale") and not candidate.get("integrity_error"):
-                book=candidate; exchange=ex; trades=self.market_data.get_recent_trades(ex,symbol,500); break
+                book = candidate
+                exchange = "binance"
+                trades = self.market_data.get_recent_trades("binance", symbol, 500)
         depth_usd=None
         if isinstance(book,dict):
             try:
@@ -329,6 +390,8 @@ class AutonomousPaperRuntime:
                     if hasattr(self.scanner,"min_quote_volume_usdt"):
                         self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
                     scan=await self.scanner.scan(limit=None,include_rejected=False)
+                    scan_id = uuid.uuid4().hex
+                    scan_started_at_ms = int(self._scan_started_at * 1000)
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
@@ -342,8 +405,9 @@ class AutonomousPaperRuntime:
                     # Subscribing a stream is not the same as having a usable book.
                     # Wait briefly for sequence synchronization before evaluating
                     # directional layers; never score a symbol from an unready book.
-                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=3.0)
-                    ready_symbols = set(feed_readiness["ready"])
+                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=5.0, scan_started_at_ms=scan_started_at_ms)
+                    cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, scan_started_at_ms)
+                    ready_symbols = set(cycle_evidence["snapshots"])
                     for market in markets:
                         symbol=market.get("symbol"); price=market.get("last_price")
                         if symbol and price:
@@ -360,13 +424,13 @@ class AutonomousPaperRuntime:
                     breadth=scan.get("market_breadth") if isinstance(scan,dict) else None
                     scan_timestamp_ms=scan.get("scanned_at_ms") if isinstance(scan,dict) else None
                     breadth_age_seconds=max(0.0,(time.time()*1000-float(scan_timestamp_ms))/1000) if isinstance(scan_timestamp_ms,(int,float)) and math.isfinite(float(scan_timestamp_ms)) else None
-                    broader={**breadth,"age_seconds":breadth_age_seconds,
+                    broader={**breadth,"age_seconds":breadth_age_seconds,"scan_id":scan_id,
                         "source":"binance_demo_usdt_perpetual_market_breadth"} if isinstance(breadth,dict) and breadth.get("btc_change_pct") is not None and breadth.get("coverage_count",0)>0 else None
                     decision_rows=[]
                     for market in filtered:
                         if str(market.get("symbol", "")).upper() not in ready_symbols:
                             continue
-                        result=self._evaluate_symbol(market,broader)
+                        result=self._evaluate_symbol(market,broader,cycle_evidence["snapshots"].get(str(market.get("symbol","")).upper()))
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
                             if (self.demo_execution_callback
@@ -401,7 +465,9 @@ class AutonomousPaperRuntime:
                     # background worker. Slow persistence must not hold the
                     # market scanner's next 30-second cycle hostage.
                     self._queue_decision_persistence(decision_rows)
-                    self._last_scan={"scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
+                    self._last_scan={"scan_id":scan_id,"scan_started_at_ms":scan_started_at_ms,
+                        "evidence_captured_at_ms":cycle_evidence["captured_at_ms"],"evidence_rejected":cycle_evidence["rejected"],
+                        "scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
                         "shortlist_count":len(filtered),
                         "order_book_readiness":{"requested":len(feed_symbols),"ready":len(feed_readiness["ready"]),
                             "waiting":len(feed_readiness["waiting"]),"waiting_symbols":feed_readiness["waiting"][:30]},
