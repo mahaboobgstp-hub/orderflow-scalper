@@ -1,6 +1,7 @@
 import pytest
 
 from app.execution.order_service import DemoOrderService, OrderRejected
+from app.execution.binance_demo_client import BinanceDemoError
 from app.execution.risk_ledger import SQLiteRiskLedger
 
 
@@ -160,6 +161,15 @@ class FakeRecoveryClient:
 
     async def get_all_open_orders(self):
         return self.open_orders
+
+    async def get_open_orders(self, **kwargs):
+        return self.open_orders
+
+    async def get_all_orders(self, **kwargs):
+        return []
+
+    async def get_user_trades(self, **kwargs):
+        return []
 
 
 @pytest.mark.asyncio
@@ -365,4 +375,62 @@ async def test_restart_reconciliation_rejects_nonfinite_exchange_position_amount
     result = await service.reconcile_persisted_state()
     assert result["complete"] is False
     assert "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION" in str(result["failures"])
+    assert ledger.kill_switch_status()["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_unknown_reservation_releases_only_after_exchange_proves_order_absent(tmp_path):
+    class MissingOrderClient(FakeRecoveryClient):
+        def __init__(self):
+            super().__init__(positions=[{"symbol":"ZECUSDT","positionAmt":"0"}])
+
+        async def get_order(self, **kwargs):
+            raise BinanceDemoError('Binance Demo API error (400): {"code":-2013,"msg":"Order does not exist."}')
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "unknown-absent.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="unknown-absent",
+        client_order_id="unknown_absent",
+        symbol="ZECUSDT", side="BUY", quantity=0.001,
+        entry_price=823.86, stop_loss_price=815.62,
+        leverage=1, equity=12000,
+    )
+    ledger.mark_unknown("unknown-absent")
+    service = DemoOrderService(client=MissingOrderClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+    assert result["failures"] == [], result["failures"]
+    assert result["complete"] is True, result
+    assert result["reconciled"] == 1
+    assert ledger.get_reservation("unknown-absent")["status"] == "RELEASED"
+    assert ledger.kill_switch_status()["active"] is True
+    assert result["kill_switch_cleared"] is False
+
+
+@pytest.mark.asyncio
+async def test_unknown_reservation_stays_halted_when_trade_evidence_exists(tmp_path):
+    class AmbiguousOrderClient(FakeRecoveryClient):
+        def __init__(self):
+            super().__init__(positions=[{"symbol":"ZECUSDT","positionAmt":"0"}])
+
+        async def get_order(self, **kwargs):
+            raise BinanceDemoError('Binance Demo API error (400): {"code":-2013,"msg":"Order does not exist."}')
+
+        async def get_user_trades(self, **kwargs):
+            return [{"id":1,"qty":"0.001","quoteQty":"0.82","time":12345}]
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "unknown-trade-evidence.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="unknown-trade-evidence",
+        client_order_id="unknown_trade_evidence",
+        symbol="ZECUSDT", side="BUY", quantity=0.001,
+        entry_price=823.86, stop_loss_price=815.62,
+        leverage=1, equity=12000,
+    )
+    ledger.mark_unknown("unknown-trade-evidence")
+    service = DemoOrderService(client=AmbiguousOrderClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is False
+    assert ledger.get_reservation("unknown-trade-evidence")["status"] == "UNKNOWN"
     assert ledger.kill_switch_status()["active"] is True

@@ -20,13 +20,22 @@ class AutonomousPaperRuntime:
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         self._task=None; self._running=False; self._paused=False
-        self._run_duration_seconds=int(self.config.get("run_duration_seconds",3600))
+        self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
         self._run_deadline_monotonic=None; self._run_remaining_seconds=float(self._run_duration_seconds)
         self._run_expires_at=None; self._stop_reason=None
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None; self._scan_started_at=None
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
         self._pending_persistence_by_symbol={}
         self._persistence_task=None
+
+    def _demo_risk_status(self):
+        ledger = getattr(self, "demo_risk_ledger", None)
+        if ledger is None:
+            return {"active": False, "reason": None, "verified": False}
+        try:
+            return {**ledger.kill_switch_status(), "verified": True}
+        except Exception:
+            return {"active": True, "reason": "PERSISTENT_RISK_LEDGER_UNAVAILABLE", "verified": False}
 
     def status(self):
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
@@ -44,7 +53,10 @@ class AutonomousPaperRuntime:
             "run_duration_seconds":self._run_duration_seconds,
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
-            "risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},"guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
+            "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},
+            "paper_risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},
+            "demo_risk_reconciliation":getattr(self,"demo_risk_reconciliation",None),
+            "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     def apply_config(self,config):
         self.config=dict(config)

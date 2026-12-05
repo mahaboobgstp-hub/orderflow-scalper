@@ -84,7 +84,7 @@ state: dict[str, Any] = {
         "min_liquidity_usd": 50000,
         "min_24h_volume_usd": 10000000,
         "scanner_interval_seconds": 30,
-        "run_duration_seconds": 3600,
+        "run_duration_seconds": 604800,
         "max_watchlist_symbols": 30,
         "market_regime_filter_enabled": True,
         "exchange_enabled": {"binance": True, "bybit": False, "delta": False},
@@ -285,15 +285,40 @@ async def reset_risk_kill_switch(x_control_token: str | None = Header(default=No
     repository=getattr(runtime,"repository",None)
     if not repository or not hasattr(repository,"engine_state"):
         raise HTTPException(status_code=503, detail="Persistent risk-control storage is unavailable; kill switch remains active.")
+
+    demo_ledger=getattr(runtime,"demo_risk_ledger",None)
+    demo_reset=None
+    if demo_ledger is not None:
+        if getattr(runtime,"demo_risk_storage_ready",False) is not True:
+            raise HTTPException(status_code=503,detail="Verified PostgreSQL Demo risk storage is unavailable; reset is blocked.")
+        reconciliation=getattr(runtime,"demo_risk_reconciliation",None) or {}
+        if reconciliation.get("complete") is not True:
+            raise HTTPException(status_code=409,detail="Binance Demo restart reconciliation is incomplete; persistent kill switch remains active.")
+        try:
+            ledger_status=demo_ledger.status()
+        except Exception as exc:
+            raise HTTPException(status_code=503,detail="Could not verify the persistent Demo risk ledger; reset is blocked.") from exc
+        if int(ledger_status.get("active_reservations",0)) != 0 or int(ledger_status.get("open_positions",0)) != 0:
+            raise HTTPException(status_code=409,detail="Active Demo reservations or positions remain; persistent kill switch cannot be reset.")
+        try:
+            demo_reset=demo_ledger.set_kill_switch(False,"OPERATOR_RESET_AFTER_VERIFIED_RECONCILIATION")
+        except Exception as exc:
+            raise HTTPException(status_code=503,detail="Persistent Demo kill-switch reset failed; execution remains blocked.") from exc
+
     try:
         persisted=await repository.engine_state(status="stopped",execution_enabled=False,state={"risk_kill_switch":{"active":False,"reason":None}})
     except Exception:
         persisted=False
     if not persisted:
+        if demo_ledger is not None:
+            try:
+                demo_ledger.set_kill_switch(True,"OPERATOR_RESET_PERSISTENCE_FAILED")
+            except Exception:
+                pass
         raise HTTPException(status_code=503,detail="Could not persist risk halt reset; kill switch remains active.")
     result=engine.set_kill_switch(False)
-    _event("risk_kill_switch_reset", result)
-    return {"reset":True,"persisted":True,"kill_switch":result,"engine_state":state["engine_state"]}
+    _event("risk_kill_switch_reset", {"paper":result,"demo":demo_reset})
+    return {"reset":True,"persisted":True,"kill_switch":result,"demo_kill_switch":demo_reset,"engine_state":state["engine_state"]}
 
 @router.post("/watchlist/add")
 def watchlist_add(request: WatchlistRequest, x_control_token: str | None = Header(default=None)):
