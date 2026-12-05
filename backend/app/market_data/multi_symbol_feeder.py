@@ -117,7 +117,6 @@ class MultiSymbolOrderBookFeeder:
 
     async def _run_group_forever(self, group_id: int, symbols: list[str], stop_event: asyncio.Event):
         """One Binance combined-stream socket carries depth and aggTrade for a symbol group."""
-        queues = {symbol: asyncio.Queue() for symbol in symbols}
         streams = {symbol: self.streams[symbol] for symbol in symbols}
         stream_names = []
         for symbol in symbols:
@@ -126,6 +125,9 @@ class MultiSymbolOrderBookFeeder:
         stream_url = "wss://demo-fstream.binance.com/stream?streams=" + "/".join(stream_names)
 
         while not stop_event.is_set():
+            # A reconnect starts with empty per-symbol buffers; never replay
+            # depth deltas from an old socket into a new REST snapshot.
+            queues = {symbol: asyncio.Queue() for symbol in symbols}
             consumers = []
             reader_task = None
             try:
