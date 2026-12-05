@@ -1044,10 +1044,10 @@ class DemoOrderService:
         if callable(list_breaches):
             try:
                 for breach in list_breaches():
-                    # A CLOSED reservation is not proof that its historical
-                    # breach was audited. Require a separate evidence-backed
-                    # audit before the overall reconciliation can be COMPLETE.
-                    historical_breaches.append({
+                    # Read-only audit: compare the closed reservation to
+                    # Binance order/trade history and Algo Service protection
+                    # history. Never mutate or fabricate historical ledger rows.
+                    item = {
                         "symbol": str(breach.get("symbol") or ""),
                         "side": str(breach.get("side") or ""),
                         "status": str(breach.get("status") or ""),
@@ -1055,8 +1055,68 @@ class DemoOrderService:
                         "risk_breach_reason": str(breach.get("risk_breach_reason") or ""),
                         "filled_quantity": float(breach.get("filled_quantity") or 0),
                         "filled_notional": float(breach.get("filled_notional") or 0),
+                        "exchange_order_audit": "NOT_CHECKED",
+                        "trade_history_audit": "NOT_CHECKED",
+                        "protective_order_audit": "NOT_CHECKED",
+                        "exchange_trade_count": 0,
+                        "protection_candidates": [],
                         "audit_status": "PENDING_AUTHORITATIVE_EXCHANGE_AND_PROTECTION_AUDIT",
-                    })
+                    }
+                    try:
+                        symbol = item["symbol"]
+                        order_id = item["exchange_order_id"]
+                        if not symbol or not order_id:
+                            raise OrderRejected("Historical breach is missing symbol or exchange order ID.")
+                        order = await self.client.get_order(symbol=symbol, order_id=order_id)
+                        order_status = str(order.get("status") or "").upper()
+                        exchange_qty = self._decimal(order.get("executedQty", 0), "historical executed quantity")
+                        exchange_quote = self._decimal(order.get("cumQuote", 0), "historical cumulative quote")
+                        qty_matches = abs(exchange_qty - self._decimal(item["filled_quantity"], "ledger filled quantity")) <= max(Decimal("1e-10"), exchange_qty * Decimal("1e-8"))
+                        quote_matches = abs(exchange_quote - self._decimal(item["filled_notional"], "ledger filled notional")) <= max(Decimal("1e-8"), exchange_quote * Decimal("1e-8"))
+                        item["exchange_order_audit"] = "MATCHED" if order_status == "FILLED" and qty_matches and quote_matches else "MISMATCH"
+                        trades = await self.client.get_user_trades(symbol=symbol, order_id=order_id, limit=1000)
+                        if not isinstance(trades, list) or not trades or len(trades) >= 1000:
+                            raise OrderRejected("Historical Binance trade history is missing or truncated.")
+                        trade_qty = sum((self._decimal(t.get("qty"), "historical trade quantity") for t in trades), Decimal("0"))
+                        trade_quote = sum((self._decimal(t.get("quoteQty", self._decimal(t.get("qty"), "trade quantity") * self._decimal(t.get("price"), "trade price")), "historical trade quote") for t in trades), Decimal("0"))
+                        item["exchange_trade_count"] = len(trades)
+                        trade_qty_matches = abs(trade_qty - exchange_qty) <= max(Decimal("1e-10"), exchange_qty * Decimal("1e-8"))
+                        trade_quote_matches = abs(trade_quote - exchange_quote) <= max(Decimal("1e-8"), exchange_quote * Decimal("1e-8"))
+                        item["trade_history_audit"] = "MATCHED" if trade_qty_matches and trade_quote_matches else "MISMATCH"
+                        start_ms = max(0, int(breach.get("created_ms") or 0))
+                        end_ms = max(start_ms, int(breach.get("updated_ms") or int(time.time() * 1000)))
+                        algo_orders = await self.client.get_all_algo_orders(symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
+                        if len(algo_orders) >= 1000:
+                            raise OrderRejected("Historical Algo Service order history is truncated.")
+                        expected_side = "BUY" if item["side"] == "SELL" else "SELL"
+                        entry_avg = (trade_quote / trade_qty) if trade_qty > 0 else Decimal("0")
+                        candidates = []
+                        for algo in algo_orders:
+                            kind = str(algo.get("type") or "").upper()
+                            side_value = str(algo.get("side") or "").upper()
+                            if kind not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"} or side_value != expected_side:
+                                continue
+                            candidates.append({
+                                "algo_id": str(algo.get("orderId") or ""),
+                                "client_algo_id": str(algo.get("clientOrderId") or ""),
+                                "type": kind,
+                                "side": side_value,
+                                "status": str(algo.get("status") or "").upper(),
+                                "trigger_price": str(algo.get("stopPrice") or ""),
+                                "quantity": str(algo.get("quantity") or ""),
+                                "close_position": bool(algo.get("closePosition", False)),
+                                "reduce_only": bool(algo.get("reduceOnly", False)),
+                            })
+                        item["protection_candidates"] = candidates
+                        stop_candidates = [x for x in candidates if x["type"] == "STOP_MARKET"]
+                        take_candidates = [x for x in candidates if x["type"] == "TAKE_PROFIT_MARKET"]
+                        item["protective_order_audit"] = "CANDIDATES_FOUND" if stop_candidates and take_candidates else "MISSING_OR_UNVERIFIED"
+                        item["historical_average_fill_price"] = str(entry_avg)
+                        if item["exchange_order_audit"] == "MATCHED" and item["trade_history_audit"] == "MATCHED" and len(stop_candidates) == 1 and len(take_candidates) == 1:
+                            item["audit_status"] = "EXCHANGE_EVIDENCE_COLLECTED_PROTECTION_MAPPING_REQUIRES_REVIEW"
+                    except Exception as exc:
+                        item["audit_error"] = str(exc)[:240]
+                    historical_breaches.append(item)
             except Exception as exc:
                 historical_breach_read_error = type(exc).__name__
         else:
@@ -1066,11 +1126,6 @@ class DemoOrderService:
             historical_breach_read_error is None and len(historical_breaches) == 0
         )
         complete = active_state_complete and historical_breach_audit_complete
-        if not complete:
-            try:
-                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
-            except Exception:
-                pass
         if not complete:
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
