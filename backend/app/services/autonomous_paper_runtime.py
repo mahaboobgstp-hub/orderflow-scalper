@@ -1,4 +1,4 @@
-"""Operator-controlled nine-layer runtime with isolated paper and guarded Binance Demo execution modes."""
+"""Operator-controlled nine-layer runtime for Binance Futures Demo execution."""
 from __future__ import annotations
 import asyncio, time, logging
 from datetime import datetime, timezone
