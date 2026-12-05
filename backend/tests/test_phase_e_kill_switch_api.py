@@ -114,6 +114,66 @@ async def test_phase_e_emergency_halt_keeps_runtime_running_for_position_managem
         operator_control.state["updated_at"]=old_updated
 
 @pytest.mark.anyio
+async def test_persistent_demo_kill_switch_activation_persists_and_blocks_entries(monkeypatch):
+    from app.services import operator_control
+    old_runtime=operator_control.runtime
+    old_state=operator_control.state["engine_state"]
+    old_events=list(operator_control.state["events"])
+    old_updated=operator_control.state["updated_at"]
+    risk=RiskManagementEngine()
+    class RepoStub:
+        def __init__(self): self.calls=[]
+        async def engine_state(self,**kwargs): self.calls.append(kwargs); return True
+    class DemoLedgerStub:
+        def __init__(self): self.active=False; self.calls=[]
+        def set_kill_switch(self,active,reason):
+            self.calls.append((active,reason)); self.active=active
+            return {"active":active,"reason":reason}
+    class RuntimeStub:
+        def __init__(self):
+            self.risk_engine=risk
+            self.repository=RepoStub()
+            self.demo_risk_ledger=DemoLedgerStub()
+            self.demo_risk_storage_ready=True
+        def status(self): return {"state":"RUNNING"}
+    stub=RuntimeStub(); operator_control.set_runtime(stub)
+    monkeypatch.setenv("CONTROL_API_TOKEN","test-control-token")
+    try:
+        response=await operator_control.activate_risk_kill_switch("test-control-token")
+        assert response["activated"] is True and response["persisted"] is True
+        assert risk.kill_switch_status()["active"] is True
+        assert stub.demo_risk_ledger.active is True
+        assert stub.demo_risk_ledger.calls[0][0] is True
+        assert stub.repository.calls[-1]["execution_enabled"] is False
+    finally:
+        operator_control.set_runtime(old_runtime)
+        operator_control.state["engine_state"]=old_state
+        operator_control.state["events"]=old_events
+        operator_control.state["updated_at"]=old_updated
+
+
+@pytest.mark.anyio
+async def test_persistent_demo_kill_switch_activation_fails_closed_without_verified_ledger(monkeypatch):
+    from app.services import operator_control
+    old_runtime=operator_control.runtime
+    risk=RiskManagementEngine()
+    class RuntimeStub:
+        risk_engine=risk
+        demo_risk_ledger=None
+        demo_risk_storage_ready=False
+        def status(self): return {"state":"STOPPED"}
+    operator_control.set_runtime(RuntimeStub())
+    monkeypatch.setenv("CONTROL_API_TOKEN","test-control-token")
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await operator_control.activate_risk_kill_switch("test-control-token")
+        assert exc.value.status_code==503
+        assert risk.kill_switch_status()["active"] is True
+    finally:
+        operator_control.set_runtime(old_runtime)
+
+
+@pytest.mark.anyio
 async def test_phase_e_kill_switch_reset_persists_before_clearing(monkeypatch):
     from app.services import operator_control
     old_runtime=operator_control.runtime; old_state=operator_control.state["engine_state"]
