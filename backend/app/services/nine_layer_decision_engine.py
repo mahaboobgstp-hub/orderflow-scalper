@@ -71,17 +71,37 @@ class NineLayerDecisionEngine:
             absorption_reasons.append("Progress reference: "+str(ab.get("progress_source","unknown")))
         put("absorption",a_score,(ab or {}).get("quality",{}).get("score",0),
             absorption_reasons,am,available=absorption_available)
-        # L3: zone breakout/rejection classifications.
+        # L3: evaluate every inferred zone. The detector sorts by proximity, but
+        # the nearest zone may be neutral while a second/third zone has broken.
+        # Selecting only zones[0] silently discarded valid breakout evidence.
         zo=inputs.get("zones"); zones=(zo or {}).get("zones",[]) if isinstance(zo,dict) else []
-        z_score=0; z_reasons=[]
-        if zones:
-            near=zones[0]
-            state=str(near.get("interaction_state",""))
-            if state=="BREAKOUT_UP": z_score=70; z_reasons.append("Price above inferred liquidity zone")
-            elif state=="BREAKOUT_DOWN": z_score=-70; z_reasons.append("Price below inferred liquidity zone")
-            elif state=="POSSIBLE_REJECTION": z_score=0; z_reasons.append("Possible rejection is non-directional without confirmation")
-            else: z_reasons.append("No clear breakout state in nearest zone")
-        put("liquidity_breakout",z_score if zones else None,60 if zones else 0,z_reasons,zones[:3],available=bool(zones))
+        valid_zones=[z for z in zones if isinstance(z,dict)]
+        breakout_zones=[z for z in valid_zones if str(z.get("interaction_state","")) in ("BREAKOUT_UP","BREAKOUT_DOWN")]
+        breakout_zones.sort(key=lambda z: _finite(z.get("distance_to_zone_pct")) if _finite(z.get("distance_to_zone_pct")) is not None else float("inf"))
+        z_score=None; z_reasons=[]; selected_breakout=None
+        if breakout_zones:
+            selected_breakout=breakout_zones[0]
+            state=str(selected_breakout.get("interaction_state"))
+            z_score=70 if state=="BREAKOUT_UP" else -70
+            z_reasons.append("Confirmed by detector state: "+state)
+            z_reasons.append("Selected nearest directional breakout across all detected zones")
+        elif valid_zones:
+            states=[str(z.get("interaction_state","UNKNOWN")) for z in valid_zones]
+            if "POSSIBLE_REJECTION" in states:
+                z_score=0
+                z_reasons.append("Possible rejection remains non-directional without confirmation")
+            else:
+                z_score=0
+                z_reasons.append("Zones available; no zone has crossed its breakout buffer")
+        zone_layer_data={
+            "zone_count":len(valid_zones),
+            "nearest_zone_state":str(valid_zones[0].get("interaction_state","UNKNOWN")) if valid_zones else None,
+            "breakout_candidate_count":len(breakout_zones),
+            "selected_breakout":selected_breakout,
+            "zones":valid_zones[:5],
+        }
+        put("liquidity_breakout",z_score,75 if breakout_zones else 35 if valid_zones else 0,
+            z_reasons,zone_layer_data,available=bool(valid_zones))
         # L4: directional delta from the aggressive-flow detector.
         tf=inputs.get("trade_flow"); tm=(tf or {}).get("metrics",{}) if isinstance(tf,dict) else {}
         delta_ratio=_finite(tm.get("delta_ratio"))
