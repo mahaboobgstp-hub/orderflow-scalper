@@ -557,6 +557,8 @@ async def market_data_observability():
 async def unified_status(): return app.state.unified_market_data.get_status()
 @app.get("/api/market-data/unified/book/{exchange}/{symbol}")
 async def unified_book(exchange:str,symbol:str):
+    if exchange.lower() != "binance":
+        raise HTTPException(status_code=400,detail="Only Binance Futures Demo market data is supported.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None: raise HTTPException(status_code=404,detail="No normalized book data available for this exchange/symbol.")
     return book
