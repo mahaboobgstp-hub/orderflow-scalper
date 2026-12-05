@@ -319,11 +319,11 @@ class NineLayerDecisionEngine:
         side="BUY" if buy_weight>sell_weight else "SELL" if sell_weight>buy_weight else "NEUTRAL"
         if decision!="REJECT" and active_count>=minimum_layers and consensus>=conflict_threshold and abs(score)>=threshold:
             decision=side
-        return {"engine":"nine_layer_decision_engine","version":2,"mode":"PAPER_ONLY","live_execution_enabled":False,
+        return {"engine":"nine_layer_decision_engine","version":2,"mode":"BINANCE_FUTURES_DEMO_ONLY","live_execution_enabled":False,
             "symbol":symbol.upper(),"decision":decision,"side":side if decision in ("BUY","SELL") else "NEUTRAL",
             "score":round(score,2),"consensus_ratio":round(consensus,4),"directional_layers_available":active_count,
             "minimum_layers_required":minimum_layers,"layers":layers,"weights":self.weights.copy(),
             "reasons":["Decision uses weighted layer consensus, not a raw score sum."],
             "missing_critical_layers":[k for k in ("order_book_imbalance","aggressive_order_flow","spread_liquidity","risk_execution") if not layers[k]["available"]],
             "critical_unavailable_layers":critical_unavailable,
-            "entry_eligible":decision in ("BUY","SELL"),"paper_only":True}
+            "entry_eligible":decision in ("BUY","SELL"),"demo_only":True}
