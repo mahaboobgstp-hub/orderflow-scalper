@@ -34,3 +34,9 @@ Scan IDs are included in decision and signal persistence payloads. Distinct scan
 ## Safety boundary
 
 These changes improve data provenance and monitoring. They do not certify Binance Demo connectivity, make a deployment live, or enable automatic orders. Demo execution remains blocked by existing server-side feature flags, durable risk reservations, persistent kill-switch checks, and protective-order requirements until the corresponding integration workflows pass.
+
+## Runtime risk account source
+
+The autonomous scan loop retrieves the authenticated Binance Futures Demo account and position-risk snapshot once per scan, alongside the durable PostgreSQL execution-risk ledger. The nine-layer risk/execution gate uses that Demo equity, active reservations, exchange positions, protective stop levels, and closed-trade history. If the authenticated Demo account or verified durable risk ledger is unavailable, the runtime marks the risk snapshot unavailable and blocks new entry qualification. The paper simulator is not used as the production scan's account-equity or position source.
+
+The separate Stage 6.3 deterministic fill simulator remains a non-executing test/validation harness. It is not an operator-selectable trading mode and is not used to submit Demo orders. The operator-facing Dashboard, Feed, Test Center, and Controls expose Binance Futures Demo only.
