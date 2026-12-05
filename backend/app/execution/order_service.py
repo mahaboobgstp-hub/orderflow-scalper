@@ -1094,22 +1094,33 @@ class DemoOrderService:
                         for algo in algo_orders:
                             kind = str(algo.get("type") or "").upper()
                             side_value = str(algo.get("side") or "").upper()
-                            if kind not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"} or side_value != expected_side:
+                            # Binance Algo Service represents conditional market
+                            # exits as STOP / TAKE_PROFIT in some API responses;
+                            # other responses expose the *_MARKET variants.
+                            if kind not in {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET"}:
                                 continue
+                            if side_value != expected_side:
+                                continue
+                            protection_kind = "STOP_LOSS" if kind in {"STOP", "STOP_MARKET"} else "TAKE_PROFIT"
                             candidates.append({
                                 "algo_id": str(algo.get("orderId") or ""),
                                 "client_algo_id": str(algo.get("clientOrderId") or ""),
                                 "type": kind,
+                                "protection_kind": protection_kind,
                                 "side": side_value,
                                 "status": str(algo.get("status") or "").upper(),
-                                "trigger_price": str(algo.get("stopPrice") or ""),
+                                "trigger_price": str(algo.get("stopPrice") or algo.get("triggerPrice") or ""),
                                 "quantity": str(algo.get("quantity") or ""),
                                 "close_position": bool(algo.get("closePosition", False)),
                                 "reduce_only": bool(algo.get("reduceOnly", False)),
+                                "create_time_ms": algo.get("createTime"),
+                                "update_time_ms": algo.get("updateTime"),
+                                "actual_order_id": str(algo.get("actualOrderId") or ""),
+                                "trigger_time_ms": algo.get("triggerTime"),
                             })
                         item["protection_candidates"] = candidates
-                        stop_candidates = [x for x in candidates if x["type"] == "STOP_MARKET"]
-                        take_candidates = [x for x in candidates if x["type"] == "TAKE_PROFIT_MARKET"]
+                        stop_candidates = [x for x in candidates if x["protection_kind"] == "STOP_LOSS"]
+                        take_candidates = [x for x in candidates if x["protection_kind"] == "TAKE_PROFIT"]
                         item["protective_order_audit"] = "CANDIDATES_FOUND" if stop_candidates and take_candidates else "MISSING_OR_UNVERIFIED"
                         item["historical_average_fill_price"] = str(entry_avg)
                         if item["exchange_order_audit"] == "MATCHED" and item["trade_history_audit"] == "MATCHED" and len(stop_candidates) == 1 and len(take_candidates) == 1:
