@@ -113,7 +113,7 @@ class SignalToTradeEngine:
                 "eligible": False,
                 "candidate": None,
                 "blockers": list(dict.fromkeys(blockers)),
-                "mode": "PAPER_ONLY",
+                "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
                 "exchange_order_submission": False,
                 "live_execution_enabled": False,
             }
@@ -156,7 +156,7 @@ class SignalToTradeEngine:
             "created_at_ms": now,
             "expires_at_ms": now + self.candidate_ttl_ms,
             "status": "ELIGIBLE_DEMO_CANDIDATE",
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
             "execution_authorized": False,
             "order_placement_attempted": False,
             "live_execution_enabled": False,
@@ -167,7 +167,7 @@ class SignalToTradeEngine:
             "eligible": True,
             "candidate": candidate,
             "blockers": [],
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
             "exchange_order_submission": False,
             "live_execution_enabled": False,
         }
