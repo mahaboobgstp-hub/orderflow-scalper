@@ -232,7 +232,13 @@ class NineLayerDecisionEngine:
                                   "timestamp_ms":_finite(candle.get("timestamp_ms"))})
             if len(valid)>=40:
                 closes=[x["close"] for x in valid]
-                ranges=[(x["high"]-x["low"])/x["close"]*100 for x in valid]
+                ranges=[]
+                for i,candle_row in enumerate(valid):
+                    previous_close=closes[i-1] if i>0 else candle_row["close"]
+                    true_range=max(candle_row["high"]-candle_row["low"],
+                                   abs(candle_row["high"]-previous_close),
+                                   abs(candle_row["low"]-previous_close))
+                    ranges.append(true_range/previous_close*100 if previous_close>0 else 0)
                 returns=[(closes[i]-closes[i-1])/closes[i-1]*100 for i in range(1,len(closes))]
                 recent=returns[-12:]
                 # Compare the latest 12 one-minute returns with the preceding
