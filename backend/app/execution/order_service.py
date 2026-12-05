@@ -854,7 +854,8 @@ class DemoOrderService:
                     "kill_switch_cleared": False,
                     "mode": "BINANCE_FUTURES_DEMO_ONLY",
                 }
-            return {"attempted": True, "complete": True, "reconciled": 0, "failures": [], "kill_switch_cleared": False, "mode": "BINANCE_FUTURES_DEMO_ONLY"}
+            # Do not return early: historical CLOSED reservations with breach
+            # markers must still be audited when there are no active reservations.
 
         failures = []
         reconciled = 0
