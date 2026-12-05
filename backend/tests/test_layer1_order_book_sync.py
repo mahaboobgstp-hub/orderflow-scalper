@@ -229,7 +229,7 @@ def test_layer1_api_invalid_book_returns_422(monkeypatch):
     book["synchronized"] = False
     setup_layer1_api(monkeypatch, book)
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(main.analyze_imbalance("bybit", "BTCUSDT", 10))
+        asyncio.run(main.analyze_imbalance("binance", "BTCUSDT", 10))
     assert exc.value.status_code == 422
 
 
@@ -242,5 +242,5 @@ def test_layer1_api_unsupported_exchange_returns_400(monkeypatch):
 def test_layer1_api_rejects_non_demo_exchange(monkeypatch):
     setup_layer1_api(monkeypatch, valid_normalized_book())
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(main.analyze_imbalance("bybit", "BTCUSDT", 10))
+        asyncio.run(main.analyze_imbalance("binance", "BTCUSDT", 10))
     assert exc.value.status_code == 400
