@@ -466,6 +466,7 @@ export default function App() {
       </div>
       <div className="panel"><div className="panel-title"><h2>Current Scan Integrity</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
         <div className="list-row"><b>Scan ID</b><span>{scan.scan_id||"No completed scan reported"}</span></div>
+        <div className="list-row"><b>Demo account risk snapshot</b><span>{scan.demo_risk_snapshot_status||"NOT REPORTED"}</span></div>
         <div className="stats-grid">
           {stat("Symbols Scanned",scan.scanned??"--","Full Binance Demo futures universe")}
           {stat("Qualified Candidates",scan.candidate_count??"--","Scanner-qualified candidates")}
