@@ -167,7 +167,7 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
                 return {
                     "active_symbols": ["BTCUSDT"],
                     "symbol_status": {"BTCUSDT": {
-                        "symbol": "BTCUSDT", "connected": True, "synchronized": True,
+                        "symbol": "BTCUSDT", "connected": True, "synchronized": True, "book_valid": True,
                         "stale": False, "fresh": True, "healthy": True,
                         "stale_after_seconds": 3.0, "last_update_id": 101,
                         "connected_duration_seconds": 40.0, "synchronized_duration_seconds": 35.0,
@@ -216,10 +216,11 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
         ):
             self.assertIn(field, primary)
         self.assertFalse(payload["live_execution_enabled"])
-        self.assertEqual(payload["mode"], "PUBLIC_MARKET_DATA_DEMO_READ_ONLY")
+        self.assertEqual(payload["mode"], "BINANCE_FUTURES_DEMO_ONLY")
         self.assertEqual(payload["market_data_venue"], "BINANCE_FUTURES_DEMO")
         self.assertEqual(payload["summary"]["synchronized_book_count"], 1)
         self.assertEqual(payload["summary"]["healthy_feed_count"], 1)
+        self.assertEqual(payload["exchange_connections"]["exchanges"], [])
 
 if __name__ == "__main__":
     unittest.main()
