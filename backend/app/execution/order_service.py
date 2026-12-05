@@ -232,7 +232,47 @@ class DemoOrderService:
         return self._risk_action("mark_unknown", idempotency_key, now_ms=now_ms)
 
     def record_entry_fill(self, idempotency_key: str, *, fill_id: str, quantity: float, notional: float, order_id: str | None = None, now_ms: int | None = None) -> dict:
-        return self._risk_action("record_fill", idempotency_key, fill_id=fill_id, quantity=quantity, notional=notional, order_id=order_id, now_ms=now_ms)
+        result = self._risk_action("record_fill", idempotency_key, fill_id=fill_id, quantity=quantity, notional=notional, order_id=order_id, now_ms=now_ms)
+        breaches = result.get("risk_breach") if isinstance(result, dict) else None
+        if breaches:
+            # The database transaction has already persisted the fill and activated
+            # the durable kill switch. Surface the breach so no protection workflow
+            # or subsequent entry can treat this position as healthy.
+            raise OrderRejected("POST_FILL_RISK_BREACH:" + ",".join(str(item) for item in breaches))
+        return result
+
+    async def _persist_authoritative_order_fills(self, *, symbol: str, order_id: str,
+                                                  expected_quantity: Decimal,
+                                                  expected_notional: Decimal,
+                                                  idempotency_key: str) -> dict:
+        """Persist each Binance trade fill exactly once; never infer fills from an order ACK."""
+        trades = await self.client.get_user_trades(symbol=symbol, order_id=order_id, limit=1000)
+        if not isinstance(trades, list) or not trades or len(trades) >= 1000:
+            raise OrderRejected("Authoritative per-trade fill history is missing or truncated.")
+        parsed = []
+        for trade in trades:
+            if not isinstance(trade, dict) or trade.get("id") is None:
+                raise OrderRejected("Binance trade history omitted a unique fill ID.")
+            qty = self._decimal(trade.get("qty"), "trade fill quantity")
+            price = self._decimal(trade.get("price"), "trade fill price")
+            quote = self._decimal(trade.get("quoteQty", qty * price), "trade fill notional")
+            if qty <= 0 or price <= 0 or quote <= 0:
+                raise OrderRejected("Binance returned a non-positive trade fill.")
+            parsed.append((str(trade["id"]), qty, quote))
+        total_qty = sum((item[1] for item in parsed), Decimal("0"))
+        total_quote = sum((item[2] for item in parsed), Decimal("0"))
+        tolerance_qty = max(Decimal("1e-12"), expected_quantity * Decimal("1e-9"))
+        tolerance_quote = max(Decimal("1e-8"), expected_notional * Decimal("1e-9"))
+        if abs(total_qty - expected_quantity) > tolerance_qty or abs(total_quote - expected_notional) > tolerance_quote:
+            raise OrderRejected("Binance per-trade fills do not reconcile to the authoritative order cumulative totals.")
+        results = []
+        for fill_id, qty, quote in parsed:
+            results.append(self.record_entry_fill(
+                idempotency_key, fill_id=f"BINANCE:{order_id}:{fill_id}",
+                quantity=float(qty), notional=float(quote), order_id=str(order_id),
+            ))
+        return {"fill_count": len(results), "filled_quantity": float(total_qty),
+                "filled_notional": float(total_quote), "events": results}
 
     def release_entry_confirmed(
         self,
@@ -408,12 +448,9 @@ class DemoOrderService:
                         self.mark_entry_unknown(idempotency_key)
                         raise OrderRejected("Exchange reported fills without a verifiable fill price.")
                     filled_quote = filled_qty * avg
-                self.record_entry_fill(
-                    idempotency_key,
-                    fill_id=f"FINAL:{order_id}",
-                    quantity=float(filled_qty),
-                    notional=float(filled_quote),
-                    order_id=str(order_id),
+                self._persisted_fill_audit = await self._persist_authoritative_order_fills(
+                    symbol=sym, order_id=str(order_id), expected_quantity=filled_qty,
+                    expected_notional=filled_quote, idempotency_key=idempotency_key,
                 )
             if status in {"CANCELED", "REJECTED", "EXPIRED"}:
                 self.release_entry_confirmed(
