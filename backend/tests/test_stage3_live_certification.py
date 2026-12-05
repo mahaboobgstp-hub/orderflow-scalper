@@ -53,7 +53,7 @@ def make_sample():
         "feed": feed,
         "unified": unified,
         "observability": {
-            "mode": "PUBLIC_MARKET_DATA_PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "live_execution_enabled": False,
         },
     }
