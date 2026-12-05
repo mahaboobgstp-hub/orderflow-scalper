@@ -449,7 +449,7 @@ export default function App() {
       aggressive_order_flow:["Aggressive Order Flow","Market-buy and market-sell activity"],
       momentum:["Momentum","Directional price and activity acceleration"],
       spread_liquidity:["Spread & Liquidity","Execution friction and available depth"],
-      volatility_regime:["Volatility Regime","Volatility conditions and risk context"],
+      volatility_regime:["Volatility Regime","Closed 1-minute candles classify LOW / NORMAL / HIGH volatility; no directional vote"],
       broader_market_context:["Broader Market Context","BTC / market-wide directional context"],
       risk_execution:["Risk & Execution Gate","Risk limits and entry permission"],
     };
