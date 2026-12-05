@@ -272,6 +272,43 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
     _event("configuration_updated", {"version": config_version, "fields": sorted(request.config.keys())})
     return {"accepted": True, "config": state["config"], "config_version": config_version, "persisted": True, "message": "Configuration version saved to Supabase and applied to the running decision runtime. Binance Futures Demo remains subject to its separate execution and risk gates."}
 
+@router.post("/risk/kill-switch/activate")
+async def activate_risk_kill_switch(x_control_token: str | None = Header(default=None)):
+    """Persistently block new Binance Demo entries from the operator control panel."""
+    _auth(x_control_token)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail="Runtime service is not connected.")
+    engine = getattr(runtime, "risk_engine", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Risk engine is not connected.")
+
+    # Activate in memory first so a storage outage cannot leave entries enabled.
+    result = engine.set_kill_switch(True, "OPERATOR_CONTROL_PANEL_PERSISTENT_HALT")
+    demo_ledger = getattr(runtime, "demo_risk_ledger", None)
+    if demo_ledger is None or getattr(runtime, "demo_risk_storage_ready", False) is not True:
+        raise HTTPException(status_code=503, detail="Verified PostgreSQL Demo risk storage is unavailable; halt is active in memory but persistence could not be confirmed.")
+    try:
+        demo_result = demo_ledger.set_kill_switch(True, "OPERATOR_CONTROL_PANEL_PERSISTENT_HALT")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Could not persist the Demo kill switch; execution remains fail-closed.") from exc
+
+    repository = getattr(runtime, "repository", None)
+    if not repository or not hasattr(repository, "engine_state"):
+        raise HTTPException(status_code=503, detail="Persistent operator risk-control storage is unavailable; Demo kill switch remains active.")
+    try:
+        persisted = await repository.engine_state(
+            status=str(runtime.status().get("state", "STOPPED")).lower(),
+            execution_enabled=False,
+            state={"risk_kill_switch": result},
+        )
+    except Exception:
+        persisted = False
+    if not persisted:
+        raise HTTPException(status_code=503, detail="Could not persist operator halt state; Demo kill switch remains active.")
+    _event("persistent_demo_kill_switch_activated", {"paper": result, "demo": demo_result})
+    return {"activated": True, "persisted": True, "kill_switch": result, "demo_kill_switch": demo_result}
+
+
 @router.post("/risk/kill-switch/reset")
 async def reset_risk_kill_switch(x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
