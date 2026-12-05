@@ -589,3 +589,29 @@ async def test_connectivity_diagnostics_never_use_live_account_credentials(monke
     assert websocket_calls == ["wss://demo-fstream.binance.com/ws/btcusdt@depth@100ms"]
     assert report["order_placement_attempted"] is False
     assert report["live_trading_attempted"] is False
+
+
+@pytest.mark.asyncio
+async def test_protective_orders_use_binance_algo_service_after_migration(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def one_way():
+        return {"dualSidePosition": False}
+
+    async def signed(method, path, params):
+        calls.append((method, path, dict(params)))
+        if method == "POST" and path == "/fapi/v1/algoOrder":
+            return {"algoId": 987, "clientAlgoId": params["clientAlgoId"], "algoStatus": "NEW", "orderType": params["type"], "triggerPrice": params["triggerPrice"]}
+        raise AssertionError(f"Unexpected endpoint: {method} {path}")
+
+    monkeypatch.setattr(client, "get_position_mode", one_way)
+    monkeypatch.setattr(client, "_signed_request", signed)
+    stop = await client.place_stop_loss(symbol="BNBUSDT", side="BUY", position_side="SHORT", entry_price=412, stop_price=417, client_order_id="protect_stop")
+    take = await client.place_take_profit(symbol="BNBUSDT", side="BUY", position_side="SHORT", entry_price=412, stop_price=405, client_order_id="protect_take")
+    assert stop["orderId"] == take["orderId"] == 987
+    assert stop["status"] == take["status"] == "NEW"
+    assert all(path == "/fapi/v1/algoOrder" for _, path, _ in calls)
+    assert all(params["algoType"] == "CONDITIONAL" for _, _, params in calls)
+    assert all("triggerPrice" in params and "stopPrice" not in params for _, _, params in calls)
+    assert all(params["closePosition"] == "true" for _, _, params in calls)
