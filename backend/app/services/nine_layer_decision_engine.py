@@ -116,14 +116,17 @@ class NineLayerDecisionEngine:
                 volume=max(0,_finite(z.get("trade_volume_in_cluster")) or 0)
                 volume_strength=(volume/max_cluster_volume*100) if max_cluster_volume>0 else 0
                 candidates.append((state,extension_strength,persistence_strength,volume_strength,z))
-            state,extension_strength,persistence_strength,volume_strength,selected_breakout=max(
-                candidates,key=lambda x: (0.45*x[1]+0.25*x[2]+0.20*x[3])
-            )
-            acceleration=_finite(market.get("volume_acceleration_ratio_5m"))
-            activity_strength=max(0,min(100,((acceleration or 1.0)-0.8)/0.8*100))
-            magnitude=max(0,min(100,0.45*extension_strength+0.25*persistence_strength+0.20*volume_strength+0.10*activity_strength))
-            z_score=magnitude if state=="BREAKOUT_UP" else -magnitude
-            z_reasons=["Breakout score grades extension, repeat interactions, relative cluster volume and activity acceleration"]
+            if candidates:
+                state,extension_strength,persistence_strength,volume_strength,selected_breakout=max(
+                    candidates,key=lambda x: (0.45*x[1]+0.25*x[2]+0.20*x[3])
+                )
+                acceleration=_finite(market.get("volume_acceleration_ratio_5m"))
+                activity_strength=max(0,min(100,((acceleration or 1.0)-0.8)/0.8*100))
+                magnitude=max(0,min(100,0.45*extension_strength+0.25*persistence_strength+0.20*volume_strength+0.10*activity_strength))
+                z_score=magnitude if state=="BREAKOUT_UP" else -magnitude
+                z_reasons=["Breakout score grades extension, repeat interactions, relative cluster volume and activity acceleration"]
+            else:
+                z_reasons=["Breakout state reported, but no positive measurable extension beyond its buffer"]
         elif breakout_zones:
             # Never substitute an arbitrary high score when the buffer extension
             # cannot be measured. Keep the layer unavailable until evidence exists.
