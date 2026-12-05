@@ -64,7 +64,7 @@ def test_risk_blocker_rejects_strong_signal(engine):
     assert r["decision"]=="REJECT"
     gate=r["layers"]["risk_execution"]
     assert gate["direction"]=="NEUTRAL"
-    assert gate["score"]==0 and gate["confidence"]==0
+    assert gate["score"]==0 and gate["confidence"]>0
     assert gate["data"]["gate_status"]=="BLOCK"
     assert gate["data"]["directional_contribution"]==0
 
@@ -101,7 +101,7 @@ def test_missing_risk_permission_fails_closed(engine):
 
 def test_invalid_weight_overrides_are_ignored(engine):
     e=NineLayerDecisionEngine({"layer_weights":{"momentum":999,"order_book_imbalance":0}})
-    assert e.weights["momentum"]==12 and e.weights["order_book_imbalance"]==0
+    assert e.weights["momentum"]==14 and e.weights["order_book_imbalance"]==20
 
 
 def test_nine_layer_trace_schema_is_complete_and_bounded(engine):
@@ -165,3 +165,22 @@ def test_l9_never_changes_directional_score_or_consensus(engine):
 def test_l9_weight_is_forced_to_zero_even_for_legacy_config():
     e=NineLayerDecisionEngine({"layer_weights":{"risk_execution":8}})
     assert e.weights["risk_execution"]==0
+
+
+def test_directional_weights_match_agreed_100_point_model(engine):
+    assert engine.weights == {
+        "order_book_imbalance":20,"absorption":16,"liquidity_breakout":14,
+        "aggressive_order_flow":20,"momentum":14,"spread_liquidity":0,
+        "volatility_regime":0,"broader_market_context":16,"risk_execution":0,
+    }
+
+
+def test_l6_l7_l9_never_contribute_to_directional_score(engine):
+    x=strong_buy_inputs()
+    x["market"]["candles_1m"]=[]
+    result=engine.evaluate("BTCUSDT",x,allow_risk())
+    for name in ("spread_liquidity","volatility_regime","risk_execution"):
+        layer=result["layers"][name]
+        assert layer["score"]==0
+        assert layer["direction"]=="NEUTRAL"
+        assert layer["data"].get("directional_contribution",0)==0
