@@ -78,8 +78,8 @@ def validate_ready(sample, required=REQUIRED):
     feed = sample.get("feed", {})
     unified = sample.get("unified", {})
     observability = sample.get("observability", {})
-    if observability.get("mode") != "PUBLIC_MARKET_DATA_PAPER_ONLY":
-        errors.append("observability mode is not explicitly PUBLIC_MARKET_DATA_PAPER_ONLY")
+    if observability.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
+        errors.append("observability mode is not explicitly BINANCE_FUTURES_DEMO_ONLY")
     if observability.get("live_execution_enabled") is not False:
         errors.append("live execution is not explicitly disabled")
     active = set(feed.get("active_symbols", []))
