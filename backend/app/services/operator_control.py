@@ -37,7 +37,19 @@ async def load_persisted_config():
         stored = row.get("config") or {}
         if not isinstance(stored, dict):
             raise RuntimeError("Persisted operator configuration is not a JSON object.")
-        state["config"].update(stored)
+        # Merge nested toggle maps with the conservative defaults instead of
+        # replacing them wholesale. Explicit False values are authoritative and
+        # must survive restart; omitted legacy keys inherit their default only.
+        merged = dict(state["config"])
+        merged.update(stored)
+        for nested_key in ("strategy_enabled", "exchange_enabled"):
+            defaults = dict(state["config"].get(nested_key) or {})
+            saved = stored.get(nested_key) or {}
+            if not isinstance(saved, dict):
+                raise RuntimeError(f"Persisted {nested_key} configuration is not an object.")
+            merged[nested_key] = {**defaults, **saved}
+        state["config"].clear()
+        state["config"].update(merged)
         # Migrate legacy saved Paper/Manual modes to the sole supported mode.
         state["config"]["entry_mode"] = "AUTONOMOUS_DEMO"
         state["config"]["exchange_enabled"] = {**state["config"].get("exchange_enabled", {}), "binance": True, "bybit": False, "delta": False}
