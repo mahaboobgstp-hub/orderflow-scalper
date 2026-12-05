@@ -197,7 +197,7 @@ class StubUnifiedBooks:
 
 def valid_normalized_book():
     return {
-        "exchange": "bybit", "symbol": "BTCUSDT",
+        "exchange": "binance", "symbol": "BTCUSDT",
         "bids": [[100.0, 10.0], [99.9, 8.0]],
         "asks": [[100.1, 2.0], [100.2, 2.0]],
         "synchronized": True, "stale": False, "age_seconds": 0.2,
@@ -212,7 +212,7 @@ def setup_layer1_api(monkeypatch, book):
 
 def test_layer1_api_valid_book_returns_imbalance(monkeypatch):
     setup_layer1_api(monkeypatch, valid_normalized_book())
-    result = asyncio.run(main.analyze_imbalance("bybit", "BTCUSDT", 2))
+    result = asyncio.run(main.analyze_imbalance("binance", "BTCUSDT", 2))
     assert result["classification"] == "BUY_PRESSURE"
     assert result["metrics"]["weighted_imbalance"] > 0
 
@@ -220,7 +220,7 @@ def test_layer1_api_valid_book_returns_imbalance(monkeypatch):
 def test_layer1_api_missing_book_returns_404(monkeypatch):
     setup_layer1_api(monkeypatch, None)
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(main.analyze_imbalance("bybit", "BTCUSDT", 10))
+        asyncio.run(main.analyze_imbalance("binance", "BTCUSDT", 10))
     assert exc.value.status_code == 404
 
 
@@ -237,4 +237,10 @@ def test_layer1_api_unsupported_exchange_returns_400(monkeypatch):
     setup_layer1_api(monkeypatch, valid_normalized_book())
     with pytest.raises(HTTPException) as exc:
         asyncio.run(main.analyze_imbalance("unsupported", "BTCUSDT", 10))
+    assert exc.value.status_code == 400
+
+def test_layer1_api_rejects_non_demo_exchange(monkeypatch):
+    setup_layer1_api(monkeypatch, valid_normalized_book())
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(main.analyze_imbalance("bybit", "BTCUSDT", 10))
     assert exc.value.status_code == 400
