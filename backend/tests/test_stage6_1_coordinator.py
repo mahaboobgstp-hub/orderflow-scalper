@@ -509,6 +509,36 @@ async def test_restart_reconciliation_rejects_nonfinite_exchange_position_amount
 
 
 @pytest.mark.asyncio
+async def test_historical_breach_prevents_overall_complete_when_no_active_positions(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "historical-breach.sqlite3"))
+    ledger.reserve_entry(
+        idempotency_key="historical-breach",
+        client_order_id="historical_breach_order",
+        symbol="ARIAUSDT", side="SELL", quantity=2426,
+        entry_price=0.205, stop_loss_price=0.21,
+        leverage=1, equity=12000,
+    )
+    with ledger._connection() as conn:
+        conn.execute(
+            "UPDATE risk_reservations SET status='CLOSED', filled_quantity=2426, "
+            "filled_notional=498.39744, risk_breach_reason='TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL', "
+            "exchange_order_id='391457058' WHERE idempotency_key='historical-breach'"
+        )
+        conn.commit()
+
+    service = DemoOrderService(client=FakeRecoveryClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+
+    assert result["active_state_complete"] is True
+    assert result["active_positions_or_reservations"] == 0
+    assert result["historical_breach_audit_complete"] is False
+    assert result["historical_breach_count"] == 1
+    assert result["historical_breaches"][0]["audit_status"] == "PENDING_AUTHORITATIVE_EXCHANGE_AND_PROTECTION_AUDIT"
+    assert result["complete"] is False
+    assert ledger.kill_switch_status()["active"] is True
+
+
+@pytest.mark.asyncio
 async def test_unknown_reservation_releases_only_after_exchange_proves_order_absent(tmp_path):
     class MissingOrderClient(FakeRecoveryClient):
         def __init__(self):
