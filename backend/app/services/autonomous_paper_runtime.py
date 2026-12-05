@@ -295,7 +295,9 @@ class AutonomousPaperRuntime:
 
     async def _persist_decision(self, result):
         symbol=result.get("symbol","")
-        signature=(result.get("decision"),result.get("side"),result.get("demo_execution",{}).get("status"),result.get("demo_execution",{}).get("status"))
+        evidence = result.get("market_evidence") if isinstance(result.get("market_evidence"), dict) else {}
+        scan_id = evidence.get("scan_id")
+        signature=(scan_id,result.get("decision"),result.get("side"),result.get("demo_execution",{}).get("status"))
         if not self.repository:
             result["decision_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
             result["signal_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
@@ -309,7 +311,9 @@ class AutonomousPaperRuntime:
         try:
             rows=await self.repository.decision(symbol,result.get("decision","HOLD"),score=result.get("score"),
                 layers=result.get("layers",{}),rationale={"reasons":result.get("reasons",[]),"demo_execution":result.get("demo_execution",{})},
-                market_context={"exchange":result.get("exchange"),"price":result.get("price"),"mode":"BINANCE_FUTURES_DEMO_ONLY"})
+                market_context={"exchange":result.get("exchange"),"price":result.get("price"),
+                    "mode":"BINANCE_FUTURES_DEMO_ONLY","scan_id":scan_id,
+                    "market_evidence":evidence})
             decision_id=rows[0].get("id") if isinstance(rows,list) and rows and isinstance(rows[0],dict) else rows.get("id") if isinstance(rows,dict) else None
             self._logged_signatures[symbol]=signature
             if decision_id:
@@ -321,7 +325,8 @@ class AutonomousPaperRuntime:
                 try:
                     signal_rows=await self.repository.signal(symbol,result["side"],"NINE_LAYER_CONSENSUS",
                         confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "paper_executed" if result.get("demo_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
-                        data={"score":result.get("score"),"layer_results":result.get("layers"),"mode":"BINANCE_FUTURES_DEMO_ONLY","demo_only":True},decision_log_id=decision_id)
+                        data={"score":result.get("score"),"layer_results":result.get("layers"),
+                            "market_evidence":evidence,"mode":"BINANCE_FUTURES_DEMO_ONLY","demo_only":True},decision_log_id=decision_id)
                     signal_id=signal_rows[0].get("id") if isinstance(signal_rows,list) and signal_rows and isinstance(signal_rows[0],dict) else signal_rows.get("id") if isinstance(signal_rows,dict) else None
                     if signal_id:
                         self._signal_record_ids[symbol]=signal_id
@@ -362,8 +367,12 @@ class AutonomousPaperRuntime:
             return
         for result in decisions:
             symbol = str(result.get("symbol", "")).upper()
+            evidence = result.get("market_evidence") if isinstance(result.get("market_evidence"), dict) else {}
+            scan_id = str(evidence.get("scan_id") or "unscoped")
             if symbol:
-                self._pending_persistence_by_symbol[symbol] = result
+                # Preserve each scan's audit record instead of coalescing distinct
+                # scan cycles into one latest-per-symbol write.
+                self._pending_persistence_by_symbol[f"{symbol}:{scan_id}"] = result
         if self._pending_persistence_by_symbol and (
             self._persistence_task is None or self._persistence_task.done()
         ):
