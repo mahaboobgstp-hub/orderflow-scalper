@@ -84,7 +84,7 @@ state: dict[str, Any] = {
         "min_liquidity_usd": 50000,
         "min_24h_volume_usd": 10000000,
         "scanner_interval_seconds": 30,
-        "run_duration_seconds": 3600,
+        "run_duration_seconds": 604800,
         "max_watchlist_symbols": 30,
         "market_regime_filter_enabled": True,
         "exchange_enabled": {"binance": True, "bybit": False, "delta": False},
