@@ -281,24 +281,11 @@ class AutonomousPaperRuntime:
                         new_closed=closed[self._session_closed_trade_cursor:]
                         for trade in new_closed: self.validation_session.record_exit(trade)
                         self._session_closed_trade_cursor=len(closed)
-                    # L8 context combines BTC direction with cross-market breadth and average return.
-                    # Breadth is measured over the current eligible Demo USDT perpetual universe.
-                    btc=next((m for m in markets if m.get("symbol")=="BTCUSDT"),None)
-                    changes=[]
-                    for item in markets:
-                        try:
-                            change=float(item.get("price_change_24h_pct"))
-                            if math.isfinite(change): changes.append(change)
-                        except (TypeError,ValueError,OverflowError):
-                            pass
-                    positive=sum(1 for change in changes if change>0)
-                    broader={
-                        "btc_change_pct":btc.get("price_change_24h_pct") if btc else None,
-                        "breadth_pct":(positive/len(changes)*100) if changes else None,
-                        "average_change_pct":(sum(changes)/len(changes)) if changes else None,
-                        "coverage_count":len(changes),"age_seconds":0,
-                        "source":"binance_demo_usdt_perpetual_market_breadth",
-                    } if btc and changes else None
+                    # L8 context uses scanner breadth from the full eligible contract universe,
+                    # not the post-filter shortlist (which would introduce selection bias).
+                    breadth=scan.get("market_breadth") if isinstance(scan,dict) else None
+                    broader={**breadth,"age_seconds":0,
+                        "source":"binance_demo_usdt_perpetual_market_breadth"} if isinstance(breadth,dict) and breadth.get("btc_change_pct") is not None and breadth.get("coverage_count",0)>0 else None
                     decision_rows=[]
                     for market in filtered:
                         result=self._evaluate_symbol(market,broader)
