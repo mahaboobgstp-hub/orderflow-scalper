@@ -296,8 +296,8 @@ jobs:
               raise SystemExit("Durable PostgreSQL risk storage is not active")
           if stage.get("kill_switch_active") is not True:
               raise SystemExit("Stage 6.1 kill switch must remain active during certification")
-          if stage.get("demo_execution_enabled") is not False or stage.get("demo_execution_allowed") is not False:
-              raise SystemExit("Demo order execution must remain disabled during certification")
+          if stage.get("demo_execution_enabled") is not True or stage.get("demo_execution_allowed") is not False:
+              raise SystemExit("The Demo master flag must be enabled while the persistent kill switch keeps actual order submission blocked during read-only certification")
           print("Service health: PASS")
           print("Service readiness: PASS")
           print("PostgreSQL risk storage: active")
