@@ -134,10 +134,6 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.applied["entry_mode"], "AUTONOMOUS_DEMO")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     async def test_partial_saved_strategy_switches_keep_explicit_disabled_values(self):
         self.store.rows = [{
             "id": "partial", "version": 9, "is_active": True,
@@ -162,3 +158,7 @@ if __name__ == "__main__":
             with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
                 result = await controls.update_config(request, "test-control-token")
             self.assertEqual(result["config"]["run_duration_seconds"], duration)
+
+
+if __name__ == "__main__":
+    unittest.main()
