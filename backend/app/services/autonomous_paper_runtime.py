@@ -49,13 +49,14 @@ class AutonomousPaperRuntime:
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],
+            "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
-            "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
-            "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},
-            "paper_risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},
+            "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
+            "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
+            "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else {"active":True,"reason":"DEMO_RISK_LEDGER_UNAVAILABLE"},
             "demo_risk_reconciliation":getattr(self,"demo_risk_reconciliation",None),
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
@@ -460,17 +461,6 @@ class AutonomousPaperRuntime:
                             demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
                             self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}"
                             logger.warning("Binance Demo risk snapshot unavailable; entry gate fails closed: %s",type(demo_account_exc).__name__)
-                    for market in markets:
-                        symbol=market.get("symbol"); price=market.get("last_price")
-                        if symbol and price:
-                            try: self.paper_engine.mark(symbol,float(price))
-                            except (ValueError,TypeError): pass
-                    # Capture simulator exits into controlled-session metrics.
-                    if self.validation_session:
-                        closed=self.paper_engine.closed_trades
-                        new_closed=closed[self._session_closed_trade_cursor:]
-                        for trade in new_closed: self.validation_session.record_exit(trade)
-                        self._session_closed_trade_cursor=len(closed)
                     # L8 context uses scanner breadth from the full eligible contract universe,
                     # not the post-filter shortlist (which would introduce selection bias).
                     breadth=scan.get("market_breadth") if isinstance(scan,dict) else None
