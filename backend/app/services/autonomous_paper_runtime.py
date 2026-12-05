@@ -23,7 +23,7 @@ class AutonomousPaperRuntime:
         self._run_duration_seconds=int(self.config.get("run_duration_seconds",3600))
         self._run_deadline_monotonic=None; self._run_remaining_seconds=float(self._run_duration_seconds)
         self._run_expires_at=None; self._stop_reason=None
-        self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None
+        self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None; self._scan_started_at=None
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
         self._pending_persistence_by_symbol={}
         self._persistence_task=None
