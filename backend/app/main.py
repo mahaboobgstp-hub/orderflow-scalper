@@ -488,7 +488,7 @@ async def lifespan(app: FastAPI):
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
-        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'live_execution_enabled':False})
+        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'BINANCE_FUTURES_DEMO_ONLY'})
         yield
     except Exception as exc:
@@ -502,7 +502,7 @@ async def lifespan(app: FastAPI):
             except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
-        try: await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='stopped',execution_enabled=False,state={'autonomous_entry_enabled':False,'live_execution_enabled':False})
+        try: await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='stopped',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
         except Exception: logger.exception('Supabase engine-state shutdown update error')
         try: await repository.system_log('INFO','Backend shutdown initiated','lifecycle',{'mode':'BINANCE_FUTURES_DEMO_ONLY'})
         except Exception: logger.exception('Supabase shutdown log error')
