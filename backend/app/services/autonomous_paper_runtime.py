@@ -356,7 +356,7 @@ class AutonomousPaperRuntime:
             if result.get("decision") in ("BUY","SELL"):
                 try:
                     signal_rows=await self.repository.signal(symbol,result["side"],"NINE_LAYER_CONSENSUS",
-                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "paper_executed" if result.get("demo_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
+                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "candidate",
                         data={"score":result.get("score"),"layer_results":result.get("layers"),
                             "market_evidence":evidence,"mode":"BINANCE_FUTURES_DEMO_ONLY","demo_only":True},decision_log_id=decision_id)
                     signal_id=signal_rows[0].get("id") if isinstance(signal_rows,list) and signal_rows and isinstance(signal_rows[0],dict) else signal_rows.get("id") if isinstance(signal_rows,dict) else None
