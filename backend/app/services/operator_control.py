@@ -38,6 +38,9 @@ async def load_persisted_config():
         if not isinstance(stored, dict):
             raise RuntimeError("Persisted operator configuration is not a JSON object.")
         state["config"].update(stored)
+        # Migrate legacy saved Paper/Manual modes to the sole supported mode.
+        state["config"]["entry_mode"] = "AUTONOMOUS_DEMO"
+        state["config"]["exchange_enabled"] = {**state["config"].get("exchange_enabled", {}), "binance": True, "bybit": False, "delta": False}
         config_version = int(row["version"])
     else:
         # First boot: create a durable, conservative baseline rather than
