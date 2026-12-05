@@ -284,7 +284,9 @@ class AutonomousPaperRuntime:
                     # L8 context uses scanner breadth from the full eligible contract universe,
                     # not the post-filter shortlist (which would introduce selection bias).
                     breadth=scan.get("market_breadth") if isinstance(scan,dict) else None
-                    broader={**breadth,"age_seconds":0,
+                    scan_timestamp_ms=_finite(scan.get("scanned_at_ms")) if isinstance(scan,dict) else None
+                    breadth_age_seconds=max(0.0,(time.time()*1000-scan_timestamp_ms)/1000) if scan_timestamp_ms is not None else None
+                    broader={**breadth,"age_seconds":breadth_age_seconds,
                         "source":"binance_demo_usdt_perpetual_market_breadth"} if isinstance(breadth,dict) and breadth.get("btc_change_pct") is not None and breadth.get("coverage_count",0)>0 else None
                     decision_rows=[]
                     for market in filtered:
