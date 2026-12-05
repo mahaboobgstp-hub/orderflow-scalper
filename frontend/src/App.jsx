@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 const NAV = [
   { key: "dashboard", label: "Dashboard", icon: "⌂" },
   { key: "marketdata", label: "Feed Monitor", icon: "⌁" },
+  { key: "test", label: "Test Center", icon: "▣" },
   { key: "activity", label: "Live Activity", icon: "◷" },
   { key: "positions", label: "Positions & Trades", icon: "▤" },
   { key: "watchlist", label: "Watchlist", icon: "☆" },
@@ -495,6 +496,6 @@ export default function App() {
     </>;
   }
 
-  const pages={dashboard:renderDashboard,marketdata:renderMarketData,activity:renderActivity,positions:renderPositions,watchlist:renderWatchlist,controls:renderControls};
+  const pages={dashboard:renderDashboard,marketdata:renderMarketData,test:renderTestCenter,activity:renderActivity,positions:renderPositions,watchlist:renderWatchlist,controls:renderControls};
   return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>setPage(n.key)}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Remote Operator Console · Binance Futures Demo only</footer></main><nav className="mobile-nav">{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>setPage(n.key)}><span>{n.icon}</span><small>{n.label.split(" ")[0]}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
 }
