@@ -86,3 +86,12 @@ def test_detector_price_progress_feeds_layer5_falling_prices_despite_buy_delta()
     assert output["metrics"]["price_move_pct"]<0
     assert decision["layers"]["aggressive_order_flow"]["direction"]=="BUY"
     assert decision["layers"]["momentum"]["direction"]=="SELL"
+
+
+def test_layer5_price_path_efficiency_refines_momentum_score():
+    e=NineLayerDecisionEngine()
+    smooth=e.evaluate("BTCUSDT",{"trade_flow":{"trade_count":12,"metrics":{"price_move_pct":0.25,"price_path_efficiency":1.0}}},risk={"allowed":True,"blockers":[]})
+    choppy=e.evaluate("BTCUSDT",{"trade_flow":{"trade_count":12,"metrics":{"price_move_pct":0.25,"price_path_efficiency":0.0}}},risk={"allowed":True,"blockers":[]})
+    assert smooth["layers"]["momentum"]["score"]==50
+    assert choppy["layers"]["momentum"]["score"]==37.5
+    assert smooth["layers"]["momentum"]["confidence"]>=choppy["layers"]["momentum"]["confidence"]
