@@ -98,6 +98,8 @@ class TradeFlowMomentumDetector:
         # Directional price progress: compare trade VWAPs and mid, plus sequence start/end.
         start_price=normalized[0]["price"] if normalized else None;end_price=normalized[-1]["price"] if normalized else None
         price_move_pct=(end_price-start_price)/start_price*100 if start_price else 0.0
+        path_length=sum(abs(normalized[i]["price"]-normalized[i-1]["price"]) for i in range(1,len(normalized)))
+        path_efficiency=min(1.0,abs(end_price-start_price)/path_length) if start_price and end_price is not None and path_length>0 else None
         buy_progress_pct=(mid-buy_vwap)/buy_vwap*100 if buy_vwap else None
         sell_progress_pct=(sell_vwap-mid)/sell_vwap*100 if sell_vwap else None
         # Flow/price disagreement can indicate divergence; avoid labeling reversal.
@@ -117,7 +119,7 @@ class TradeFlowMomentumDetector:
             "metrics":{"buy_quantity":round(buy_qty,8),"sell_quantity":round(sell_qty,8),"total_quantity":round(total,8),
             "net_delta":round(delta,8),"delta_ratio":round(ratio,6),"buy_trade_count":len(buys),"sell_trade_count":len(sells),
             "buy_vwap":round(buy_vwap,8) if buy_vwap is not None else None,"sell_vwap":round(sell_vwap,8) if sell_vwap is not None else None,
-            "price_move_pct":round(price_move_pct,6),"buy_price_progress_pct":round(buy_progress_pct,6) if buy_progress_pct is not None else None,
+            "price_move_pct":round(price_move_pct,6),"price_path_efficiency":round(path_efficiency,6) if path_efficiency is not None else None,"buy_price_progress_pct":round(buy_progress_pct,6) if buy_progress_pct is not None else None,
             "sell_price_progress_pct":round(sell_progress_pct,6) if sell_progress_pct is not None else None,
             "last_bucket_volume_change_pct":round(vol_change,4) if vol_change is not None else None,
             "last_bucket_net_delta_change":round(delta_change,8) if delta_change is not None else None,
