@@ -30,6 +30,8 @@ class StubMarketData:
 def setup_api(book):
     main.app.state.unified_market_data=StubMarketData(book)
     main.app.state.liquidity_zone_detector=main.LiquidityZoneDetector()
+    main.app.state.liquidity_zone_live_probe=main.LiquidityZoneDetector()
+    main.app.state.nine_layer_decision_engine=main.NineLayerDecisionEngine()
 
 def test_liquidity_zone_api_returns_detector_result():
     setup_api(make_book())
@@ -38,6 +40,9 @@ def test_liquidity_zone_api_returns_detector_result():
     assert result["symbol"]=="ETHUSDT"
     assert result["zones"]
     assert result["detector"]=="phase7_liquidity_zone_breakout"
+    assert result["layer3_evaluation"]["available"] is True
+    assert result["layer3_evaluation"]["score"]==0
+    assert result["layer3_evaluation"]["direction"]=="NEUTRAL"
 
 def test_liquidity_zone_api_rejects_unsupported_exchange():
     with pytest.raises(HTTPException) as exc:
@@ -66,3 +71,23 @@ def test_paper_runtime_safely_handles_detector_overflow():
         def analyze(self, *args, **kwargs):
             raise OverflowError("test overflow")
     assert runtime._detect(OverflowingDetector(), make_book(), make_trades(), 300) is None
+
+
+def test_liquidity_zone_api_returns_directional_layer3_score_for_live_breakout():
+    book=make_book()
+    book["bids"]=[[100.20,10],[100.19,5]]
+    book["asks"]=[[100.22,11],[100.23,6]]
+    setup_api(book)
+    result=asyncio.run(main.analyze_liquidity_zones("bybit","ETHUSDT",30,500))
+    assert result["zones"]
+    assert result["layer3_evaluation"]["available"] is True
+    assert result["layer3_evaluation"]["direction"]=="BUY"
+    assert result["layer3_evaluation"]["score"]==70
+    assert result["layer3_evaluation"]["data"]["breakout_candidate_count"]>=1
+
+
+def test_liquidity_zone_api_probe_does_not_share_runtime_detector_history():
+    setup_api(make_book())
+    asyncio.run(main.analyze_liquidity_zones("bybit","ETHUSDT",30,500))
+    assert main.app.state.liquidity_zone_detector.status()["tracked_symbols"]==0
+    assert main.app.state.liquidity_zone_live_probe.status()["tracked_symbols"]==1

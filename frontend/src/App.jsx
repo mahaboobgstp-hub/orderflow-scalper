@@ -59,6 +59,9 @@ export default function App() {
   const [imbalanceAnalysis, setImbalanceAnalysis] = useState(null);
   const [imbalanceLoading, setImbalanceLoading] = useState(false);
   const [imbalanceError, setImbalanceError] = useState("");
+  const [liquidityAnalysis, setLiquidityAnalysis] = useState(null);
+  const [liquidityLoading, setLiquidityLoading] = useState(false);
+  const [liquidityError, setLiquidityError] = useState("");
   const [phaseCScanner, setPhaseCScanner] = useState(null);
   const [configDraft, setConfigDraft] = useState({});
   const [symbolInput, setSymbolInput] = useState("");
@@ -93,6 +96,19 @@ export default function App() {
       setImbalanceAnalysis(null);
       setImbalanceError(error?.message || "Order-book imbalance is not available for this symbol yet.");
     } finally { setImbalanceLoading(false); }
+  }
+
+  async function refreshLiquidity(symbol = imbalanceSymbol) {
+    const normalized = String(symbol || "").trim().toUpperCase();
+    if (!base || !normalized) return;
+    setLiquidityLoading(true); setLiquidityError("");
+    try {
+      const result = await api(`/api/liquidity-zones/binance/${encodeURIComponent(normalized)}?lookback_seconds=300&limit=500`);
+      setLiquidityAnalysis(result);
+    } catch (error) {
+      setLiquidityAnalysis(null);
+      setLiquidityError(error?.message || "Liquidity breakout evidence is not available for this symbol yet.");
+    } finally { setLiquidityLoading(false); }
   }
 
   async function refreshAll() {
@@ -130,7 +146,10 @@ export default function App() {
       if (feed.status === "fulfilled") {
         const activeBooks = Object.keys(feed.value?.unified_market_data?.books || {}).filter(key => key.startsWith("binance:"));
         const selected = activeBooks.includes("binance:" + imbalanceSymbol) ? imbalanceSymbol : (activeBooks[0]?.split(":")[1] || "");
-        if (selected) void refreshImbalance(selected);
+        if (selected) {
+          void refreshImbalance(selected);
+          void refreshLiquidity(selected);
+        }
       }
       const failed = results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null).filter(Boolean);
       setEvidenceLastUpdated(new Date());
@@ -287,6 +306,8 @@ export default function App() {
     const primary=payload.primary_binance_demo_stream||{};
     const primaryStale=primary.stale??(primary.last_event_age_seconds==null||primary.last_event_age_seconds>(primary.stale_after_seconds??3));
     const healthy=(x)=>x.connected && x.last_message_age_seconds!=null && x.last_message_age_seconds<= (unified.stale_after_seconds||3);
+    const layer3=liquidityAnalysis?.layer3_evaluation||{};
+    const liquidityZones=liquidityAnalysis?.zones||[];
     return <>{header("Live Market & Feed Monitor","Read-only diagnostics: feed connectivity, freshness, book sync and integrity")}
       <div className="stats-grid">
         {stat("Connected Feeds",summary.healthy_feed_count??0,"Fresh messages within stale threshold")}
@@ -343,6 +364,27 @@ export default function App() {
           <h3 className="subsection-title">Price-Grouped Imbalance · All Supported Increments</h3>
           <div className="table-wrap"><table><thead><tr><th>Price increment</th><th>Bid quantity</th><th>Ask quantity</th><th>Imbalance</th><th>Bid buckets</th><th>Ask buckets</th></tr></thead><tbody>{(imbalanceAnalysis.price_grouping||[]).map(group=><tr key={group.increment}><td>{group.increment}</td><td>{group.bid_quantity}</td><td>{group.ask_quantity}</td><td>{(Number(group.imbalance)*100).toFixed(2)}%</td><td>{group.bid_bucket_count}</td><td>{group.ask_bucket_count}</td></tr>)}</tbody></table></div>
           <p className="subtle">Descriptive market-depth evidence only; not a standalone entry signal. Stale, crossed, invalid or unsynchronized books are rejected.</p>
+        </>}
+      </div>
+
+      <div className="panel"><div className="panel-title"><h2>Liquidity Breakout · Layer 3</h2><span className="subtle">Live Binance Futures Demo trades + synchronized book · read-only</span></div>
+        <div className="control-buttons">
+          <label>Binance Demo symbol <select value={bookSymbols.includes(imbalanceSymbol)?imbalanceSymbol:(bookSymbols[0]||imbalanceSymbol)} onChange={e=>{setImbalanceSymbol(e.target.value);refreshImbalance(e.target.value);refreshLiquidity(e.target.value);}}>
+            {bookSymbols.length===0?<option value={imbalanceSymbol}>{imbalanceSymbol}</option>:bookSymbols.map(symbol=><option key={symbol} value={symbol}>{symbol}</option>)}
+          </select></label>
+          <button className="btn secondary" onClick={()=>refreshLiquidity(bookSymbols.includes(imbalanceSymbol)?imbalanceSymbol:(bookSymbols[0]||imbalanceSymbol))} disabled={liquidityLoading||!connected}>{liquidityLoading?"Analyzing…":"Analyze / Refresh"}</button>
+        </div>
+        {liquidityError?<div className="notice warning">{liquidityError}</div>:!liquidityAnalysis?<div className="empty-state">Waiting for a synchronized Binance Demo order book and recent trade tape.</div>:<>
+          <div className="stats-grid">
+            {stat("Layer 3 Score",layer3.available?(layer3.score??0):"--","Directional evidence · -100 to +100",layer3.direction==="BUY"?"positive":layer3.direction==="SELL"?"negative":"")}
+            {stat("Direction",layer3.available?(layer3.direction||"NEUTRAL"):"UNAVAILABLE","Breakout classification")}
+            {stat("Liquidity Zones",liquidityAnalysis.zone_count??0,"Trade-derived price clusters")}
+            {stat("Breakout Candidates",layer3.data?.breakout_candidate_count??0,"Across all detected zones")}
+          </div>
+          <div className="status-strip"><b>{liquidityAnalysis.symbol}</b><span className={"status-chip "+(layer3.direction==="BUY"?"paper":layer3.direction==="SELL"?"negative":"")}>{layer3.available?(layer3.direction||"NEUTRAL"):"UNAVAILABLE"}</span><span className="status-chip">Nearest zone: {layer3.data?.nearest_zone_state||"NONE"}</span><span className="subtle">Lookback {liquidityAnalysis.lookback_seconds??300}s · Trades used {liquidityAnalysis.trade_count??"--"}</span></div>
+          <p className="subtle">{(layer3.reasons||[]).join(" · ")||"No Layer 3 explanation supplied."}</p>
+          {liquidityZones.length===0?<div className="empty-state">No valid trade-price clusters in the selected lookback. Layer 3 is unavailable, not a false neutral score.</div>:<div className="table-wrap"><table><thead><tr><th>Zone</th><th>State</th><th>Low</th><th>High</th><th>Distance</th><th>Touches</th></tr></thead><tbody>{liquidityZones.slice(0,8).map((zone,i)=><tr key={zone.zone_id||i}><td>{zone.type||"ZONE"}</td><td><span className={"status-chip "+(zone.interaction_state==="BREAKOUT_UP"?"paper":zone.interaction_state==="BREAKOUT_DOWN"?"negative":"")}>{zone.interaction_state||"UNKNOWN"}</span></td><td>{value(zone.low)}</td><td>{value(zone.high)}</td><td>{zone.distance_to_zone_pct??"--"}%</td><td>{zone.touch_count??"--"}</td></tr>)}</tbody></table></div>}
+          <p className="subtle">A breakout score is produced only when a detected zone is beyond its configured price buffer. Possible rejection remains neutral. Zones are inferred from captured trades, not exchange heatmap liquidity.</p>
         </>}
       </div>
       <div className="panel"><div className="panel-title"><h2>Full Scanner Universe</h2><span className="subtle">All returned Binance Demo candidates · no 20-symbol ceiling</span></div>
