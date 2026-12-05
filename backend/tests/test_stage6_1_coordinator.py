@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from app.execution.order_service import DemoOrderService, OrderRejected
@@ -212,20 +214,21 @@ async def test_restart_reconciles_manually_closed_demo_position_from_complete_tr
 
     ledger = SQLiteRiskLedger(str(tmp_path / "manual-close-reconcile.sqlite3"))
     ledger.set_kill_switch(False, "TEST_SETUP")
+    now_ms = int(time.time() * 1000)
     ledger.reserve_entry(
         idempotency_key="manual-close-reconcile",
         client_order_id="manual_close_entry",
         symbol="BTCUSDT", side="BUY", quantity=0.01,
         entry_price=100000, stop_loss_price=95000,
-        leverage=1, equity=12000, now_ms=1000,
+        leverage=1, equity=12000, now_ms=now_ms,
     )
-    ledger.mark_submitted("manual-close-reconcile", "501", now_ms=1001)
+    ledger.mark_submitted("manual-close-reconcile", "501", now_ms=now_ms + 1)
     ledger.record_fill(
         "manual-close-reconcile", fill_id="entry-fill-501",
-        quantity=0.01, notional=1000, order_id="501", now_ms=1002,
+        quantity=0.01, notional=1000, order_id="501", now_ms=now_ms + 2,
     )
     service = DemoOrderService(client=ExternallyClosedClient(), risk_ledger=ledger)
-    result = await service.reconcile_persisted_state(now_ms=2000) if False else await service.reconcile_persisted_state()
+    result = await service.reconcile_persisted_state()
     assert result["complete"] is True, result
     assert ledger.get_reservation("manual-close-reconcile")["status"] == "CLOSED"
     assert ledger.kill_switch_status()["active"] is True
@@ -252,17 +255,18 @@ async def test_restart_does_not_close_external_position_without_exact_offsetting
 
     ledger = SQLiteRiskLedger(str(tmp_path / "manual-close-incomplete.sqlite3"))
     ledger.set_kill_switch(False, "TEST_SETUP")
+    now_ms = int(time.time() * 1000)
     ledger.reserve_entry(
         idempotency_key="manual-close-incomplete",
         client_order_id="manual_close_incomplete",
         symbol="BTCUSDT", side="BUY", quantity=0.01,
         entry_price=100000, stop_loss_price=95000,
-        leverage=1, equity=12000, now_ms=1000,
+        leverage=1, equity=12000, now_ms=now_ms,
     )
-    ledger.mark_submitted("manual-close-incomplete", "501", now_ms=1001)
+    ledger.mark_submitted("manual-close-incomplete", "501", now_ms=now_ms + 1)
     ledger.record_fill(
         "manual-close-incomplete", fill_id="entry-fill-501",
-        quantity=0.01, notional=1000, order_id="501", now_ms=1002,
+        quantity=0.01, notional=1000, order_id="501", now_ms=now_ms + 2,
     )
     service = DemoOrderService(client=IncompleteCloseClient(), risk_ledger=ledger)
     result = await service.reconcile_persisted_state()
