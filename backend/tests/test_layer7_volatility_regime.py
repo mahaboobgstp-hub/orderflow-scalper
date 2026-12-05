@@ -241,7 +241,8 @@ def test_nine_layer_l7_compares_recent_volatility_with_non_overlapping_baseline(
     rows=flat_series(60,width_pct=0.05)
     # Build a quiet prior baseline and a distinct high-volatility recent window.
     for i in range(12,48):
-        rows[i]=candle(100,100.02,99.98,100)
+        close=100*(1+(0.0001 if i%2 else -0.0001))
+        rows[i]=candle(100,close*1.0002,close*0.9998,close)
     for i in range(48,60):
         close=100*(1+(0.01 if i%2 else -0.01))
         rows[i]=candle(100,close*1.02,close*0.98,close)
