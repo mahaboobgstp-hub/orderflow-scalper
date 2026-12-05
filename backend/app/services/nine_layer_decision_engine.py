@@ -53,6 +53,13 @@ class NineLayerDecisionEngine:
     def evaluate(self, symbol:str, inputs:dict[str,Any], risk:dict[str,Any]|None=None):
         inputs=inputs if isinstance(inputs,dict) else {}
         layers={}
+        def evidence_confidence(sample_count=None, minimum=1, freshness_seconds=None, corroboration=0, base=0):
+            sample=_finite(sample_count)
+            sample_score=min(50,max(0,(sample/minimum)*50)) if sample is not None and minimum>0 else 0
+            fresh=_finite(freshness_seconds)
+            fresh_score=max(0,30-min(30,max(0,fresh)*3)) if fresh is not None else 10
+            return round(max(0,min(100,base+sample_score+fresh_score+max(0,min(20,corroboration)))),2)
+        market=inputs.get("market",{}) if isinstance(inputs.get("market"),dict) else {}
         def put(name, score, confidence, reasons, data=None, available=True, direction=None):
             layers[name]=_layer(name,score,direction or self._direction(score or 0),confidence,available,reasons,data)
         # L1: imbalance output is normalized from the detector's weighted imbalance.
@@ -168,13 +175,7 @@ class NineLayerDecisionEngine:
              "activity":momentum_activity,"direction_source":"price_move_pct"},available=momentum_available)
         # Evidence confidence helper: a common 0-100 reliability scale based on
         # valid sample volume, independent evidence and freshness. Scores remain separate.
-        def evidence_confidence(sample_count=None, minimum=1, freshness_seconds=None, corroboration=0, base=0):
-            sample=_finite(sample_count)
-            sample_score=min(50,max(0,(sample/minimum)*50)) if sample is not None and minimum>0 else 0
-            fresh_score=max(0,30-min(30,max(0,freshness_seconds)*3)) if freshness_seconds is not None else 10
-            return round(max(0,min(100,base+sample_score+fresh_score+max(0,min(20,corroboration)))),2)
         # L6: strict spread/liquidity gate and a bounded score.
-        market=inputs.get("market",{}) if isinstance(inputs.get("market"),dict) else {}
         spread=_finite(market.get("spread_pct")); qv=_finite(market.get("quote_volume_24h"))
         configured_spread_max=_finite(self.config.get("max_spread_pct"))
         spread_max=configured_spread_max if configured_spread_max is not None and configured_spread_max>0 else 0.12
@@ -190,9 +191,9 @@ class NineLayerDecisionEngine:
         # Fail closed: any missing/invalid input blocks Layer 6, rather than
         # letting the overall engine accidentally proceed with a neutral gate.
         l6score=60 if liquidity_ok else -100 if spread_valid and spread>spread_max else -60 if volume_valid and qv<min_qv else -80 if not spread_valid or not volume_valid else None
-        l6direction="NEUTRAL" if liquidity_ok else "BLOCK"
+        l6direction="NEUTRAL"
         l6_conf=evidence_confidence(2 if spread_valid and volume_valid else 0,2,corroboration=20 if depth_valid else 0,base=20 if liquidity_ok else 0)
-        put("spread_liquidity",l6score,l6_conf,
+        put("spread_liquidity",0,l6_conf,
             ["Spread and 24-hour volume thresholds; missing/invalid inputs fail closed"],
             {"spread_pct":spread,"quote_volume_24h":qv,"spread_limit_pct":spread_max,"volume_minimum":min_qv,
              "liquidity_usd":depth_liquidity,"liquidity_minimum_usd":min_liquidity,"depth_valid":depth_valid,
@@ -284,7 +285,7 @@ class NineLayerDecisionEngine:
         threshold=float(self.config.get("decision_score_threshold",55))
         conflict_threshold=float(self.config.get("directional_conflict_ratio",0.65))
         critical_unavailable=[k for k in ("order_book_imbalance","aggressive_order_flow") if not layers[k]["available"]]
-        decision="REJECT" if not risk_pass or layers["spread_liquidity"]["direction"]=="BLOCK" or critical_unavailable else "HOLD"
+        decision="REJECT" if not risk_pass or layers["spread_liquidity"]["data"].get("gate_status")=="BLOCK" or critical_unavailable else "HOLD"
         side="BUY" if buy_weight>sell_weight else "SELL" if sell_weight>buy_weight else "NEUTRAL"
         if decision!="REJECT" and active_count>=minimum_layers and consensus>=conflict_threshold and abs(score)>=threshold:
             decision=side
