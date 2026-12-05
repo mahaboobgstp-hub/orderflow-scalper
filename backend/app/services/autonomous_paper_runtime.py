@@ -1,6 +1,6 @@
 """Operator-controlled nine-layer runtime for Binance Futures Demo execution."""
 from __future__ import annotations
-import asyncio, time, logging
+import asyncio, time, logging, math
 from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
@@ -112,7 +112,8 @@ class AutonomousPaperRuntime:
             except (TypeError,ValueError,IndexError,OverflowError):
                 depth_usd=None
         market_data={"spread_pct":market.get("spread_pct"),"quote_volume_24h":market.get("quote_volume_24h"),
-            "liquidity_usd":depth_usd,"range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct")}
+            "liquidity_usd":depth_usd,"range_24h_pct":market.get("range_24h_pct"),"price_change_24h_pct":market.get("price_change_24h_pct"),
+            "candles_1m":market.get("candles_1m"),"volume_acceleration_ratio_5m":market.get("volume_acceleration_ratio_5m")}
         inputs={"market":market_data,"broader_context":broader_context}
         enabled=cfg.get("strategy_enabled",{})
         if book:
@@ -280,10 +281,11 @@ class AutonomousPaperRuntime:
                         new_closed=closed[self._session_closed_trade_cursor:]
                         for trade in new_closed: self.validation_session.record_exit(trade)
                         self._session_closed_trade_cursor=len(closed)
-                    # Broader context is sourced from a live scanner BTC ticker when present.
-                    btc=next((m for m in markets if m.get("symbol")=="BTCUSDT"),None)
-                    broader={"score":max(-50,min(50,float(btc.get("price_change_24h_pct",0))*2)),
-                        "confidence":35,"reasons":["BTC 24h ticker context proxy"],"source":"scanner_ticker_proxy"} if btc else None
+                    # L8 context uses scanner breadth from the full eligible contract universe,
+                    # not the post-filter shortlist (which would introduce selection bias).
+                    breadth=scan.get("market_breadth") if isinstance(scan,dict) else None
+                    broader={**breadth,"age_seconds":0,
+                        "source":"binance_demo_usdt_perpetual_market_breadth"} if isinstance(breadth,dict) and breadth.get("btc_change_pct") is not None and breadth.get("coverage_count",0)>0 else None
                     decision_rows=[]
                     for market in filtered:
                         result=self._evaluate_symbol(market,broader)

@@ -191,13 +191,13 @@ def test_metrics_are_finite_or_nullable_and_bounded():
     assert metrics["volatility_ratio"] is None or math.isfinite(metrics["volatility_ratio"])
     assert metrics["range_ratio"] is None or math.isfinite(metrics["range_ratio"])
 
-# Integration coverage for Layer 7 as currently represented inside the nine-layer
-# decision engine (scanner 24-hour trend/range proxy, distinct from the candle
-# classifier endpoint).
+# Integration coverage: Layer 7 consumes actual 1-minute candle evidence only.
 from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
 
 
-def decision_engine_l7(market):
+def decision_engine_l7(candles, extra_market=None):
+    market={"candles_1m":candles}
+    market.update(extra_market or {})
     return NineLayerDecisionEngine().evaluate("BTCUSDT", {"market":market}, risk={"allowed":True,"blockers":[]})
 
 
@@ -205,26 +205,33 @@ def l7(result):
     return result["layers"]["volatility_regime"]
 
 
-@pytest.mark.parametrize("change,expected",[(10,"BUY"),(-10,"SELL"),(0,"NEUTRAL"),(4.9,"NEUTRAL")])
-def test_nine_layer_l7_direction_from_24h_price_change_proxy(change,expected):
-    result=decision_engine_l7({"range_24h_pct":5.0,"price_change_24h_pct":change})
-    assert l7(result)["available"] is True
-    assert l7(result)["direction"]==expected
+@pytest.mark.parametrize("state,expected", [("LOW","LOW"),("NORMAL","NORMAL"),("HIGH","HIGH")])
+def test_nine_layer_l7_classifies_candle_volatility_without_direction(state, expected):
+    rows=flat_series(120,width_pct=0.2)
+    if state=="HIGH":
+        for i in range(100,120):
+            rows[i]=candle(100,102,98,100)
+    elif state=="LOW":
+        for i in range(100,120):
+            rows[i]=candle(100,100.001,99.999,100)
+    result=decision_engine_l7(rows)
+    layer=l7(result)
+    assert layer["available"] is True
+    assert layer["score"]==0
+    assert layer["direction"]=="NEUTRAL"
+    assert layer["data"]["regime"]==expected
+    assert layer["data"]["directional_contribution"]==0
+    assert 0<=layer["confidence"]<=100
 
 
-def test_nine_layer_l7_proxy_score_is_bounded():
-    result=decision_engine_l7({"range_24h_pct":100.0,"price_change_24h_pct":9999})
-    assert l7(result)["score"]==50
+def test_nine_layer_l7_does_not_use_24h_ticker_as_volatility_evidence():
+    result=decision_engine_l7([],{"range_24h_pct":5.0,"price_change_24h_pct":25})
+    layer=l7(result)
+    assert layer["available"] is False
+    assert layer["score"]==0
+    assert layer["direction"]=="NEUTRAL"
 
 
-@pytest.mark.parametrize("market",[
-    {}, {"range_24h_pct":2.0}, {"price_change_24h_pct":1.0},
-    {"range_24h_pct":None,"price_change_24h_pct":2.0},
-    {"range_24h_pct":2.0,"price_change_24h_pct":"invalid"},
-    {"range_24h_pct":2.0,"price_change_24h_pct":float("nan")},
-    {"range_24h_pct":2.0,"price_change_24h_pct":float("inf")},
-])
-def test_nine_layer_l7_proxy_missing_or_invalid_data_unavailable(market):
-    result=decision_engine_l7(market)
+def test_nine_layer_l7_requires_at_least_40_valid_candles():
+    result=decision_engine_l7(flat_series(39),{"range_24h_pct":5,"price_change_24h_pct":25})
     assert l7(result)["available"] is False
-    assert l7(result)["score"] is None

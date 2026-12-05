@@ -11,20 +11,23 @@ def test_layer6_good_spread_and_volume_pass_neutral_gate():
     r=eval_market({"spread_pct":0.08,"quote_volume_24h":5_000_000})
     assert l6(r)["available"]
     assert l6(r)["direction"]=="NEUTRAL"
-    assert l6(r)["score"]==60
+    assert l6(r)["score"]==0
     assert l6(r)["data"]["passed"] is True
+    assert l6(r)["data"]["gate_status"]=="PASS"
+    assert l6(r)["data"]["directional_contribution"]==0
     assert r["decision"]!="REJECT"
 
 def test_layer6_spread_above_limit_blocks():
     r=eval_market({"spread_pct":0.13,"quote_volume_24h":5_000_000})
-    assert l6(r)["direction"]=="BLOCK"
-    assert l6(r)["score"]==-100
+    assert l6(r)["direction"]=="NEUTRAL"
+    assert l6(r)["score"]==0
     assert r["decision"]=="REJECT"
+    assert l6(r)["data"]["gate_status"]=="BLOCK"
 
 def test_layer6_volume_below_minimum_blocks():
     r=eval_market({"spread_pct":0.08,"quote_volume_24h":4_999_999})
-    assert l6(r)["direction"]=="BLOCK"
-    assert l6(r)["score"]==-60
+    assert l6(r)["direction"]=="NEUTRAL"
+    assert l6(r)["score"]==0
     assert r["decision"]=="REJECT"
 
 @pytest.mark.parametrize("market",[
@@ -38,7 +41,7 @@ def test_layer6_volume_below_minimum_blocks():
 ])
 def test_layer6_missing_or_invalid_market_data_fails_closed(market):
     r=eval_market(market)
-    assert l6(r)["direction"]=="BLOCK"
+    assert l6(r)["direction"]=="NEUTRAL"
     assert r["decision"]=="REJECT"
 
 @pytest.mark.parametrize("spread,volume",[
@@ -47,13 +50,13 @@ def test_layer6_missing_or_invalid_market_data_fails_closed(market):
 ])
 def test_layer6_negative_or_nonfinite_market_values_block(spread,volume):
     r=eval_market({"spread_pct":spread,"quote_volume_24h":volume})
-    assert l6(r)["direction"]=="BLOCK"
+    assert l6(r)["direction"]=="NEUTRAL"
     assert r["decision"]=="REJECT"
 
 def test_layer6_exact_thresholds_are_accepted():
     r=eval_market({"spread_pct":0.12,"quote_volume_24h":5_000_000})
     assert l6(r)["direction"]=="NEUTRAL"
-    assert l6(r)["score"]==60
+    assert l6(r)["score"]==0
 
 def test_layer6_configurable_thresholds_apply():
     r=eval_market({"spread_pct":0.20,"quote_volume_24h":2_500_000},
@@ -80,9 +83,10 @@ def test_layer6_minimum_orderbook_depth_is_enforced():
     missing=eval_market({"spread_pct":0.08,"quote_volume_24h":5_000_000},config)
     assert l6(passed)["direction"]=="NEUTRAL"
     assert l6(passed)["data"]["depth_valid"] is True
-    assert l6(blocked)["direction"]=="BLOCK"
+    assert l6(blocked)["direction"]=="NEUTRAL"
     assert l6(blocked)["data"]["depth_valid"] is False
-    assert l6(missing)["direction"]=="BLOCK"
+    assert l6(blocked)["data"]["gate_status"]=="BLOCK"
+    assert l6(missing)["direction"]=="NEUTRAL"
 
 
 def test_layer6_zero_volume_threshold_is_explicitly_allowed():
@@ -98,4 +102,4 @@ def test_market_regime_filter_toggle_removes_l7_directional_evidence():
     )
     layer=result["layers"]["volatility_regime"]
     assert layer["available"] is False
-    assert layer["reasons"]==["Market-regime filter disabled by operator"]
+    assert layer["score"]==0 and layer["direction"]=="NEUTRAL"

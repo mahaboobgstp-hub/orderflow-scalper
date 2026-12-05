@@ -30,20 +30,20 @@ def _layer(name, score=None, direction="NEUTRAL", confidence=0.0, available=Fals
 class NineLayerDecisionEngine:
     """Produces a scored BUY/SELL/HOLD/REJECT decision without executing orders."""
     DEFAULT_WEIGHTS = {
-        "order_book_imbalance": 16, "absorption": 12, "liquidity_breakout": 12,
-        "aggressive_order_flow": 16, "momentum": 12, "spread_liquidity": 10,
-        "volatility_regime": 8, "broader_market_context": 6, "risk_execution": 8,
+        "order_book_imbalance": 20, "absorption": 16, "liquidity_breakout": 14,
+        "aggressive_order_flow": 20, "momentum": 14, "spread_liquidity": 0,
+        "volatility_regime": 0, "broader_market_context": 16, "risk_execution": 0,
     }
+    DIRECTIONAL_LAYERS = (
+        "order_book_imbalance", "absorption", "liquidity_breakout",
+        "aggressive_order_flow", "momentum", "broader_market_context",
+    )
     def __init__(self, config:dict[str,Any]|None=None):
         self.config=dict(config or {})
         weights=dict(self.DEFAULT_WEIGHTS)
-        supplied=self.config.get("layer_weights")
-        if isinstance(supplied,dict):
-            for k,v in supplied.items():
-                if k in weights and _finite(v) is not None and 0<=float(v)<=100: weights[k]=float(v)
-        # L9 is a permission gate, never a directional input. Force its weight to zero
-        # even if an older persisted configuration contains a non-zero override.
-        weights["risk_execution"] = 0
+        # Directional weights are fixed by the agreed 100-point model.
+        # Legacy persisted overrides must not silently change the model.
+        weights = dict(self.DEFAULT_WEIGHTS)
         self.weights=weights
 
     @staticmethod
@@ -53,13 +53,22 @@ class NineLayerDecisionEngine:
     def evaluate(self, symbol:str, inputs:dict[str,Any], risk:dict[str,Any]|None=None):
         inputs=inputs if isinstance(inputs,dict) else {}
         layers={}
+        def evidence_confidence(sample_count=None, minimum=1, freshness_seconds=None, corroboration=0, base=0):
+            sample=_finite(sample_count)
+            sample_score=min(50,max(0,(sample/minimum)*50)) if sample is not None and minimum>0 else 0
+            fresh=_finite(freshness_seconds)
+            fresh_score=max(0,30-min(30,max(0,fresh)*3)) if fresh is not None else 10
+            return round(max(0,min(100,base+sample_score+fresh_score+max(0,min(20,corroboration)))),2)
+        market=inputs.get("market",{}) if isinstance(inputs.get("market"),dict) else {}
         def put(name, score, confidence, reasons, data=None, available=True, direction=None):
             layers[name]=_layer(name,score,direction or self._direction(score or 0),confidence,available,reasons,data)
         # L1: imbalance output is normalized from the detector's weighted imbalance.
         im=inputs.get("imbalance")
         im_metrics=(im or {}).get("metrics",{}) if isinstance(im,dict) else {}
         s=_finite(im_metrics.get("weighted_imbalance"))
-        put("order_book_imbalance",s*100 if s is not None else None,(im or {}).get("quality",{}).get("score",0),
+        put("order_book_imbalance",s*100 if s is not None else None,
+            evidence_confidence((im_metrics.get("valid_bid_levels",0) or 0)+(im_metrics.get("valid_ask_levels",0) or 0),20,
+                _finite(im_metrics.get("book_age_seconds")),corroboration=20 if s is not None else 0,base=10),
             ["Weighted bid/ask depth imbalance"],im_metrics,available=s is not None)
         # L2: only score absorption when the detector has enough valid tape and a
         # price-progress reference. Zero caused by missing evidence is not a neutral score.
@@ -72,44 +81,71 @@ class NineLayerDecisionEngine:
             absorption_reasons.append("Evidence unavailable: "+str(ab.get("score_reason","insufficient detector evidence")))
         elif absorption_available:
             absorption_reasons.append("Progress reference: "+str(ab.get("progress_source","unknown")))
-        put("absorption",a_score,(ab or {}).get("quality",{}).get("score",0),
+        put("absorption",a_score,
+            evidence_confidence((ab or {}).get("trade_count",0),8,_finite((ab or {}).get("data_age_seconds")),
+                corroboration=20 if absorption_available and (ab or {}).get("progress_source") else 0,base=10),
             absorption_reasons,am,available=absorption_available)
-        # L3: evaluate every inferred zone. The detector sorts by proximity, but
-        # the nearest zone may be neutral while a second/third zone has broken.
-        # Selecting only zones[0] silently discarded valid breakout evidence.
+        # L3: breakout strength combines extension beyond the detector buffer,
+        # relative cluster activity, repeat interactions, and scanner volume acceleration.
         zo=inputs.get("zones"); zones=(zo or {}).get("zones",[]) if isinstance(zo,dict) else []
         valid_zones=[z for z in zones if isinstance(z,dict)]
         breakout_zones=[z for z in valid_zones if str(z.get("interaction_state","")) in ("BREAKOUT_UP","BREAKOUT_DOWN")]
-        breakout_zones.sort(key=lambda z: _finite(z.get("distance_to_zone_pct")) if _finite(z.get("distance_to_zone_pct")) is not None else float("inf"))
-        z_score=None; z_reasons=[]; selected_breakout=None
-        if breakout_zones:
+        breakout_zones.sort(key=lambda z:_finite(z.get("distance_to_zone_pct")) if _finite(z.get("distance_to_zone_pct")) is not None else float("inf"))
+        zone_mid=_finite(((zo or {}).get("current_price_reference") or {}).get("mid")) if isinstance(zo,dict) else None
+        cluster_volumes=[max(0,_finite(z.get("trade_volume_in_cluster")) or 0) for z in valid_zones]
+        max_cluster_volume=max(cluster_volumes) if cluster_volumes else 0
+        selected_breakout=None; z_score=None; z_reasons=[]
+        if breakout_zones and zone_mid and zone_mid>0:
+            candidates=[]
+            for z in breakout_zones:
+                state=str(z.get("interaction_state"))
+                upper=_finite(z.get("breakout_buffer_high")); lower=_finite(z.get("breakout_buffer_low"))
+                extension=((zone_mid-upper)/zone_mid*100) if state=="BREAKOUT_UP" and upper else ((lower-zone_mid)/zone_mid*100) if state=="BREAKOUT_DOWN" and lower else 0
+                extension_strength=max(0,min(100,extension/0.15*100))
+                touches=max(0,_finite(z.get("touch_count")) or 0)
+                persistence_strength=max(0,min(100,touches/5*100))
+                volume=max(0,_finite(z.get("trade_volume_in_cluster")) or 0)
+                volume_strength=(volume/max_cluster_volume*100) if max_cluster_volume>0 else 0
+                candidates.append((state,extension_strength,persistence_strength,volume_strength,z))
+            state,extension_strength,persistence_strength,volume_strength,selected_breakout=max(
+                candidates,key=lambda x: (0.45*x[1]+0.25*x[2]+0.20*x[3])
+            )
+            acceleration=_finite(market.get("volume_acceleration_ratio_5m"))
+            activity_strength=max(0,min(100,((acceleration or 1.0)-0.8)/0.8*100))
+            magnitude=max(0,min(100,0.45*extension_strength+0.25*persistence_strength+0.20*volume_strength+0.10*activity_strength))
+            z_score=magnitude if state=="BREAKOUT_UP" else -magnitude
+            z_reasons=["Breakout score grades extension, repeat interactions, relative cluster volume and activity acceleration"]
+        elif breakout_zones:
             selected_breakout=breakout_zones[0]
             state=str(selected_breakout.get("interaction_state"))
             z_score=70 if state=="BREAKOUT_UP" else -70
-            z_reasons.append("Confirmed by detector state: "+state)
-            z_reasons.append("Selected nearest directional breakout across all detected zones")
+            z_reasons=["Detector-confirmed breakout; graded components unavailable, using conservative baseline score"]
         elif valid_zones:
-            states=[str(z.get("interaction_state","UNKNOWN")) for z in valid_zones]
-            if "POSSIBLE_REJECTION" in states:
-                z_score=0
-                z_reasons.append("Possible rejection remains non-directional without confirmation")
-            else:
-                z_score=0
-                z_reasons.append("Zones available; no zone has crossed its breakout buffer")
+            z_score=0
+            z_reasons=["Liquidity zones detected; no confirmed breakout beyond the buffer"]
+        breakout_conf=0
+        if selected_breakout:
+            trades_count=max(0,_finite((zo or {}).get("trade_count")) or 0)
+            age_ms=_finite((zo or {}).get("analysis_timestamp_ms"))
+            freshness=max(0,min(100,100-(max(0,(__import__("time").time()*1000-age_ms))/1000 if age_ms else 100)))
+            breakout_conf=min(100,25+min(35,trades_count*2)+min(25,(_finite(selected_breakout.get("touch_count")) or 0)*5)+0.15*freshness)
+        elif valid_zones:
+            breakout_conf=25
         zone_layer_data={
-            "zone_count":len(valid_zones),
-            "nearest_zone_state":str(valid_zones[0].get("interaction_state","UNKNOWN")) if valid_zones else None,
-            "breakout_candidate_count":len(breakout_zones),
-            "selected_breakout":selected_breakout,
+            "zone_count":len(valid_zones),"nearest_zone_state":str(valid_zones[0].get("interaction_state","UNKNOWN")) if valid_zones else None,
+            "breakout_candidate_count":len(breakout_zones),"selected_breakout":selected_breakout,
+            "score_components":{"extension":round(extension_strength,2) if breakout_zones and zone_mid else 0,
+                "persistence":round(persistence_strength,2) if breakout_zones and zone_mid else 0,
+                "relative_cluster_volume":round(volume_strength,2) if breakout_zones and zone_mid else 0},
             "zones":valid_zones[:5],
         }
-        put("liquidity_breakout",z_score,75 if breakout_zones else 35 if valid_zones else 0,
-            z_reasons,zone_layer_data,available=bool(valid_zones))
+        put("liquidity_breakout",z_score,breakout_conf,z_reasons,zone_layer_data,available=bool(valid_zones))
         # L4: directional delta from the aggressive-flow detector.
         tf=inputs.get("trade_flow"); tm=(tf or {}).get("metrics",{}) if isinstance(tf,dict) else {}
         delta_ratio=_finite(tm.get("delta_ratio"))
         put("aggressive_order_flow",delta_ratio*100 if delta_ratio is not None else None,
-            min(100,(tf or {}).get("trade_count",0)*8) if isinstance(tf,dict) else 0,
+            evidence_confidence((tf or {}).get("trade_count",0),20,_finite(tm.get("data_age_seconds")),
+                corroboration=20 if delta_ratio is not None and _finite(tm.get("total_quantity")) is not None else 0,base=10),
             ["Aggressive trade delta"],tm,available=delta_ratio is not None)
         # L5: momentum is price progress, deliberately independent of L4's trade delta.
         # Delta/flow activity may support confidence, but cannot set L5 direction.
@@ -121,21 +157,31 @@ class NineLayerDecisionEngine:
         scale=_finite(self.config.get("momentum_price_move_scale_pct"))
         scale=scale if scale is not None and scale>0 else 0.5
         momentum_available=price_move is not None and trade_count is not None and trade_count>=min_momentum_trades
-        momentum_score=max(-100,min(100,(price_move/scale)*100)) if momentum_available else None
-        momentum_activity=str((tf or {}).get("momentum_activity","Momentum activity unavailable"))
+        # L5 grades normalized short-window price progress, price-path efficiency
+        # when supplied, and persistence/activity quality without borrowing L4 direction.
+        path_efficiency=_finite(momentum_metrics.get("price_path_efficiency"))
+        path_efficiency=max(0,min(1,path_efficiency)) if path_efficiency is not None else None
+        base_momentum=max(-100,min(100,(price_move/scale)*100)) if momentum_available else None
+        momentum_score=(base_momentum*(0.75+0.25*path_efficiency) if base_momentum is not None and path_efficiency is not None else base_momentum)
+        bucket_change=_finite(momentum_metrics.get("last_bucket_volume_change_pct"))
+        momentum_activity=str((tf or {}).get("momentum_activity",momentum_metrics.get("momentum_activity","Momentum activity unavailable")))
         momentum_conf=0
         if momentum_available:
-            momentum_conf=min(100,50+min(30,trade_count-min_momentum_trades)*2+
-                (20 if momentum_activity=="ACCELERATING" else 0))
-        momentum_reasons=["Price-progress momentum, not aggressive-trade delta"]
-        if momentum_activity!="Momentum activity unavailable":
-            momentum_reasons.append("Volume activity used for confidence support only")
+            sample_quality=min(40,trade_count/min_momentum_trades*20)
+            bucket_quality=20 if bucket_change is not None else 0
+            path_quality=20*path_efficiency if path_efficiency is not None else 0
+            freshness=_finite((tf or {}).get("data_age_seconds"))
+            freshness_quality=max(0,20-(freshness or 0)*4) if freshness is not None else 10
+            momentum_conf=min(100,sample_quality+bucket_quality+path_quality+freshness_quality)
+        momentum_reasons=["Momentum uses short-window price progress; L4 trade delta does not set its direction"]
+        if path_efficiency is not None: momentum_reasons.append("Price-path efficiency adjusts the score for directional consistency")
         put("momentum",momentum_score,momentum_conf,momentum_reasons,
             {"price_move_pct":price_move,"score_scale_pct":scale,"trade_count":trade_count,
-             "minimum_trades":min_momentum_trades,"activity":momentum_activity,
-             "direction_source":"price_move_pct"},available=momentum_available)
+             "minimum_trades":min_momentum_trades,"path_efficiency":path_efficiency,
+             "activity":momentum_activity,"direction_source":"price_move_pct"},available=momentum_available)
+        # Evidence confidence helper: a common 0-100 reliability scale based on
+        # valid sample volume, independent evidence and freshness. Scores remain separate.
         # L6: strict spread/liquidity gate and a bounded score.
-        market=inputs.get("market",{}) if isinstance(inputs.get("market"),dict) else {}
         spread=_finite(market.get("spread_pct")); qv=_finite(market.get("quote_volume_24h"))
         configured_spread_max=_finite(self.config.get("max_spread_pct"))
         spread_max=configured_spread_max if configured_spread_max is not None and configured_spread_max>0 else 0.12
@@ -151,26 +197,75 @@ class NineLayerDecisionEngine:
         # Fail closed: any missing/invalid input blocks Layer 6, rather than
         # letting the overall engine accidentally proceed with a neutral gate.
         l6score=60 if liquidity_ok else -100 if spread_valid and spread>spread_max else -60 if volume_valid and qv<min_qv else -80 if not spread_valid or not volume_valid else None
-        l6direction="NEUTRAL" if liquidity_ok else "BLOCK"
-        put("spread_liquidity",l6score,100 if liquidity_ok else 80 if l6score is not None else 0,
-            ["Spread and 24-hour volume thresholds; missing/invalid inputs fail closed"],{"spread_pct":spread,"quote_volume_24h":qv,"spread_limit_pct":spread_max,"volume_minimum":min_qv,"liquidity_usd":depth_liquidity,"liquidity_minimum_usd":min_liquidity,"depth_valid":depth_valid,"passed":liquidity_ok,"spread_valid":spread_valid,"volume_valid":volume_valid},available=l6score is not None,direction=l6direction)
-        # L7: scanner 24-hour range is only a proxy; label it explicitly.
-        range_pct=_finite(market.get("range_24h_pct"))
-        price_change=_finite(market.get("price_change_24h_pct"))
-        regime_score=None; regime_dir="NEUTRAL"; regime_reasons=[]
-        if self.config.get("market_regime_filter_enabled", True) is False or self.config.get("strategy_enabled", {}).get("market_regime", True) is False:
-            regime_reasons=["Market-regime filter disabled by operator"]
-        elif range_pct is not None and price_change is not None:
-            regime_score=max(-50,min(50,price_change*2))
-            regime_dir=self._direction(regime_score,10)
-            regime_reasons=["Ticker-based 24h trend/range proxy; not candle regime data"]
-        put("volatility_regime",regime_score,35 if regime_score is not None else 0,regime_reasons,
-            {"range_24h_pct":range_pct,"price_change_24h_pct":price_change,"proxy_only":True},available=regime_score is not None,direction=regime_dir)
-        # L8: BTC context must be supplied as live market evidence. Missing is unavailable.
+        l6direction="NEUTRAL"
+        l6_conf=evidence_confidence(2 if spread_valid and volume_valid else 0,2,corroboration=20 if depth_valid else 0,base=20 if liquidity_ok else 0)
+        put("spread_liquidity",0,l6_conf,
+            ["Spread and 24-hour volume thresholds; missing/invalid inputs fail closed"],
+            {"spread_pct":spread,"quote_volume_24h":qv,"spread_limit_pct":spread_max,"volume_minimum":min_qv,
+             "liquidity_usd":depth_liquidity,"liquidity_minimum_usd":min_liquidity,"depth_valid":depth_valid,
+             "passed":liquidity_ok,"spread_valid":spread_valid,"volume_valid":volume_valid,
+             "gate_status":"PASS" if liquidity_ok else "BLOCK","directional_contribution":0},
+            available=True,direction=l6direction)
+        # L7: true candle-derived volatility regime. No directional score/weight.
+        candles=market.get("candles_1m") or inputs.get("candles")
+        regime=None; regime_conf=0; regime_data={"regime":"UNAVAILABLE","volatility_state":None,"trend":None,"candle_count":0}
+        regime_reasons=["Live 1-minute OHLCV candles required; 24-hour ticker proxy is not used"]
+        if isinstance(candles,list) and len(candles)>=40:
+            valid=[]
+            for candle in candles[-500:]:
+                if not isinstance(candle,dict): continue
+                o,h,l,cl=(_finite(candle.get(k)) for k in ("open","high","low","close"))
+                if all(v is not None and v>0 for v in (o,h,l,cl)) and h>=max(o,cl) and l<=min(o,cl):
+                    valid.append({"open":o,"high":h,"low":l,"close":cl})
+            if len(valid)>=40:
+                closes=[x["close"] for x in valid]
+                ranges=[(x["high"]-x["low"])/x["close"]*100 for x in valid]
+                returns=[(closes[i]-closes[i-1])/closes[i-1]*100 for i in range(1,len(closes))]
+                recent=returns[-12:]; baseline=returns[-36:]
+                rv=math.sqrt(sum(x*x for x in recent)/len(recent)) if recent else 0
+                bv=math.sqrt(sum(x*x for x in baseline)/len(baseline)) if baseline else 0
+                rr=sum(ranges[-12:])/min(12,len(ranges))
+                br=sum(ranges[-36:])/min(36,len(ranges))
+                vr=rv/bv if bv>0 else None; range_ratio=rr/br if br>0 else None
+                spike=bool(range_ratio is not None and ranges[-1]>br*2.5)
+                high_vol=spike or (vr is not None and vr>=1.5) or (range_ratio is not None and range_ratio>=1.5)
+                low_vol=(range_ratio is not None and range_ratio<=0.8 and (vr is None or vr<=0.7))
+                vol_state="HIGH" if high_vol else "LOW" if low_vol else "NORMAL"
+                drift=(sum(closes[-12:])/12-sum(closes[-36:])/36)/(sum(closes[-36:])/36)*100 if sum(closes[-36:]) else 0
+                trend="UPTREND" if drift>=0.12 else "DOWNTREND" if drift<=-0.12 else "RANGING"
+                regime=vol_state
+                candle_ts=_finite(candles[-1].get("timestamp_ms")) if isinstance(candles[-1],dict) else None
+                age=max(0,(__import__("time").time()*1000-candle_ts)/1000) if candle_ts else None
+                agreement=20 if vr is not None and range_ratio is not None and ((vr>=1.5 and range_ratio>=1.5) or (vr<=0.7 and range_ratio<=0.8) or vol_state=="NORMAL") else 5
+                regime_conf=evidence_confidence(len(valid),40,age,agreement,base=10)
+                regime_data={"regime":regime,"volatility_state":vol_state,"trend":trend,"volatility_ratio":round(vr,4) if vr is not None else None,
+                    "range_ratio":round(range_ratio,4) if range_ratio is not None else None,"recent_return_volatility_pct":round(rv,6),
+                    "baseline_return_volatility_pct":round(bv,6),"latest_candle_range_pct":round(ranges[-1],6),
+                    "candle_count":len(valid),"interval":"1m","data_age_seconds":round(age,2) if age is not None else None,
+                    "directional_contribution":0,"source":"binance_futures_demo_klines"}
+                regime_reasons=["Volatility regime derived from 1-minute candle realized volatility and true range expansion/compression"]
+                regime_reasons.append("HIGH volatility" if vol_state=="HIGH" else "LOW volatility" if vol_state=="LOW" else "NORMAL volatility")
+        put("volatility_regime",0,regime_conf,regime_reasons,regime_data,
+            available=regime is not None,direction="NEUTRAL")
+        # L8: broader-market composite of BTC direction, market breadth and average market return.
         context=inputs.get("broader_context")
-        c_score=_finite(context.get("score")) if isinstance(context,dict) else None
-        put("broader_market_context",c_score,context.get("confidence",0) if isinstance(context,dict) else 0,
-            context.get("reasons",[]) if isinstance(context,dict) else ["Broader context unavailable"],context or {},available=c_score is not None)
+        c_score=None; c_conf=0; c_reasons=["Broader market components unavailable"]; context_data=context if isinstance(context,dict) else {}
+        if isinstance(context,dict):
+            btc_change=_finite(context.get("btc_change_pct")); breadth=_finite(context.get("breadth_pct"))
+            avg_change=_finite(context.get("average_change_pct")); coverage=_finite(context.get("coverage_count"))
+            if btc_change is not None and breadth is not None and avg_change is not None:
+                btc_component=max(-100,min(100,btc_change/2.0*100))
+                breadth_component=max(-100,min(100,(breadth-50)*2))
+                average_component=max(-100,min(100,avg_change/1.0*100))
+                c_score=max(-100,min(100,0.45*btc_component+0.35*breadth_component+0.20*average_component))
+                c_conf=evidence_confidence(coverage,20,context.get("age_seconds"),20 if abs(btc_component-breadth_component)<60 else 5,base=10)
+                c_reasons=["Composite broader-market score: BTC 45%, market breadth 35%, average market return 20%"]
+                context_data={**context,"components":{"btc":round(btc_component,2),"breadth":round(breadth_component,2),"average_return":round(average_component,2)}}
+            else:
+                c_score=_finite(context.get("score"))
+                c_conf=_finite(context.get("confidence")) or 0
+                c_reasons=context.get("reasons",c_reasons)
+        put("broader_market_context",c_score,c_conf,c_reasons,context_data,available=c_score is not None)
         # L9: hard execution/risk gate, not a directional signal.
         risk=risk if isinstance(risk,dict) else {}
         raw_blockers=risk.get("blockers",[])
@@ -181,11 +276,11 @@ class NineLayerDecisionEngine:
         gate_status="PASS" if risk_pass else "BLOCK"
         gate_data={**risk,"gate_status":gate_status,"directional_contribution":0,
                    "directional_role":"NON_DIRECTIONAL_GATE"}
-        put("risk_execution",0,0,
+        put("risk_execution",0,evidence_confidence(len(blockers)+1,6,corroboration=20 if isinstance(risk.get("allowed"),bool) else 0,base=20),
             ["Risk and execution gate "+("passed" if risk_pass else "blocked"),
              "Non-directional permission gate; contributes zero to BUY/SELL scoring"],
             gate_data,available=True,direction="NEUTRAL")
-        eligible=[layers[k] for k in LAYER_NAMES[:8] if layers[k]["available"] and layers[k]["direction"] in ("BUY","SELL")]
+        eligible=[layers[k] for k in self.DIRECTIONAL_LAYERS if layers[k]["available"] and layers[k]["direction"] in ("BUY","SELL")]
         total_weight=sum(self.weights[l["layer"]] for l in eligible)
         score=sum(l["score"]*self.weights[l["layer"]] for l in eligible)/total_weight if total_weight else 0
         buy_weight=sum(self.weights[l["layer"]] for l in eligible if l["direction"]=="BUY")
@@ -196,11 +291,11 @@ class NineLayerDecisionEngine:
         threshold=float(self.config.get("decision_score_threshold",55))
         conflict_threshold=float(self.config.get("directional_conflict_ratio",0.65))
         critical_unavailable=[k for k in ("order_book_imbalance","aggressive_order_flow") if not layers[k]["available"]]
-        decision="REJECT" if not risk_pass or layers["spread_liquidity"]["direction"]=="BLOCK" or critical_unavailable else "HOLD"
+        decision="REJECT" if not risk_pass or layers["spread_liquidity"]["data"].get("gate_status")=="BLOCK" or critical_unavailable else "HOLD"
         side="BUY" if buy_weight>sell_weight else "SELL" if sell_weight>buy_weight else "NEUTRAL"
         if decision!="REJECT" and active_count>=minimum_layers and consensus>=conflict_threshold and abs(score)>=threshold:
             decision=side
-        return {"engine":"nine_layer_decision_engine","version":1,"mode":"PAPER_ONLY","live_execution_enabled":False,
+        return {"engine":"nine_layer_decision_engine","version":2,"mode":"PAPER_ONLY","live_execution_enabled":False,
             "symbol":symbol.upper(),"decision":decision,"side":side if decision in ("BUY","SELL") else "NEUTRAL",
             "score":round(score,2),"consensus_ratio":round(consensus,4),"directional_layers_available":active_count,
             "minimum_layers_required":minimum_layers,"layers":layers,"weights":self.weights.copy(),

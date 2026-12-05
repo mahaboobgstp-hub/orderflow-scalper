@@ -189,20 +189,34 @@ class CoinMarketScanner:
             async def kline(symbol):
                 async with kline_semaphore:
                     try:
-                        rows = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
-                        if isinstance(rows, list) and len(rows) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in rows[-3:]):
-                            prev = self._number(rows[-3][7])
-                            recent = self._number(rows[-2][7])
+                        five_min = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "5m", "limit": 3})
+                        ratio = None
+                        if isinstance(five_min, list) and len(five_min) >= 3 and all(isinstance(row, (list, tuple)) and len(row) > 7 for row in five_min[-3:]):
+                            prev = self._number(five_min[-3][7])
+                            recent = self._number(five_min[-2][7])
                             if prev > 0 and recent >= 0:
-                                return symbol, round(recent / prev, 3)
+                                ratio = round(recent / prev, 3)
+                        one_min = await self._get(client, "/fapi/v1/klines", {"symbol": symbol, "interval": "1m", "limit": 60})
+                        candles = []
+                        if isinstance(one_min, list):
+                            for row in one_min:
+                                if not isinstance(row, (list, tuple)) or len(row) < 6:
+                                    continue
+                                o,h,l,cl,vol=(self._number(row[i], float("nan")) for i in (1,2,3,4,5))
+                                close_time=self._number(row[6], float("inf")) if len(row)>6 else float("inf")
+                                if close_time < time.time()*1000 and all(math.isfinite(v) and v > 0 for v in (o,h,l,cl)) and h >= max(o,cl) and l <= min(o,cl):
+                                    candles.append({"timestamp_ms":self._number(row[0]),"open":o,"high":h,"low":l,"close":cl,"volume":max(0,vol)})
+                        return symbol, {"ratio":ratio,"candles_1m":candles}
                     except Exception:
-                        return symbol, None
-                    return symbol, None
+                        return symbol, {"ratio":None,"candles_1m":[]}
 
             results = await asyncio.gather(*(kline(m["symbol"]) for m in shortlist))
             activity = dict(results)
             for m in markets:
-                ratio = activity.get(m["symbol"])
+                evidence = activity.get(m["symbol"], {})
+                ratio = evidence.get("ratio") if isinstance(evidence,dict) else None
+                m["candles_1m"] = evidence.get("candles_1m", []) if isinstance(evidence,dict) else []
+                m["volatility_candle_count"] = len(m["candles_1m"])
                 m["volume_acceleration_ratio_5m"] = ratio
                 if ratio is not None and math.isfinite(ratio):
                     m["activity_acceleration_score"] = self._clamp(max(ratio - 1.0, 0.0) * 20, 0, 20)
@@ -218,8 +232,21 @@ class CoinMarketScanner:
             if include_rejected:
                 rejected = [m for m in markets if m["status"] == "REJECT"]
                 selected += rejected if limit is None else rejected[:limit]
+            breadth_changes=[]
+            for item in markets:
+                change=self._number(item.get("price_change_24h_pct"), float("nan"))
+                if math.isfinite(change): breadth_changes.append(change)
+            breadth_positive=sum(1 for change in breadth_changes if change>0)
+            btc_market=next((item for item in markets if item.get("symbol")=="BTCUSDT"),None)
+            market_breadth={
+                "btc_change_pct":btc_market.get("price_change_24h_pct") if btc_market else None,
+                "breadth_pct":(breadth_positive/len(breadth_changes)*100) if breadth_changes else None,
+                "average_change_pct":(sum(breadth_changes)/len(breadth_changes)) if breadth_changes else None,
+                "coverage_count":len(breadth_changes),
+            }
             result = {
                 "scanner": "phase4_coin_market_selection",
+                "market_breadth": market_breadth,
                 "exchange": "binance_usdm_demo",
                 "scanned_at_ms": int(time.time() * 1000),
                 "total_symbols_scanned": len(markets),

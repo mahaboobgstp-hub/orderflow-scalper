@@ -20,7 +20,7 @@ def test_l9_pass_requires_explicit_permission_and_no_blockers(risk):
     assert layer["available"] is True
     assert layer["direction"] == "NEUTRAL"
     assert layer["score"] == 0
-    assert layer["confidence"] == 0
+    assert layer["confidence"] > 0
     assert layer["data"]["gate_status"] == "PASS"
     assert layer["data"]["directional_contribution"] == 0
     assert result["decision"] == "REJECT"  # L6 fail-closed gate; no directional evidence
@@ -42,7 +42,7 @@ def test_l9_blocks_missing_denied_or_malformed_risk_permission(risk):
     assert layer["available"] is True
     assert layer["direction"] == "NEUTRAL"
     assert layer["score"] == 0
-    assert layer["confidence"] == 0
+    assert layer["confidence"] > 0
     assert layer["data"]["gate_status"] == "BLOCK"
     assert layer["data"]["directional_contribution"] == 0
     assert result["decision"] == "REJECT"
