@@ -142,7 +142,23 @@ class AutonomousPaperRuntime:
                     logger.warning("L2_ABSORPTION_LIVE symbol=%s result_unavailable detector_result=None trades_buffered=%s",
                                    symbol,len(trades))
             if enabled.get("liquidity_zones",True):
-                inputs["zones"]=self._detect(self.zones,book,trades,300)
+                zone_result=self._detect(self.zones,book,trades,300)
+                inputs["zones"]=zone_result
+                if symbol == self.broader_symbol:
+                    zone_list=zone_result.get("zones",[]) if isinstance(zone_result,dict) else []
+                    states=[str(z.get("interaction_state","UNKNOWN")) for z in zone_list if isinstance(z,dict)]
+                    breakout_count=sum(1 for state in states if state in ("BREAKOUT_UP","BREAKOUT_DOWN"))
+                    nearest_state=states[0] if states else "NO_ZONE"
+                    logger.info(
+                        "L3_LIQUIDITY_BREAKOUT_LIVE symbol=%s detector_available=%s zones=%s "
+                        "nearest_state=%s breakout_candidates=%s states=%s buffered_trades=%s "
+                        "book_age_seconds=%s synchronized=%s",
+                        symbol,isinstance(zone_result,dict),len(zone_list),nearest_state,
+                        breakout_count,",".join(states[:8]),len(trades),
+                        book.get("age_seconds"),book.get("synchronized"),
+                    )
+            else:
+                inputs["zones"]=None
             if enabled.get("trade_flow_momentum",True):
                 inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
         account=self.paper_engine.account()

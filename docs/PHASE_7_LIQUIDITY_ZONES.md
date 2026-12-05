@@ -1,6 +1,6 @@
 # Phase 7 — Liquidity Zone & Breakout Detector
 
-**Status:** Implementation committed; runtime API tests and exchange feed validation pending.  
+**Status:** Detector integrated into the nine-layer runtime; multi-zone scoring regression tests and live Binance Futures Demo validation are being completed.  
 **Mode:** Read-only research.
 
 ## What it estimates
@@ -26,8 +26,9 @@
 - Trades and order-book snapshots are captured public feed data; completeness varies by exchange and symbol.
 - Touch count counts trade records within a cluster, not independently verified tests.
 - Break/rejection classifications require synchronized, fresh order books; Binance synchronization limitations from Phase 3 still apply.
-- A robust rejection/breakout confirmation layer using candle closes, time spent outside, sequence tracking, and volume thresholding is a future refinement.
+- Breakout scoring evaluates all detected zones, not only the nearest zone. The nearest directional breakout is selected when multiple zones qualify.
+- Breakout labels remain price/midpoint threshold evidence; candle-close and sustained-time confirmation are not currently implemented.
 - No trade signals or execution decisions are generated.
 
 ## Tests added
-`backend/tests/test_phase7_liquidity_zone_detector.py` includes zone formation, breakout state, re-entry/reset, stale/unsynchronized rejection, and empty-history cases. Full test suite and live validation have not been executed.
+`backend/tests/test_phase7_liquidity_zone_detector.py` includes zone formation, breakout state, re-entry/reset, stale/unsynchronized rejection, and empty-history cases. Regression coverage includes multiple simultaneous zones, nearest-zone neutrality, nearest directional breakout selection, and neutral no-break conditions. Live multi-symbol Demo validation remains required before full certification.
