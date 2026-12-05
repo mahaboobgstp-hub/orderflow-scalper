@@ -10,16 +10,17 @@ from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
 
 class FakeStream:
-    def __init__(self, symbol, on_book=None, on_trade=None, connection_semaphore=None):
+    def __init__(self, symbol, on_book=None, on_trade=None):
         self.symbol = symbol
-        self.connection_semaphore = connection_semaphore
         self.started = False
+        self._stop_event = asyncio.Event()
 
-    async def start(self):
-        self.started = True
+    def _record_disconnect(self, reason):
+        self.started = False
 
     async def stop(self):
         self.started = False
+        self._stop_event.set()
 
 
 class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
@@ -27,12 +28,19 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
         symbols = [f"T{i:03d}USDT" for i in range(75)]
         with patch("app.market_data.multi_symbol_feeder.BinanceOrderBookStream", FakeStream):
             feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+
+            async def fake_group_runner(group_id, group_symbols, stop_event):
+                await stop_event.wait()
+
+            feeder._run_group_forever = fake_group_runner
             result = await feeder.set_symbols(symbols)
             self.assertEqual(len(result["requested"]), 75)
             self.assertEqual(len(result["active"]), 75)
             self.assertIsNone(feeder.max_symbols)
             self.assertEqual(feeder.max_concurrent_handshakes, 12)
-            self.assertTrue(all(stream.connection_semaphore is feeder.connection_semaphore for stream in feeder.streams.values()))
+            self.assertLessEqual(result["websocket_group_count"], 8)
+            self.assertLess(result["websocket_group_count"], len(symbols))
+            self.assertEqual(sum(len(group) for group in feeder._group_symbols.values()), 75)
             await feeder.stop()
 
     async def test_scanner_returns_all_candidates_when_limit_is_omitted(self):
