@@ -10,8 +10,9 @@ from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
 
 class FakeStream:
-    def __init__(self, symbol, on_book=None, on_trade=None):
+    def __init__(self, symbol, on_book=None, on_trade=None, connection_semaphore=None):
         self.symbol = symbol
+        self.connection_semaphore = connection_semaphore
         self.started = False
 
     async def start(self):
@@ -30,6 +31,8 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(result["requested"]), 75)
             self.assertEqual(len(result["active"]), 75)
             self.assertIsNone(feeder.max_symbols)
+            self.assertEqual(feeder.max_concurrent_handshakes, 12)
+            self.assertTrue(all(stream.connection_semaphore is feeder.connection_semaphore for stream in feeder.streams.values()))
             await feeder.stop()
 
     async def test_scanner_returns_all_candidates_when_limit_is_omitted(self):
