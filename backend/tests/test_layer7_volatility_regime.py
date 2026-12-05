@@ -266,3 +266,15 @@ def test_nine_layer_l7_uses_timestamp_of_last_valid_candle():
     assert layer["available"] is True
     assert layer["data"]["data_age_seconds"] is not None
     assert layer["data"]["data_age_seconds"] >= 100
+
+
+def test_nine_layer_l7_uses_true_range_to_capture_gap_volatility():
+    rows=flat_series(60,width_pct=0.05)
+    for i in range(12,59):
+        close=100*(1+(0.0001 if i%2 else -0.0001))
+        rows[i]=candle(100,close*1.0002,close*0.9998,close)
+    rows[-1]=candle(110,110.1,109.9,110)
+    layer=l7(decision_engine_l7(rows))
+    assert layer["available"] is True
+    assert layer["data"]["latest_candle_range_pct"] > 9
+    assert layer["data"]["volatility_state"] == "HIGH"
