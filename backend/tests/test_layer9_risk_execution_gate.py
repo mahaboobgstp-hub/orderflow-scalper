@@ -76,7 +76,9 @@ def test_l9_each_known_blocker_rejects(blocker):
 ])
 def test_l9_does_not_ignore_present_blocker_entries(risk):
     result, layer = l9(risk)
-    assert layer["direction"] == "BLOCK"
+    assert layer["direction"] == "NEUTRAL"
+    assert layer["score"] == 0
+    assert layer["data"]["gate_status"] == "BLOCK"
     assert result["decision"] == "REJECT"
 
 
