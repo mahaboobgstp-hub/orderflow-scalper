@@ -9,7 +9,7 @@ def candidate(side="BUY"):
         "symbol": "BTCUSDT",
         "side": side,
         "status": "ELIGIBLE_DEMO_CANDIDATE",
-        "mode": "PAPER_ONLY",
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
         "execution_authorized": False,
         "expires_at_ms": 6000,
     }
@@ -109,7 +109,7 @@ def test_simulation_id_is_deterministic_for_same_fill_evidence():
     assert first["simulation_id"] == second["simulation_id"]
 
 
-def test_simulator_status_is_paper_only_and_has_no_execution_capability():
+def test_simulator_status_is_binance_demo_only_and_has_no_execution_capability():
     status = EntrySimulator().status()
     assert status["stage"] == "6.3"
     assert status["exchange_order_submission"] is False
