@@ -36,36 +36,16 @@ def market_fixture():
     return {"symbol":"BTCUSDT","last_price":100,"spread_pct":0.02,"quote_volume_24h":50_000_000,
             "range_24h_pct":3,"price_change_24h_pct":25,"suitability_score":90}
 
-def test_runtime_inactive_controlled_session_never_paper_executes():
-    s=ControlledPaperSession({"enabled":True})
+def test_disabled_controlled_session_does_not_block_demo_runtime_or_create_paper_orders():
+    s=ControlledPaperSession({"enabled":False})
     runtime=build_runtime(s)
     result=runtime._evaluate_symbol(market_fixture(),{"score":40,"confidence":70,"reasons":["synthetic"]})
     assert result["decision"]=="BUY"
-    assert result["paper_execution"]["status"]=="NOT_EXECUTED"
+    assert "controlled_session_gate" not in result
+    assert "paper_execution" not in result
+    assert result["demo_execution"]["status"]=="NOT_ATTEMPTED"
     assert runtime.paper_engine.account()["open_position_count"]==0
-
-def test_runtime_active_controlled_session_paper_executes_only():
-    s=ControlledPaperSession({"enabled":True,"max_open_positions":2,"max_trades":5})
-    s.start(10000,now=__import__('time').time())
-    runtime=build_runtime(s)
-    result=runtime._evaluate_symbol(market_fixture(),{"score":40,"confidence":70,"reasons":["synthetic"]})
-    assert result["decision"]=="BUY"
-    assert result["paper_execution"]["status"]=="SIMULATED_OPEN"
-    account=runtime.paper_engine.account()
-    assert account["open_position_count"]==1
-    assert runtime.paper_engine.orders[-1]["status"]=="FILLED_SIMULATED"
-    assert s.trades_started==1
-    assert runtime.status()["automatic_exchange_order_execution"] is False
-
-def test_session_position_cap_blocks_runtime_paper_execution():
-    s=ControlledPaperSession({"enabled":True,"max_open_positions":1})
-    s.start(10000,now=1000)
-    runtime=build_runtime(s)
-    runtime.paper_engine.submit({"symbol":"ETHUSDT","side":"long","quantity":1,"price":100})
-    result=runtime._evaluate_symbol(market_fixture(),{"score":40,"confidence":70,"reasons":["synthetic"]})
-    assert result["paper_execution"]["status"]=="NOT_EXECUTED"
-    assert "SESSION_MAX_OPEN_POSITIONS_REACHED" in result["controlled_session_gate"]["blockers"]
-    assert runtime.paper_engine.account()["open_position_count"]==1
+    assert runtime.paper_engine.orders==[]
 
 class TraceRepository:
     def __init__(self, fail_first_decision=False):
@@ -91,7 +71,7 @@ def trace_runtime(repository):
 
 def trace_decision():
     return {"symbol":"BTCUSDT","decision":"BUY","side":"BUY","score":82,
-        "consensus_ratio":0.9,"layers":{},"paper_execution":{"status":"SIMULATED_OPEN"}}
+        "consensus_ratio":0.9,"layers":{},"demo_execution":{"status":"PROTECTED_DEMO_POSITION"}}
 
 
 def test_runtime_trace_exposes_persistence_record_ids_and_deduplicates():
@@ -124,7 +104,7 @@ def test_runtime_retries_failed_decision_persistence_without_falsely_caching():
     assert repository.decision_calls == 2
 
 
-def test_stage62_signal_candidate_is_separate_from_paper_and_exchange_execution():
+def test_stage62_candidate_is_explicitly_binance_demo_and_not_authorized_until_execution():
     session = ControlledPaperSession({"enabled": True})
     runtime = build_runtime(session)
     result = runtime._evaluate_symbol(
@@ -138,10 +118,10 @@ def test_stage62_signal_candidate_is_separate_from_paper_and_exchange_execution(
     candidate = qualification["candidate"]
     assert candidate["symbol"] == "BTCUSDT"
     assert candidate["side"] == "BUY"
-    assert candidate["mode"] == "PAPER_ONLY"
+    assert candidate["mode"] == "BINANCE_FUTURES_DEMO_CANDIDATE"
     assert candidate["execution_authorized"] is False
     assert candidate["order_placement_attempted"] is False
-    # Candidate qualification alone does not open a paper position.
+    # Candidate qualification alone does not submit a Binance Demo order.
     assert runtime.paper_engine.account()["open_position_count"] == 0
     assert runtime.paper_engine.orders == []
     assert runtime.status()["automatic_exchange_order_execution"] is False
