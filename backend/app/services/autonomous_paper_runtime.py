@@ -29,7 +29,11 @@ class AutonomousPaperRuntime:
     def status(self):
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
             "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":False,"demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
-            "last_scan_time":self._last_scan_time,"last_error":self._last_error,
+            "last_scan_time":self._last_scan_time,
+            "last_scan_started_at":self._scan_started_at,
+            "last_scan_age_seconds":max(0.0,time.time()-self._last_scan_time) if self._last_scan_time else None,
+            "scanner_interval_seconds":max(5,int(self.config.get("scanner_interval_seconds",30))),
+            "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],
@@ -275,6 +279,7 @@ class AutonomousPaperRuntime:
     async def _loop(self):
         while self._running:
             cycle_started = time.monotonic()
+            self._scan_started_at = time.time()
             if self._finish_if_expired():
                 break
             if not self._paused:
