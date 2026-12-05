@@ -210,6 +210,8 @@ async def lifespan(app: FastAPI):
     # Separate read-only probe avoids coupling dashboard diagnostics to the runtime detector's history.
     app.state.absorption_live_probe=AbsorptionLiquidityDetector()
     app.state.liquidity_zone_detector=LiquidityZoneDetector()
+    # Independent read-only probe: dashboard polling must not mutate runtime breakout history.
+    app.state.liquidity_zone_live_probe=LiquidityZoneDetector()
     app.state.trade_flow_momentum_detector=TradeFlowMomentumDetector()
     app.state.market_context_dummy_api=DummyMarketContextAPI()
     app.state.market_regime_context_engine=MarketRegimeContextEngine()
@@ -594,7 +596,12 @@ async def analyze_liquidity_zones(exchange:str,symbol:str,lookback_seconds:float
         raise HTTPException(status_code=404,detail="No normalized order book available for this exchange/symbol.")
     trades=app.state.unified_market_data.get_recent_trades(exchange,symbol,limit)
     try:
-        return app.state.liquidity_zone_detector.analyze(book,trades,lookback_seconds=lookback_seconds)
+        # Keep UI polling isolated from the autonomous runtime's state-transition history.
+        result=app.state.liquidity_zone_live_probe.analyze(book,trades,lookback_seconds=lookback_seconds)
+        decision=app.state.nine_layer_decision_engine.evaluate(
+            symbol,{"zones":result},risk={"allowed":True,"blockers":[]})
+        result["layer3_evaluation"]=decision["layers"]["liquidity_breakout"]
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422,detail=str(exc))
 @app.get("/api/trade-flow/status")
