@@ -123,7 +123,7 @@ async def test_demo_client_lookup_cancel_and_position_reconciliation(monkeypatch
     calls = []
     async def fake_signed(method, path, params):
         calls.append((method, path, params))
-        if path.endswith("/openOrders") or path.endswith("/positionRisk"):
+        if path.endswith("/openOrders") or path.endswith("/openAlgoOrders") or path.endswith("/positionRisk"):
             return []
         return {"orderId": 123}
     monkeypatch.setattr(client, "_signed_request", fake_signed)
@@ -146,17 +146,20 @@ async def test_protective_orders_validate_position_side_and_one_way_mode(monkeyp
         return {"dualSidePosition":False}
     async def fake_signed(method, path, params):
         calls.append((method,path,params))
-        return {"orderId":99,"status":"NEW"}
+        return {"algoId":99,"clientAlgoId":params["clientAlgoId"],"algoStatus":"NEW","orderType":params["type"],"triggerPrice":params["triggerPrice"]}
     monkeypatch.setattr(client, "get_position_mode", fake_mode)
     monkeypatch.setattr(client, "_signed_request", fake_signed)
     stop = await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=95000, client_order_id="stop_001")
     take = await client.place_take_profit(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=105000, client_order_id="tp_001")
     assert stop["status"] == take["status"] == "NEW"
     assert calls[0][2]["type"] == "STOP_MARKET"
+    assert calls[0][1] == calls[1][1] == "/fapi/v1/algoOrder"
+    assert calls[0][2]["algoType"] == "CONDITIONAL"
+    assert calls[0][2]["triggerPrice"] == 95000
     assert calls[0][2]["closePosition"] == "true"
     assert calls[0][2]["workingType"] == "MARK_PRICE"
     assert calls[1][2]["type"] == "TAKE_PROFIT_MARKET"
-    assert calls[1][2]["newClientOrderId"] == "tp_001"
+    assert calls[1][2]["clientAlgoId"] == "tp_001"
 
 
 @pytest.mark.asyncio
