@@ -53,7 +53,7 @@ async def load_persisted_config():
     return {"loaded": config_version is not None, "version": config_version, "config": state["config"]}
 state: dict[str, Any] = {
     "engine_state": "STOPPED",
-    "mode": "PAPER_ONLY",
+    "mode": "BINANCE_FUTURES_DEMO_ONLY",
     "config": {
         "risk_per_trade_pct": 0.5,
         "max_daily_loss_pct": 1.0,
