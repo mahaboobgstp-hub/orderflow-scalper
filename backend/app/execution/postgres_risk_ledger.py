@@ -206,6 +206,16 @@ class PostgresRiskLedger:
             raise PostgresRiskLedgerError("Could not read active reservations.")
         return rows
 
+    def list_historical_risk_breaches(self):
+        """Return closed/released reservations that retain a post-fill breach marker."""
+        rows = self._request("GET", "execution_risk_reservations", params={
+            "select": "*", "risk_breach_reason": "not.is.null",
+            "order": "updated_ms.asc",
+        })
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Could not read historical risk breaches.")
+        return rows
+
     def get_reservation(self, key):
         rows = self._request("GET", "execution_risk_reservations",
                              params={"select": "*", "idempotency_key": f"eq.{key}", "limit": "1"})

@@ -854,7 +854,8 @@ class DemoOrderService:
                     "kill_switch_cleared": False,
                     "mode": "BINANCE_FUTURES_DEMO_ONLY",
                 }
-            return {"attempted": True, "complete": True, "reconciled": 0, "failures": [], "kill_switch_cleared": False, "mode": "BINANCE_FUTURES_DEMO_ONLY"}
+            # Do not return early: historical CLOSED reservations with breach
+            # markers must still be audited when there are no active reservations.
 
         failures = []
         reconciled = 0
@@ -1036,7 +1037,40 @@ class DemoOrderService:
         except Exception as exc:
             failures.append({"reason": "ACCOUNT_WIDE_RECONCILIATION_FAILED", "detail": type(exc).__name__})
 
-        complete = not failures and reconciled == len(reservations)
+        active_state_complete = not failures and reconciled == len(reservations)
+        historical_breaches = []
+        historical_breach_read_error = None
+        list_breaches = getattr(self.risk_ledger, "list_historical_risk_breaches", None)
+        if callable(list_breaches):
+            try:
+                for breach in list_breaches():
+                    # A CLOSED reservation is not proof that its historical
+                    # breach was audited. Require a separate evidence-backed
+                    # audit before the overall reconciliation can be COMPLETE.
+                    historical_breaches.append({
+                        "symbol": str(breach.get("symbol") or ""),
+                        "side": str(breach.get("side") or ""),
+                        "status": str(breach.get("status") or ""),
+                        "exchange_order_id": str(breach.get("exchange_order_id") or ""),
+                        "risk_breach_reason": str(breach.get("risk_breach_reason") or ""),
+                        "filled_quantity": float(breach.get("filled_quantity") or 0),
+                        "filled_notional": float(breach.get("filled_notional") or 0),
+                        "audit_status": "PENDING_AUTHORITATIVE_EXCHANGE_AND_PROTECTION_AUDIT",
+                    })
+            except Exception as exc:
+                historical_breach_read_error = type(exc).__name__
+        else:
+            historical_breach_read_error = "HISTORICAL_BREACH_QUERY_UNAVAILABLE"
+
+        historical_breach_audit_complete = (
+            historical_breach_read_error is None and len(historical_breaches) == 0
+        )
+        complete = active_state_complete and historical_breach_audit_complete
+        if not complete:
+            try:
+                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+            except Exception:
+                pass
         if not complete:
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
@@ -1045,8 +1079,14 @@ class DemoOrderService:
         return {
             "attempted": True,
             "complete": complete,
+            "active_state_complete": active_state_complete,
+            "active_positions_or_reservations": len(reservations),
             "reconciled": reconciled,
             "reservation_count": len(reservations),
+            "historical_breach_audit_complete": historical_breach_audit_complete,
+            "historical_breach_count": len(historical_breaches),
+            "historical_breaches": historical_breaches,
+            "historical_breach_read_error": historical_breach_read_error,
             "failures": failures,
             "kill_switch_cleared": False,
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
