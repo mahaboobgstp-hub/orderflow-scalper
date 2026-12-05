@@ -1,4 +1,5 @@
 import asyncio
+import time
 import unittest
 from unittest.mock import patch
 
@@ -152,6 +153,84 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(decision.captured["imbalance"])
         self.assertEqual(decision.captured["imbalance"]["metrics"]["weighted_imbalance"], 0.25)
+
+
+    async def test_runtime_waits_for_fresh_synchronized_books_before_evaluation(self):
+        class MarketData:
+            def __init__(self):
+                self.ready = {"BTCUSDT": False, "ETHUSDT": True}
+
+            def get_book(self, exchange, symbol):
+                if not self.ready.get(symbol):
+                    return {"synchronized": False, "stale": False}
+                return {"synchronized": True, "stale": False, "integrity_error": None}
+
+        runtime = object.__new__(AutonomousPaperRuntime)
+        runtime.market_data = MarketData()
+
+        async def make_ready():
+            await asyncio.sleep(0.05)
+            runtime.market_data.ready["BTCUSDT"] = True
+
+        task = asyncio.create_task(make_ready())
+        result = await runtime._wait_for_order_books(
+            ["BTCUSDT", "ETHUSDT"], timeout_seconds=0.5
+        )
+        await task
+        self.assertEqual(result["ready"], ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(result["waiting"], [])
+
+    async def test_runtime_reports_symbols_whose_books_do_not_synchronize(self):
+        class MarketData:
+            def get_book(self, exchange, symbol):
+                return {"synchronized": False, "stale": False}
+
+        runtime = object.__new__(AutonomousPaperRuntime)
+        runtime.market_data = MarketData()
+        result = await runtime._wait_for_order_books(
+            ["BTCUSDT"], timeout_seconds=0.01
+        )
+        self.assertEqual(result["ready"], [])
+        self.assertEqual(result["waiting"], ["BTCUSDT"])
+
+
+    def test_feeder_status_reports_a_consistent_book_snapshot(self):
+        class DiagnosticStream:
+            symbol = "BTCUSDT"
+            connected = True
+            synchronized = True
+            stale_after_seconds = 3.0
+            last_book_update_at = time.time()
+            last_event_at = time.time()
+            last_sync_at = time.time()
+            connected_at = time.time()
+            synchronized_since = time.time()
+            last_sync_at = time.time()
+            last_disconnect_at = None
+            last_disconnect_reason = None
+            last_reconnect_at = None
+            last_recovery_at = None
+            connection_attempt_count = 1
+            successful_connection_count = 1
+            reconnect_count = 0
+            recovery_count = 0
+            messages_received = 2
+            snapshot_count = 1
+            sequence_gap_count = 0
+            last_update_id = 10
+            last_error = None
+            bids = {100.0: 2.0, 99.0: 1.0}
+            asks = {101.0: 3.0, 102.0: 1.0}
+
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        feeder.streams["BTCUSDT"] = DiagnosticStream()
+        status = feeder.status()
+        btc = status["symbol_status"]["BTCUSDT"]
+        self.assertTrue(btc["book_valid"])
+        self.assertEqual(btc["best_bid"], 100.0)
+        self.assertEqual(btc["best_ask"], 101.0)
+        self.assertEqual(btc["bid_level_count"], 2)
+        self.assertEqual(btc["ask_level_count"], 2)
 
 
 if __name__ == "__main__":

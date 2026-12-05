@@ -81,16 +81,21 @@ class MultiSymbolOrderBookFeeder:
             if stream.synchronized and stream.synchronized_since is not None
             else None
         )
-        best_bid = max(stream.bids) if stream.bids else None
-        best_ask = min(stream.asks) if stream.asks else None
+        # Copy each live level map before iterating. WebSocket callbacks can
+        # mutate the original dictionaries from another task/thread while the
+        # operator status endpoint is being rendered.
+        bids_snapshot = dict(stream.bids)
+        asks_snapshot = dict(stream.asks)
+        best_bid = max(bids_snapshot) if bids_snapshot else None
+        best_ask = min(asks_snapshot) if asks_snapshot else None
         levels_valid = all(
             math.isfinite(float(price)) and float(price) > 0
             and math.isfinite(float(quantity)) and float(quantity) > 0
-            for side in (stream.bids, stream.asks)
+            for side in (bids_snapshot, asks_snapshot)
             for price, quantity in side.items()
         )
         book_valid = bool(
-            stream.bids and stream.asks and levels_valid
+            bids_snapshot and asks_snapshot and levels_valid
             and best_bid is not None and best_ask is not None
             and best_bid < best_ask
         )
@@ -137,8 +142,8 @@ class MultiSymbolOrderBookFeeder:
             "book_valid": book_valid,
             "best_bid": best_bid,
             "best_ask": best_ask,
-            "bid_level_count": len(stream.bids),
-            "ask_level_count": len(stream.asks),
+            "bid_level_count": len(bids_snapshot),
+            "ask_level_count": len(asks_snapshot),
         }
 
     def status(self) -> dict[str, Any]:
@@ -147,9 +152,9 @@ class MultiSymbolOrderBookFeeder:
             "mode": "BINANCE_USDM_DEMO_PUBLIC_BOOKS",
             "observed_at_ms": int(now * 1000),
             "max_symbols": self.max_symbols,
-            "active_symbols": sorted(self.streams),
+            "active_symbols": sorted(list(self.streams.keys())),
             "symbol_status": {
                 symbol: self._stream_diagnostics(stream, now)
-                for symbol, stream in self.streams.items()
+                for symbol, stream in list(self.streams.items())
             },
         }

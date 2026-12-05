@@ -10,6 +10,14 @@ class Tests(unittest.TestCase):
  def test_trade(self):
   x=self.e.process("bybit",{"topic":"publicTrade.BTCUSDT","data":[{"s":"BTCUSDT","p":"101","v":"2","S":"Buy"}]})
   self.assertEqual(x["side"],"buy")
+ def test_trade_activity_does_not_refresh_stale_order_book(self):
+  snapshot={"topic":"orderbook.50.BTCUSDT","type":"snapshot","data":{"s":"BTCUSDT","b":[["100","2"]],"a":[["101","3"]],"u":1}}
+  self.e.process("bybit",snapshot)
+  book=self.e.books["bybit:BTCUSDT"]
+  original_received=book.received_ts
+  self.e.process("bybit",{"topic":"publicTrade.BTCUSDT","data":[{"s":"BTCUSDT","p":"101","v":"2","S":"Buy"}]})
+  self.assertEqual(book.received_ts,original_received)
+  self.assertEqual(len(self.e.get_recent_trades("bybit","BTCUSDT")),1)
  def test_binance_diff_unsynced(self):
   x=self.e.process("binance",{"e":"depthUpdate","s":"BTCUSDT","U":1,"u":2,"b":[["10","1"]],"a":[["11","2"]]})
   self.assertFalse(x["synchronized"])

@@ -125,3 +125,20 @@ def test_stage62_candidate_is_explicitly_binance_demo_and_not_authorized_until_e
     assert runtime.paper_engine.account()["open_position_count"] == 0
     assert runtime.paper_engine.orders == []
     assert runtime.status()["automatic_exchange_order_execution"] is False
+
+
+def test_runtime_coalesces_and_persists_decisions_in_background():
+    async def scenario():
+        repository = TraceRepository()
+        runtime = trace_runtime(repository)
+        older = trace_decision()
+        newer = trace_decision()
+        newer["score"] = 91
+        runtime._queue_decision_persistence([older, newer])
+        assert runtime._persistence_task is not None
+        assert runtime.status()["persistence_worker_running"] is True
+        await runtime._persistence_task
+        assert repository.decision_calls == 1
+        assert runtime.status()["persistence_pending_count"] == 0
+
+    asyncio.run(scenario())
