@@ -191,7 +191,7 @@ class AutonomousPaperRuntime:
 
     async def _persist_decision(self, result):
         symbol=result.get("symbol","")
-        signature=(result.get("decision"),result.get("side"),result.get("paper_execution",{}).get("status"),result.get("demo_execution",{}).get("status"))
+        signature=(result.get("decision"),result.get("side"),result.get("demo_execution",{}).get("status"),result.get("demo_execution",{}).get("status"))
         if not self.repository:
             result["decision_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
             result["signal_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
@@ -204,8 +204,8 @@ class AutonomousPaperRuntime:
             return
         try:
             rows=await self.repository.decision(symbol,result.get("decision","HOLD"),score=result.get("score"),
-                layers=result.get("layers",{}),rationale={"reasons":result.get("reasons",[]),"paper_execution":result.get("paper_execution",{})},
-                market_context={"exchange":result.get("exchange"),"price":result.get("price"),"mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY"})
+                layers=result.get("layers",{}),rationale={"reasons":result.get("reasons",[]),"paper_execution":result.get("demo_execution",{})},
+                market_context={"exchange":result.get("exchange"),"price":result.get("price"),"mode":"BINANCE_FUTURES_DEMO_ONLY"})
             decision_id=rows[0].get("id") if isinstance(rows,list) and rows and isinstance(rows[0],dict) else rows.get("id") if isinstance(rows,dict) else None
             self._logged_signatures[symbol]=signature
             if decision_id:
@@ -216,8 +216,8 @@ class AutonomousPaperRuntime:
             if result.get("decision") in ("BUY","SELL"):
                 try:
                     signal_rows=await self.repository.signal(symbol,result["side"],"NINE_LAYER_CONSENSUS",
-                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "paper_executed" if result.get("paper_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
-                        data={"score":result.get("score"),"layer_results":result.get("layers"),"mode":"BINANCE_FUTURES_DEMO_ONLY" if self.config.get("entry_mode")=="AUTONOMOUS_DEMO" else "PAPER_ONLY","paper_only":self.config.get("entry_mode")!="AUTONOMOUS_DEMO"},decision_log_id=decision_id)
+                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "paper_executed" if result.get("demo_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
+                        data={"score":result.get("score"),"layer_results":result.get("layers"),"mode":"BINANCE_FUTURES_DEMO_ONLY","demo_only":True},decision_log_id=decision_id)
                     signal_id=signal_rows[0].get("id") if isinstance(signal_rows,list) and signal_rows and isinstance(signal_rows[0],dict) else signal_rows.get("id") if isinstance(signal_rows,dict) else None
                     if signal_id:
                         self._signal_record_ids[symbol]=signal_id
