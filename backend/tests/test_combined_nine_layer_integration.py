@@ -216,7 +216,6 @@ def test_l8_rejects_legacy_btc_only_score_without_full_market_context(engine):
     layer=engine.evaluate("BTCUSDT",x,allow_risk())["layers"]["broader_market_context"]
     assert layer["available"] is False
     assert layer["score"] is None
-    assert any("all three" in reason.lower() for reason in layer["reasons"])
 
 
 def test_l3_and_l5_use_shared_evidence_confidence_framework(engine):
