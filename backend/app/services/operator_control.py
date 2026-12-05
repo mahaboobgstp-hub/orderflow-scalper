@@ -38,6 +38,9 @@ async def load_persisted_config():
         if not isinstance(stored, dict):
             raise RuntimeError("Persisted operator configuration is not a JSON object.")
         state["config"].update(stored)
+        # Migrate legacy saved Paper/Manual modes to the sole supported mode.
+        state["config"]["entry_mode"] = "AUTONOMOUS_DEMO"
+        state["config"]["exchange_enabled"] = {**state["config"].get("exchange_enabled", {}), "binance": True, "bybit": False, "delta": False}
         config_version = int(row["version"])
     else:
         # First boot: create a durable, conservative baseline rather than
@@ -53,7 +56,7 @@ async def load_persisted_config():
     return {"loaded": config_version is not None, "version": config_version, "config": state["config"]}
 state: dict[str, Any] = {
     "engine_state": "STOPPED",
-    "mode": "PAPER_ONLY",
+    "mode": "BINANCE_FUTURES_DEMO_ONLY",
     "config": {
         "risk_per_trade_pct": 0.5,
         "max_daily_loss_pct": 1.0,
@@ -75,7 +78,7 @@ state: dict[str, Any] = {
         "trailing_take_profit_pct": 0.5,
         "break_even_enabled": True,
         "trading_direction": "BOTH",
-        "entry_mode": "AUTONOMOUS_PAPER",
+        "entry_mode": "AUTONOMOUS_DEMO",
         "demo_auto_execution_enabled": False,
         "min_opportunity_score": 70,
         "min_liquidity_usd": 50000,
@@ -189,7 +192,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
     }
     enum_choices = {
         "trading_direction": {"LONG", "SHORT", "BOTH"},
-        "entry_mode": {"AUTONOMOUS_PAPER", "AUTONOMOUS_DEMO", "MANUAL_APPROVAL"},
+        "entry_mode": {"AUTONOMOUS_DEMO"},
     }
     for key, value in request.config.items():
         if key not in allowed:
