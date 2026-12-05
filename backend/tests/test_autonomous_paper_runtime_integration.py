@@ -169,3 +169,70 @@ def test_runtime_coalesces_and_persists_decisions_in_background():
         assert runtime.status()["persistence_pending_count"] == 0
 
     asyncio.run(scenario())
+
+
+class DemoReadinessLedger:
+    def __init__(self, active=False):
+        self.active=active
+
+    def kill_switch_status(self):
+        return {"active":self.active,"reason":"TEST_HALT" if self.active else None}
+
+
+def ready_demo_runtime():
+    runtime=trace_runtime(None)
+    runtime.config.update({
+        "entry_mode":"AUTONOMOUS_DEMO",
+        "demo_auto_execution_enabled":True,
+        "exchange_enabled":{"binance":True,"bybit":False,"delta":False},
+    })
+    runtime.demo_execution_server_enabled=True
+    runtime.demo_risk_storage_ready=True
+    runtime.demo_risk_ledger=DemoReadinessLedger(active=False)
+    runtime.demo_risk_reconciliation={"complete":True,"failures":[]}
+    runtime.demo_execution_callback=lambda candidate, config: {"status":"PROTECTED_DEMO_POSITION"}
+    runtime._running=True
+    return runtime
+
+
+def test_automatic_demo_execution_status_requires_every_gate_and_running_runtime():
+    runtime=ready_demo_runtime()
+    status=runtime.status()
+    assert status["automatic_exchange_order_execution"] is True
+    assert status["automatic_demo_execution_blockers"] == []
+
+
+def test_automatic_demo_execution_status_fails_closed_when_persistent_kill_switch_is_active():
+    runtime=ready_demo_runtime()
+    runtime.demo_risk_ledger=DemoReadinessLedger(active=True)
+    status=runtime.status()
+    assert status["automatic_exchange_order_execution"] is False
+    assert "PERSISTENT_RISK_KILL_SWITCH_ACTIVE" in status["automatic_demo_execution_blockers"]
+
+
+def test_automatic_demo_execution_status_fails_closed_when_startup_reconciliation_is_incomplete():
+    runtime=ready_demo_runtime()
+    runtime.demo_risk_reconciliation={"complete":False,"failures":["TEST"]}
+    status=runtime.status()
+    assert status["automatic_exchange_order_execution"] is False
+    assert "BINANCE_DEMO_RECONCILIATION_INCOMPLETE" in status["automatic_demo_execution_blockers"]
+
+
+def test_automatic_demo_execution_status_fails_closed_when_server_feature_flag_is_off():
+    runtime=ready_demo_runtime()
+    runtime.demo_execution_server_enabled=False
+    status=runtime.status()
+    assert status["automatic_exchange_order_execution"] is False
+    assert "SERVER_DEMO_EXECUTION_FEATURE_FLAG_OFF" in status["automatic_demo_execution_blockers"]
+
+
+def test_automatic_demo_execution_status_fails_closed_when_runtime_is_stopped_or_paused():
+    runtime=ready_demo_runtime()
+    runtime._running=False
+    status=runtime.status()
+    assert status["automatic_exchange_order_execution"] is False
+    assert "AUTONOMOUS_RUNTIME_NOT_RUNNING" in status["automatic_demo_execution_blockers"]
+    runtime._running=True
+    runtime._paused=True
+    status=runtime.status()
+    assert status["automatic_exchange_order_execution"] is False
