@@ -35,7 +35,7 @@ def setup_api(book):
 
 def test_liquidity_zone_api_returns_detector_result():
     setup_api(make_book())
-    result=asyncio.run(main.analyze_liquidity_zones("bybit","ETHUSDT",30,500))
+    result=asyncio.run(main.analyze_liquidity_zones("binance","ETHUSDT",30,500))
     assert result["exchange"]=="bybit"
     assert result["symbol"]=="ETHUSDT"
     assert result["zones"]
