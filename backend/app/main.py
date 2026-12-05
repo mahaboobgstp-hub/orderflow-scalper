@@ -1041,7 +1041,7 @@ async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_c
         raise HTTPException(status_code=503,detail="Persistent risk ledger is unavailable; Demo execution fails closed.") from exc
 
     candidate=request.candidate
-    if not isinstance(candidate,dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE" or candidate.get("mode") != "PAPER_ONLY" or candidate.get("execution_authorized") is not False:
+    if not isinstance(candidate,dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE" or candidate.get("mode") != "BINANCE_FUTURES_DEMO_CANDIDATE" or candidate.get("execution_authorized") is not False:
         raise HTTPException(status_code=422,detail="A valid Stage 6.2 read-only Demo candidate is required.")
     symbol=str(candidate.get("symbol","")).upper()
     side=str(candidate.get("side","")).upper()
