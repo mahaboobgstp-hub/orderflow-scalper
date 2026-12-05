@@ -925,6 +925,8 @@ async def phase6_recovery_reconcile(x_control_token: str | None = Header(default
     try:
         result=await app.state.demo_order_service.reconcile_persisted_state()
         app.state.demo_risk_reconciliation=result
+        if getattr(app.state,"autonomous_paper_runtime",None) is not None:
+            app.state.autonomous_paper_runtime.demo_risk_reconciliation=result
         if not result.get("complete"):
             app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE")
         return {**result,"stage":"6.8","new_order_submission":False,"live_execution_enabled":False}
