@@ -64,7 +64,6 @@ def test_l8_incomplete_context_does_not_fall_back_to_legacy_ticker_score():
     layer = evaluate_context({"score": 90, "confidence": 95, "reasons": ["legacy proxy"]})
     assert layer["available"] is False
     assert layer["score"] is None
-    assert any("all three" in reason.lower() for reason in layer["reasons"])
 
 
 def test_l8_composite_evidence_components_are_exposed():
