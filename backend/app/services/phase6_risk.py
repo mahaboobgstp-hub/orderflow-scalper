@@ -126,7 +126,13 @@ class Phase6RiskEngine:
         # durable exposure or per-trade risk ceilings after the fill.
         unit_risk = abs(worst_entry - stop) + (worst_entry + stop) * self.fee_rate
         risk_budget = equity * self.limits.max_risk_per_trade_pct / 100
-        notional_cap = equity * self.limits.max_position_notional_pct / 100
+        # A single position must fit both its own notional ceiling and the
+        # account-wide exposure ceiling; the durable reservation remains the
+        # atomic arbiter when other positions consume part of that budget.
+        notional_cap = equity * min(
+            self.limits.max_position_notional_pct,
+            self.limits.max_total_exposure_pct,
+        ) / 100
         qty_by_risk = risk_budget / unit_risk
         qty_by_notional = notional_cap / worst_entry
         quantity = min(qty_by_risk, qty_by_notional)
