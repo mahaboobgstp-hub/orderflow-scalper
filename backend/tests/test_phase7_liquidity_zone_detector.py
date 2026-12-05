@@ -254,3 +254,41 @@ def test_overflowing_price_quantity_and_book_levels_are_ignored():
     result=LiquidityZoneDetector().analyze(book,tape,30)
     assert result["zones"]
     assert all(z["low"]<100.1 and z["high"]<100.1 for z in result["zones"])
+
+
+def test_nine_layer_engine_finds_breakout_beyond_nearest_neutral_zone():
+    engine=NineLayerDecisionEngine()
+    result=engine.evaluate("ETHUSDT",{"zones":{"zones":[
+        {"interaction_state":"IN_ZONE","distance_to_zone_pct":0.01},
+        {"interaction_state":"BREAKOUT_UP","distance_to_zone_pct":0.08},
+    ]}},risk={"allowed":True,"blockers":[]})
+    layer=result["layers"]["liquidity_breakout"]
+    assert layer["available"] is True
+    assert layer["direction"]=="BUY"
+    assert layer["score"]==70
+    assert layer["data"]["nearest_zone_state"]=="IN_ZONE"
+    assert layer["data"]["breakout_candidate_count"]==1
+
+
+def test_nine_layer_engine_selects_nearest_breakout_when_multiple_zones_break():
+    engine=NineLayerDecisionEngine()
+    result=engine.evaluate("ETHUSDT",{"zones":{"zones":[
+        {"interaction_state":"BREAKOUT_UP","distance_to_zone_pct":0.20},
+        {"interaction_state":"BREAKOUT_DOWN","distance_to_zone_pct":0.03},
+    ]}},risk={"allowed":True,"blockers":[]})
+    layer=result["layers"]["liquidity_breakout"]
+    assert layer["direction"]=="SELL"
+    assert layer["score"]==-70
+    assert layer["data"]["selected_breakout"]["distance_to_zone_pct"]==0.03
+
+
+def test_nine_layer_engine_keeps_zone_without_breakout_neutral_and_available():
+    engine=NineLayerDecisionEngine()
+    result=engine.evaluate("ETHUSDT",{"zones":{"zones":[
+        {"interaction_state":"IN_ZONE","distance_to_zone_pct":0.01},
+        {"interaction_state":"APPROACHING","distance_to_zone_pct":0.03},
+    ]}},risk={"allowed":True,"blockers":[]})
+    layer=result["layers"]["liquidity_breakout"]
+    assert layer["available"] is True
+    assert layer["direction"]=="NEUTRAL"
+    assert layer["score"]==0
