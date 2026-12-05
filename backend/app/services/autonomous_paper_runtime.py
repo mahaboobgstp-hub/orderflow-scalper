@@ -95,6 +95,27 @@ class AutonomousPaperRuntime:
         try: return detector.analyze(book,trades,*args)
         except (ValueError,TypeError,KeyError,OverflowError): return None
 
+    async def _wait_for_order_books(self, symbols, timeout_seconds=3.0):
+        """Wait briefly for newly subscribed books to become synchronized and fresh."""
+        requested = list(dict.fromkeys(str(s).upper() for s in symbols if s))
+        deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+        ready = set()
+        while True:
+            for symbol in requested:
+                if symbol in ready:
+                    continue
+                try:
+                    book = self.market_data.get_book("binance", symbol) if self.market_data else None
+                except Exception:
+                    book = None
+                if (isinstance(book, dict) and book.get("synchronized") is True
+                    and book.get("stale") is False and not book.get("integrity_error")):
+                    ready.add(symbol)
+            if len(ready) == len(requested) or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.1)
+        return {"ready": sorted(ready), "waiting": sorted(set(requested) - ready)}
+
     def _evaluate_symbol(self, market, broader_context):
         symbol=str(market.get("symbol","")).upper()
         if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine: return None
@@ -253,6 +274,7 @@ class AutonomousPaperRuntime:
 
     async def _loop(self):
         while self._running:
+            cycle_started = time.monotonic()
             if self._finish_if_expired():
                 break
             if not self._paused:
@@ -270,6 +292,11 @@ class AutonomousPaperRuntime:
                     feed_symbols=self._select_order_book_feed_symbols(filtered)
                     if self.feeder:
                         await self.feeder.set_symbols(feed_symbols)
+                    # Subscribing a stream is not the same as having a usable book.
+                    # Wait briefly for sequence synchronization before evaluating
+                    # directional layers; never score a symbol from an unready book.
+                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=3.0)
+                    ready_symbols = set(feed_readiness["ready"])
                     for market in markets:
                         symbol=market.get("symbol"); price=market.get("last_price")
                         if symbol and price:
@@ -290,6 +317,8 @@ class AutonomousPaperRuntime:
                         "source":"binance_demo_usdt_perpetual_market_breadth"} if isinstance(breadth,dict) and breadth.get("btc_change_pct") is not None and breadth.get("coverage_count",0)>0 else None
                     decision_rows=[]
                     for market in filtered:
+                        if str(market.get("symbol", "")).upper() not in ready_symbols:
+                            continue
                         result=self._evaluate_symbol(market,broader)
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
@@ -316,14 +345,21 @@ class AutonomousPaperRuntime:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
                             decision_rows.append(result); self._last_decisions_by_symbol[result["symbol"]]=result
                     self._decisions=decision_rows[-100:]
+                    # Publish scan freshness as soon as market evaluation completes;
+                    # slow Supabase audit writes must not make the UI look frozen.
+                    self._last_scan_time=time.time()
+                    self._scan_count+=1
+                    self._last_error=None
                     for decision in decision_rows:
                         await self._persist_decision(decision)
                     self._last_scan={"scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
-                        "shortlist_count":len(filtered),"watchlist_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in watched],
+                        "shortlist_count":len(filtered),
+                        "order_book_readiness":{"requested":len(feed_symbols),"ready":len(feed_readiness["ready"]),
+                            "waiting":len(feed_readiness["waiting"]),"waiting_symbols":feed_readiness["waiting"][:30]},
+                        "watchlist_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in watched],
                         "top_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in filtered[:10]],
                         "entry_status":"Nine-layer Demo candidates are routed only through the guarded Binance Futures Demo coordinator; server-side feature flag, PostgreSQL risk ledger and persistent kill switch remain mandatory",
                         "decision_summary":{"evaluated":len(decision_rows),"buy":sum(x["decision"]=="BUY" for x in decision_rows),"sell":sum(x["decision"]=="SELL" for x in decision_rows),"hold":sum(x["decision"]=="HOLD" for x in decision_rows),"reject":sum(x["decision"]=="REJECT" for x in decision_rows)}}
-                    self._last_scan_time=time.time(); self._scan_count+=1; self._last_error=None
                     ds=self._last_scan["decision_summary"]
                     qualified=[d for d in decision_rows if ((d.get("signal_to_trade") or {}).get("candidate") or {}).get("status")=="ELIGIBLE_DEMO_CANDIDATE"]
                     statuses=[str((d.get("demo_execution") or {}).get("status","NOT_ATTEMPTED")).upper() for d in decision_rows]
@@ -352,6 +388,8 @@ class AutonomousPaperRuntime:
                     self._last_error=f"{type(exc).__name__}: {str(exc)[:250]}"
             if self._finish_if_expired():
                 break
-            interval=max(5,int(self.config.get("scanner_interval_seconds",60)))
+            interval=max(5,int(self.config.get("scanner_interval_seconds",30)))
             remaining=self._remaining_run_seconds()
-            await asyncio.sleep(min(interval,remaining) if self._running and not self._paused else interval)
+            elapsed=max(0.0,time.monotonic()-cycle_started)
+            delay=max(1.0,interval-elapsed)
+            await asyncio.sleep(min(delay,remaining) if self._running and not self._paused else delay)
