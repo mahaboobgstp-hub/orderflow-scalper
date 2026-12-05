@@ -203,7 +203,8 @@ class CoinMarketScanner:
                                 if not isinstance(row, (list, tuple)) or len(row) < 6:
                                     continue
                                 o,h,l,cl,vol=(self._number(row[i], float("nan")) for i in (1,2,3,4,5))
-                                if all(math.isfinite(v) and v > 0 for v in (o,h,l,cl)) and h >= max(o,cl) and l <= min(o,cl):
+                                close_time=self._number(row[6], float("inf")) if len(row)>6 else float("inf")
+                                if close_time < time.time()*1000 and all(math.isfinite(v) and v > 0 for v in (o,h,l,cl)) and h >= max(o,cl) and l <= min(o,cl):
                                     candles.append({"timestamp_ms":self._number(row[0]),"open":o,"high":h,"low":l,"close":cl,"volume":max(0,vol)})
                         return symbol, {"ratio":ratio,"candles_1m":candles}
                     except Exception:
