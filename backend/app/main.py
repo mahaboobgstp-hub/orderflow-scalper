@@ -569,7 +569,7 @@ async def imbalance_status():
     return app.state.imbalance_detector.status()
 @app.get("/api/imbalance/{exchange}/{symbol}")
 async def analyze_imbalance(exchange:str,symbol:str,levels:int=Query(default=20,ge=1,le=200)):
-    if exchange.lower() not in {"binance","bybit","delta"}:
+    if exchange.lower() != "binance":
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:
@@ -583,7 +583,7 @@ async def absorption_status():
     return app.state.absorption_detector.status()
 @app.get("/api/absorption/{exchange}/{symbol}")
 async def analyze_absorption(exchange:str,symbol:str,lookback_seconds:float=Query(default=15.0,ge=1.0,le=120.0),limit:int=Query(default=500,ge=1,le=500)):
-    if exchange.lower() not in {"binance","bybit","delta"}:
+    if exchange.lower() != "binance":
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:
@@ -598,7 +598,7 @@ async def liquidity_zones_status():
     return app.state.liquidity_zone_detector.status()
 @app.get("/api/liquidity-zones/{exchange}/{symbol}")
 async def analyze_liquidity_zones(exchange:str,symbol:str,lookback_seconds:float=Query(default=300.0,ge=10.0,le=3600.0),limit:int=Query(default=500,ge=1,le=500)):
-    if exchange.lower() not in {"binance","bybit","delta"}:
+    if exchange.lower() != "binance":
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:
@@ -618,7 +618,7 @@ async def trade_flow_status():
     return app.state.trade_flow_momentum_detector.status()
 @app.get("/api/trade-flow/{exchange}/{symbol}")
 async def analyze_trade_flow(exchange:str,symbol:str,lookback_seconds:float=Query(default=15.0,ge=1.0,le=120.0),limit:int=Query(default=500,ge=1,le=500)):
-    if exchange.lower() not in {"binance","bybit","delta"}:
+    if exchange.lower() != "binance":
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:
