@@ -134,7 +134,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             "candidate_id": candidate.get("candidate_id"), "symbol": symbol, "side": side,
             "quantity_filled": size["quantity"], "fill_price": reference_price,
             "fee": size["notional"] * size["fee_rate"], "status": "SIMULATED_FILL",
-            "mode": "PAPER_ONLY", "exchange_order_submission": False, "paper_order_submission": False,
+            "mode": "BINANCE_FUTURES_DEMO_ONLY", "exchange_order_submission": False, "paper_order_submission": False,
         }
         protection = app.state.protective_exit_engine.plan(
             synthetic_fill, stop_loss_pct=stop_pct, take_profit_pct=take_pct,
@@ -312,7 +312,7 @@ async def lifespan(app: FastAPI):
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':3,'supabase_connected':database.connected})
         await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
-        await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'PAPER_ONLY'})
+        await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'BINANCE_FUTURES_DEMO_ONLY'})
         yield
     except Exception as exc:
         app.state.monitoring_service.record('ERROR','startup_or_runtime_error',{'error_type':type(exc).__name__})
@@ -327,7 +327,7 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception('Paper persistence worker shutdown error')
         try: await repository.engine_state(mode='DEMO_PAPER_ONLY',status='stopped',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
         except Exception: logger.exception('Supabase engine-state shutdown update error')
-        try: await repository.system_log('INFO','Backend shutdown initiated','lifecycle',{'mode':'PAPER_ONLY'})
+        try: await repository.system_log('INFO','Backend shutdown initiated','lifecycle',{'mode':'BINANCE_FUTURES_DEMO_ONLY'})
         except Exception: logger.exception('Supabase shutdown log error')
         try: await database.write_heartbeat('offline', {'shutdown': True})
         except Exception: logger.exception('Supabase shutdown heartbeat error')
@@ -1083,7 +1083,7 @@ async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_c
             "fill_price":reference_price,
             "fee":size["notional"]*size["fee_rate"],
             "status":"SIMULATED_FILL",
-            "mode":"PAPER_ONLY",
+            "mode":"BINANCE_FUTURES_DEMO_ONLY",
             "exchange_order_submission":False,
             "paper_order_submission":False,
         }
@@ -1240,7 +1240,7 @@ async def risk_engine_status(x_control_token: str | None = Header(default=None))
     live_gate=engine.evaluate_runtime_gate(account_equity=account.get("equity",0),closed_trades=paper.closed_trades,
         orders=paper.orders,positions=paper.positions,symbol="RISK_MONITOR",config=config,synchronized_book=True,
         proposed_trade_risk_cash=0,proposed_notional=0,proposed_leverage=1,risk_limit_basis_equity=account.get("initial_equity",account.get("equity",0)),fee_rate=paper.fee_rate)
-    return {**engine.status(),"mode":"PAPER_ONLY","live_portfolio_gate":live_gate,
+    return {**engine.status(),"mode":"BINANCE_FUTURES_DEMO_ONLY","live_portfolio_gate":live_gate,
         "account":account,"execution_enabled":False}
 @app.post("/api/risk/position-size")
 async def risk_position_size(request:RiskSizingRequest):
@@ -1275,7 +1275,7 @@ async def paper_account():
 @app.get("/api/paper/orders")
 async def paper_orders():
     engine=app.state.paper_trading_engine
-    return {"mode":"PAPER_ONLY","real_orders":False,"orders":list(engine.orders[-500:]),"count":len(engine.orders)}
+    return {"mode":"BINANCE_FUTURES_DEMO_ONLY","real_orders":False,"orders":list(engine.orders[-500:]),"count":len(engine.orders)}
 @app.post("/api/paper/orders")
 async def paper_submit_order(request:PaperOrderRequest):
     risk_engine=app.state.risk_management_engine; paper_engine=app.state.paper_trading_engine
@@ -1328,7 +1328,7 @@ async def infrastructure_status():
         "status": "ready" if diagnostics["status"] == "ok" and database_status.get("connected") else "degraded",
         "core_components_ready": diagnostics["status"] == "ok",
         "database_required_for_testing": True,
-        "mode": "PAPER_ONLY",
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
         "live_execution_enabled": False,
         "deployment": {
             "platform": os.getenv("RENDER", "unknown"),
@@ -1348,7 +1348,7 @@ async def readiness():
     diagnostics = app.state.monitoring_service.diagnostics(app)
     if diagnostics["status"] != "ok":
         raise HTTPException(status_code=503, detail={"status": "not_ready", "components": diagnostics["initialized_components"]})
-    return {"status": "ready", "mode": "PAPER_ONLY", "live_execution_enabled": False}
+    return {"status": "ready", "mode": "BINANCE_FUTURES_DEMO_ONLY", "live_execution_enabled": False}
 
 
 @app.get("/api/connectivity/binance/diagnostics")
@@ -1367,6 +1367,6 @@ async def trade_management_evaluate(request: PhaseDManagementEvaluationRequest):
         config = TradeManagementConfig(**request.config)
         engine = TradeManagementEngine(config)
         result = engine.evaluate(request.position, request.market, request.now_seconds)
-        return {**result.__dict__, "management_notes": list(result.management_notes), "mode": "PAPER_ONLY", "execution_performed": False}
+        return {**result.__dict__, "management_notes": list(result.management_notes), "mode": "BINANCE_FUTURES_DEMO_ONLY", "execution_performed": False}
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
