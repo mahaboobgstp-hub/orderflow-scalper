@@ -134,5 +134,31 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.applied["entry_mode"], "AUTONOMOUS_DEMO")
 
 
+    async def test_partial_saved_strategy_switches_keep_explicit_disabled_values(self):
+        self.store.rows = [{
+            "id": "partial", "version": 9, "is_active": True,
+            "config": {
+                "entry_mode": "AUTONOMOUS_DEMO",
+                "strategy_enabled": {"absorption": False, "liquidity_zones": False},
+            },
+            "created_at": "2026-12-05T00:00:00Z",
+        }]
+        result = await controls.load_persisted_config()
+        self.assertTrue(result["loaded"])
+        enabled = controls.state["config"]["strategy_enabled"]
+        self.assertFalse(enabled["absorption"])
+        self.assertFalse(enabled["liquidity_zones"])
+        self.assertTrue(enabled["order_book_imbalance"])
+        self.assertTrue(enabled["trade_flow_momentum"])
+        self.assertEqual(result["config"]["run_duration_seconds"], 604800)
+
+    async def test_run_duration_options_are_persistable(self):
+        for duration in (3600, 7200, 86400, 604800):
+            request = controls.ConfigRequest(config={"run_duration_seconds": duration})
+            with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+                result = await controls.update_config(request, "test-control-token")
+            self.assertEqual(result["config"]["run_duration_seconds"], duration)
+
+
 if __name__ == "__main__":
     unittest.main()

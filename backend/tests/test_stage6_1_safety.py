@@ -123,7 +123,7 @@ async def test_demo_client_lookup_cancel_and_position_reconciliation(monkeypatch
     calls = []
     async def fake_signed(method, path, params):
         calls.append((method, path, params))
-        if path.endswith("/openOrders") or path.endswith("/positionRisk"):
+        if path.endswith("/openOrders") or path.endswith("/openAlgoOrders") or path.endswith("/positionRisk"):
             return []
         return {"orderId": 123}
     monkeypatch.setattr(client, "_signed_request", fake_signed)
@@ -134,8 +134,8 @@ async def test_demo_client_lookup_cancel_and_position_reconciliation(monkeypatch
     assert await client.get_position_risk(symbol="BTCUSDT") == []
     assert calls[0] == ("GET", "/fapi/v1/order", {"symbol":"BTCUSDT","orderId":"123"})
     assert calls[1][2]["origClientOrderId"] == "entry_abc"
-    assert calls[3][0] == "DELETE"
-    assert calls[4][1] == "/fapi/v2/positionRisk"
+    assert calls[4][0] == "DELETE"
+    assert calls[5][1] == "/fapi/v2/positionRisk"
 
 
 @pytest.mark.asyncio
@@ -146,17 +146,20 @@ async def test_protective_orders_validate_position_side_and_one_way_mode(monkeyp
         return {"dualSidePosition":False}
     async def fake_signed(method, path, params):
         calls.append((method,path,params))
-        return {"orderId":99,"status":"NEW"}
+        return {"algoId":99,"clientAlgoId":params["clientAlgoId"],"algoStatus":"NEW","orderType":params["type"],"triggerPrice":params["triggerPrice"]}
     monkeypatch.setattr(client, "get_position_mode", fake_mode)
     monkeypatch.setattr(client, "_signed_request", fake_signed)
     stop = await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=95000, client_order_id="stop_001")
     take = await client.place_take_profit(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=105000, client_order_id="tp_001")
     assert stop["status"] == take["status"] == "NEW"
     assert calls[0][2]["type"] == "STOP_MARKET"
+    assert calls[0][1] == calls[1][1] == "/fapi/v1/algoOrder"
+    assert calls[0][2]["algoType"] == "CONDITIONAL"
+    assert calls[0][2]["triggerPrice"] == 95000
     assert calls[0][2]["closePosition"] == "true"
     assert calls[0][2]["workingType"] == "MARK_PRICE"
     assert calls[1][2]["type"] == "TAKE_PROFIT_MARKET"
-    assert calls[1][2]["newClientOrderId"] == "tp_001"
+    assert calls[1][2]["clientAlgoId"] == "tp_001"
 
 
 @pytest.mark.asyncio
@@ -589,3 +592,29 @@ async def test_connectivity_diagnostics_never_use_live_account_credentials(monke
     assert websocket_calls == ["wss://demo-fstream.binance.com/ws/btcusdt@depth@100ms"]
     assert report["order_placement_attempted"] is False
     assert report["live_trading_attempted"] is False
+
+
+@pytest.mark.asyncio
+async def test_protective_orders_use_binance_algo_service_after_migration(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def one_way():
+        return {"dualSidePosition": False}
+
+    async def signed(method, path, params):
+        calls.append((method, path, dict(params)))
+        if method == "POST" and path == "/fapi/v1/algoOrder":
+            return {"algoId": 987, "clientAlgoId": params["clientAlgoId"], "algoStatus": "NEW", "orderType": params["type"], "triggerPrice": params["triggerPrice"]}
+        raise AssertionError(f"Unexpected endpoint: {method} {path}")
+
+    monkeypatch.setattr(client, "get_position_mode", one_way)
+    monkeypatch.setattr(client, "_signed_request", signed)
+    stop = await client.place_stop_loss(symbol="BNBUSDT", side="BUY", position_side="SHORT", entry_price=412, stop_price=417, client_order_id="protect_stop")
+    take = await client.place_take_profit(symbol="BNBUSDT", side="BUY", position_side="SHORT", entry_price=412, stop_price=405, client_order_id="protect_take")
+    assert stop["orderId"] == take["orderId"] == 987
+    assert stop["status"] == take["status"] == "NEW"
+    assert all(path == "/fapi/v1/algoOrder" for _, path, _ in calls)
+    assert all(params["algoType"] == "CONDITIONAL" for _, _, params in calls)
+    assert all("triggerPrice" in params and "stopPrice" not in params for _, _, params in calls)
+    assert all(params["closePosition"] == "true" for _, _, params in calls)
