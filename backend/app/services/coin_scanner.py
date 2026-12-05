@@ -232,8 +232,21 @@ class CoinMarketScanner:
             if include_rejected:
                 rejected = [m for m in markets if m["status"] == "REJECT"]
                 selected += rejected if limit is None else rejected[:limit]
+            breadth_changes=[]
+            for item in markets:
+                change=self._number(item.get("price_change_24h_pct"), float("nan"))
+                if math.isfinite(change): breadth_changes.append(change)
+            breadth_positive=sum(1 for change in breadth_changes if change>0)
+            btc_market=next((item for item in markets if item.get("symbol")=="BTCUSDT"),None)
+            market_breadth={
+                "btc_change_pct":btc_market.get("price_change_24h_pct") if btc_market else None,
+                "breadth_pct":(breadth_positive/len(breadth_changes)*100) if breadth_changes else None,
+                "average_change_pct":(sum(breadth_changes)/len(breadth_changes)) if breadth_changes else None,
+                "coverage_count":len(breadth_changes),
+            }
             result = {
                 "scanner": "phase4_coin_market_selection",
+                "market_breadth": market_breadth,
                 "exchange": "binance_usdm_demo",
                 "scanned_at_ms": int(time.time() * 1000),
                 "total_symbols_scanned": len(markets),
