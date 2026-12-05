@@ -124,7 +124,7 @@ jobs:
                   "symbol": "BTCUSDT",
                   "side": "BUY",
                   "status": "ELIGIBLE_DEMO_CANDIDATE",
-                  "mode": "PAPER_ONLY",
+                  "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
                   "execution_authorized": False,
                   "expires_at_ms": now + 5000,
               }

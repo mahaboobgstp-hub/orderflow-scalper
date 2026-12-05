@@ -60,6 +60,7 @@ class BinanceOrderBookStream:
         stale_after_seconds: float = 3.0,
         on_book: Callable[[dict[str, Any]], None] | None = None,
         on_trade: Callable[[dict[str, Any]], None] | None = None,
+        connection_semaphore: asyncio.Semaphore | None = None,
     ):
         self.symbol = symbol.upper()
         self.stream_symbol = symbol.lower()
@@ -67,6 +68,7 @@ class BinanceOrderBookStream:
         self.stale_after_seconds = max(0.1, float(stale_after_seconds))
         self.on_book = on_book
         self.on_trade = on_trade
+        self.connection_semaphore = connection_semaphore
 
         self.bids: dict[float, float] = {}
         self.asks: dict[float, float] = {}
@@ -211,6 +213,53 @@ class BinanceOrderBookStream:
             if not self._stop_event.is_set():
                 await asyncio.sleep(3)
 
+    async def consume_external_events(self, event_queue: asyncio.Queue, snapshot_semaphore: asyncio.Semaphore | None = None):
+        """Synchronize this symbol from a shared multiplexed WebSocket event queue."""
+        async def fetch_snapshot():
+            if snapshot_semaphore is None:
+                return await self._fetch_snapshot()
+            async with snapshot_semaphore:
+                return await self._fetch_snapshot()
+
+        snapshot = await fetch_snapshot()
+        async with self._lock:
+            self._load_snapshot(snapshot)
+
+        pending_event = None
+        while not self.synchronized and not self._stop_event.is_set():
+            event = pending_event if pending_event is not None else await event_queue.get()
+            pending_event = None
+            if self._event_bridges_snapshot(event):
+                async with self._lock:
+                    if not self._apply_snapshot_bridge(event):
+                        self.sequence_gap_count += 1
+                        raise RuntimeError("Snapshot bridge continuity validation failed")
+            else:
+                snapshot_id = self.last_update_id
+                final_update_id = int(event.get("u", 0))
+                first_update_id = int(event.get("U", 0))
+                if snapshot_id is not None and final_update_id > snapshot_id and first_update_id > snapshot_id:
+                    pending_event = event
+                    _discard_depth_events_covered_by_snapshot(event_queue, snapshot_id)
+                    snapshot = await fetch_snapshot()
+                    async with self._lock:
+                        self._load_snapshot(snapshot)
+                    _discard_depth_events_covered_by_snapshot(event_queue, self.last_update_id)
+
+        if not self.synchronized:
+            return
+
+        while not self._stop_event.is_set():
+            event = await event_queue.get()
+            async with self._lock:
+                if not self._apply_event(event):
+                    self.sequence_gap_count += 1
+                    self.synchronized = False
+                    self.synchronized_since = None
+                    self.last_error = "Order-book sequence gap; shared stream group requires resynchronization"
+                    raise RuntimeError(self.last_error)
+                self._emit_book_snapshot()
+
     async def _connect_and_sync(self):
         """
         Connect to the depth stream, buffer updates,
@@ -223,13 +272,21 @@ class BinanceOrderBookStream:
         )
 
         self._record_connection_attempt()
-        async with websockets.connect(
-            stream_url,
-            ping_interval=20,
-            ping_timeout=20,
-            close_timeout=5,
-            max_size=2**20,
-        ) as websocket:
+        # Bound simultaneous TLS/WebSocket handshakes across the full symbol set.
+        # Release the semaphore after connection establishment; all qualified symbols
+        # remain eligible and no top-N symbol cap is introduced.
+        if self.connection_semaphore is not None:
+            async with self.connection_semaphore:
+                websocket_connection = await websockets.connect(
+                    stream_url, ping_interval=20, ping_timeout=20,
+                    close_timeout=5, max_size=2**20,
+                )
+        else:
+            websocket_connection = await websockets.connect(
+                stream_url, ping_interval=20, ping_timeout=20,
+                close_timeout=5, max_size=2**20,
+            )
+        async with websocket_connection as websocket:
 
             self._record_connection_success()
 

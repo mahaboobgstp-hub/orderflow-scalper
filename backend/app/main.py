@@ -271,9 +271,70 @@ async def lifespan(app: FastAPI):
     app.state.backtesting_engine=BacktestEngine()
     validation_session=ControlledPaperSession({"enabled":False}); app.state.controlled_paper_session=validation_session
     decision_engine=NineLayerDecisionEngine(operator_control_state["config"]); app.state.nine_layer_decision_engine=decision_engine
-    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate); app.state.autonomous_paper_runtime=runtime
-    # Expose the durable execution ledger and startup reconciliation to the
-    # guarded operator reset path; the paper-only risk engine is separate.
+
+    async def load_binance_demo_runtime_risk_snapshot():
+        """Read authenticated Demo account/positions plus durable risk-ledger state once per scan."""
+        if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
+            raise RuntimeError("VERIFIED_BINANCE_DEMO_RISK_LEDGER_REQUIRED")
+        client=app.state.demo_order_service.client
+        account=await client.get_account()
+        exchange_positions=await client.get_position_risk()
+        ledger_state=await asyncio.to_thread(app.state.demo_risk_ledger.status)
+        reservations=ledger_state.get("reservations",[]) if isinstance(ledger_state,dict) else []
+        closed_rows=ledger_state.get("closed_trades",[]) if isinstance(ledger_state,dict) else []
+        closed_rows=sorted((row for row in closed_rows if isinstance(row,dict)),key=lambda row:int(row.get("closed_ms") or 0))
+        active_by_symbol={}
+        for row in reservations:
+            if isinstance(row,dict):
+                active_by_symbol.setdefault(str(row.get("symbol","")).upper(),[]).append(row)
+        positions={}
+        for row in exchange_positions:
+            if not isinstance(row,dict):
+                continue
+            symbol=str(row.get("symbol","")).upper()
+            try:
+                amount=float(row.get("positionAmt",0))
+                entry=float(row.get("entryPrice",0))
+            except (TypeError,ValueError,OverflowError):
+                continue
+            if not math.isfinite(amount) or abs(amount)<=1e-12:
+                continue
+            reservations_for_symbol=active_by_symbol.get(symbol,[])
+            reservation=next((x for x in reversed(reservations_for_symbol) if str(x.get("status","")).upper() in {"OPEN","PARTIAL"}),None)
+            try:
+                stop=float(reservation.get("stop_loss_price",0)) if reservation else 0.0
+            except (TypeError,ValueError,OverflowError):
+                stop=0.0
+            positions[symbol]={
+                "entry_price":entry,"stop_loss_price":stop,"quantity":abs(amount),
+                "side":"long" if amount>0 else "short",
+            }
+        closed_trades=[]
+        orders=[]
+        for row in closed_rows:
+            if not isinstance(row,dict):
+                continue
+            closed_ms=row.get("closed_ms")
+            closed_trades.append({"net_pnl":row.get("net_pnl"),"closed_at_ms":closed_ms})
+            orders.append({"status":"FILLED","created_at_ms":closed_ms})
+        for row in reservations:
+            if not isinstance(row,dict):
+                continue
+            orders.append({"status":str(row.get("status","")).upper(),"created_at_ms":row.get("created_ms")})
+        wallet=float(account.get("totalWalletBalance",0))
+        margin=float(account.get("totalMarginBalance",wallet))
+        equity=margin if math.isfinite(margin) and margin>0 else wallet
+        if not math.isfinite(equity) or equity<=0 or not math.isfinite(wallet) or wallet<=0:
+            raise RuntimeError("BINANCE_DEMO_EQUITY_UNAVAILABLE")
+        return {
+            "account_equity":equity,"risk_limit_basis_equity":wallet,
+            "positions":positions,"closed_trades":closed_trades,"orders":orders,
+            "fee_rate":0.0004,"observed_at_ms":int(time.time()*1000),
+        }
+
+    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot); app.state.autonomous_paper_runtime=runtime
+    # Expose the durable Demo execution ledger and startup reconciliation to the
+    # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
     runtime.demo_risk_storage_ready=app.state.demo_risk_storage_ready
     runtime.demo_risk_reconciliation=app.state.demo_risk_reconciliation
@@ -284,8 +345,8 @@ async def lifespan(app: FastAPI):
         # supplied by MultiSymbolOrderBookFeeder and shares the same normalized
         # exchange key. Mixing live depth into that key would contaminate Demo signals.
         BinancePublicAdapter(enabled=False,symbol="BTCUSDT",on_message=callback),
-        BybitPublicAdapter(enabled=settings.bybit_public_enabled,symbol=settings.bybit_public_symbol,on_message=callback),
-        DeltaPublicAdapter(enabled=settings.delta_public_enabled,symbol=settings.delta_public_symbol,on_message=callback),
+        BybitPublicAdapter(enabled=False,symbol=settings.bybit_public_symbol,on_message=callback),
+        DeltaPublicAdapter(enabled=False,symbol=settings.delta_public_symbol,on_message=callback),
     ])
     app.state.exchange_manager=manager
     absorption_probe_task=None
@@ -315,8 +376,8 @@ async def lifespan(app: FastAPI):
     try:
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
-        app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':3,'supabase_connected':database.connected})
-        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
+        app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
+        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'live_execution_enabled':False})
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'BINANCE_FUTURES_DEMO_ONLY'})
         yield
     except Exception as exc:
@@ -330,7 +391,7 @@ async def lifespan(app: FastAPI):
             except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
-        try: await repository.engine_state(mode='DEMO_PAPER_ONLY',status='stopped',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
+        try: await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='stopped',execution_enabled=False,state={'autonomous_entry_enabled':False,'live_execution_enabled':False})
         except Exception: logger.exception('Supabase engine-state shutdown update error')
         try: await repository.system_log('INFO','Backend shutdown initiated','lifecycle',{'mode':'BINANCE_FUTURES_DEMO_ONLY'})
         except Exception: logger.exception('Supabase shutdown log error')
@@ -539,33 +600,39 @@ async def market_data_observability():
         probe_metrics.get("aggressive_buy_quantity"),probe_metrics.get("aggressive_sell_quantity"),
         probe_metrics.get("buy_absorption_score"),probe_metrics.get("sell_absorption_score"),
     )
-    return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_DEMO_READ_ONLY","market_data_venue":"BINANCE_FUTURES_DEMO",
-        "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
-        "unified_market_data":unified,"exchange_connections":exchanges,"absorption_live_probe":absorption_probe,
-        "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
-          "unified_book_count":len(unified.get("books",{})),
-          "synchronized_book_count":sum(1 for b in unified.get("books",{}).values() if b.get("synchronized") and not b.get("stale")),
-          "healthy_feed_count":sum(1 for e in exchanges.get("exchanges",[]) if e.get("connected") and e.get("last_message_age_seconds") is not None and e.get("last_message_age_seconds")<=unified.get("stale_after_seconds",3)),
-          "feed_errors":sum(1 for e in exchanges.get("exchanges",[]) if e.get("last_error")),
-          "safety":"BINANCE_FUTURES_DEMO_ONLY; LIVE_EXECUTION_DISABLED; DEMO_ORDERS_REQUIRE_SERVER_GATES"}}
+    primary_symbols=primary.get("symbol_status",{})
+    healthy_primary=sum(1 for s in primary_symbols.values() if s.get("healthy") is True and s.get("book_valid", True))
+    primary_errors=sum(1 for s in primary_symbols.values() if s.get("error"))
+    return {"timestamp":time.time(),"mode":"BINANCE_FUTURES_DEMO_ONLY","market_data_mode":"BINANCE_FUTURES_DEMO_PUBLIC_READ_ONLY",
+        "market_data_venue":"BINANCE_FUTURES_DEMO","live_execution_enabled":False,
+        "primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
+        "unified_market_data":unified,"exchange_connections":{"mode":"BINANCE_FUTURES_DEMO_ONLY","exchanges":[]},
+        "absorption_live_probe":absorption_probe,
+        "summary":{"exchange_adapter_count":0,"unified_book_count":len(unified.get("books",{})),
+          "synchronized_book_count":healthy_primary,"healthy_feed_count":healthy_primary,
+          "feed_errors":primary_errors,"active_demo_stream_count":len(primary_symbols),
+          "unhealthy_demo_stream_count":max(0,len(primary_symbols)-healthy_primary),
+          "safety":"BINANCE_FUTURES_DEMO_ONLY; LIVE_EXECUTION_DISABLED; OTHER_EXCHANGE_FEEDS_DISABLED; DEMO_ORDERS_REQUIRE_SERVER_GATES"}}
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()
 @app.get("/api/market-data/unified/book/{exchange}/{symbol}")
 async def unified_book(exchange:str,symbol:str):
+    if exchange.lower() != "binance":
+        raise HTTPException(status_code=400,detail="Only Binance Futures Demo market data is supported.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None: raise HTTPException(status_code=404,detail="No normalized book data available for this exchange/symbol.")
     return book
 @app.get("/api/market-data/unified/trades/{exchange}/{symbol}")
 async def unified_trades(exchange:str,symbol:str,limit:int=100):
-    if exchange.lower() not in {"binance","bybit","delta"}: raise HTTPException(status_code=400,detail="Unsupported exchange.")
+    if exchange.lower() != "binance": raise HTTPException(status_code=400,detail="Unsupported exchange.")
     return {"exchange":exchange.lower(),"symbol":symbol.upper(),"trades":app.state.unified_market_data.get_recent_trades(exchange,symbol,limit)}
 @app.get("/api/imbalance/status")
 async def imbalance_status():
     return app.state.imbalance_detector.status()
 @app.get("/api/imbalance/{exchange}/{symbol}")
 async def analyze_imbalance(exchange:str,symbol:str,levels:int=Query(default=20,ge=1,le=200)):
-    if exchange.lower() not in {"binance","bybit","delta"}:
+    if exchange.lower() != "binance":
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:
@@ -579,7 +646,7 @@ async def absorption_status():
     return app.state.absorption_detector.status()
 @app.get("/api/absorption/{exchange}/{symbol}")
 async def analyze_absorption(exchange:str,symbol:str,lookback_seconds:float=Query(default=15.0,ge=1.0,le=120.0),limit:int=Query(default=500,ge=1,le=500)):
-    if exchange.lower() not in {"binance","bybit","delta"}:
+    if exchange.lower() != "binance":
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:
@@ -594,7 +661,7 @@ async def liquidity_zones_status():
     return app.state.liquidity_zone_detector.status()
 @app.get("/api/liquidity-zones/{exchange}/{symbol}")
 async def analyze_liquidity_zones(exchange:str,symbol:str,lookback_seconds:float=Query(default=300.0,ge=10.0,le=3600.0),limit:int=Query(default=500,ge=1,le=500)):
-    if exchange.lower() not in {"binance","bybit","delta"}:
+    if exchange.lower() != "binance":
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:
@@ -614,7 +681,7 @@ async def trade_flow_status():
     return app.state.trade_flow_momentum_detector.status()
 @app.get("/api/trade-flow/{exchange}/{symbol}")
 async def analyze_trade_flow(exchange:str,symbol:str,lookback_seconds:float=Query(default=15.0,ge=1.0,le=120.0),limit:int=Query(default=500,ge=1,le=500)):
-    if exchange.lower() not in {"binance","bybit","delta"}:
+    if exchange.lower() != "binance":
         raise HTTPException(status_code=400,detail="Unsupported exchange.")
     book=app.state.unified_market_data.get_book(exchange,symbol)
     if book is None:

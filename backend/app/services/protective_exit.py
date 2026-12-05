@@ -44,8 +44,8 @@ class ProtectiveExitEngine:
     def status(self) -> dict[str, Any]:
         return {
             "stage": "6.4",
-            "engine": "protective_exit_simulator",
-            "mode": "PAPER_ONLY",
+            "engine": "binance_demo_protective_exit_planner",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "stop_loss_pct": float(self.default_stop_pct),
             "take_profit_pct": float(self.default_take_profit_pct),
             "taker_fee_rate": float(self.fee_rate),
@@ -63,7 +63,8 @@ class ProtectiveExitEngine:
         take_profit_pct: Any = None,
         price_tick: Any = "0",
     ) -> dict[str, Any]:
-        if not isinstance(entry_fill, dict) or entry_fill.get("status") != "SIMULATED_FILL" or entry_fill.get("mode") != "PAPER_ONLY":
+        entry_mode = entry_fill.get("mode") if isinstance(entry_fill, dict) else None
+        if not isinstance(entry_fill, dict) or entry_fill.get("status") != "SIMULATED_FILL" or entry_mode not in {"PAPER_ONLY", "BINANCE_FUTURES_DEMO_ONLY"}:
             return self._rejected(["ENTRY_SIMULATION_NOT_VALID"])
         if entry_fill.get("exchange_order_submission") is not False or entry_fill.get("paper_order_submission") is not False:
             return self._rejected(["ENTRY_SIMULATION_EXECUTION_BOUNDARY_INVALID"])
@@ -119,13 +120,13 @@ class ProtectiveExitEngine:
                 "entry_fee": float(_d(entry_fill.get("fee")) or Decimal("0")),
                 "price_tick": float(tick),
                 "status": "PLANNED",
-                "mode": "PAPER_ONLY",
+                "mode": entry_mode,
                 "exchange_order_submission": False,
                 "paper_order_submission": False,
                 "live_execution_enabled": False,
             },
             "blockers": [],
-            "mode": "PAPER_ONLY",
+            "mode": entry_mode,
             "exchange_order_submission": False,
             "paper_order_submission": False,
             "live_execution_enabled": False,
@@ -133,7 +134,8 @@ class ProtectiveExitEngine:
 
     def evaluate(self, plan: dict[str, Any], quote: dict[str, Any], *, now_ms: int | None = None) -> dict[str, Any]:
         now = int(now_ms if now_ms is not None else __import__("time").time() * 1000)
-        if not isinstance(plan, dict) or plan.get("status") != "PLANNED" or plan.get("mode") != "PAPER_ONLY":
+        plan_mode = plan.get("mode") if isinstance(plan, dict) else None
+        if not isinstance(plan, dict) or plan.get("status") != "PLANNED" or plan_mode not in {"PAPER_ONLY", "BINANCE_FUTURES_DEMO_ONLY"}:
             return self._rejected(["PROTECTIVE_PLAN_NOT_VALID"])
         if plan.get("exchange_order_submission") is not False or plan.get("paper_order_submission") is not False:
             return self._rejected(["PROTECTIVE_PLAN_EXECUTION_BOUNDARY_INVALID"])
@@ -174,7 +176,7 @@ class ProtectiveExitEngine:
                 "triggered": False,
                 "exit": None,
                 "blockers": [],
-                "mode": "PAPER_ONLY",
+                "mode": plan_mode,
                 "exchange_order_submission": False,
                 "paper_order_submission": False,
                 "live_execution_enabled": False,
@@ -211,13 +213,13 @@ class ProtectiveExitEngine:
                 "net_pnl": float(net),
                 "slippage_bps": float(self.slippage_bps),
                 "quote_event_time_ms": int(event_ms),
-                "mode": "PAPER_ONLY",
+                "mode": plan_mode,
                 "exchange_order_submission": False,
                 "paper_order_submission": False,
                 "live_execution_enabled": False,
             },
             "blockers": [],
-            "mode": "PAPER_ONLY",
+            "mode": plan_mode,
             "exchange_order_submission": False,
             "paper_order_submission": False,
             "live_execution_enabled": False,
@@ -233,7 +235,7 @@ class ProtectiveExitEngine:
             "plan": None,
             "exit": None,
             "blockers": list(dict.fromkeys(blockers)),
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "exchange_order_submission": False,
             "paper_order_submission": False,
             "live_execution_enabled": False,

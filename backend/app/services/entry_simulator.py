@@ -86,7 +86,7 @@ class EntrySimulator:
 
         if not isinstance(candidate, dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE":
             blockers.append("CANDIDATE_NOT_ELIGIBLE")
-        if not isinstance(candidate, dict) or candidate.get("mode") != "PAPER_ONLY":
+        if not isinstance(candidate, dict) or candidate.get("mode") != "BINANCE_FUTURES_DEMO_CANDIDATE":
             blockers.append("CANDIDATE_MODE_INVALID")
         if not isinstance(candidate, dict) or candidate.get("execution_authorized") is not False:
             blockers.append("CANDIDATE_EXECUTION_BOUNDARY_INVALID")

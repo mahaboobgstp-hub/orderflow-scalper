@@ -48,7 +48,7 @@ def test_l9_blocks_missing_denied_or_malformed_risk_permission(risk):
     assert result["decision"] == "REJECT"
     assert result["entry_eligible"] is False
     assert result["side"] == "NEUTRAL"
-    assert result["mode"] == "PAPER_ONLY"
+    assert result["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
     assert result["live_execution_enabled"] is False
 
 

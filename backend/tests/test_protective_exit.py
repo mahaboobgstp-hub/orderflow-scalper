@@ -9,7 +9,7 @@ def entry(side="BUY"):
         "symbol": "BTCUSDT",
         "side": side,
         "status": "SIMULATED_FILL",
-        "mode": "PAPER_ONLY",
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
         "quantity_filled": 2,
         "fill_price": 100,
         "fee": 0.08,
@@ -136,7 +136,7 @@ def test_missing_protection_plan_is_rejected():
     assert "PROTECTIVE_PLAN_NOT_VALID" in result["blockers"]
 
 
-def test_status_remains_paper_only():
+def test_status_remains_binance_demo_only():
     status = ProtectiveExitEngine().status()
     assert status["stage"] == "6.4"
     assert status["exchange_order_submission"] is False

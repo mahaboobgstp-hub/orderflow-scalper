@@ -1,6 +1,6 @@
 """Operator-controlled nine-layer runtime for Binance Futures Demo execution."""
 from __future__ import annotations
-import asyncio, time, logging, math
+import asyncio, time, logging, math, uuid
 from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
@@ -10,13 +10,14 @@ logger = logging.getLogger(__name__)
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
         self.decision_engine=decision_engine; self.repository=repository; self.validation_session=validation_session
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
         self.demo_execution_callback=demo_execution_callback
+        self.demo_account_provider=demo_account_provider
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         self._task=None; self._running=False; self._paused=False
@@ -48,13 +49,14 @@ class AutonomousPaperRuntime:
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],
+            "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
-            "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
-            "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},
-            "paper_risk_kill_switch":self.risk_engine.kill_switch_status() if self.risk_engine else {"active":False,"reason":None},
+            "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
+            "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
+            "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else {"active":True,"reason":"DEMO_RISK_LEDGER_UNAVAILABLE"},
             "demo_risk_reconciliation":getattr(self,"demo_risk_reconciliation",None),
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
@@ -115,8 +117,8 @@ class AutonomousPaperRuntime:
         try: return detector.analyze(book,trades,*args)
         except (ValueError,TypeError,KeyError,OverflowError): return None
 
-    async def _wait_for_order_books(self, symbols, timeout_seconds=3.0):
-        """Wait briefly for newly subscribed books to become synchronized and fresh."""
+    async def _wait_for_order_books(self, symbols, timeout_seconds=5.0, scan_started_at_ms=None):
+        """Wait for synchronized books that have advanced during this scan cycle."""
         requested = list(dict.fromkeys(str(s).upper() for s in symbols if s))
         deadline = time.monotonic() + max(0.0, float(timeout_seconds))
         ready = set()
@@ -128,24 +130,86 @@ class AutonomousPaperRuntime:
                     book = self.market_data.get_book("binance", symbol) if self.market_data else None
                 except Exception:
                     book = None
-                if (isinstance(book, dict) and book.get("synchronized") is True
-                    and book.get("stale") is False and not book.get("integrity_error")):
+                received_ms = book.get("received_timestamp_ms") if isinstance(book, dict) else None
+                same_cycle = scan_started_at_ms is None or (
+                    isinstance(received_ms, (int, float)) and math.isfinite(float(received_ms))
+                    and float(received_ms) >= float(scan_started_at_ms)
+                )
+                if isinstance(book, dict) and book.get("synchronized") is True and book.get("stale") is False and not book.get("integrity_error") and same_cycle:
                     ready.add(symbol)
             if len(ready) == len(requested) or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(0.1)
         return {"ready": sorted(ready), "waiting": sorted(set(requested) - ready)}
 
-    def _evaluate_symbol(self, market, broader_context):
-        symbol=str(market.get("symbol","")).upper()
-        if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine: return None
-        cfg=self.config
-        exchange_order=["binance"]
-        book=None; trades=[]; exchange=None
-        for ex in exchange_order:
-            candidate=self.market_data.get_book(ex,symbol)
+    def _capture_cycle_evidence(self, symbols, scan_id, scan_started_at_ms):
+        """Freeze book and trade evidence once for a scan; reject pre-scan book snapshots."""
+        captured_at_ms = int(time.time() * 1000)
+        snapshots, rejected = {}, {}
+        for raw_symbol in symbols:
+            symbol = str(raw_symbol).upper()
+            book = self.market_data.get_book("binance", symbol) if self.market_data else None
+            if not isinstance(book, dict):
+                rejected[symbol] = "BOOK_MISSING"
+                continue
+            received_ms = book.get("received_timestamp_ms")
+            if book.get("synchronized") is not True or book.get("stale") is not False or book.get("integrity_error"):
+                rejected[symbol] = "BOOK_NOT_SYNCHRONIZED_FRESH"
+                continue
+            if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
+                rejected[symbol] = "BOOK_TIMESTAMP_MISSING"
+                continue
+            if float(received_ms) < float(scan_started_at_ms):
+                rejected[symbol] = "BOOK_FROM_PREVIOUS_SCAN_CYCLE"
+                continue
+            if float(received_ms) > captured_at_ms + 1000:
+                rejected[symbol] = "BOOK_TIMESTAMP_IN_FUTURE"
+                continue
+            recent = self.market_data.get_recent_trades("binance", symbol, 500) if self.market_data else []
+            trades = [
+                t for t in recent if isinstance(t, dict)
+                and isinstance(t.get("received_timestamp_ms"), (int, float))
+                and math.isfinite(float(t["received_timestamp_ms"]))
+                and float(scan_started_at_ms) <= float(t["received_timestamp_ms"]) <= captured_at_ms
+            ]
+            snapshots[symbol] = {
+                "book": book, "trades": trades,
+                "provenance": {
+                    "scan_id": scan_id, "scan_started_at_ms": int(scan_started_at_ms),
+                    "book_received_at_ms": int(received_ms), "book_update_id": book.get("sequence"),
+                    "trade_window_start_ms": int(scan_started_at_ms),
+                    "trade_window_end_ms": captured_at_ms, "trade_count": len(trades),
+                    "captured_at_ms": captured_at_ms,
+                },
+            }
+        return {"snapshots": snapshots, "rejected": rejected, "captured_at_ms": captured_at_ms}
+
+    def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None, demo_risk_snapshot=None):
+        symbol = str(market.get("symbol", "")).upper()
+        if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine:
+            return None
+        cfg = self.config
+        book = None
+        trades = []
+        exchange = None
+        provenance = {}
+        if isinstance(evidence_snapshot, dict):
+            book = evidence_snapshot.get("book")
+            trades = evidence_snapshot.get("trades", [])
+            provenance = evidence_snapshot.get("provenance", {})
+            if (not isinstance(book, dict) or book.get("synchronized") is not True
+                or book.get("stale") is not False or book.get("integrity_error")
+                or not provenance.get("scan_id")):
+                return None
+            exchange = "binance"
+        else:
+            # Direct diagnostic/test invocation only. The autonomous scan loop always
+            # supplies a frozen, scan-scoped evidence snapshot.
+            candidate = self.market_data.get_book("binance", symbol)
             if candidate and candidate.get("synchronized") and not candidate.get("stale") and not candidate.get("integrity_error"):
-                book=candidate; exchange=ex; trades=self.market_data.get_recent_trades(ex,symbol,500); break
+                book = candidate
+                exchange = "binance"
+                trades = self.market_data.get_recent_trades("binance", symbol, 500)
         depth_usd=None
         if isinstance(book,dict):
             try:
@@ -203,10 +267,40 @@ class AutonomousPaperRuntime:
                 inputs["zones"]=None
             if enabled.get("trade_flow_momentum",True):
                 inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
-        account=self.paper_engine.account()
-        equity=float(account.get("equity",0)); risk_basis=float(account.get("initial_equity",equity)); positions=len(self.paper_engine.positions); cfg=self.config
-        risk=self.risk_engine.evaluate_runtime_gate(account_equity=equity,closed_trades=self.paper_engine.closed_trades,
-            orders=self.paper_engine.orders,positions=self.paper_engine.positions,symbol=symbol,config=cfg,synchronized_book=bool(book),risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
+        cfg=self.config
+        if isinstance(demo_risk_snapshot, dict):
+            try:
+                equity=float(demo_risk_snapshot["account_equity"])
+                risk_basis=float(demo_risk_snapshot.get("risk_limit_basis_equity",equity))
+                risk=self.risk_engine.evaluate_runtime_gate(
+                    account_equity=equity,
+                    closed_trades=demo_risk_snapshot.get("closed_trades",[]),
+                    orders=demo_risk_snapshot.get("orders",[]),
+                    positions=demo_risk_snapshot.get("positions",{}),
+                    symbol=symbol,config=cfg,synchronized_book=bool(book),
+                    risk_limit_basis_equity=risk_basis,
+                    fee_rate=float(demo_risk_snapshot.get("fee_rate",0.0004)),
+                )
+                risk["mode"]="BINANCE_FUTURES_DEMO_ONLY"
+            except Exception as exc:
+                risk={"allowed":False,"blockers":["BINANCE_DEMO_RISK_SNAPSHOT_INVALID",type(exc).__name__],
+                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        elif evidence_snapshot is not None:
+            # The autonomous path must never substitute the paper simulator's
+            # balance/positions when the authenticated Demo account is unavailable.
+            risk={"allowed":False,"blockers":["BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
+                "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        else:
+            # Direct unit/diagnostic invocation only; production scan cycles pass
+            # an authenticated Binance Demo risk snapshot.
+            account=self.paper_engine.account()
+            equity=float(account.get("equity",0))
+            risk_basis=float(account.get("initial_equity",equity))
+            risk=self.risk_engine.evaluate_runtime_gate(
+                account_equity=equity,closed_trades=self.paper_engine.closed_trades,
+                orders=self.paper_engine.orders,positions=self.paper_engine.positions,
+                symbol=symbol,config=cfg,synchronized_book=bool(book),
+                risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
         risk_blockers=risk["blockers"]
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
@@ -233,7 +327,9 @@ class AutonomousPaperRuntime:
 
     async def _persist_decision(self, result):
         symbol=result.get("symbol","")
-        signature=(result.get("decision"),result.get("side"),result.get("demo_execution",{}).get("status"),result.get("demo_execution",{}).get("status"))
+        evidence = result.get("market_evidence") if isinstance(result.get("market_evidence"), dict) else {}
+        scan_id = evidence.get("scan_id")
+        signature=(scan_id,result.get("decision"),result.get("side"),result.get("demo_execution",{}).get("status"))
         if not self.repository:
             result["decision_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
             result["signal_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
@@ -247,7 +343,9 @@ class AutonomousPaperRuntime:
         try:
             rows=await self.repository.decision(symbol,result.get("decision","HOLD"),score=result.get("score"),
                 layers=result.get("layers",{}),rationale={"reasons":result.get("reasons",[]),"demo_execution":result.get("demo_execution",{})},
-                market_context={"exchange":result.get("exchange"),"price":result.get("price"),"mode":"BINANCE_FUTURES_DEMO_ONLY"})
+                market_context={"exchange":result.get("exchange"),"price":result.get("price"),
+                    "mode":"BINANCE_FUTURES_DEMO_ONLY","scan_id":scan_id,
+                    "market_evidence":evidence})
             decision_id=rows[0].get("id") if isinstance(rows,list) and rows and isinstance(rows[0],dict) else rows.get("id") if isinstance(rows,dict) else None
             self._logged_signatures[symbol]=signature
             if decision_id:
@@ -258,8 +356,9 @@ class AutonomousPaperRuntime:
             if result.get("decision") in ("BUY","SELL"):
                 try:
                     signal_rows=await self.repository.signal(symbol,result["side"],"NINE_LAYER_CONSENSUS",
-                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "paper_executed" if result.get("demo_execution",{}).get("status")=="SIMULATED_OPEN" else "candidate",
-                        data={"score":result.get("score"),"layer_results":result.get("layers"),"mode":"BINANCE_FUTURES_DEMO_ONLY","demo_only":True},decision_log_id=decision_id)
+                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "candidate",
+                        data={"score":result.get("score"),"layer_results":result.get("layers"),
+                            "market_evidence":evidence,"mode":"BINANCE_FUTURES_DEMO_ONLY","demo_only":True},decision_log_id=decision_id)
                     signal_id=signal_rows[0].get("id") if isinstance(signal_rows,list) and signal_rows and isinstance(signal_rows[0],dict) else signal_rows.get("id") if isinstance(signal_rows,dict) else None
                     if signal_id:
                         self._signal_record_ids[symbol]=signal_id
@@ -300,8 +399,12 @@ class AutonomousPaperRuntime:
             return
         for result in decisions:
             symbol = str(result.get("symbol", "")).upper()
+            evidence = result.get("market_evidence") if isinstance(result.get("market_evidence"), dict) else {}
+            scan_id = str(evidence.get("scan_id") or "unscoped")
             if symbol:
-                self._pending_persistence_by_symbol[symbol] = result
+                # Preserve each scan's audit record instead of coalescing distinct
+                # scan cycles into one latest-per-symbol write.
+                self._pending_persistence_by_symbol[f"{symbol}:{scan_id}"] = result
         if self._pending_persistence_by_symbol and (
             self._persistence_task is None or self._persistence_task.done()
         ):
@@ -329,6 +432,9 @@ class AutonomousPaperRuntime:
                     if hasattr(self.scanner,"min_quote_volume_usdt"):
                         self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
                     scan=await self.scanner.scan(limit=None,include_rejected=False)
+                    scan_id = uuid.uuid4().hex
+                    scan_started_at_ms = int(self._scan_started_at * 1000)
+                    market_snapshot_at_ms = int(time.time() * 1000)
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
@@ -342,31 +448,35 @@ class AutonomousPaperRuntime:
                     # Subscribing a stream is not the same as having a usable book.
                     # Wait briefly for sequence synchronization before evaluating
                     # directional layers; never score a symbol from an unready book.
-                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=3.0)
-                    ready_symbols = set(feed_readiness["ready"])
-                    for market in markets:
-                        symbol=market.get("symbol"); price=market.get("last_price")
-                        if symbol and price:
-                            try: self.paper_engine.mark(symbol,float(price))
-                            except (ValueError,TypeError): pass
-                    # Capture simulator exits into controlled-session metrics.
-                    if self.validation_session:
-                        closed=self.paper_engine.closed_trades
-                        new_closed=closed[self._session_closed_trade_cursor:]
-                        for trade in new_closed: self.validation_session.record_exit(trade)
-                        self._session_closed_trade_cursor=len(closed)
+                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=5.0, scan_started_at_ms=market_snapshot_at_ms)
+                    cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, market_snapshot_at_ms)
+                    ready_symbols = set(cycle_evidence["snapshots"])
+                    demo_risk_snapshot = None
+                    demo_risk_snapshot_status = "NOT_CONFIGURED"
+                    if self.demo_account_provider is not None:
+                        try:
+                            demo_risk_snapshot = await self.demo_account_provider()
+                            demo_risk_snapshot_status = "CONNECTED"
+                        except Exception as demo_account_exc:
+                            demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
+                            self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}"
+                            logger.warning("Binance Demo risk snapshot unavailable; entry gate fails closed: %s",type(demo_account_exc).__name__)
                     # L8 context uses scanner breadth from the full eligible contract universe,
                     # not the post-filter shortlist (which would introduce selection bias).
                     breadth=scan.get("market_breadth") if isinstance(scan,dict) else None
                     scan_timestamp_ms=scan.get("scanned_at_ms") if isinstance(scan,dict) else None
                     breadth_age_seconds=max(0.0,(time.time()*1000-float(scan_timestamp_ms))/1000) if isinstance(scan_timestamp_ms,(int,float)) and math.isfinite(float(scan_timestamp_ms)) else None
-                    broader={**breadth,"age_seconds":breadth_age_seconds,
+                    broader={**breadth,"age_seconds":breadth_age_seconds,"scan_id":scan_id,
                         "source":"binance_demo_usdt_perpetual_market_breadth"} if isinstance(breadth,dict) and breadth.get("btc_change_pct") is not None and breadth.get("coverage_count",0)>0 else None
                     decision_rows=[]
                     for market in filtered:
                         if str(market.get("symbol", "")).upper() not in ready_symbols:
                             continue
-                        result=self._evaluate_symbol(market,broader)
+                        result=self._evaluate_symbol(
+                            market,broader,
+                            cycle_evidence["snapshots"].get(str(market.get("symbol","")).upper()),
+                            demo_risk_snapshot=demo_risk_snapshot,
+                        )
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
                             if (self.demo_execution_callback
@@ -401,7 +511,10 @@ class AutonomousPaperRuntime:
                     # background worker. Slow persistence must not hold the
                     # market scanner's next 30-second cycle hostage.
                     self._queue_decision_persistence(decision_rows)
-                    self._last_scan={"scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
+                    self._last_scan={"scan_id":scan_id,"scan_started_at_ms":scan_started_at_ms,"market_snapshot_at_ms":market_snapshot_at_ms,
+                        "demo_risk_snapshot_status":demo_risk_snapshot_status,
+                        "evidence_captured_at_ms":cycle_evidence["captured_at_ms"],"evidence_rejected":cycle_evidence["rejected"],
+                        "scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
                         "shortlist_count":len(filtered),
                         "order_book_readiness":{"requested":len(feed_symbols),"ready":len(feed_readiness["ready"]),
                             "waiting":len(feed_readiness["waiting"]),"waiting_symbols":feed_readiness["waiting"][:30]},

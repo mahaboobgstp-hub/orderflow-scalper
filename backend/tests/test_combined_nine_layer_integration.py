@@ -21,8 +21,8 @@ def allow_risk():
 def test_all_nine_layers_present_and_safe_paper_only(engine):
     r=engine.evaluate("BTCUSDT",strong_buy_inputs(),allow_risk())
     assert len(r["layers"])==9
-    assert r["mode"]=="PAPER_ONLY" and r["live_execution_enabled"] is False
-    assert r["paper_only"] is True
+    assert r["mode"]=="BINANCE_FUTURES_DEMO_ONLY" and r["live_execution_enabled"] is False
+    assert r["demo_only"] is True
 
 def test_synthetic_aligned_bullish_layers_produce_buy(engine):
     r=engine.evaluate("BTCUSDT",strong_buy_inputs(),allow_risk())

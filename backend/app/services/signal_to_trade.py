@@ -126,6 +126,10 @@ class SignalToTradeEngine:
             "consensus": round(consensus, 6),
             "reference_price": round(price, 12),
             "book_update_id": market.get("book_update_id"),
+            "scan_id": market.get("scan_id"),
+            "book_received_at_ms": market.get("book_received_at_ms"),
+            "trade_window_start_ms": market.get("trade_window_start_ms"),
+            "trade_window_end_ms": market.get("trade_window_end_ms"),
             "market_event_id": market.get("market_event_id"),
         }
         encoded = json.dumps(evidence_key, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -136,6 +140,11 @@ class SignalToTradeEngine:
             "side": side,
             "exchange": evidence_key["exchange"],
             "reference_price": price,
+            "scan_id": evidence_key.get("scan_id"),
+            "book_update_id": evidence_key.get("book_update_id"),
+            "book_received_at_ms": evidence_key.get("book_received_at_ms"),
+            "trade_window_start_ms": evidence_key.get("trade_window_start_ms"),
+            "trade_window_end_ms": evidence_key.get("trade_window_end_ms"),
             "signal_score": score,
             "consensus_ratio": consensus,
             "directional_layers_available": decision.get("directional_layers_available"),

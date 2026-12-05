@@ -13,7 +13,7 @@ def candidate():
         "reference_price": 100.0,
         "expires_at_ms": 6000,
         "status": "ELIGIBLE_DEMO_CANDIDATE",
-        "mode": "PAPER_ONLY",
+        "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
         "execution_authorized": False,
     }
 
@@ -119,6 +119,7 @@ def test_missing_or_unavailable_persistent_ledger_fails_closed():
 def test_status_is_demo_only_and_execution_disabled():
     status = Phase6RiskEngine().status()
     assert status["stage"] == "6.6"
+    assert status["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
     assert status["exchange_order_submission"] is False
     assert status["paper_order_submission"] is False
     assert status["live_execution_enabled"] is False

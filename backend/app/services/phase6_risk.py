@@ -53,7 +53,7 @@ class Phase6RiskEngine:
         return {
             "stage": "6.6",
             "engine": "phase6_risk_sizing_and_reservation",
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "persistent_ledger_configured": self.ledger is not None,
             "persistent_ledger": ledger_state,
             "limits": self.limits.__dict__.copy(),
@@ -79,7 +79,7 @@ class Phase6RiskEngine:
         blockers: list[str] = []
         if not isinstance(candidate, dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE":
             blockers.append("CANDIDATE_NOT_ELIGIBLE")
-        if not isinstance(candidate, dict) or candidate.get("mode") != "PAPER_ONLY" or candidate.get("execution_authorized") is not False:
+        if not isinstance(candidate, dict) or candidate.get("mode") != "BINANCE_FUTURES_DEMO_CANDIDATE" or candidate.get("execution_authorized") is not False:
             blockers.append("CANDIDATE_EXECUTION_BOUNDARY_INVALID")
         if not isinstance(candidate, dict) or str(candidate.get("exchange", "binance")).lower() != "binance":
             blockers.append("BINANCE_FUTURES_DEMO_ONLY")
@@ -161,10 +161,10 @@ class Phase6RiskEngine:
                 "max_position_notional_cash": notional_cap,
                 "fee_rate": self.fee_rate,
                 "account_equity": equity,
-                "mode": "PAPER_ONLY",
+                "mode": "BINANCE_FUTURES_DEMO_ONLY",
             },
             "blockers": [],
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "exchange_order_submission": False,
             "paper_order_submission": False,
             "live_execution_enabled": False,
@@ -206,7 +206,7 @@ class Phase6RiskEngine:
                 "reservation": reservation,
                 "idempotency_key": key,
                 "client_order_id": client_order_id,
-                "mode": "PAPER_ONLY",
+                "mode": "BINANCE_FUTURES_DEMO_ONLY",
                 "exchange_order_submission": False,
                 "paper_order_submission": False,
                 "live_execution_enabled": False,
@@ -225,7 +225,7 @@ class Phase6RiskEngine:
             "sizing": None,
             "reservation": None,
             "blockers": list(dict.fromkeys(blockers)),
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "exchange_order_submission": False,
             "paper_order_submission": False,
             "live_execution_enabled": False,
