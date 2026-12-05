@@ -143,31 +143,70 @@ class BinanceDemoClient:
             raise BinanceDemoError("clientOrderId must be 1-36 alphanumeric, underscore, or hyphen characters.")
         return value
 
+    async def get_algo_order(self, *, symbol: str, algo_id: str | int | None = None, client_algo_id: str | None = None) -> dict:
+        sym = self._validate_symbol(symbol)
+        if (algo_id is None) == (client_algo_id is None):
+            raise BinanceDemoError("Provide exactly one of algo_id or client_algo_id.")
+        params = {"symbol": sym}
+        if algo_id is not None:
+            params["algoId"] = str(algo_id)
+        else:
+            params["clientAlgoId"] = self._validate_client_order_id(client_algo_id)
+        result = await self._signed_request("GET", "/fapi/v1/algoOrder", params)
+        if not isinstance(result, dict):
+            raise BinanceDemoError("Unexpected Binance Demo algo-order response.")
+        return self._normalize_algo_order(result)
+
+    @staticmethod
+    def _normalize_algo_order(row: dict) -> dict:
+        normalized = dict(row)
+        normalized["orderId"] = row.get("algoId", row.get("orderId"))
+        normalized["clientOrderId"] = row.get("clientAlgoId", row.get("clientOrderId"))
+        normalized["status"] = str(row.get("algoStatus", row.get("status", ""))).upper()
+        normalized["type"] = row.get("orderType", row.get("type"))
+        normalized["stopPrice"] = row.get("triggerPrice", row.get("stopPrice"))
+        normalized["isAlgoOrder"] = True
+        return normalized
+
     async def get_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
         sym = self._validate_symbol(symbol)
         if (order_id is None) == (client_order_id is None):
             raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
-        if order_id is not None and not str(order_id).strip():
-            raise BinanceDemoError("order_id must be non-empty.")
         params = {"symbol": sym}
         if order_id is not None:
+            if not str(order_id).strip():
+                raise BinanceDemoError("order_id must be non-empty.")
             params["orderId"] = str(order_id)
         else:
             params["origClientOrderId"] = self._validate_client_order_id(client_order_id)
-        return await self._signed_request("GET", "/fapi/v1/order", params)
+        try:
+            return await self._signed_request("GET", "/fapi/v1/order", params)
+        except BinanceDemoError as ordinary_error:
+            # Conditional orders moved to Binance Algo Service; try that
+            # namespace only after the ordinary-order lookup misses.
+            try:
+                return await self.get_algo_order(
+                    symbol=sym,
+                    algo_id=order_id,
+                    client_algo_id=client_order_id,
+                )
+            except BinanceDemoError:
+                raise ordinary_error
 
     async def get_open_orders(self, *, symbol: str) -> list:
         sym = self._validate_symbol(symbol)
-        result = await self._signed_request("GET", "/fapi/v1/openOrders", {"symbol": sym})
-        if not isinstance(result, list):
-            raise BinanceDemoError("Unexpected open-orders response shape.")
-        return result
+        regular = await self._signed_request("GET", "/fapi/v1/openOrders", {"symbol": sym})
+        algo = await self._signed_request("GET", "/fapi/v1/openAlgoOrders", {"symbol": sym})
+        if not isinstance(regular, list) or not isinstance(algo, list):
+            raise BinanceDemoError("Unexpected Binance Demo open-orders response shape.")
+        return regular + [self._normalize_algo_order(row) for row in algo if isinstance(row, dict)]
 
     async def get_all_open_orders(self) -> list:
-        result = await self._signed_request("GET", "/fapi/v1/openOrders", {})
-        if not isinstance(result, list):
+        regular = await self._signed_request("GET", "/fapi/v1/openOrders", {})
+        algo = await self._signed_request("GET", "/fapi/v1/openAlgoOrders", {})
+        if not isinstance(regular, list) or not isinstance(algo, list):
             raise BinanceDemoError("Unexpected account open-orders response shape.")
-        return result
+        return regular + [self._normalize_algo_order(row) for row in algo if isinstance(row, dict)]
 
     async def get_all_orders(self, *, symbol: str, start_time_ms: int, end_time_ms: int, limit: int = 1000) -> list:
         """Read authoritative order history for a bounded reconciliation window."""
@@ -188,18 +227,40 @@ class BinanceDemoClient:
         return result
 
 
+    async def cancel_algo_order(self, *, symbol: str, algo_id: str | int | None = None, client_algo_id: str | None = None) -> dict:
+        sym = self._validate_symbol(symbol)
+        if (algo_id is None) == (client_algo_id is None):
+            raise BinanceDemoError("Provide exactly one of algo_id or client_algo_id.")
+        params = {"symbol": sym}
+        if algo_id is not None:
+            params["algoId"] = str(algo_id)
+        else:
+            params["clientAlgoId"] = self._validate_client_order_id(client_algo_id)
+        result = await self._signed_request("DELETE", "/fapi/v1/algoOrder", params)
+        if not isinstance(result, dict):
+            raise BinanceDemoError("Unexpected Binance Demo algo-cancel response.")
+        return self._normalize_algo_order(result)
+
     async def cancel_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
         sym = self._validate_symbol(symbol)
         if (order_id is None) == (client_order_id is None):
             raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
-        if order_id is not None and not str(order_id).strip():
-            raise BinanceDemoError("order_id must be non-empty.")
         params = {"symbol": sym}
         if order_id is not None:
+            if not str(order_id).strip():
+                raise BinanceDemoError("order_id must be non-empty.")
             params["orderId"] = str(order_id)
         else:
             params["origClientOrderId"] = self._validate_client_order_id(client_order_id)
-        return await self._signed_request("DELETE", "/fapi/v1/order", params)
+        try:
+            return await self._signed_request("DELETE", "/fapi/v1/order", params)
+        except BinanceDemoError as ordinary_error:
+            try:
+                return await self.cancel_algo_order(
+                    symbol=sym, algo_id=order_id, client_algo_id=client_order_id
+                )
+            except BinanceDemoError:
+                raise ordinary_error
 
     async def get_position_mode(self) -> dict:
         result = await self._signed_request("GET", "/fapi/v1/positionSide/dual", {})
@@ -292,15 +353,19 @@ class BinanceDemoClient:
             raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
         client_id = self._validate_client_order_id(client_order_id)
         params = {
+            "algoType": "CONDITIONAL",
             "symbol": sym,
             "side": direction,
             "type": kind,
-            "stopPrice": trigger,
+            "triggerPrice": trigger,
             "closePosition": "true",
             "workingType": "MARK_PRICE",
-            "newClientOrderId": client_id,
+            "clientAlgoId": client_id,
         }
-        return await self._signed_request("POST", "/fapi/v1/order", params)
+        result = await self._signed_request("POST", "/fapi/v1/algoOrder", params)
+        if not isinstance(result, dict) or result.get("algoId") is None:
+            raise BinanceDemoError("Binance Demo did not acknowledge the protective Algo order ID.")
+        return self._normalize_algo_order(result)
 
     async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
