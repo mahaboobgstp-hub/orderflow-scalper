@@ -6,7 +6,7 @@ from app import main
 
 def api_book():
     mid=100
-    return {"exchange":"bybit","symbol":"BTCUSDT","bids":[[mid-.01,5],[mid-.02,3]],"asks":[[mid+.01,4],[mid+.02,2]],
+    return {"exchange":"binance","symbol":"BTCUSDT","bids":[[mid-.01,5],[mid-.02,3]],"asks":[[mid+.01,4],[mid+.02,2]],
         "synchronized":True,"stale":False,"age_seconds":.1,"integrity_error":None}
 
 def api_tape():
@@ -25,9 +25,9 @@ def setup(book):
 
 def test_trade_flow_route_returns_expected_shape():
     setup(api_book())
-    result=asyncio.run(main.analyze_trade_flow("bybit","BTCUSDT",15,500))
+    result=asyncio.run(main.analyze_trade_flow("binance","BTCUSDT",15,500))
     assert result["engine"]=="phase8_trade_flow_momentum"
-    assert result["exchange"]=="bybit" and result["symbol"]=="BTCUSDT"
+    assert result["exchange"]=="binance" and result["symbol"]=="BTCUSDT"
     assert result["trade_count"]==12
     assert "delta_ratio" in result["metrics"]
 
@@ -39,14 +39,14 @@ def test_trade_flow_route_rejects_unknown_exchange():
 def test_trade_flow_route_returns_404_when_book_missing():
     setup(None)
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(main.analyze_trade_flow("bybit","BTCUSDT",15,500))
+        asyncio.run(main.analyze_trade_flow("binance","BTCUSDT",15,500))
     assert exc.value.status_code==404
 
 def test_trade_flow_route_maps_invalid_book_to_422():
     b=api_book(); b["synchronized"]=False
     setup(b)
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(main.analyze_trade_flow("bybit","BTCUSDT",15,500))
+        asyncio.run(main.analyze_trade_flow("binance","BTCUSDT",15,500))
     assert exc.value.status_code==422
 
 def test_trade_flow_status_reports_read_only_mode():
