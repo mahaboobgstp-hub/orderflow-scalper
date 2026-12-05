@@ -392,6 +392,7 @@ class AutonomousPaperRuntime:
                     scan=await self.scanner.scan(limit=None,include_rejected=False)
                     scan_id = uuid.uuid4().hex
                     scan_started_at_ms = int(self._scan_started_at * 1000)
+                    market_snapshot_at_ms = int(time.time() * 1000)
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
@@ -405,8 +406,8 @@ class AutonomousPaperRuntime:
                     # Subscribing a stream is not the same as having a usable book.
                     # Wait briefly for sequence synchronization before evaluating
                     # directional layers; never score a symbol from an unready book.
-                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=5.0, scan_started_at_ms=scan_started_at_ms)
-                    cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, scan_started_at_ms)
+                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=5.0, scan_started_at_ms=market_snapshot_at_ms)
+                    cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, market_snapshot_at_ms)
                     ready_symbols = set(cycle_evidence["snapshots"])
                     for market in markets:
                         symbol=market.get("symbol"); price=market.get("last_price")
@@ -465,7 +466,7 @@ class AutonomousPaperRuntime:
                     # background worker. Slow persistence must not hold the
                     # market scanner's next 30-second cycle hostage.
                     self._queue_decision_persistence(decision_rows)
-                    self._last_scan={"scan_id":scan_id,"scan_started_at_ms":scan_started_at_ms,
+                    self._last_scan={"scan_id":scan_id,"scan_started_at_ms":scan_started_at_ms,"market_snapshot_at_ms":market_snapshot_at_ms,
                         "evidence_captured_at_ms":cycle_evidence["captured_at_ms"],"evidence_rejected":cycle_evidence["rejected"],
                         "scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
                         "shortlist_count":len(filtered),
