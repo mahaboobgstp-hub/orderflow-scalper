@@ -90,6 +90,7 @@ class NineLayerDecisionEngine:
         zo=inputs.get("zones"); zones=(zo or {}).get("zones",[]) if isinstance(zo,dict) else []
         valid_zones=[z for z in zones if isinstance(z,dict)]
         breakout_zones=[z for z in valid_zones if str(z.get("interaction_state","")) in ("BREAKOUT_UP","BREAKOUT_DOWN")]
+        breakout_zones.sort(key=lambda z:_finite(z.get("distance_to_zone_pct")) if _finite(z.get("distance_to_zone_pct")) is not None else float("inf"))
         zone_mid=_finite(((zo or {}).get("current_price_reference") or {}).get("mid")) if isinstance(zo,dict) else None
         cluster_volumes=[max(0,_finite(z.get("trade_volume_in_cluster")) or 0) for z in valid_zones]
         max_cluster_volume=max(cluster_volumes) if cluster_volumes else 0
@@ -114,6 +115,11 @@ class NineLayerDecisionEngine:
             magnitude=max(0,min(100,0.45*extension_strength+0.25*persistence_strength+0.20*volume_strength+0.10*activity_strength))
             z_score=magnitude if state=="BREAKOUT_UP" else -magnitude
             z_reasons=["Breakout score grades extension, repeat interactions, relative cluster volume and activity acceleration"]
+        elif breakout_zones:
+            selected_breakout=breakout_zones[0]
+            state=str(selected_breakout.get("interaction_state"))
+            z_score=70 if state=="BREAKOUT_UP" else -70
+            z_reasons=["Detector-confirmed breakout; graded components unavailable, using conservative baseline score"]
         elif valid_zones:
             z_score=0
             z_reasons=["Liquidity zones detected; no confirmed breakout beyond the buffer"]
@@ -223,7 +229,7 @@ class NineLayerDecisionEngine:
                 vr=rv/bv if bv>0 else None; range_ratio=rr/br if br>0 else None
                 spike=bool(range_ratio is not None and ranges[-1]>br*2.5)
                 high_vol=spike or (vr is not None and vr>=1.5) or (range_ratio is not None and range_ratio>=1.5)
-                low_vol=(vr is not None and vr<=0.7) and (range_ratio is not None and range_ratio<=0.8)
+                low_vol=(range_ratio is not None and range_ratio<=0.8 and (vr is None or vr<=0.7))
                 vol_state="HIGH" if high_vol else "LOW" if low_vol else "NORMAL"
                 drift=(sum(closes[-12:])/12-sum(closes[-36:])/36)/(sum(closes[-36:])/36)*100 if sum(closes[-36:]) else 0
                 trend="UPTREND" if drift>=0.12 else "DOWNTREND" if drift<=-0.12 else "RANGING"
