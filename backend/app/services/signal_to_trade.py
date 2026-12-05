@@ -42,7 +42,7 @@ class SignalToTradeEngine:
         return {
             "stage": "6.2",
             "engine": "signal_to_trade_qualification",
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
             "candidate_ttl_ms": self.candidate_ttl_ms,
             "minimum_score": self.min_score,
             "minimum_consensus_ratio": self.min_consensus,
