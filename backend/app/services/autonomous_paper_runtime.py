@@ -324,7 +324,7 @@ class AutonomousPaperRuntime:
                     qualified=[d for d in decision_rows if ((d.get("signal_to_trade") or {}).get("candidate") or {}).get("status")=="ELIGIBLE_DEMO_CANDIDATE"]
                     statuses=[str((d.get("demo_execution") or {}).get("status","NOT_ATTEMPTED")).upper() for d in decision_rows]
                     risk_layers=[(d.get("layers") or {}).get("risk_execution") or {} for d in decision_rows]
-                    blocked=sum(1 for layer in risk_layers if str(layer.get("direction","")).upper()=="BLOCK")
+                    blocked=sum(1 for layer in risk_layers if str((layer.get("data") or {}).get("gate_status","")).upper()=="BLOCK")
                     attempted=sum(1 for status in statuses if status not in {"NOT_ATTEMPTED","COOLDOWN"})
                     filled=sum(1 for status in statuses if status=="PROTECTED_DEMO_POSITION")
                     rejected=sum(1 for status in statuses if status in {"REJECTED","BLOCKED","HALTED","ERROR"})
