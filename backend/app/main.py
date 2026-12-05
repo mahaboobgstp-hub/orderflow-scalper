@@ -159,6 +159,39 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             if effective == leverage:
                 break
             leverage = effective
+            # A bracket lookup can itself be slow. Before another sizing pass,
+            # refresh the independent preflight inputs and grant a new lease
+            # only if the original directional signal still matches fresh data.
+            refreshed_quote, filters, account = await asyncio.wait_for(
+                asyncio.gather(
+                    client.get_book_ticker(symbol),
+                    app.state.demo_order_service.get_symbol_filters(symbol),
+                    client.get_account(),
+                ),
+                timeout=timeout_seconds,
+            )
+            refreshed_at_ms = int(time.time() * 1000)
+            refreshed_book = app.state.unified_market_data.get_book("binance", symbol)
+            refreshed = validate_candidate_freshness(
+                candidate,
+                {**refreshed_quote, "observed_at_ms": refreshed_at_ms},
+                refreshed_book,
+                now_ms=refreshed_at_ms,
+                max_price_drift_pct=max_drift,
+            )
+            if refreshed.get("valid") is not True:
+                return lifecycle.reject(refreshed.get("reason", "CANDIDATE_REVALIDATION_FAILED"))
+            reference_price = float(refreshed["execution_price"])
+            equity = float(account.get("totalWalletBalance", 0))
+            if not math.isfinite(equity) or equity <= 0:
+                return lifecycle.reject("BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE")
+            live_candidate = lifecycle.renew_execution_lease(
+                now_ms=refreshed_at_ms,
+                ttl_ms=int(config.get("execution_lease_ttl_ms", 15000)),
+                reference_price=reference_price,
+            )
+            live_candidate["freshness_validation"] = refreshed
+            freshness = refreshed
         else:
             return {"status": "REJECTED", "reason": "LEVERAGE_BRACKET_DID_NOT_STABILIZE"}
         if not sizing or not size or not bracket:
@@ -177,7 +210,21 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         )
         if protection.get("status") != "PROTECTION_PLANNED":
             return lifecycle.reject("PROTECTIVE_PLAN_REJECTED")
-        reserved = risk_engine.reserve(live_candidate, sizing, now_ms=now_ms)
+        lifecycle.transition("FINAL_REVALIDATION")
+        final_quote = await client.get_book_ticker(symbol)
+        final_observed_at_ms = int(time.time() * 1000)
+        final_book = app.state.unified_market_data.get_book("binance", symbol)
+        final_drift_limit = max(0.05, min(max_drift, float(config.get("candidate_final_price_drift_pct", 0.2))))
+        final_freshness = validate_candidate_freshness(
+            live_candidate,
+            {**final_quote, "observed_at_ms": final_observed_at_ms},
+            final_book,
+            now_ms=final_observed_at_ms,
+            max_price_drift_pct=final_drift_limit,
+        )
+        if final_freshness.get("valid") is not True:
+            return lifecycle.reject(final_freshness.get("reason", "FINAL_CANDIDATE_REVALIDATION_FAILED"))
+        reserved = risk_engine.reserve(live_candidate, sizing, now_ms=final_observed_at_ms)
         if reserved.get("status") != "RESERVED":
             return lifecycle.reject("DURABLE_RISK_RESERVATION_REJECTED")
         lifecycle.transition("RESERVED")
@@ -208,7 +255,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         return {
             "status": "PROTECTED_DEMO_POSITION" if execution.get("status") == "PROTECTED" else execution.get("status"),
             "mode": "BINANCE_FUTURES_DEMO_ONLY", "candidate_id": candidate.get("candidate_id"),
-            "candidate_lifecycle": lifecycle.snapshot(), "freshness_validation": freshness,
+            "candidate_lifecycle": lifecycle.snapshot(), "freshness_validation": freshness, "final_freshness_validation": final_freshness,
             "requested_leverage": requested_leverage, "effective_leverage": leverage,
             "binance_max_leverage_for_notional": int(bracket["max_leverage"]),
             "leverage_fallback_applied": leverage < requested_leverage,
