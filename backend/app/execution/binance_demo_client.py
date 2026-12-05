@@ -388,7 +388,7 @@ class BinanceDemoClient:
             raise BinanceDemoError("quantity must be numeric and finite.") from exc
         if isinstance(quantity,bool) or not math.isfinite(qty) or qty <= 0:
             raise BinanceDemoError("quantity must be positive and finite.")
-        params = {"symbol": sym,"side":direction,"type":"MARKET","quantity":qty}
+        params = {"symbol": sym,"side":direction,"type":"MARKET","quantity":qty,"newOrderRespType":"RESULT"}
         if client_order_id is not None:
             params["newClientOrderId"] = self._validate_client_order_id(client_order_id)
         return await self._signed_request("POST","/fapi/v1/order",params)
