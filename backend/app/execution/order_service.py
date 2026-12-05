@@ -339,6 +339,7 @@ class DemoOrderService:
         leverage: float,
         equity: float,
         limits: RiskLimits = RiskLimits(),
+        max_slippage_pct: float = 0.2,
     ) -> dict:
         """Execute one fully guarded Binance Futures Demo order.
 
@@ -377,6 +378,16 @@ class DemoOrderService:
             open_orders = await self.client.get_open_orders(symbol=sym)
             if open_orders:
                 raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
+            slip_limit = self._decimal(max_slippage_pct, "maximum slippage percentage")
+            if slip_limit <= 0 or slip_limit > Decimal("2"):
+                raise OrderRejected("Maximum slippage must be greater than zero and no more than 2%.")
+            quote = await self.client.get_book_ticker(sym)
+            executable = self._decimal(quote.get("askPrice" if direction == "BUY" else "bidPrice"), "executable book price")
+            if executable <= 0:
+                raise OrderRejected("Executable bid/ask is unavailable; entry is blocked.")
+            adverse = ((executable - entry) / entry * 100) if direction == "BUY" else ((entry - executable) / entry * 100)
+            if adverse < 0 or adverse > slip_limit:
+                raise OrderRejected("Pre-trade slippage guard rejected the executable price.")
         except OrderRejected:
             raise
         except Exception as exc:
