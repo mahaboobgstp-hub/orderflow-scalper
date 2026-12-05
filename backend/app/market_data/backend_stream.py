@@ -222,8 +222,12 @@ class BinanceOrderBookStream:
                 return await self._fetch_snapshot()
 
         snapshot = await fetch_snapshot()
+        if not isinstance(snapshot, dict) or not snapshot:
+            raise RuntimeError("Binance Demo REST depth snapshot unavailable")
         async with self._lock:
             self._load_snapshot(snapshot)
+        if self.last_update_id is None:
+            raise RuntimeError("Binance Demo REST depth snapshot did not provide an update ID")
 
         pending_event = None
         while not self.synchronized and not self._stop_event.is_set():
@@ -242,8 +246,12 @@ class BinanceOrderBookStream:
                     pending_event = event
                     _discard_depth_events_covered_by_snapshot(event_queue, snapshot_id)
                     snapshot = await fetch_snapshot()
+                    if not isinstance(snapshot, dict) or not snapshot:
+                        raise RuntimeError("Binance Demo REST depth resnapshot unavailable")
                     async with self._lock:
                         self._load_snapshot(snapshot)
+                    if self.last_update_id is None:
+                        raise RuntimeError("Binance Demo REST resnapshot did not provide an update ID")
                     _discard_depth_events_covered_by_snapshot(event_queue, self.last_update_id)
 
         if not self.synchronized:
