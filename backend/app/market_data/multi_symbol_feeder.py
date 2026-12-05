@@ -14,10 +14,18 @@ from app.market_data.backend_stream import BinanceOrderBookStream
 
 
 class MultiSymbolOrderBookFeeder:
-    def __init__(self, on_book: Callable[[dict[str, Any]], None], on_trade: Callable[[dict[str, Any]], None] | None = None, max_symbols: int | None = None):
+    def __init__(
+        self,
+        on_book: Callable[[dict[str, Any]], None],
+        on_trade: Callable[[dict[str, Any]], None] | None = None,
+        max_symbols: int | None = None,
+        max_concurrent_handshakes: int = 12,
+    ):
         self.on_book = on_book
         self.on_trade = on_trade
         self.max_symbols = max(1, int(max_symbols)) if max_symbols is not None else None
+        self.max_concurrent_handshakes = max(1, int(max_concurrent_handshakes))
+        self.connection_semaphore = asyncio.Semaphore(self.max_concurrent_handshakes)
         self.streams: dict[str, BinanceOrderBookStream] = {}
         self._lock = asyncio.Lock()
 
@@ -40,7 +48,10 @@ class MultiSymbolOrderBookFeeder:
                 stream = self.streams.pop(symbol)
                 await stream.stop()
             for symbol in to_start:
-                stream = BinanceOrderBookStream(symbol=symbol, on_book=self.on_book, on_trade=self.on_trade)
+                stream = BinanceOrderBookStream(
+                    symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
+                    connection_semaphore=self.connection_semaphore,
+                )
                 self.streams[symbol] = stream
                 await stream.start()
         return {"requested": requested, "started": to_start, "stopped": to_stop, "active": sorted(self.streams)}
@@ -152,6 +163,7 @@ class MultiSymbolOrderBookFeeder:
             "mode": "BINANCE_USDM_DEMO_PUBLIC_BOOKS",
             "observed_at_ms": int(now * 1000),
             "max_symbols": self.max_symbols,
+            "max_concurrent_handshakes": self.max_concurrent_handshakes,
             "active_symbols": sorted(list(self.streams.keys())),
             "symbol_status": {
                 symbol: self._stream_diagnostics(stream, now)
