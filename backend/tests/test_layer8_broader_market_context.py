@@ -101,3 +101,10 @@ def test_l8_broader_context_is_independent_of_symbol_without_other_layers(score)
     assert result["layers"]["broader_market_context"]["score"] == score
     assert result["directional_layers_available"] == 1
     assert result["decision"] == "REJECT"
+
+
+def test_l8_requires_positive_market_coverage():
+    context = context_for_score(40, coverage=0)
+    layer = evaluate_context(context)
+    assert layer["available"] is False
+    assert layer["score"] is None
