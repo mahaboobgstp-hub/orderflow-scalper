@@ -213,6 +213,53 @@ class BinanceOrderBookStream:
             if not self._stop_event.is_set():
                 await asyncio.sleep(3)
 
+    async def consume_external_events(self, event_queue: asyncio.Queue, snapshot_semaphore: asyncio.Semaphore | None = None):
+        """Synchronize this symbol from a shared multiplexed WebSocket event queue."""
+        async def fetch_snapshot():
+            if snapshot_semaphore is None:
+                return await self._fetch_snapshot()
+            async with snapshot_semaphore:
+                return await self._fetch_snapshot()
+
+        snapshot = await fetch_snapshot()
+        async with self._lock:
+            self._load_snapshot(snapshot)
+
+        pending_event = None
+        while not self.synchronized and not self._stop_event.is_set():
+            event = pending_event if pending_event is not None else await event_queue.get()
+            pending_event = None
+            if self._event_bridges_snapshot(event):
+                async with self._lock:
+                    if not self._apply_snapshot_bridge(event):
+                        self.sequence_gap_count += 1
+                        raise RuntimeError("Snapshot bridge continuity validation failed")
+            else:
+                snapshot_id = self.last_update_id
+                final_update_id = int(event.get("u", 0))
+                first_update_id = int(event.get("U", 0))
+                if snapshot_id is not None and final_update_id > snapshot_id and first_update_id > snapshot_id:
+                    pending_event = event
+                    _discard_depth_events_covered_by_snapshot(event_queue, snapshot_id)
+                    snapshot = await fetch_snapshot()
+                    async with self._lock:
+                        self._load_snapshot(snapshot)
+                    _discard_depth_events_covered_by_snapshot(event_queue, self.last_update_id)
+
+        if not self.synchronized:
+            return
+
+        while not self._stop_event.is_set():
+            event = await event_queue.get()
+            async with self._lock:
+                if not self._apply_event(event):
+                    self.sequence_gap_count += 1
+                    self.synchronized = False
+                    self.synchronized_since = None
+                    self.last_error = "Order-book sequence gap; shared stream group requires resynchronization"
+                    raise RuntimeError(self.last_error)
+                self._emit_book_snapshot()
+
     async def _connect_and_sync(self):
         """
         Connect to the depth stream, buffer updates,
