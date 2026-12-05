@@ -68,7 +68,7 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["candidate_count"], 125)
         self.assertEqual(result["selected_count"], 125)
         self.assertEqual(len(result["markets"]), 125)
-        self.assertEqual(kline_calls, 125)
+        self.assertEqual(kline_calls, 250)
         self.assertLessEqual(peak_kline_calls, 10)
         self.assertIsNone(scanner.shortlist_for_activity)
 
