@@ -109,7 +109,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         # lease for risk sizing; this does not extend stale market evidence.
         live_candidate = lifecycle.execution_lease(
             now_ms=quote_observed_at_ms,
-            ttl_ms=int(config.get("execution_lease_ttl_ms", 5000)),
+            ttl_ms=int(config.get("execution_lease_ttl_ms", 15000)),
             reference_price=reference_price,
         )
         live_candidate["freshness_validation"] = freshness
@@ -190,6 +190,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 ttl_ms=int(config.get("execution_lease_ttl_ms", 15000)),
                 reference_price=reference_price,
             )
+            now_ms = refreshed_at_ms
             live_candidate["freshness_validation"] = refreshed
             freshness = refreshed
         else:
