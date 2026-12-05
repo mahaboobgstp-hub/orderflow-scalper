@@ -540,7 +540,7 @@ async def market_data_observability():
         probe_metrics.get("buy_absorption_score"),probe_metrics.get("sell_absorption_score"),
     )
     primary_symbols=primary.get("symbol_status",{})
-    healthy_primary=sum(1 for s in primary_symbols.values() if s.get("connected") and s.get("synchronized") and not s.get("stale") and s.get("book_valid"))
+    healthy_primary=sum(1 for s in primary_symbols.values() if s.get("healthy") is True and s.get("book_valid", True))
     primary_errors=sum(1 for s in primary_symbols.values() if s.get("error"))
     return {"timestamp":time.time(),"mode":"BINANCE_FUTURES_DEMO_ONLY","market_data_mode":"BINANCE_FUTURES_DEMO_PUBLIC_READ_ONLY",
         "market_data_venue":"BINANCE_FUTURES_DEMO","live_execution_enabled":False,
