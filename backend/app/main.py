@@ -534,7 +534,7 @@ async def market_data_observability():
         probe_metrics.get("aggressive_buy_quantity"),probe_metrics.get("aggressive_sell_quantity"),
         probe_metrics.get("buy_absorption_score"),probe_metrics.get("sell_absorption_score"),
     )
-    return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_PAPER_ONLY","market_data_venue":"BINANCE_FUTURES_DEMO",
+    return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_DEMO_READ_ONLY","market_data_venue":"BINANCE_FUTURES_DEMO",
         "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
         "unified_market_data":unified,"exchange_connections":exchanges,"absorption_live_probe":absorption_probe,
         "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
