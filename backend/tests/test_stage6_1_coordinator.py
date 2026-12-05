@@ -387,7 +387,15 @@ async def test_unknown_reservation_releases_only_after_exchange_proves_order_abs
         async def get_order(self, **kwargs):
             raise BinanceDemoError('Binance Demo API error (400): {"code":-2013,"msg":"Order does not exist."}')
 
-    ledger = SQLiteRiskLedger(str(tmp_path / "unknown-absent.sqlite3"))
+    class PostgresShapeLedger(SQLiteRiskLedger):
+        def recover_after_restart(self, now_ms=None):
+            snapshot = super().recover_after_restart(now_ms=now_ms)
+            return {
+                "reservations": snapshot.get("active_reservations", []),
+                "kill_switch_active": snapshot.get("kill_switch_active", True),
+            }
+
+    ledger = PostgresShapeLedger(str(tmp_path / "unknown-absent.sqlite3"))
     ledger.set_kill_switch(False, "TEST_SETUP")
     ledger.reserve_entry(
         idempotency_key="unknown-absent",
