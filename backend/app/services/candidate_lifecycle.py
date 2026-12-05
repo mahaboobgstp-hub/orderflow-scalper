@@ -15,7 +15,8 @@ _ALLOWED = {
     "PREFLIGHT": {"REVALIDATING", "REJECTED"},
     "REVALIDATING": {"READY_FOR_RISK", "REJECTED"},
     "READY_FOR_RISK": {"RISK_APPROVED", "REJECTED"},
-    "RISK_APPROVED": {"RESERVED", "REJECTED"},
+    "RISK_APPROVED": {"FINAL_REVALIDATION", "REJECTED"},
+    "FINAL_REVALIDATION": {"RESERVED", "REJECTED"},
     "RESERVED": {"ORDER_SUBMITTED", "REJECTED"},
     "ORDER_SUBMITTED": {"PROTECTED", "REJECTED"},
     "PROTECTED": set(),
@@ -72,6 +73,20 @@ class CandidateLifecycle:
         self.candidate = result
         self.transition("READY_FOR_RISK", lease_expires_at_ms=result["expires_at_ms"])
         return result
+
+    def renew_execution_lease(self, *, now_ms: int, ttl_ms: int, reference_price: float) -> dict[str, Any]:
+        if self.state not in {"READY_FOR_RISK", "RISK_APPROVED"}:
+            raise ValueError("Execution lease renewal requires a revalidated candidate.")
+        lease_ttl = max(1000, min(15000, int(ttl_ms)))
+        self.candidate["reference_price"] = float(reference_price)
+        self.candidate["execution_lease_created_at_ms"] = int(now_ms)
+        self.candidate["expires_at_ms"] = int(now_ms) + lease_ttl
+        self.events.append({
+            "state": self.state,
+            "event": "EXECUTION_LEASE_RENEWED_AFTER_REVALIDATION",
+            "lease_expires_at_ms": self.candidate["expires_at_ms"],
+        })
+        return self.candidate
 
     def snapshot(self) -> dict[str, Any]:
         return {
