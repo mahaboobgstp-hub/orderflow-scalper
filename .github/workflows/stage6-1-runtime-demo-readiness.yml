@@ -85,7 +85,7 @@ jobs:
                   "symbol": "BTCUSDT",
                   "side": "BUY",
                   "status": "ELIGIBLE_DEMO_CANDIDATE",
-                  "mode": "PAPER_ONLY",
+                  "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
                   "execution_authorized": False,
                   "expires_at_ms": now_ms + 5000
               },
@@ -118,7 +118,7 @@ jobs:
           print("Stage 6.3 simulated fill only; exchange/paper/live orders: false")
 
           protection_status = get("/api/protective-exit/status")
-          if protection_status.get("stage") != "6.4" or protection_status.get("engine") != "protective_exit_simulator":
+          if protection_status.get("stage") != "6.4" or protection_status.get("engine") != "binance_demo_protective_exit_planner":
               raise SystemExit("Stage 6.4 protective exit engine is not active")
           if protection_status.get("exchange_order_submission") is not False or protection_status.get("paper_order_submission") is not False or protection_status.get("live_execution_enabled") is not False:
               raise SystemExit("Stage 6.4 protective exit crossed its no-order boundary")
