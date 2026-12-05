@@ -60,6 +60,7 @@ class BinanceOrderBookStream:
         stale_after_seconds: float = 3.0,
         on_book: Callable[[dict[str, Any]], None] | None = None,
         on_trade: Callable[[dict[str, Any]], None] | None = None,
+        connection_semaphore: asyncio.Semaphore | None = None,
     ):
         self.symbol = symbol.upper()
         self.stream_symbol = symbol.lower()
@@ -67,6 +68,7 @@ class BinanceOrderBookStream:
         self.stale_after_seconds = max(0.1, float(stale_after_seconds))
         self.on_book = on_book
         self.on_trade = on_trade
+        self.connection_semaphore = connection_semaphore
 
         self.bids: dict[float, float] = {}
         self.asks: dict[float, float] = {}
@@ -223,13 +225,21 @@ class BinanceOrderBookStream:
         )
 
         self._record_connection_attempt()
-        async with websockets.connect(
-            stream_url,
-            ping_interval=20,
-            ping_timeout=20,
-            close_timeout=5,
-            max_size=2**20,
-        ) as websocket:
+        # Bound simultaneous TLS/WebSocket handshakes across the full symbol set.
+        # Release the semaphore after connection establishment; all qualified symbols
+        # remain eligible and no top-N symbol cap is introduced.
+        if self.connection_semaphore is not None:
+            async with self.connection_semaphore:
+                websocket_connection = await websockets.connect(
+                    stream_url, ping_interval=20, ping_timeout=20,
+                    close_timeout=5, max_size=2**20,
+                )
+        else:
+            websocket_connection = await websockets.connect(
+                stream_url, ping_interval=20, ping_timeout=20,
+                close_timeout=5, max_size=2**20,
+            )
+        async with websocket_connection as websocket:
 
             self._record_connection_success()
 
