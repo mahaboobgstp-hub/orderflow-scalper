@@ -452,6 +452,10 @@ export default function App() {
         block:ls.filter((l)=>l.data?.gate_status==="BLOCK"||l.direction==="BLOCK").length};
     };
     const decisionTime=runtime.last_scan_time ? timeText(runtime.last_scan_time) : "Last scan time unavailable";
+    const scan=runtime.last_scan_summary||{};
+    const bookReadiness=scan.order_book_readiness||{};
+    const decisionSummary=scan.decision_summary||{};
+    const rejectedEvidence=scan.evidence_rejected||{};
     return <>
       {header("Live Activity","Live nine-layer decisions, Binance Futures Demo execution outcomes and backend events")}
       <div className="stats-grid">
@@ -459,6 +463,19 @@ export default function App() {
         {stat("Decision Count",runtime.decision_count??"--","Runtime decision records")}
         {stat("Last Scan",decisionTime,"Latest scan timestamp")}
         {stat("Mode",runtime.mode||"BINANCE_FUTURES_DEMO_ONLY","Binance Futures Demo only")}
+      </div>
+      <div className="panel"><div className="panel-title"><h2>Current Scan Integrity</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
+        <div className="list-row"><b>Scan ID</b><span>{scan.scan_id||"No completed scan reported"}</span></div>
+        <div className="stats-grid">
+          {stat("Symbols Scanned",scan.scanned??"--","Full Binance Demo futures universe")}
+          {stat("Qualified Candidates",scan.candidate_count??"--","Scanner-qualified candidates")}
+          {stat("Order Books Ready",bookReadiness.ready??0,"Fresh and synchronized after this scan boundary")}
+          {stat("Waiting / Rejected",bookReadiness.waiting??0,"Not evaluated without current-cycle evidence")}
+        </div>
+        <div className="list-row"><b>Order books requested</b><span>{bookReadiness.requested??0}</span></div>
+        <div className="list-row"><b>Nine-layer decisions</b><span>{decisionSummary.evaluated??0} · BUY {decisionSummary.buy??0} · SELL {decisionSummary.sell??0} · HOLD {decisionSummary.hold??0}</span></div>
+        <div className="list-row"><b>Evidence rejected</b><span>{Object.keys(rejectedEvidence).length} symbols</span></div>
+        {Object.keys(rejectedEvidence).length>0&&<div className="diagnostic">{JSON.stringify(rejectedEvidence,null,2)}</div>}
       </div>
       <div className="panel">
         <div className="panel-title"><h2>Recent Nine-Layer Decisions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
