@@ -10,13 +10,14 @@ logger = logging.getLogger(__name__)
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
         self.decision_engine=decision_engine; self.repository=repository; self.validation_session=validation_session
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
         self.demo_execution_callback=demo_execution_callback
+        self.demo_account_provider=demo_account_provider
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         self._task=None; self._running=False; self._paused=False
@@ -182,7 +183,7 @@ class AutonomousPaperRuntime:
             }
         return {"snapshots": snapshots, "rejected": rejected, "captured_at_ms": captured_at_ms}
 
-    def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None):
+    def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None, demo_risk_snapshot=None):
         symbol = str(market.get("symbol", "")).upper()
         if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine:
             return None
@@ -265,10 +266,40 @@ class AutonomousPaperRuntime:
                 inputs["zones"]=None
             if enabled.get("trade_flow_momentum",True):
                 inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
-        account=self.paper_engine.account()
-        equity=float(account.get("equity",0)); risk_basis=float(account.get("initial_equity",equity)); positions=len(self.paper_engine.positions); cfg=self.config
-        risk=self.risk_engine.evaluate_runtime_gate(account_equity=equity,closed_trades=self.paper_engine.closed_trades,
-            orders=self.paper_engine.orders,positions=self.paper_engine.positions,symbol=symbol,config=cfg,synchronized_book=bool(book),risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
+        cfg=self.config
+        if isinstance(demo_risk_snapshot, dict):
+            try:
+                equity=float(demo_risk_snapshot["account_equity"])
+                risk_basis=float(demo_risk_snapshot.get("risk_limit_basis_equity",equity))
+                risk=self.risk_engine.evaluate_runtime_gate(
+                    account_equity=equity,
+                    closed_trades=demo_risk_snapshot.get("closed_trades",[]),
+                    orders=demo_risk_snapshot.get("orders",[]),
+                    positions=demo_risk_snapshot.get("positions",{}),
+                    symbol=symbol,config=cfg,synchronized_book=bool(book),
+                    risk_limit_basis_equity=risk_basis,
+                    fee_rate=float(demo_risk_snapshot.get("fee_rate",0.0004)),
+                )
+                risk["mode"]="BINANCE_FUTURES_DEMO_ONLY"
+            except Exception as exc:
+                risk={"allowed":False,"blockers":["BINANCE_DEMO_RISK_SNAPSHOT_INVALID",type(exc).__name__],
+                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        elif evidence_snapshot is not None:
+            # The autonomous path must never substitute the paper simulator's
+            # balance/positions when the authenticated Demo account is unavailable.
+            risk={"allowed":False,"blockers":["BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
+                "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+        else:
+            # Direct unit/diagnostic invocation only; production scan cycles pass
+            # an authenticated Binance Demo risk snapshot.
+            account=self.paper_engine.account()
+            equity=float(account.get("equity",0))
+            risk_basis=float(account.get("initial_equity",equity))
+            risk=self.risk_engine.evaluate_runtime_gate(
+                account_equity=equity,closed_trades=self.paper_engine.closed_trades,
+                orders=self.paper_engine.orders,positions=self.paper_engine.positions,
+                symbol=symbol,config=cfg,synchronized_book=bool(book),
+                risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
         risk_blockers=risk["blockers"]
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
@@ -419,6 +450,13 @@ class AutonomousPaperRuntime:
                     feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=5.0, scan_started_at_ms=market_snapshot_at_ms)
                     cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, market_snapshot_at_ms)
                     ready_symbols = set(cycle_evidence["snapshots"])
+                    demo_risk_snapshot = None
+                    if self.demo_account_provider is not None:
+                        try:
+                            demo_risk_snapshot = await self.demo_account_provider()
+                        except Exception as demo_account_exc:
+                            self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}"
+                            logger.warning("Binance Demo risk snapshot unavailable; entry gate fails closed: %s",type(demo_account_exc).__name__)
                     for market in markets:
                         symbol=market.get("symbol"); price=market.get("last_price")
                         if symbol and price:
@@ -441,7 +479,11 @@ class AutonomousPaperRuntime:
                     for market in filtered:
                         if str(market.get("symbol", "")).upper() not in ready_symbols:
                             continue
-                        result=self._evaluate_symbol(market,broader,cycle_evidence["snapshots"].get(str(market.get("symbol","")).upper()))
+                        result=self._evaluate_symbol(
+                            market,broader,
+                            cycle_evidence["snapshots"].get(str(market.get("symbol","")).upper()),
+                            demo_risk_snapshot=demo_risk_snapshot,
+                        )
                         if result:
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
                             if (self.demo_execution_callback
