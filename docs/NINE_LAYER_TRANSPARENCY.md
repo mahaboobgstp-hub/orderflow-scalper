@@ -1,63 +1,51 @@
 # Nine-Layer Transparency Contract
 
-This document describes the backend decision record fields and how the Web Live Activity trace presents them. The same field contract is intended to be usable by the Android remote shell.
+This document describes the backend decision record and the Web Live Activity trace. The same field contract is intended to be usable by the Android remote shell.
 
 ## Decision record
 
-Each runtime decision includes its symbol, exchange, decision (BUY, SELL, HOLD, or REJECT), side, weighted score, consensus ratio, directional-layer count, minimum-layer requirement, entry eligibility, the layer map, and paper execution details. The runtime stamps each evaluated decision with **evaluated_at** (Unix seconds); the UI uses the last scan time only as a fallback for older records without an individual timestamp.
+Each runtime decision includes its symbol, exchange, decision, side, weighted score, consensus ratio, directional-layer count, minimum-layer requirement, entry eligibility, layer map and execution details.
 
 ## Layer record contract
 
-Each layer record has these fields:
+Each layer record contains:
 
 | Field | Meaning |
 |---|---|
 | layer | Exact key identifying the layer |
-| score | Bounded directional score, -100 to +100; may be null when unavailable |
-| direction | BUY, SELL, NEUTRAL, or BLOCK |
-| confidence | Detector/engine confidence scale, 0–100; not a probability of profit |
-| available | Whether usable evidence was produced; a risk layer can be available and still block |
+| score | Bounded directional score, -100 to +100; null when evidence is unavailable |
+| direction | BUY, SELL, NEUTRAL or BLOCK |
+| confidence | Evidence-reliability scale, 0–100; not a probability of profit |
+| available | Whether usable evidence was produced |
 | reasons | Human-readable explanation supplied by the engine |
-| data | Raw/derived evidence; may be an object or a list (for example, liquidity-zone evidence) |
-
-The UI renders all nine named cards. A missing key is shown as **MISSING**, counted separately from a layer that exists but reports unavailable. Raw evidence is expandable; empty evidence is not fabricated.
+| data | Raw/derived evidence; may be an object or list |
 
 ## Layer interpretation
 
 | Layer | Current implementation |
 |---|---|
-| 1. Order Book Imbalance | Weighted bid/ask imbalance detector output normalized to directional score |
-| 2. Absorption | Difference between sell- and buy-absorption hypotheses; treated as caution/evidence, not a standalone trade instruction |
-| 3. Liquidity Breakout | Trade-derived liquidity-zone state; breakout up/down receives directional evidence, possible rejection remains neutral; raw zone evidence is a list |
-| 4. Aggressive Order Flow | Aggressive trade delta ratio normalized to score |
-| 5. Momentum | Price progress scaled and capped; requires enough trades; calculated independently of Layer 4 delta |
-| 6. Spread & Liquidity | Hard quality gate using spread and 24-hour quote-volume thresholds; missing/invalid inputs fail closed |
-| 7. Volatility Regime | Uses 24-hour range and price-change ticker proxy; provisional, not candle-based volatility classification |
-| 8. Broader Market Context | BTC 24-hour ticker-change proxy supplied by runtime; unavailable if broader ticker context is missing |
-| 9. Risk & Execution Gate | Hard permission gate from portfolio/session risk. Passing is neutral, failing is BLOCK; it is not a directional vote |
+| 1. Order Book Imbalance | Weighted bid/ask depth imbalance; confidence uses depth sample quantity and freshness |
+| 2. Absorption | Difference between sell- and buy-absorption hypotheses; unavailable when required tape/progress evidence is insufficient |
+| 3. Liquidity Breakout | Breakout buffer extension, repeat interactions, relative cluster volume and 5-minute activity acceleration; no arbitrary high score when buffer evidence is missing |
+| 4. Aggressive Order Flow | Aggressor-side trade delta ratio |
+| 5. Momentum | Normalized short-window price progress adjusted by price-path efficiency; direction independent of L4 |
+| 6. Spread & Liquidity | Independent hard quality gate; zero directional score and fail-closed on missing/invalid required inputs |
+| 7. Volatility Regime | Closed Binance Futures Demo 1-minute candles; realized return volatility and candle range compared against a preceding non-overlapping baseline; LOW/NORMAL/HIGH; zero directional score |
+| 8. Broader Market Context | Composite of BTC direction (45%), market breadth (35%) and average market return (20%); unavailable if any component is missing |
+| 9. Risk & Execution Gate | Independent hard permission gate; PASS/BLOCK, zero directional score |
 
-## Aggregate decision and gates
+## Directional weights
 
-- Aggregate score is a weighted average of available directional evidence from Layers 1–8; Layer 9 is excluded from directional voting.
-- Consensus ratio describes the relative weight of the stronger side, not a calibrated probability.
-- **entry_eligible** means the nine-layer decision engine produced BUY/SELL. It is **not** equivalent to permission from a controlled paper session.
-- The trace separately displays the controlled-session gate, blockers, and the actual paper-execution outcome.
-- Missing eligibility is displayed as **UNKNOWN**, not as an inferred NO.
+L1 20, L2 16, L3 14, L4 20, L5 14 and L8 16 (total 100). L6, L7 and L9 contribute zero to directional scoring.
 
-## Backend record traceability
+## Confidence and aggregate decision
 
-The runtime now attaches persistence metadata to each recent decision:
+Confidence measures evidence reliability using sample quantity, freshness and corroboration; it is not a statistically calibrated probability of profit. The aggregate score is a weighted average of available directional layers only. Directional consensus and minimum-layer requirements are evaluated separately. L6 and L9 remain independent PASS/BLOCK gates and cannot alter directional scoring.
 
-- **decision_persistence**: PERSISTED, UNCHANGED, UNCONFIRMED, ERROR, or NOT_CONFIGURED, with the returned decision_logs record ID when available.
-- **signal_persistence**: separate signal-record status and ID for BUY/SELL decisions; NOT_APPLICABLE for non-directional decisions.
+## Transparency and safety
 
-An unchanged signature reuses the cached returned ID. A decision insert exception is not cached, allowing the next scan to retry. If the backend returns no record ID, the trace does not claim persistence was confirmed. Signal persistence failures are reported separately from a successfully persisted decision.
-
-## Limitations / certification notes
-
-- Confidence values are detector/engine scales, not statistically calibrated probabilities or performance guarantees.
-- Layers 7 and 8 use ticker proxies, not validated candle-derived regime models.
-- Evidence payload shape is intentionally heterogeneous (objects and lists); clients must preserve and display it as JSON rather than assume one fixed nested schema.
-- A decision record ID is available only when the persistence API returns it. Older trace records may lack persistence metadata.
-- The UI build and backend tests are CI-validated on the feature branch; deployment may be blocked by the current Vercel build/deployment rate limit.
-- This transparency layer does not activate paper sessions, place exchange orders, or change execution safety configuration.
+- All nine layer cards must be shown; missing keys are distinct from present-but-unavailable layers.
+- Raw evidence is expandable and is not fabricated.
+- A BUY/SELL decision is not, by itself, proof that an execution session or exchange order is permitted.
+- Persistence status is reported separately from the decision itself.
+- No confidence value is a performance guarantee. Unit tests do not establish profitability or sustained live-feed quality.
