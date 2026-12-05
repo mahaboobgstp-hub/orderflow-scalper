@@ -34,7 +34,7 @@ class FakeRiskEngine:
         self.limits = None
         self.leverage_inputs = []
 
-    def calculate(self, candidate, *, account_equity, stop_loss_pct, leverage, requested_quantity, filters, now_ms):
+    def calculate(self, candidate, *, account_equity, stop_loss_pct, leverage, requested_quantity, filters, now_ms, max_adverse_slippage_pct=0.25):
         self.leverage_inputs.append(leverage)
         quantity = 1.0 if leverage == 20 else 0.5
         return {
