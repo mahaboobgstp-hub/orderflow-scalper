@@ -41,6 +41,9 @@ class NineLayerDecisionEngine:
         if isinstance(supplied,dict):
             for k,v in supplied.items():
                 if k in weights and _finite(v) is not None and 0<=float(v)<=100: weights[k]=float(v)
+        # L9 is a permission gate, never a directional input. Force its weight to zero
+        # even if an older persisted configuration contains a non-zero override.
+        weights["risk_execution"] = 0
         self.weights=weights
 
     @staticmethod
@@ -175,8 +178,13 @@ class NineLayerDecisionEngine:
         risk_pass=(risk.get("allowed") is True) and not blockers
         if risk.get("allowed") is not True and not blockers:
             blockers=["RISK_PERMISSION_NOT_EXPLICITLY_ALLOWED"]
-        put("risk_execution",100 if risk_pass else -100,100,
-            ["Risk and execution gate "+("passed" if risk_pass else "blocked")],risk,available=True,direction="NEUTRAL" if risk_pass else "BLOCK")
+        gate_status="PASS" if risk_pass else "BLOCK"
+        gate_data={**risk,"gate_status":gate_status,"directional_contribution":0,
+                   "directional_role":"NON_DIRECTIONAL_GATE"}
+        put("risk_execution",0,0,
+            ["Risk and execution gate "+("passed" if risk_pass else "blocked"),
+             "Non-directional permission gate; contributes zero to BUY/SELL scoring"],
+            gate_data,available=True,direction="NEUTRAL")
         eligible=[layers[k] for k in LAYER_NAMES[:8] if layers[k]["available"] and layers[k]["direction"] in ("BUY","SELL")]
         total_weight=sum(self.weights[l["layer"]] for l in eligible)
         score=sum(l["score"]*self.weights[l["layer"]] for l in eligible)/total_weight if total_weight else 0
