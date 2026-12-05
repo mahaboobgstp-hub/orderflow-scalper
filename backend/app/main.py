@@ -154,6 +154,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 live_candidate, account_equity=equity, stop_loss_pct=stop_pct,
                 leverage=leverage, requested_quantity=requested_qty,
                 filters=filters, now_ms=now_ms,
+                max_adverse_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
             )
             if sizing.get("status") != "SIZED":
                 rejection = lifecycle.reject("PHASE_6_6_RISK_SIZING_REJECTED")
