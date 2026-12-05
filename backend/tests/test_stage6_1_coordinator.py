@@ -399,6 +399,7 @@ async def test_unknown_reservation_releases_only_after_exchange_proves_order_abs
     ledger.mark_unknown("unknown-absent")
     service = DemoOrderService(client=MissingOrderClient(), risk_ledger=ledger)
     result = await service.reconcile_persisted_state()
+    assert result["failures"] == [], result["failures"]
     assert result["complete"] is True, result
     assert result["reconciled"] == 1
     assert ledger.get_reservation("unknown-absent")["status"] == "RELEASED"
