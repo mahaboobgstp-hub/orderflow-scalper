@@ -88,7 +88,7 @@ def test_l8_context_only_is_not_enough_to_force_trade_decision():
     assert layer["available"] is True
     assert result["decision"] == "REJECT"
     assert result["entry_eligible"] is False
-    assert result["mode"] == "PAPER_ONLY"
+    assert result["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
     assert result["live_execution_enabled"] is False
 
 
