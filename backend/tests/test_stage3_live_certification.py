@@ -70,8 +70,8 @@ def continuity_args(sample, current_time):
 
 class Stage3LiveCertificationTests(unittest.TestCase):
     def test_minimum_sample_count_is_derived_from_maximum_sample_gap(self):
-        self.assertEqual(minimum_samples(600), 241)
-        self.assertEqual(minimum_samples(30), 13)
+        self.assertEqual(minimum_samples(600), 121)
+        self.assertEqual(minimum_samples(30), 7)
 
     def test_minimum_sample_count_rejects_nonpositive_inputs(self):
         with self.assertRaises(ValueError):
@@ -136,7 +136,7 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         errors, _, _, _, _, _ = validate_continuity(*continuity_args(sample, 11.0))
         self.assertEqual(errors, [])
 
-    def test_continuity_allows_sample_gap_under_two_point_five_seconds(self):
+    def test_continuity_allows_sample_gap_under_five_seconds(self):
         sample = make_sample()
         args = list(continuity_args(sample, 11.9))
         for symbol in REQUIRED:
@@ -185,15 +185,15 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         errors, _, _, _, _, _ = validate_continuity(*args)
         self.assertTrue(any("connected_at changed" in e for e in errors))
 
-    def test_continuity_rejects_long_observation_gap(self):
+    def test_continuity_rejects_observation_gap_over_five_seconds(self):
         sample = make_sample()
-        args = list(continuity_args(sample, 15.5))
+        args = list(continuity_args(sample, 16.0))
         for symbol in REQUIRED:
             sample["feed"]["symbol_status"][symbol]["last_update_id"] += 1
             sample["feed"]["symbol_status"][symbol]["messages_received"] += 1
             sample["unified"]["books"]["binance:" + symbol]["sequence"] += 1
         errors, _, _, _, _, gap = validate_continuity(*args)
-        self.assertEqual(gap, 5.5)
+        self.assertEqual(gap, 6.0)
         self.assertTrue(any("sampling gap" in e for e in errors))
 
 
