@@ -265,10 +265,10 @@ jobs:
               raise SystemExit(f"Stage 6.7 Demo read-only book/account/filter preflight failed: {reads}")
           if demo_stage.get("persistent_risk_ledger", {}).get("status") != "VERIFIED" or demo_stage.get("persistent_risk_ledger", {}).get("kill_switch_active") is not True:
               raise SystemExit("Stage 6.7 persistent risk lock is not verified and active")
-          if demo_stage.get("demo_execution_feature_flag") is not False or demo_stage.get("execution_route_enabled") is not False or demo_stage.get("live_execution_enabled") is not False:
-              raise SystemExit("Stage 6.7 execution must remain disabled during read-only certification")
+          if demo_stage.get("demo_execution_feature_flag") is not True or demo_stage.get("execution_route_enabled") is not False or demo_stage.get("live_execution_enabled") is not False:
+              raise SystemExit("Stage 6.7 requires the Demo master flag enabled while the persistent kill switch keeps the order route blocked during read-only certification")
           print("Stage 6.7 official Demo host, authenticated account, book ticker and exchange filters: PASS")
-          print("Stage 6.7 execution route remains disabled by feature flag and kill switch: PASS")
+          print("Stage 6.7 Demo master flag enabled; persistent kill switch keeps order route blocked: PASS")
 
           recovery = None
           last_recovery_error = None
