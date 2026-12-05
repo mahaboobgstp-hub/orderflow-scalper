@@ -434,3 +434,35 @@ async def test_unknown_reservation_stays_halted_when_trade_evidence_exists(tmp_p
     assert result["complete"] is False
     assert ledger.get_reservation("unknown-trade-evidence")["status"] == "UNKNOWN"
     assert ledger.kill_switch_status()["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_startup_reconciliation_reads_postgres_recovery_reservations_key(tmp_path):
+    class PostgresShapeLedger(SQLiteRiskLedger):
+        def recover_after_restart(self, now_ms=None):
+            snapshot = super().recover_after_restart(now_ms=now_ms)
+            return {"reservations": snapshot.get("active_reservations", [])}
+
+    class MissingOrderClient(FakeRecoveryClient):
+        def __init__(self):
+            super().__init__(positions=[{"symbol":"ZECUSDT","positionAmt":"0"}])
+
+        async def get_order(self, **kwargs):
+            raise BinanceDemoError('Binance Demo API error (400): {"code":-2013,"msg":"Order does not exist."}')
+
+    ledger = PostgresShapeLedger(str(tmp_path / "postgres-recovery-shape.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="postgres-shape-unknown",
+        client_order_id="postgres_shape_unknown",
+        symbol="ZECUSDT", side="BUY", quantity=0.001,
+        entry_price=823.86, stop_loss_price=815.62,
+        leverage=1, equity=12000,
+    )
+    ledger.mark_unknown("postgres-shape-unknown")
+    service = DemoOrderService(client=MissingOrderClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+    assert result["complete"] is True, result
+    assert result["reconciled"] == 1
+    assert ledger.get_reservation("postgres-shape-unknown")["status"] == "RELEASED"
+    assert ledger.kill_switch_status()["active"] is True
