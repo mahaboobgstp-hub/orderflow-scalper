@@ -25,6 +25,8 @@ class AutonomousPaperRuntime:
         self._run_expires_at=None; self._stop_reason=None
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
+        self._pending_persistence_by_symbol={}
+        self._persistence_task=None
 
     def status(self):
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
@@ -37,6 +39,8 @@ class AutonomousPaperRuntime:
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],
+            "persistence_pending_count":len(self._pending_persistence_by_symbol),
+            "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,"multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},"controlled_validation_session":self.validation_session.status() if self.validation_session else None,
@@ -265,6 +269,32 @@ class AutonomousPaperRuntime:
             result["signal_persistence"]={"status":"NOT_REPORTED","record_id":None}
             self._last_error=f"Decision persistence: {type(exc).__name__}"
 
+    async def _drain_persistence_queue(self):
+        """Persist the newest per-symbol decision snapshots without blocking scans."""
+        semaphore = asyncio.Semaphore(5)
+
+        async def persist_one(result):
+            async with semaphore:
+                await self._persist_decision(result)
+
+        while self._pending_persistence_by_symbol:
+            batch = list(self._pending_persistence_by_symbol.values())
+            self._pending_persistence_by_symbol.clear()
+            await asyncio.gather(*(persist_one(result) for result in batch), return_exceptions=True)
+
+    def _queue_decision_persistence(self, decisions):
+        """Coalesce repeated updates by symbol and run bounded background writes."""
+        if not self.repository:
+            return
+        for result in decisions:
+            symbol = str(result.get("symbol", "")).upper()
+            if symbol:
+                self._pending_persistence_by_symbol[symbol] = result
+        if self._pending_persistence_by_symbol and (
+            self._persistence_task is None or self._persistence_task.done()
+        ):
+            self._persistence_task = asyncio.create_task(self._drain_persistence_queue())
+
     def _select_order_book_feed_symbols(self, qualified_markets):
         """Return every unique qualified USDT symbol without a top-N cap."""
         symbols = []
@@ -355,8 +385,10 @@ class AutonomousPaperRuntime:
                     self._last_scan_time=time.time()
                     self._scan_count+=1
                     self._last_error=None
-                    for decision in decision_rows:
-                        await self._persist_decision(decision)
+                    # Database audit writes are coalesced and bounded in a
+                    # background worker. Slow persistence must not hold the
+                    # market scanner's next 30-second cycle hostage.
+                    self._queue_decision_persistence(decision_rows)
                     self._last_scan={"scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
                         "shortlist_count":len(filtered),
                         "order_book_readiness":{"requested":len(feed_symbols),"ready":len(feed_readiness["ready"]),
