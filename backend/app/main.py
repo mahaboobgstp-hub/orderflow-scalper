@@ -337,6 +337,7 @@ async def lifespan(app: FastAPI):
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
     runtime.demo_risk_storage_ready=app.state.demo_risk_storage_ready
+    runtime.demo_execution_server_enabled=bool(settings.execution_enabled)
     runtime.demo_risk_reconciliation=app.state.demo_risk_reconciliation
     set_runtime(runtime)
     callback=lambda exchange,payload: engine.process(exchange,payload)
@@ -719,7 +720,8 @@ async def signal_to_trade_status():
     return {
         **status.get("signal_to_trade_engine",{}),
         "recent_evaluations":recent,
-        "automatic_exchange_order_execution":False,
+        "automatic_exchange_order_execution":status.get("automatic_exchange_order_execution",False),
+        "automatic_demo_execution_blockers":status.get("automatic_demo_execution_blockers",[]),
         "live_execution_enabled":False,
     }
 
