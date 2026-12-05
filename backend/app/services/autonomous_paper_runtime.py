@@ -451,10 +451,13 @@ class AutonomousPaperRuntime:
                     cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, market_snapshot_at_ms)
                     ready_symbols = set(cycle_evidence["snapshots"])
                     demo_risk_snapshot = None
+                    demo_risk_snapshot_status = "NOT_CONFIGURED"
                     if self.demo_account_provider is not None:
                         try:
                             demo_risk_snapshot = await self.demo_account_provider()
+                            demo_risk_snapshot_status = "CONNECTED"
                         except Exception as demo_account_exc:
+                            demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
                             self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}"
                             logger.warning("Binance Demo risk snapshot unavailable; entry gate fails closed: %s",type(demo_account_exc).__name__)
                     for market in markets:
@@ -519,6 +522,7 @@ class AutonomousPaperRuntime:
                     # market scanner's next 30-second cycle hostage.
                     self._queue_decision_persistence(decision_rows)
                     self._last_scan={"scan_id":scan_id,"scan_started_at_ms":scan_started_at_ms,"market_snapshot_at_ms":market_snapshot_at_ms,
+                        "demo_risk_snapshot_status":demo_risk_snapshot_status,
                         "evidence_captured_at_ms":cycle_evidence["captured_at_ms"],"evidence_rejected":cycle_evidence["rejected"],
                         "scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
                         "shortlist_count":len(filtered),
