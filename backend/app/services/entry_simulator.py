@@ -60,7 +60,7 @@ class EntrySimulator:
         return {
             "stage": "6.3",
             "engine": "deterministic_entry_fill_simulator",
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "taker_fee_rate": float(self.fee_rate),
             "slippage_bps": float(self.slippage_bps),
             "max_slippage_bps": float(self.max_slippage_bps),
@@ -86,7 +86,7 @@ class EntrySimulator:
 
         if not isinstance(candidate, dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE":
             blockers.append("CANDIDATE_NOT_ELIGIBLE")
-        if not isinstance(candidate, dict) or candidate.get("mode") != "PAPER_ONLY":
+        if not isinstance(candidate, dict) or candidate.get("mode") != "BINANCE_FUTURES_DEMO_CANDIDATE":
             blockers.append("CANDIDATE_MODE_INVALID")
         if not isinstance(candidate, dict) or candidate.get("execution_authorized") is not False:
             blockers.append("CANDIDATE_EXECUTION_BOUNDARY_INVALID")
@@ -189,7 +189,7 @@ class EntrySimulator:
             "total_entry_cost": float(spread_cost + slippage_cost + fee),
             "quote_event_time_ms": int(event_ms),
             "simulated_at_ms": now,
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "status": "SIMULATED_FILL",
             "exchange_order_submission": False,
             "paper_order_submission": False,
@@ -201,7 +201,7 @@ class EntrySimulator:
             "eligible": True,
             "fill": fill_payload,
             "blockers": [],
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "exchange_order_submission": False,
             "paper_order_submission": False,
             "live_execution_enabled": False,
@@ -215,7 +215,7 @@ class EntrySimulator:
             "eligible": False,
             "fill": None,
             "blockers": list(dict.fromkeys(blockers)),
-            "mode": "PAPER_ONLY",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "exchange_order_submission": False,
             "paper_order_submission": False,
             "live_execution_enabled": False,
