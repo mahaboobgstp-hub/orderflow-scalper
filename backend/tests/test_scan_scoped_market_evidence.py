@@ -34,7 +34,7 @@ class ScanScopedEvidenceTests(unittest.TestCase):
         self.assertEqual(captured["rejected"]["BTCUSDT"], "BOOK_FROM_PREVIOUS_SCAN_CYCLE")
 
     def test_capture_freezes_book_and_only_current_cycle_trades(self):
-        now_ms = int(time.time() * 1000)
+        now_ms = int(time.time() * 1000) - 1000
         runtime = object.__new__(AutonomousPaperRuntime)
         runtime.market_data = FakeMarketData(
             {
