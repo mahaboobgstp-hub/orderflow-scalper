@@ -386,7 +386,7 @@ class DemoOrderService:
             if executable <= 0:
                 raise OrderRejected("Executable bid/ask is unavailable; entry is blocked.")
             adverse = ((executable - entry) / entry * 100) if direction == "BUY" else ((entry - executable) / entry * 100)
-            if adverse < 0 or adverse > slip_limit:
+            if adverse > slip_limit:
                 raise OrderRejected("Pre-trade slippage guard rejected the executable price.")
         except OrderRejected:
             raise
