@@ -2,7 +2,7 @@
 import sqlite3
 from decimal import Decimal, InvalidOperation
 
-from app.execution.binance_demo_client import BinanceDemoClient
+from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.execution.risk_ledger import RiskLimits, ReservationRejected, SQLiteRiskLedger
 
 
@@ -579,6 +579,72 @@ class DemoOrderService:
                 raise
             raise OrderRejected("Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
 
+    async def _resolve_unknown_if_exchange_confirms_absence(self, row: dict) -> bool:
+        """Release an UNKNOWN reservation only after bounded account-wide evidence proves no order/fill exists."""
+        symbol = str(row.get("symbol", "")).upper()
+        client_id = str(row.get("client_order_id", ""))
+        created_ms = int(row.get("created_ms") or 0)
+        now_ms = int(time.time() * 1000)
+        if not symbol or not client_id or created_ms <= 0 or created_ms < now_ms - 7 * 24 * 60 * 60 * 1000:
+            raise OrderRejected("Unknown order is outside the verifiable Binance order-history window.")
+        start_ms = max(0, created_ms - 1000)
+
+        history = await self.client.get_all_orders(
+            symbol=symbol, start_time_ms=start_ms, end_time_ms=now_ms, limit=1000
+        )
+        matches = [
+            item for item in history
+            if isinstance(item, dict)
+            and str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
+        ]
+        if len(matches) > 1:
+            raise OrderRejected("Multiple exchange orders match the persisted client order ID.")
+        if matches:
+            return False
+
+        # No matching order is not enough by itself: independently check fills,
+        # open orders and the live position before releasing the reservation.
+        if len(history) >= 1000:
+            raise OrderRejected("Order-history window is truncated; absence cannot be proven.")
+        trades = await self.client.get_user_trades(
+            symbol=symbol, start_time_ms=start_ms, end_time_ms=now_ms, limit=1000
+        )
+        if len(trades) >= 1000:
+            raise OrderRejected("Trade-history window is truncated; absence cannot be proven.")
+        if trades:
+            raise OrderRejected("Exchange trade activity exists in the unknown-order window; manual reconciliation is required.")
+
+        positions = await self.client.get_position_risk(symbol=symbol)
+        matching_positions = [
+            item for item in positions
+            if isinstance(item, dict) and str(item.get("symbol", "")).upper() == symbol
+        ]
+        if len(matching_positions) != 1:
+            raise OrderRejected("Exchange position snapshot is missing or ambiguous for unknown-order reconciliation.")
+        amount = self._decimal(matching_positions[0].get("positionAmt", 0), "exchange position amount")
+        if abs(amount) > Decimal("1e-12"):
+            raise OrderRejected("A non-flat exchange position prevents unknown-order release.")
+
+        open_orders = await self.client.get_open_orders(symbol=symbol)
+        if any(
+            isinstance(item, dict)
+            and str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
+            for item in open_orders
+        ):
+            raise OrderRejected("The unknown client order ID is still present in open orders.")
+
+        self.reconcile_entry_unknown(
+            str(row["idempotency_key"]),
+            reconciliation_id=f"RESTART-ABSENT:{row['idempotency_key']}:{now_ms}",
+            exchange_status="CANCELED",
+            client_order_id=client_id,
+            order_id=None,
+            filled_quantity=0.0,
+            filled_notional=0.0,
+            now_ms=now_ms,
+        )
+        return True
+
     async def reconcile_persisted_state(self) -> dict:
         """Reconcile durable reservations and protections against Binance Demo.
 
@@ -645,7 +711,32 @@ class DemoOrderService:
                 if row is None:
                     raise OrderRejected("Persisted reservation disappeared during reconciliation.")
                 if row["status"] != "OPEN":
-                    order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
+                    try:
+                        order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
+                    except BinanceDemoError as lookup_error:
+                        message = str(lookup_error)
+                        if row["status"] != "UNKNOWN" or not ("-2013" in message or "Order does not exist" in message):
+                            raise
+                        absent = await self._resolve_unknown_if_exchange_confirms_absence(row)
+                        if absent:
+                            reconciled += 1
+                            continue
+                        # An order was found in the authoritative history; use
+                        # that record rather than retrying the failing single-order lookup.
+                        history = await self.client.get_all_orders(
+                            symbol=symbol,
+                            start_time_ms=max(0, int(row.get("created_ms") or 0) - 1000),
+                            end_time_ms=int(time.time() * 1000),
+                            limit=1000,
+                        )
+                        matches = [
+                            item for item in history
+                            if isinstance(item, dict)
+                            and str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
+                        ]
+                        if len(matches) != 1:
+                            raise OrderRejected("Exchange order history did not return one authoritative matching order.")
+                        order = matches[0]
                     status = str(order.get("status") or "").upper()
                     if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
                         await self.client.cancel_order(symbol=symbol, order_id=order.get("orderId")) if order.get("orderId") is not None else await self.client.cancel_order(symbol=symbol, client_order_id=client_id)
