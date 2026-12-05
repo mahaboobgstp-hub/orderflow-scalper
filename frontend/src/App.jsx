@@ -311,6 +311,7 @@ export default function App() {
         <div className="list-row"><b>Market data mode</b><span>BINANCE FUTURES DEMO · PUBLIC MARKET DATA</span></div>
         <div className="list-row"><b>Real exchange execution</b><span className="negative">Disabled</span></div>
         <div className="list-row"><b>Binance Demo stream health</b><span>{healthyPrimary.length}/{primarySymbols.length} SYMBOLS HEALTHY</span></div>
+        <div className="list-row"><b>Subscription architecture</b><span>{primary.subscription_architecture||"BINANCE DEMO" } · {primary.websocket_group_count??0} combined connections</span></div>
         <div className="list-row"><b>Binance demo last update ID</b><span>{primarySymbols.reduce((n,x)=>n+(x.last_update_id?1:0),0)} symbols with update IDs</span></div>
         <div className="list-row"><b>Primary stream freshness</b><span className={"status-chip "+(primaryStale?"bad":"good")}>{primaryStale?"DEGRADED / STALE":"ALL ACTIVE STREAMS FRESH"} · oldest book {oldestBookAge==null?"--":oldestBookAge+"s"}</span></div>
         <div className="list-row"><b>Connection attempts / successes</b><span>{sumPrimary("connection_attempt_count")} / {sumPrimary("successful_connection_count")}</span></div>
