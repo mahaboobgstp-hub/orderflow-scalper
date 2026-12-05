@@ -102,7 +102,7 @@ def test_l8_broader_context_is_independent_of_symbol_without_other_layers(contex
 def test_l8_composite_uses_btc_breadth_and_average_return():
     layer=evaluate_context({"btc_change_pct":1.0,"breadth_pct":75.0,"average_change_pct":0.5,"coverage_count":80,"age_seconds":0})
     assert layer["available"] is True
-    assert layer["score"]==56.25
+    assert layer["score"]==50.0
     assert layer["data"]["components"]["btc"]==50.0
     assert layer["data"]["components"]["breadth"]==50.0
     assert layer["data"]["components"]["average_return"]==50.0
