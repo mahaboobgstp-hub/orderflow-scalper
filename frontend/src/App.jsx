@@ -232,7 +232,8 @@ export default function App() {
   const closed = history?.closed_trades || [];
   const totalPnl = Number(paper?.realized_pnl || 0) + Number(paper?.unrealized_pnl || 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
-  const isLiveFeed = Boolean(exchanges && Object.values(exchanges).some(x=>x?.connected || x?.status==="connected"));
+  const demoStreamRows = Object.values(marketObs?.primary_binance_demo_stream?.symbol_status || {});
+  const isLiveFeed = demoStreamRows.some(x=>x.connected && x.synchronized && !x.stale && x.book_valid);
   const opportunities = scanner?.markets || scanner?.coins || scanner?.results || scanner?.data || [];
   const displayEvents = useMemo(()=>events.slice(0,60),[events]);
 
@@ -417,7 +418,7 @@ export default function App() {
         </div>
         <div className="panel"><div className="panel-title"><h2>Backend & Feed</h2><button className="link-button" onClick={()=>setPage("controls")}>Details</button></div>
           <div className="list-row"><div><b>API Health</b><small>Last refresh {timeText(Date.now())}</small></div><span className={connected?"status-chip good":"status-chip bad"}>{connected?"OK":"OFFLINE"}</span></div>
-          <div className="list-row"><div><b>Market feeds</b><small>Exchange connection manager</small></div><span className="status-chip">{isLiveFeed?"CONNECTED":"UNKNOWN"}</span></div>
+          <div className="list-row"><div><b>Binance Demo feeds</b><small>{demoStreamRows.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid).length}/{demoStreamRows.length} symbol streams healthy</small></div><span className={"status-chip "+(isLiveFeed?"good":"bad")}>{isLiveFeed?"CONNECTED":"NOT READY"}</span></div>
           <div className="list-row"><div><b>Diagnostics</b><small>Component initialization</small></div><span className="status-chip">{diagnostics?.status || "N/A"}</span></div>
         </div>
       </div>
