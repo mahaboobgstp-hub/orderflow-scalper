@@ -4,6 +4,14 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "backend/requirements.txt"
+      - "backend/app/execution/**"
+      - "backend/app/main.py"
+      - ".github/workflows/stage6-1-independent-safety-audit.yml"
   workflow_dispatch:
 
 permissions:
