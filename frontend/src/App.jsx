@@ -54,6 +54,9 @@ export default function App() {
   const [persistenceStatus, setPersistenceStatus] = useState(null);
   const [riskStatus, setRiskStatus] = useState(null);
   const [demoStatus, setDemoStatus] = useState(null);
+  const [demoAccount, setDemoAccount] = useState(null);
+  const [demoAccountError, setDemoAccountError] = useState("");
+  const [demoAccountLoading, setDemoAccountLoading] = useState(false);
   const [control, setControl] = useState(null);
   const [events, setEvents] = useState([]);
   const [scanner, setScanner] = useState(null);
@@ -146,6 +149,21 @@ export default function App() {
       setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
       setMarketObs(feed.status==="fulfilled" ? feed.value : null);
       setDemoStatus(demo.status==="fulfilled" ? demo.value : null);
+      const selectedEntryMode = controlStatus.status==="fulfilled" ? controlStatus.value?.config?.entry_mode : null;
+      if (selectedEntryMode === "AUTONOMOUS_DEMO") {
+        setDemoAccountLoading(true);
+        try {
+          const accountSnapshot = await api("/api/phase6-demo/positions");
+          if (accountSnapshot?.mode !== "BINANCE_FUTURES_DEMO_ONLY" || !accountSnapshot?.account) throw new Error("Backend did not return a verified Binance Futures Demo account snapshot.");
+          setDemoAccount(accountSnapshot);
+          setDemoAccountError("");
+        } catch (accountError) {
+          setDemoAccount(null);
+          setDemoAccountError(accountError?.message || "Binance Futures Demo account data is unavailable.");
+        } finally { setDemoAccountLoading(false); }
+      } else {
+        setDemoAccount(null); setDemoAccountError(""); setDemoAccountLoading(false);
+      }
       if (feed.status === "fulfilled") {
         const activeBooks = Object.keys(feed.value?.unified_market_data?.books || {}).filter(key => key.startsWith("binance:"));
         const selected = activeBooks.includes("binance:" + imbalanceSymbol) ? imbalanceSymbol : (activeBooks[0]?.split(":")[1] || "");
@@ -230,9 +248,13 @@ export default function App() {
     catch(e){setNotice(e.message)} finally {setBusy(false)}
   }
 
-  const openPositions = paper?.positions || [];
-  const closed = history?.closed_trades || [];
-  const totalPnl = Number(paper?.realized_pnl || 0) + Number(paper?.unrealized_pnl || 0);
+  const isDemoMode = control?.config?.entry_mode === "AUTONOMOUS_DEMO";
+  const openPositions = isDemoMode
+    ? (demoAccount?.positions || []).map(p => ({...p, side: Number(p.positionAmt||0)>0?"long":"short", quantity:Math.abs(Number(p.positionAmt||0)), entry_price:p.entryPrice, mark_price:p.markPrice, unrealized_pnl:p.unRealizedProfit}))
+    : (paper?.positions || []);
+  const closed = isDemoMode ? (demoAccount?.closed_trades || []) : (history?.closed_trades || []);
+  const demoRealizedPnl = isDemoMode ? (demoAccount?.closed_trades || []).reduce((sum,t)=>sum+Number(t.net_pnl||0),0) : 0;
+  const totalPnl = isDemoMode ? demoRealizedPnl + Number(demoAccount?.account?.total_unrealized_profit || 0) : Number(paper?.realized_pnl || 0) + Number(paper?.unrealized_pnl || 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
   const isLiveFeed = Boolean(exchanges && Object.values(exchanges).some(x=>x?.connected || x?.status==="connected"));
   const opportunities = scanner?.markets || scanner?.coins || scanner?.results || scanner?.data || [];
@@ -405,15 +427,27 @@ export default function App() {
       {header("Dashboard","A concise live view of the trading system")}
       <div className="status-strip">
         <div><span className={connected?"dot green":"dot red"}/><b>{connected?"Backend reachable":"Backend unavailable"}</b></div>
-        <span className="status-chip">{engineLabel}</span><span className="status-chip paper">PAPER ONLY</span>
+        <span className="status-chip">{engineLabel}</span>
+        <span className={"status-chip "+(isDemoMode?"good":"paper")}>{isDemoMode?"BINANCE FUTURES DEMO":"PAPER ONLY"}</span>
       </div>
       {!connected && <div className="notice warning">Backend is not connected. Enter the API URL under Controls & Settings. No live exchange data or engine state is available yet.</div>}
       {diagnostics && diagnostics.status !== "ok" && <div className="notice warning">Backend reports degraded component initialization. Check Diagnostics.</div>}
+      {isDemoMode ? <div className="panel"><div className="panel-title"><h2>Binance Futures Demo Account</h2><button className="btn small secondary" onClick={refreshAll} disabled={refreshingEvidence||demoAccountLoading}>{demoAccountLoading?"Refreshing…":"Refresh account"}</button></div>
+        {demoAccountError ? <div className="notice warning">Demo account data unavailable: {demoAccountError}. Paper balances are not shown as a fallback.</div> : !demoAccount ? <div className="empty-state">{demoAccountLoading?"Fetching authenticated Binance Futures Demo account…":"Demo account snapshot has not been loaded yet."}</div> : <>
+          <div className="stats-grid">
+            {stat("Wallet Balance",money(demoAccount.account.total_wallet_balance),"Binance Futures Demo wallet")}
+            {stat("Available Balance",money(demoAccount.account.available_balance),"Available margin for new positions")}
+            {stat("Unrealized P&L",money(demoAccount.account.total_unrealized_profit),"Open Demo positions",Number(demoAccount.account.total_unrealized_profit)>=0?"positive":"negative")}
+            {stat("Total P&L",money(totalPnl),"Closed Demo P&L + unrealized",totalPnl>=0?"positive":"negative")}
+          </div>
+          <p className="subtle">Source: authenticated Binance Futures Demo account · Updated {timeText(demoAccount.observed_at_ms)} · Read-only account view</p>
+        </>}
+      </div> : null}
       <div className="stats-grid">
-        {stat("Total P&L", money(totalPnl), "Realized + unrealized from paper account", totalPnl>=0?"positive":"negative")}
-        {stat("Open Positions", openPositions.length, "Paper positions")}
+        {stat("Total P&L", money(totalPnl), isDemoMode?"Closed + unrealized from Binance Demo":"Realized + unrealized from paper account", totalPnl>=0?"positive":"negative")}
+        {stat("Open Positions", openPositions.length, isDemoMode?"Binance Futures Demo positions":"Paper positions")}
         {stat("Qualified Scanner Results", scanner?.candidate_count ?? opportunities.length, "Candidate coins returned")}
-        {stat("Closed Trades", closed.length, "History returned by backend")}
+        {stat("Closed Trades", closed.length, isDemoMode?"Demo execution history":"History returned by backend")}
       </div>
       <div className="panel">
         <div className="panel-title"><h2>Engine Controls</h2><span className="subtle">Command state is backend-confirmed</span></div>
@@ -428,7 +462,7 @@ export default function App() {
       </div>
       <div className="split-grid">
         <div className="panel"><div className="panel-title"><h2>Open Positions</h2><button className="link-button" onClick={()=>setPage("positions")}>View all</button></div>
-          {openPositions.length===0 ? <div className="empty-state">No open paper positions returned.</div> : openPositions.slice(0,5).map(p=><div className="list-row" key={p.symbol}><div><b>{p.symbol}</b><small>{String(p.side||"").toUpperCase()} · {p.quantity}</small></div><div className="align-right"><b>{money(p.unrealized_pnl)}</b><small>Mark: {value(p.mark_price)}</small></div></div>)}
+          {isDemoMode && demoAccountError ? <div className="empty-state">Demo positions unavailable: {demoAccountError}</div> : openPositions.length===0 ? <div className="empty-state">No open {isDemoMode?"Binance Demo":"paper"} positions returned.</div> : openPositions.slice(0,5).map(p=><div className="list-row" key={p.symbol}><div><b>{p.symbol}</b><small>{String(p.side||"").toUpperCase()} · {p.quantity}</small></div><div className="align-right"><b>{money(p.unrealized_pnl)}</b><small>Mark: {value(p.mark_price)}</small></div></div>)}
         </div>
         <div className="panel"><div className="panel-title"><h2>Backend & Feed</h2><button className="link-button" onClick={()=>setPage("controls")}>Details</button></div>
           <div className="list-row"><div><b>API Health</b><small>Last refresh {timeText(Date.now())}</small></div><span className={connected?"status-chip good":"status-chip bad"}>{connected?"OK":"OFFLINE"}</span></div>
@@ -492,7 +526,7 @@ export default function App() {
     </>;
   }
   function renderPositions() {
-    return <>{header("Positions & Trades","Simulated positions, management parameters and trade history")}<div className="panel"><div className="panel-title"><h2>Open Paper Positions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open paper positions.</div>:openPositions.map(p=><div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+p.side}>{String(p.side).toUpperCase()}</span></div><div className="position-grid"><span>Entry<b>{value(p.entry_price)}</b></span><span>Mark<b>{value(p.mark_price)}</b></span><span>Quantity<b>{value(p.quantity)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span><span>SL<b>{value(p.stop_loss_price)}</b></span><span>TP<b>{value(p.take_profit_price)}</b></span><span>Trailing SL<b>{value(p.tsl_price)}</b></span><span>Trailing TP<b>{value(p.ttp_price)}</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unrealized_pnl)>=0?"positive":"negative"}>{money(p.unrealized_pnl)}</b></div></div>)}</div><div className="panel"><h2>Closed Trade History</h2>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="list-row" key={t.trade_id||i}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>{t.close_reason} · {timeText(t.closed_at_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small></div></div>)}</div></>;
+    return <>{header("Positions & Trades",isDemoMode?"Binance Futures Demo positions and trade history":"Simulated positions, management parameters and trade history")}<div className="panel"><div className="panel-title"><h2>{isDemoMode?"Open Binance Demo Positions":"Open Paper Positions"}</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open {isDemoMode?"Binance Demo":"paper"} positions.</div>:openPositions.map(p=><div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+p.side}>{String(p.side).toUpperCase()}</span></div><div className="position-grid"><span>Entry<b>{value(p.entry_price)}</b></span><span>Mark<b>{value(p.mark_price)}</b></span><span>Quantity<b>{value(p.quantity)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span><span>SL<b>{value(p.stop_loss_price)}</b></span><span>TP<b>{value(p.take_profit_price)}</b></span><span>Trailing SL<b>{value(p.tsl_price)}</b></span><span>Trailing TP<b>{value(p.ttp_price)}</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unrealized_pnl)>=0?"positive":"negative"}>{money(p.unrealized_pnl)}</b></div></div>)}</div><div className="panel"><h2>Closed Trade History</h2>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="list-row" key={t.trade_id||i}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>{t.close_reason} · {timeText(t.closed_at_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small></div></div>)}</div></>;
   }
   function renderWatchlist() {
     const list=control?.watchlist||[];
