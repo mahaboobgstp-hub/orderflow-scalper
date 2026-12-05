@@ -11,20 +11,20 @@ def test_layer6_good_spread_and_volume_pass_neutral_gate():
     r=eval_market({"spread_pct":0.08,"quote_volume_24h":5_000_000})
     assert l6(r)["available"]
     assert l6(r)["direction"]=="NEUTRAL"
-    assert l6(r)["score"]==60
-    assert l6(r)["data"]["passed"] is True
+    assert l6(r)["score"]==0
+    assert l6(r)["data"]["passed"] is True\n    assert l6(r)["data"]["gate_status"]=="PASS"\n    assert l6(r)["data"]["directional_contribution"]==0
     assert r["decision"]!="REJECT"
 
 def test_layer6_spread_above_limit_blocks():
     r=eval_market({"spread_pct":0.13,"quote_volume_24h":5_000_000})
-    assert l6(r)["direction"]=="BLOCK"
-    assert l6(r)["score"]==-100
-    assert r["decision"]=="REJECT"
+    assert l6(r)["direction"]=="NEUTRAL"
+    assert l6(r)["score"]==0
+    assert r["decision"]=="REJECT"\n    assert l6(r)["data"]["gate_status"]=="BLOCK"
 
 def test_layer6_volume_below_minimum_blocks():
     r=eval_market({"spread_pct":0.08,"quote_volume_24h":4_999_999})
     assert l6(r)["direction"]=="BLOCK"
-    assert l6(r)["score"]==-60
+    assert l6(r)["score"]==0
     assert r["decision"]=="REJECT"
 
 @pytest.mark.parametrize("market",[
@@ -80,9 +80,9 @@ def test_layer6_minimum_orderbook_depth_is_enforced():
     missing=eval_market({"spread_pct":0.08,"quote_volume_24h":5_000_000},config)
     assert l6(passed)["direction"]=="NEUTRAL"
     assert l6(passed)["data"]["depth_valid"] is True
-    assert l6(blocked)["direction"]=="BLOCK"
-    assert l6(blocked)["data"]["depth_valid"] is False
-    assert l6(missing)["direction"]=="BLOCK"
+    assert l6(blocked)["direction"]=="NEUTRAL"
+    assert l6(blocked)["data"]["depth_valid"] is False\n    assert l6(blocked)["data"]["gate_status"]=="BLOCK"
+    assert l6(missing)["direction"]=="NEUTRAL"
 
 
 def test_layer6_zero_volume_threshold_is_explicitly_allowed():
