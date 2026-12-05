@@ -235,3 +235,33 @@ def test_nine_layer_l7_does_not_use_24h_ticker_as_volatility_evidence():
 def test_nine_layer_l7_requires_at_least_40_valid_candles():
     result=decision_engine_l7(flat_series(39),{"range_24h_pct":5,"price_change_24h_pct":25})
     assert l7(result)["available"] is False
+
+
+def test_nine_layer_l7_compares_recent_volatility_with_non_overlapping_baseline():
+    rows=flat_series(60,width_pct=0.05)
+    # Build a quiet prior baseline and a distinct high-volatility recent window.
+    for i in range(12,48):
+        rows[i]=candle(100,100.02,99.98,100)
+    for i in range(48,60):
+        close=100*(1+(0.01 if i%2 else -0.01))
+        rows[i]=candle(100,close*1.02,close*0.98,close)
+    layer=l7(decision_engine_l7(rows))
+    assert layer["available"] is True
+    assert layer["data"]["volatility_ratio"] is not None
+    assert layer["data"]["volatility_ratio"] >= 1.5
+    assert layer["data"]["range_ratio"] >= 1.5
+    assert layer["data"]["volatility_state"] == "HIGH"
+
+
+def test_nine_layer_l7_uses_timestamp_of_last_valid_candle():
+    rows=flat_series(60)
+    rows[-1]=None
+    rows[-2]["timestamp_ms"]=__import__("time").time()*1000-120000
+    rows[-2]["open"]=100
+    rows[-2]["high"]=100.2
+    rows[-2]["low"]=99.8
+    rows[-2]["close"]=100
+    layer=l7(decision_engine_l7(rows))
+    assert layer["available"] is True
+    assert layer["data"]["data_age_seconds"] is not None
+    assert layer["data"]["data_age_seconds"] >= 100
