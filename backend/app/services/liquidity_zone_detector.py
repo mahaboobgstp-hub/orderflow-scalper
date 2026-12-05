@@ -158,7 +158,7 @@ class LiquidityZoneDetector:
         return {"detector":"phase7_liquidity_zone_breakout","exchange":exchange,"symbol":symbol,
             "analysis_timestamp_ms":int(time.time()*1000),"lookback_seconds":lookback_value,
             "current_price_reference":{"mid":round(mid,8),"best_bid":round(bid,8),"best_ask":round(ask,8)},
-            "zone_count":len(zones),"zones":zones,"current_displayed_depth_references":depth_refs,
+            "zone_count":len(zones),"trade_count":len(tape),"clustered_trade_count":sum(c["touches"] for c in clusters),"zones":zones,"current_displayed_depth_references":depth_refs,
             "interaction_legend":{"APPROACHING":"Price is near the zone, but not inside it.","IN_ZONE":"Price is trading within the inferred zone.",
             "BREAKOUT_UP":"Mid price is above the zone plus breakout buffer.","BREAKOUT_DOWN":"Mid price is below the zone minus breakout buffer.",
             "ZONE_RETEST_OR_REENTRY":"Price returned inside after a previously observed break/rejection state.",
