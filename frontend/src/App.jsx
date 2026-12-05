@@ -292,7 +292,9 @@ export default function App() {
     const primarySymbols=Object.values(primary.symbol_status||{});
     const healthyPrimary=primarySymbols.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid);
     const stalePrimary=primarySymbols.filter(x=>x.stale||!x.connected||!x.synchronized);
-    const healthy=(x)=>x.connected && x.last_message_age_seconds!=null && x.last_message_age_seconds<= (unified.stale_after_seconds||3);
+    const primaryStale=primarySymbols.length===0||stalePrimary.length>0;
+    const oldestBookAge=primarySymbols.reduce((age,x)=>x.last_book_update_age_seconds==null?age:Math.max(age??0,x.last_book_update_age_seconds),null);
+    const sumPrimary=(key)=>primarySymbols.reduce((n,x)=>n+Number(x[key]||0),0);
     const layer3=liquidityAnalysis?.layer3_evaluation||{};
     const liquidityZones=liquidityAnalysis?.zones||[];
     return <>{header("Live Market & Feed Monitor","Read-only diagnostics: feed connectivity, freshness, book sync and integrity")}
@@ -309,15 +311,12 @@ export default function App() {
         <div className="list-row"><b>Real exchange execution</b><span className="negative">Disabled</span></div>
         <div className="list-row"><b>Binance Demo stream health</b><span>{healthyPrimary.length}/{primarySymbols.length} SYMBOLS HEALTHY</span></div>
         <div className="list-row"><b>Binance demo last update ID</b><span>{primarySymbols.reduce((n,x)=>n+(x.last_update_id?1:0),0)} symbols with update IDs</span></div>
-        <div className="list-row"><b>Primary stream freshness</b><span className={"status-chip "+(primaryStale?"bad":"good")}>{primaryStale?"STALE":"FRESH"} · {primary.last_event_age_seconds==null?"--":primary.last_event_age_seconds+"s age"}</span></div>
-        <div className="list-row"><b>Connected for</b><span>{primary.connected_duration_seconds==null?"--":primary.connected_duration_seconds+"s"}</span></div>
-        <div className="list-row"><b>Synchronized for</b><span>{primary.synchronized_duration_seconds==null?"--":primary.synchronized_duration_seconds+"s"}</span></div>
-        <div className="list-row"><b>Connection attempts / successes</b><span>{primary.connection_attempt_count??0} / {primary.successful_connection_count??0}</span></div>
-        <div className="list-row"><b>Reconnects / recoveries</b><span>{primary.reconnect_count??0} / {primary.recovery_count??0}</span></div>
-        <div className="list-row"><b>Last recovery</b><span>{primary.last_recovery_age_seconds==null?"Never":primary.last_recovery_age_seconds+"s ago"}</span></div>
-        <div className="list-row"><b>REST snapshots loaded</b><span>{primary.snapshot_count??0}</span></div>
-        <div className="list-row"><b>Last disconnect reason</b><span>{primary.last_disconnect_reason||"None recorded"}</span></div>
-        <div className="list-row"><b>Sequence gaps</b><span className={payload.primary_binance_demo_stream?.sequence_gap_count?"negative":""}>{primarySymbols.reduce((n,x)=>n+(x.sequence_gaps||0),0)}</span></div>
+        <div className="list-row"><b>Primary stream freshness</b><span className={"status-chip "+(primaryStale?"bad":"good")}>{primaryStale?"DEGRADED / STALE":"ALL ACTIVE STREAMS FRESH"} · oldest book {oldestBookAge==null?"--":oldestBookAge+"s"}</span></div>
+        <div className="list-row"><b>Connection attempts / successes</b><span>{sumPrimary("connection_attempt_count")} / {sumPrimary("successful_connection_count")}</span></div>
+        <div className="list-row"><b>Reconnects / recoveries</b><span>{sumPrimary("reconnect_count")} / {sumPrimary("recovery_count")}</span></div>
+        <div className="list-row"><b>REST snapshots loaded</b><span>{sumPrimary("snapshot_count")}</span></div>
+        <div className="list-row"><b>Last disconnect reasons</b><span>{primarySymbols.filter(x=>x.last_disconnect_reason).length} streams have a disconnect record</span></div>
+        <div className="list-row"><b>Sequence gaps</b><span className={sumPrimary("sequence_gaps")?"negative":""}>{sumPrimary("sequence_gaps")}</span></div>
         <div className="list-row"><b>Depth events received</b><span>{primarySymbols.reduce((n,x)=>n+(x.messages_received||0),0)}</span></div>
         <div className="list-row"><b>Primary stream error</b><span>{primarySymbols.filter(x=>x.error).length} symbol streams reporting errors</span></div>
         <div className="list-row"><b>Safety</b><span>{payload.summary?.safety||"PUBLIC FEEDS ONLY"}</span></div>
@@ -378,7 +377,7 @@ export default function App() {
         <div className="status-strip"><span>Symbols scanned <b>{scanner?.total_symbols_scanned??"--"}</b></span><span>Qualified candidates <b>{scanner?.candidate_count??"--"}</b></span><span>Displayed <b>{opportunities.length}</b></span></div>
         {!scanner?<div className="empty-state">Scanner data is not available yet. Connect the backend and refresh.</div>:opportunities.length===0?<div className="empty-state">No qualified candidates returned by the scanner.</div>:<div className="table-wrap"><table><thead><tr><th>Symbol</th><th>Price</th><th>24h Volume</th><th>Spread</th><th>Suitability</th><th>Activity</th></tr></thead><tbody>{opportunities.map((coin,i)=><tr key={coin.symbol||i}><td><b>{coin.symbol}</b></td><td>{value(coin.last_price)}</td><td>{money(coin.quote_volume_24h)}</td><td>{coin.spread_pct==null?"--":coin.spread_pct+"%"}</td><td>{value(coin.suitability_score)}</td><td>{coin.activity_acceleration_label||"Unavailable"}</td></tr>)}</tbody></table></div>}
       </div>
-      <div className="panel"><h2>Exchange Message Activity</h2>{Object.entries(unified.exchanges||{}).length===0?<div className="empty-state">No unified exchange messages recorded.</div>:Object.entries(unified.exchanges).map(([name,stats])=><div className="list-row" key={name}><b>{name.toUpperCase()}</b><span>Messages {stats.messages_received} · Last seen {stats.last_message_age_seconds==null?"--":stats.last_message_age_seconds+"s ago"}</span></div>)}
+      <div className="panel"><h2>Binance Demo Message Activity</h2>{Object.entries(unified.exchanges||{}).length===0?<div className="empty-state">No unified exchange messages recorded.</div>:Object.entries(unified.exchanges).map(([name,stats])=><div className="list-row" key={name}><b>{name.toUpperCase()}</b><span>Messages {stats.messages_received} · Last seen {stats.last_message_age_seconds==null?"--":stats.last_message_age_seconds+"s ago"}</span></div>)}
         <p className="subtle">This page refreshes with the existing polling cadence. Counts and timestamps are taken from backend diagnostics.</p>
       </div>
     </>;
