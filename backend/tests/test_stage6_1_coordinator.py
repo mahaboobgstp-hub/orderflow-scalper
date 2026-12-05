@@ -388,7 +388,7 @@ async def test_unknown_reservation_releases_only_after_exchange_proves_order_abs
             raise BinanceDemoError('Binance Demo API error (400): {"code":-2013,"msg":"Order does not exist."}')
 
     ledger = SQLiteRiskLedger(str(tmp_path / "unknown-absent.sqlite3"))
-    ledger.set_kill_switch(True, "UNKNOWN_EXCHANGE_ORDER")
+    ledger.set_kill_switch(False, "TEST_SETUP")
     ledger.reserve_entry(
         idempotency_key="unknown-absent",
         client_order_id="unknown_absent",
@@ -419,7 +419,7 @@ async def test_unknown_reservation_stays_halted_when_trade_evidence_exists(tmp_p
             return [{"id":1,"qty":"0.001","quoteQty":"0.82","time":12345}]
 
     ledger = SQLiteRiskLedger(str(tmp_path / "unknown-trade-evidence.sqlite3"))
-    ledger.set_kill_switch(True, "UNKNOWN_EXCHANGE_ORDER")
+    ledger.set_kill_switch(False, "TEST_SETUP")
     ledger.reserve_entry(
         idempotency_key="unknown-trade-evidence",
         client_order_id="unknown_trade_evidence",
