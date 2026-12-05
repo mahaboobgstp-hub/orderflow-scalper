@@ -284,8 +284,8 @@ async def lifespan(app: FastAPI):
         # supplied by MultiSymbolOrderBookFeeder and shares the same normalized
         # exchange key. Mixing live depth into that key would contaminate Demo signals.
         BinancePublicAdapter(enabled=False,symbol="BTCUSDT",on_message=callback),
-        BybitPublicAdapter(enabled=settings.bybit_public_enabled,symbol=settings.bybit_public_symbol,on_message=callback),
-        DeltaPublicAdapter(enabled=settings.delta_public_enabled,symbol=settings.delta_public_symbol,on_message=callback),
+        BybitPublicAdapter(enabled=False,symbol=settings.bybit_public_symbol,on_message=callback),
+        DeltaPublicAdapter(enabled=False,symbol=settings.delta_public_symbol,on_message=callback),
     ])
     app.state.exchange_manager=manager
     absorption_probe_task=None
@@ -315,8 +315,8 @@ async def lifespan(app: FastAPI):
     try:
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
-        app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':3,'supabase_connected':database.connected})
-        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
+        app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
+        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=False,state={'autonomous_entry_enabled':False,'live_execution_enabled':False})
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'BINANCE_FUTURES_DEMO_ONLY'})
         yield
     except Exception as exc:
@@ -330,7 +330,7 @@ async def lifespan(app: FastAPI):
             except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
-        try: await repository.engine_state(mode='DEMO_PAPER_ONLY',status='stopped',execution_enabled=False,state={'autonomous_entry_enabled':False,'paper_only':True})
+        try: await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='stopped',execution_enabled=False,state={'autonomous_entry_enabled':False,'live_execution_enabled':False})
         except Exception: logger.exception('Supabase engine-state shutdown update error')
         try: await repository.system_log('INFO','Backend shutdown initiated','lifecycle',{'mode':'BINANCE_FUTURES_DEMO_ONLY'})
         except Exception: logger.exception('Supabase shutdown log error')
@@ -539,15 +539,19 @@ async def market_data_observability():
         probe_metrics.get("aggressive_buy_quantity"),probe_metrics.get("aggressive_sell_quantity"),
         probe_metrics.get("buy_absorption_score"),probe_metrics.get("sell_absorption_score"),
     )
-    return {"timestamp":time.time(),"mode":"PUBLIC_MARKET_DATA_DEMO_READ_ONLY","market_data_venue":"BINANCE_FUTURES_DEMO",
-        "live_execution_enabled":False,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
-        "unified_market_data":unified,"exchange_connections":exchanges,"absorption_live_probe":absorption_probe,
-        "summary":{"exchange_adapter_count":len(exchanges.get("exchanges",[])),
-          "unified_book_count":len(unified.get("books",{})),
-          "synchronized_book_count":sum(1 for b in unified.get("books",{}).values() if b.get("synchronized") and not b.get("stale")),
-          "healthy_feed_count":sum(1 for e in exchanges.get("exchanges",[]) if e.get("connected") and e.get("last_message_age_seconds") is not None and e.get("last_message_age_seconds")<=unified.get("stale_after_seconds",3)),
-          "feed_errors":sum(1 for e in exchanges.get("exchanges",[]) if e.get("last_error")),
-          "safety":"BINANCE_FUTURES_DEMO_ONLY; LIVE_EXECUTION_DISABLED; DEMO_ORDERS_REQUIRE_SERVER_GATES"}}
+    primary_symbols=primary.get("symbol_status",{})
+    healthy_primary=sum(1 for s in primary_symbols.values() if s.get("connected") and s.get("synchronized") and not s.get("stale") and s.get("book_valid"))
+    primary_errors=sum(1 for s in primary_symbols.values() if s.get("error"))
+    return {"timestamp":time.time(),"mode":"BINANCE_FUTURES_DEMO_ONLY","market_data_mode":"BINANCE_FUTURES_DEMO_PUBLIC_READ_ONLY",
+        "market_data_venue":"BINANCE_FUTURES_DEMO","live_execution_enabled":False,
+        "primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
+        "unified_market_data":unified,"exchange_connections":{"mode":"BINANCE_FUTURES_DEMO_ONLY","exchanges":[]},
+        "absorption_live_probe":absorption_probe,
+        "summary":{"exchange_adapter_count":0,"unified_book_count":len(unified.get("books",{})),
+          "synchronized_book_count":healthy_primary,"healthy_feed_count":healthy_primary,
+          "feed_errors":primary_errors,"active_demo_stream_count":len(primary_symbols),
+          "unhealthy_demo_stream_count":max(0,len(primary_symbols)-healthy_primary),
+          "safety":"BINANCE_FUTURES_DEMO_ONLY; LIVE_EXECUTION_DISABLED; OTHER_EXCHANGE_FEEDS_DISABLED; DEMO_ORDERS_REQUIRE_SERVER_GATES"}}
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()
@@ -558,7 +562,7 @@ async def unified_book(exchange:str,symbol:str):
     return book
 @app.get("/api/market-data/unified/trades/{exchange}/{symbol}")
 async def unified_trades(exchange:str,symbol:str,limit:int=100):
-    if exchange.lower() not in {"binance","bybit","delta"}: raise HTTPException(status_code=400,detail="Unsupported exchange.")
+    if exchange.lower() != "binance": raise HTTPException(status_code=400,detail="Unsupported exchange.")
     return {"exchange":exchange.lower(),"symbol":symbol.upper(),"trades":app.state.unified_market_data.get_recent_trades(exchange,symbol,limit)}
 @app.get("/api/imbalance/status")
 async def imbalance_status():
