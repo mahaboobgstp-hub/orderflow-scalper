@@ -144,6 +144,12 @@ def control_status():
         state["engine_state"] = runtime_status.get("state", "STOPPED")
     return {k: state[k] for k in ("engine_state", "mode", "config", "watchlist", "updated_at", "autonomous_engine_integrated")} | {"config_version": config_version, "config_persisted": config_version is not None, "runtime": runtime_status}
 
+@router.get("/auth-check")
+def control_auth_check(x_control_token: str | None = Header(default=None)):
+    """Validate operator credentials without mutating runtime or trading state."""
+    _auth(x_control_token)
+    return {"authenticated": True, "mode": state["mode"], "timestamp": time.time()}
+
 @router.get("/events")
 def control_events(limit: int = 100):
     limit = max(1, min(int(limit), 200))

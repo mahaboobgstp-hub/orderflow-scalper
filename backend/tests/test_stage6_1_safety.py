@@ -623,3 +623,17 @@ async def test_protective_orders_use_binance_algo_service_after_migration(monkey
     assert all(params["algoType"] == "CONDITIONAL" for _, _, params in calls)
     assert all("triggerPrice" in params and "stopPrice" not in params for _, _, params in calls)
     assert all(params["closePosition"] == "true" for _, _, params in calls)
+
+
+def test_control_auth_check_is_authenticated_and_read_only(monkeypatch):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "auth-check-test-token")
+    from app.main import app
+    with TestClient(app) as client:
+        missing = client.get("/api/control/auth-check")
+        assert missing.status_code == 401
+        invalid = client.get("/api/control/auth-check", headers={"X-Control-Token": "wrong-token"})
+        assert invalid.status_code == 401
+        valid = client.get("/api/control/auth-check", headers={"X-Control-Token": "auth-check-test-token"})
+        assert valid.status_code == 200
+        assert valid.json()["authenticated"] is True
+        assert valid.json()["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
