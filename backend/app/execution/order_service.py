@@ -307,8 +307,8 @@ class DemoOrderService:
     def mark_protection_submitted(self, protection_id: str, exchange_order_id: str, now_ms: int | None = None) -> dict:
         return self._risk_action("mark_protection_submitted", protection_id, exchange_order_id, now_ms=now_ms)
 
-    def confirm_protection(self, protection_id: str, *, exchange_order_id: str, exchange_status: str, now_ms: int | None = None) -> dict:
-        return self._risk_action("confirm_protection", protection_id, exchange_order_id=exchange_order_id, exchange_status=exchange_status, now_ms=now_ms)
+    def confirm_protection(self, protection_id: str, *, exchange_order_id: str, exchange_status: str, verified_values: dict, position_quantity: float, now_ms: int | None = None) -> dict:
+        return self._risk_action("confirm_protection", protection_id, exchange_order_id=exchange_order_id, exchange_status=exchange_status, verified_values=verified_values, position_quantity=position_quantity, now_ms=now_ms)
 
     def mark_protection_unknown(self, protection_id: str, now_ms: int | None = None) -> dict:
         return self._risk_action("mark_protection_unknown", protection_id, now_ms=now_ms)
@@ -529,6 +529,8 @@ class DemoOrderService:
                     f"{idempotency_key}:{role}",
                     exchange_order_id=str(protection_order_id),
                     exchange_status=str(verified["status"]),
+                    verified_values=verified["verified_values"],
+                    position_quantity=float(position.get("filled_quantity", 0)),
                 )
             except Exception as exc:
                 try:
