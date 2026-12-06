@@ -150,6 +150,51 @@ class AutonomousPaperRuntime:
         self._stop_reason=None
         self._running=True; self._paused=False; self._started_at=time.time()
         self._task=asyncio.create_task(self._supervise_loop())
+    def session_snapshot(self):
+        """Return durable operator session intent; never persist monotonic clock values."""
+        if not self._running or self._paused or not self._run_expires_at:
+            return {"active": False, "state": "PAUSED" if self._running and self._paused else "STOPPED"}
+        return {
+            "active": True,
+            "state": "RUNNING",
+            "started_at": datetime.fromtimestamp(self._started_at, timezone.utc).isoformat() if self._started_at else None,
+            "expires_at": self._run_expires_at,
+            "duration_seconds": int(self._run_duration_seconds),
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        }
+
+    async def restore_session(self, session: dict[str, Any]) -> bool:
+        """Restore an unexpired operator-started session after exchange reconciliation."""
+        if not isinstance(session, dict) or session.get("active") is not True or session.get("state") != "RUNNING":
+            return False
+        if session.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
+            return False
+        try:
+            duration = int(session.get("duration_seconds"))
+            expires_at = datetime.fromisoformat(str(session.get("expires_at")).replace("Z", "+00:00"))
+            started_at = datetime.fromisoformat(str(session.get("started_at")).replace("Z", "+00:00"))
+            if duration not in {3600, 7200, 86400, 604800}:
+                return False
+            expires_epoch = expires_at.timestamp()
+            started_epoch = started_at.timestamp()
+            remaining = expires_epoch - time.time()
+            if remaining <= 0 or remaining > duration:
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+        self.config["run_duration_seconds"] = duration
+        self._run_duration_seconds = duration
+        self._running = True
+        self._paused = False
+        self._started_at = started_epoch
+        self._run_remaining_seconds = remaining
+        self._run_deadline_monotonic = time.monotonic() + remaining
+        self._run_expires_at = expires_at.astimezone(timezone.utc).isoformat()
+        self._stop_reason = None
+        self._task = asyncio.create_task(self._supervise_loop())
+        logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
+        return True
+
     async def _supervise_loop(self):
         """Keep the selected session alive if a scan-cycle task exits unexpectedly."""
         while self._running:
