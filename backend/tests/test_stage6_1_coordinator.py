@@ -632,6 +632,7 @@ async def test_startup_reconciliation_reads_postgres_recovery_reservations_key(t
 @pytest.mark.asyncio
 async def test_historical_breach_resolution_requires_closed_flat_and_no_open_orders(tmp_path):
     ledger = SQLiteRiskLedger(str(tmp_path / "historical-resolution.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
     ledger.reserve_entry(
         idempotency_key="aria-historical-breach",
         client_order_id="aria_historical_breach",
