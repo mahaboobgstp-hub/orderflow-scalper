@@ -24,6 +24,7 @@ class AutonomousPaperRuntime:
         self.demo_execution_server_enabled=False
         self.demo_risk_storage_ready=False
         self._task=None; self._running=False; self._paused=False
+        self._runtime_task_restart_count=0
         self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
         self._run_deadline_monotonic=None; self._run_remaining_seconds=float(self._run_duration_seconds)
         self._run_expires_at=None; self._stop_reason=None
@@ -90,6 +91,8 @@ class AutonomousPaperRuntime:
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
+            "runtime_task_alive":bool(self._task and not self._task.done()),
+            "runtime_task_restart_count":self._runtime_task_restart_count,
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
             "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
@@ -128,7 +131,23 @@ class AutonomousPaperRuntime:
         self._run_expires_at=datetime.fromtimestamp(time.time()+duration,timezone.utc).isoformat()
         self._stop_reason=None
         self._running=True; self._paused=False; self._started_at=time.time()
-        self._task=asyncio.create_task(self._loop())
+        self._task=asyncio.create_task(self._supervise_loop())
+    async def _supervise_loop(self):
+        """Keep the selected session alive if a scan-cycle task exits unexpectedly."""
+        while self._running:
+            try:
+                await self._loop()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._last_error=f"Runtime supervisor recovered {type(exc).__name__}: {str(exc)[:200]}"
+                logger.exception("Autonomous scanner loop exited unexpectedly; attempting recovery")
+            if not self._running or self._paused or self._remaining_run_seconds() <= 0:
+                break
+            self._runtime_task_restart_count += 1
+            logger.error("Autonomous scanner loop ended while session remained active; restarting loop (restart=%s)", self._runtime_task_restart_count)
+            await asyncio.sleep(min(5.0, self._remaining_run_seconds()))
+
     def pause(self):
         if not self._running: raise RuntimeError("Engine is stopped; START it before PAUSE.")
         self._run_remaining_seconds=self._remaining_run_seconds()
