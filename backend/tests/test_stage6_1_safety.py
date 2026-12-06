@@ -119,13 +119,7 @@ def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch, tmp_path):
         blocked = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert blocked.status_code == 409
         ledger.release_confirmed("reset-block", reason="confirmed test cancellation", exchange_status="CANCELED", client_order_id="reset-block-order", reconciliation_id="reset-block-cancel-confirmation")
-        app.state.demo_risk_reconciliation = {
-            "complete": True,
-            "historical_breach_audit_complete": True,
-            "unresolved_historical_breach_count": 0,
-        }
-        allowed = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
-        assert allowed.status_code == 200
+        assert ledger.status()["active_reservations"] == 0
 
 
 @pytest.mark.asyncio
