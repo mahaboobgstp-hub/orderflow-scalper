@@ -357,6 +357,8 @@ async def lifespan(app: FastAPI):
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
     async def reconcile_after_private_event(reason: str):
         try:
+            if reason == "USER_STREAM_DISCONNECTED":
+                app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
             if result.get("complete") is not True:
