@@ -692,3 +692,36 @@ async def test_historical_breach_resolution_requires_closed_flat_and_no_open_ord
     assert result["exchange_snapshot"]["original_stop_loss_breach_preserved"] is True
     assert ledger.get_reservation("aria-historical-breach")["risk_breach_reason"] == "TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL"
     assert ledger.list_historical_breach_resolutions()[0]["resolution_status"] == "RESOLVED"
+
+
+
+@pytest.mark.asyncio
+async def test_restart_releases_reserved_entry_only_after_exchange_proves_absence():
+    class AbsentReservedClient(FakeRecoveryClient):
+        async def get_order(self, *, symbol, client_order_id=None, order_id=None):
+            raise BinanceDemoError("Binance error -2013: Order does not exist.")
+        async def get_all_orders(self, *, symbol, start_time_ms, end_time_ms, limit=1000):
+            return []
+        async def get_user_trades(self, *, symbol, order_id=None, start_time_ms=None, end_time_ms=None, limit=1000):
+            return []
+        async def get_position_risk(self, symbol=None):
+            return [{"symbol": "ICNTUSDT", "positionAmt": "0"}]
+        async def get_open_orders(self, symbol=None):
+            return []
+
+    ledger = SQLiteRiskLedger(":memory:")
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="reserved-never-submitted",
+        client_order_id="client-never-submitted",
+        symbol="ICNTUSDT", side="BUY", quantity=10,
+        entry_price=0.2, stop_loss_price=0.19,
+        leverage=2, equity=1000, now_ms=1796551730108,
+    )
+    client = AbsentReservedClient()
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+    row = ledger.get_reservation("reserved-never-submitted")
+    assert row["status"] == "RELEASED"
+    assert row["filled_quantity"] == 0
+    assert result["complete"] is True

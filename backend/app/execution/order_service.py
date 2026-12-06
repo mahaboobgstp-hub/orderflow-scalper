@@ -872,8 +872,16 @@ class DemoOrderService:
                         order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
                     except BinanceDemoError as lookup_error:
                         message = str(lookup_error)
-                        if row["status"] != "UNKNOWN" or not ("-2013" in message or "Order does not exist" in message):
+                        if row["status"] not in {"UNKNOWN", "RESERVED"} or not ("-2013" in message or "Order does not exist" in message):
                             raise
+                        # RESERVED may mean no exchange submission ever occurred.
+                        # Move it to UNKNOWN, then require the same strict bounded
+                        # order-history, trade-history, position and open-order proof.
+                        if row["status"] == "RESERVED":
+                            self.mark_entry_unknown(key)
+                            row = self.risk_ledger.get_reservation(key)
+                            if not row or row.get("status") != "UNKNOWN":
+                                raise OrderRejected("Could not transition unsubmitted reservation into guarded reconciliation.")
                         absent = await self._resolve_unknown_if_exchange_confirms_absence(row)
                         if absent:
                             reconciled += 1
