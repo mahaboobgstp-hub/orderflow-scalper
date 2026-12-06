@@ -73,7 +73,7 @@ class BinanceDemoUserDataMonitor:
                                 continue
                             event_type = str(event.get("e") or "")
                             self.last_event = {"event": event_type, "event_time": event.get("E")}
-                            if event_type in {"ORDER_TRADE_UPDATE", "ACCOUNT_UPDATE", "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"}:
+                            if event_type in {"ORDER_TRADE_UPDATE", "ALGO_UPDATE", "ACCOUNT_UPDATE", "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"}:
                                 await self._reconcile("USER_STREAM_" + event_type)
                             if event_type == "listenKeyExpired":
                                 break
