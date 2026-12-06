@@ -92,6 +92,7 @@ class AutonomousPaperRuntime:
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
+            "configured_run_duration_seconds":int(self.config.get("run_duration_seconds",self._run_duration_seconds)),
             "runtime_task_alive":bool(self._task and not self._task.done()),
             "runtime_task_restart_count":self._runtime_task_restart_count,
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
@@ -102,9 +103,25 @@ class AutonomousPaperRuntime:
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     def apply_config(self,config):
-        self.config=dict(config)
+        previous_duration=int(self.config.get("run_duration_seconds",self._run_duration_seconds))
+        next_config=dict(config)
+        next_duration=int(next_config.get("run_duration_seconds",previous_duration))
+        self.config=next_config
         if self.decision_engine: self.decision_engine.config=dict(config)
         self.signal_to_trade_engine=SignalToTradeEngine(config)
+        # A saved session-duration change applies to the current session too.
+        # Preserve elapsed time; do not silently restart the session clock.
+        if next_duration in {3600,7200,86400,604800} and next_duration != previous_duration:
+            self._run_duration_seconds=next_duration
+            if self._running and self._started_at is not None:
+                elapsed=max(0.0,time.time()-self._started_at)
+                self._run_remaining_seconds=max(0.0,float(next_duration)-elapsed)
+                if self._paused:
+                    self._run_deadline_monotonic=None
+                    self._run_expires_at=None
+                else:
+                    self._run_deadline_monotonic=time.monotonic()+self._run_remaining_seconds
+                    self._run_expires_at=datetime.fromtimestamp(time.time()+self._run_remaining_seconds,timezone.utc).isoformat()
     def set_watchlist(self,watchlist): self.watchlist=list(watchlist)
     def _remaining_run_seconds(self):
         if self._running and not self._paused and self._run_deadline_monotonic is not None:
