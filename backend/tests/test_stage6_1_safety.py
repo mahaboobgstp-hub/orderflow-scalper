@@ -140,7 +140,7 @@ async def test_demo_client_lookup_cancel_and_position_reconciliation(monkeypatch
     assert calls[0] == ("GET", "/fapi/v1/order", {"symbol":"BTCUSDT","orderId":"123"})
     assert calls[1][2]["origClientOrderId"] == "entry_abc"
     assert calls[4][0] == "DELETE"
-    assert calls[5][1] == "/fapi/v2/positionRisk"
+    assert calls[5][1] == "/fapi/v3/positionRisk"
 
 
 @pytest.mark.asyncio
@@ -279,22 +279,25 @@ async def test_order_lookup_and_cancel_require_exactly_one_nonempty_identifier()
 
 
 @pytest.mark.asyncio
-async def test_signed_demo_request_timeout_is_classified_as_unknown_order_outcome(monkeypatch):
+async def test_signed_demo_read_timeout_retries_safely_and_reports_endpoint(monkeypatch):
     import httpx
     import app.execution.binance_demo_client as module
+    calls = []
     class FakeClient:
         async def __aenter__(self):
             return self
         async def __aexit__(self, exc_type, exc, tb):
             return False
         async def request(self, *args, **kwargs):
+            calls.append(args)
             raise httpx.TimeoutException("test timeout")
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: FakeClient())
     client = BinanceDemoClient()
     client.api_key = "test-key"
     client.api_secret = "test-secret"
-    with pytest.raises(BinanceDemoError, match="order state may be unknown"):
+    with pytest.raises(BinanceDemoError, match="GET /fapi/v3/account timed out after 3 safe attempt"):
         await client.get_account()
+    assert len(calls) == 3
 
 
 @pytest.mark.asyncio
