@@ -88,3 +88,33 @@ def test_runtime_stops_when_active_duration_expires():
         await runtime.stop()
 
     asyncio.run(run())
+
+
+def test_runtime_supervises_unexpected_scan_loop_exit():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        calls = {"count": 0}
+        blocked = asyncio.Event()
+
+        async def flaky_loop():
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return
+            await blocked.wait()
+
+        runtime._loop = flaky_loop
+        await runtime.start()
+        await asyncio.sleep(0.02)
+        status = runtime.status()
+        assert calls["count"] >= 2
+        assert status["runtime_task_alive"] is True
+        assert status["runtime_task_restart_count"] >= 1
+        await runtime.stop()
+
+    asyncio.run(run())
