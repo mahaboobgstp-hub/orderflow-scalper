@@ -109,6 +109,7 @@ def test_runtime_supervises_unexpected_scan_loop_exit():
             await blocked.wait()
 
         runtime._loop = flaky_loop
+        runtime._supervisor_restart_delay_seconds = 0.001
         await runtime.start()
         await asyncio.sleep(0.02)
         status = runtime.status()
