@@ -234,7 +234,7 @@ class SQLiteRiskLedger:
                 "risk_closed_trades": {"idempotency_key","symbol","net_pnl","closed_ms"},
                 "risk_fill_events": {"fill_id","idempotency_key","quantity","notional","risk_cash","created_ms"},
                 "risk_reconciliation_events": {"reconciliation_id","idempotency_key","client_order_id","exchange_status","order_id","filled_quantity","filled_notional","filled_risk_cash","created_ms"},
-                "risk_protective_orders": {"protection_id","idempotency_key","role","side","trigger_price","client_order_id","exchange_order_id","exchange_symbol","exchange_side","exchange_type","exchange_trigger_price","exchange_status","verified_at_ms","verified_position_quantity","status","failure_reason","created_ms","updated_ms"},
+                "risk_protective_orders": {"protection_id","idempotency_key","role","side","trigger_price","client_order_id","exchange_order_id","status","failure_reason","created_ms","updated_ms"},
                 "risk_protection_reconciliation_events": {"reconciliation_id","protection_id","client_order_id","exchange_status","exchange_order_id","created_ms"},
                 "risk_control_state": {"singleton_id","kill_switch_active","kill_switch_reason","updated_ms"},
             }
