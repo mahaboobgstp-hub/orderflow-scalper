@@ -674,3 +674,9 @@ async def test_binance_algo_order_verification_rejects_exchange_mismatch(monkeyp
             symbol="BTCUSDT", algo_id="777", expected_side="SELL",
             expected_type="STOP_MARKET", expected_trigger=95000,
         )
+
+
+def test_binance_user_data_stream_url_is_demo_only():
+    assert BinanceDemoClient.user_data_stream_url("A" * 32) == "wss://demo-fstream.binance.com/ws/" + ("A" * 32)
+    with pytest.raises(BinanceDemoError, match="Invalid"):
+        BinanceDemoClient.user_data_stream_url("bad key")
