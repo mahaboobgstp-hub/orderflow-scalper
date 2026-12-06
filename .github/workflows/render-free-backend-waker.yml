@@ -26,6 +26,6 @@ jobs:
         run: |
           set -euo pipefail
           echo "Sending inbound health request to Render Free backend"
-          curl --fail --silent --show-error --max-time 45 "$HEALTH_URL"
+          curl --fail --silent --show-error --max-time 30 --retry 4 --retry-all-errors --retry-delay 15 --retry-max-time 100 "$HEALTH_URL"
           echo
           echo "Render backend responded successfully"
