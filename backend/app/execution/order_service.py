@@ -1095,9 +1095,11 @@ class DemoOrderService:
                         end_ms = min(now_ms, max(reservation_updated_ms, reservation_created_ms + 24 * 60 * 60 * 1000))
                         item["algo_history_window"] = {"start_time_ms": start_ms, "end_time_ms": end_ms}
                         algo_orders = await self.client.get_all_algo_orders(symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
-                        if len(algo_orders) >= 1000:
-                            raise OrderRejected("Historical Algo Service order history is truncated.")
+                        legacy_orders = await self.client.get_all_orders(symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
+                        if len(algo_orders) >= 1000 or len(legacy_orders) >= 1000:
+                            raise OrderRejected("Historical conditional/order history is truncated.")
                         item["algo_history_count"] = len(algo_orders)
+                        item["legacy_order_history_count"] = len(legacy_orders)
                         item["algo_history_types"] = sorted({
                             str(x.get("type") or x.get("orderType") or "UNKNOWN").upper()
                             for x in algo_orders if isinstance(x, dict)
@@ -1116,6 +1118,16 @@ class DemoOrderService:
                             "update_time_ms": x.get("updateTime"),
                             "trigger_time_ms": x.get("triggerTime"),
                         } for x in algo_orders[:100]]
+                        item["legacy_order_history_evidence"] = [{
+                            "order_id": str(x.get("orderId") or ""),
+                            "type": str(x.get("type") or ""),
+                            "side": str(x.get("side") or ""),
+                            "status": str(x.get("status") or ""),
+                            "stop_price": str(x.get("stopPrice") or ""),
+                            "quantity": str(x.get("origQty") or ""),
+                            "time_ms": x.get("time"),
+                            "update_time_ms": x.get("updateTime"),
+                        } for x in legacy_orders[:100]]
                         expected_side = "BUY" if item["side"] == "SELL" else "SELL"
                         entry_avg = (trade_quote / trade_qty) if trade_qty > 0 else Decimal("0")
                         candidates = []
