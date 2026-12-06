@@ -115,6 +115,7 @@ def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch, tmp_path):
         ledger.set_kill_switch(False, "TEST_SETUP")
         ledger.reserve_entry(idempotency_key="reset-block", client_order_id="reset-block-order", symbol="ETHUSDT", side="BUY", quantity=0.01, entry_price=100000, stop_loss_price=95000, fee_rate=0.0, leverage=1, equity=10000, limits=RiskLimits())
         ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+        app.state.risk_management_engine.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
         blocked = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert blocked.status_code == 409
         ledger.release_confirmed("reset-block", reason="confirmed test cancellation", exchange_status="CANCELED", client_order_id="reset-block-order", reconciliation_id="reset-block-cancel-confirmation")
