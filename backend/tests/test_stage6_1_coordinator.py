@@ -709,7 +709,7 @@ async def test_restart_releases_reserved_entry_only_after_exchange_proves_absenc
         async def get_open_orders(self, symbol=None):
             return []
 
-    ledger = SQLiteRiskLedger()
+    ledger = SQLiteRiskLedger(":memory:")
     ledger.set_kill_switch(False, "TEST_SETUP")
     ledger.reserve_entry(
         idempotency_key="reserved-never-submitted",
