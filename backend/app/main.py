@@ -402,7 +402,11 @@ async def lifespan(app: FastAPI):
                         app.state.demo_risk_reconciliation.get("unresolved_historical_breach_count"),
                     )
         except Exception:
-            # Fail closed without replacing or clearing the operator's halt.
+            # Retain the operator's exact emergency-halt reason on every failure path.
+            try:
+                app.state.demo_risk_ledger.set_kill_switch(True, "OPERATOR_EMERGENCY_HALT")
+            except Exception:
+                logger.exception("Could not reaffirm the persistent operator emergency halt")
             logger.exception("One-shot historical breach containment did not complete; operator halt retained")
 
     app.state.paper_trading_engine=PaperTradingEngine()
