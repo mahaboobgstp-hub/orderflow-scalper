@@ -86,6 +86,17 @@ class FakeDemoClient:
     async def place_take_profit(self, **kwargs):
         return {"orderId": 202, "status": "NEW"}
 
+    async def verify_protective_algo_order(self, **kwargs):
+        role_type = kwargs["expected_type"]
+        return {
+            "orderId": str(kwargs["algo_id"]), "status": "NEW", "verified": True,
+            "verified_values": {
+                "symbol": kwargs["symbol"], "side": kwargs["expected_side"],
+                "type": role_type, "trigger_price": float(kwargs["expected_trigger"]),
+                "status": "NEW", "algo_id": str(kwargs["algo_id"]),
+            },
+        }
+
     async def close_position_market_order(self, **kwargs):
         self.events.append("close_position_market_order")
         qty = str(kwargs["quantity"])
