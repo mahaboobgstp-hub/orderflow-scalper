@@ -628,6 +628,9 @@ class DemoRiskKillSwitchRequest(BaseModel):
     reason:str=Field(default="OPERATOR_DEMO_RISK_HALT",max_length=160)
 class DemoRiskResetRequest(BaseModel):
     confirm_reset:bool=False
+class DemoRiskBreachResolutionRequest(BaseModel):
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    resolution_notes: str = Field(min_length=10, max_length=2000)
 
 @app.get("/")
 async def root():
@@ -1363,6 +1366,36 @@ async def demo_risk_ledger_recovery(x_control_token: str | None = Header(default
         return {**recovery,"exchange_reconciliation":getattr(app.state,"demo_risk_reconciliation",None)}
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable risk recovery unavailable; execution remains blocked.") from exc
+
+@app.post("/api/demo/risk-ledger/historical-breaches/resolve")
+async def resolve_demo_historical_breach(
+    request: DemoRiskBreachResolutionRequest,
+    x_control_token: str | None = Header(default=None),
+):
+    """Record incident containment after live, read-only Binance Demo checks."""
+    control_auth(x_control_token)
+    if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
+        raise HTTPException(status_code=423, detail="Verified PostgreSQL risk storage is required for historical breach resolution.")
+    try:
+        result = await app.state.demo_order_service.resolve_historical_breach(
+            idempotency_key=request.idempotency_key,
+            resolution_notes=request.resolution_notes,
+        )
+        return {
+            "resolved": True,
+            "resolution": result,
+            "original_breach_preserved": True,
+            "kill_switch_cleared": False,
+            "execution_enabled": False,
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        }
+    except OrderRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail="Binance Demo verification failed; breach remains unresolved.") from exc
+    except Exception as exc:
+        logger.exception("Historical Demo risk breach resolution failed")
+        raise HTTPException(status_code=503, detail="Historical breach resolution could not be persisted; execution remains blocked.") from exc
 
 @app.post("/api/demo/risk-ledger/kill-switch")
 async def demo_risk_ledger_kill_switch(request:DemoRiskKillSwitchRequest, x_control_token: str | None = Header(default=None)):
