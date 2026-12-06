@@ -1131,8 +1131,8 @@ class DemoOrderService:
                         expected_side = "BUY" if item["side"] == "SELL" else "SELL"
                         entry_avg = (trade_quote / trade_qty) if trade_qty > 0 else Decimal("0")
                         candidates = []
-                        for algo in algo_orders:
-                            kind = str(algo.get("type") or "").upper()
+                        for algo in [*algo_orders, *legacy_orders]:
+                            kind = str(algo.get("type") or algo.get("orderType") or "").upper()
                             side_value = str(algo.get("side") or "").upper()
                             # Binance Algo Service represents conditional market
                             # exits as STOP / TAKE_PROFIT in some API responses;
