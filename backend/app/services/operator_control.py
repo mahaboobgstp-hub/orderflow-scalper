@@ -310,11 +310,13 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             raise HTTPException(status_code=503, detail=f"Could not persist operator configuration; settings were not applied ({type(exc).__name__}).") from exc
     if runtime is not None:
         runtime.apply_config(state["config"])
-        if runtime.status().get("state") == "RUNNING":
+        status_method = getattr(runtime, "status", None)
+        snapshot_method = getattr(runtime, "session_snapshot", None)
+        if callable(status_method) and callable(snapshot_method) and status_method().get("state") == "RUNNING":
             repository = getattr(runtime, "repository", None)
             if repository and hasattr(repository, "save_runtime_session"):
                 try:
-                    await repository.save_runtime_session(runtime.session_snapshot(), status="running")
+                    await repository.save_runtime_session(snapshot_method(), status="running")
                 except Exception:
                     logger.exception("Could not refresh persisted session expiry after configuration update")
     _event("configuration_updated", {"version": config_version, "fields": sorted(request.config.keys())})
