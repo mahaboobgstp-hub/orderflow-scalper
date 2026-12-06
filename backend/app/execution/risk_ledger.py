@@ -188,6 +188,9 @@ class SQLiteRiskLedger:
                     trigger_price REAL NOT NULL,
                     client_order_id TEXT NOT NULL UNIQUE,
                     exchange_order_id TEXT UNIQUE,
+                    exchange_symbol TEXT, exchange_side TEXT, exchange_type TEXT,
+                    exchange_trigger_price REAL, exchange_status TEXT,
+                    verified_at_ms INTEGER, verified_position_quantity REAL,
                     status TEXT NOT NULL CHECK(status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN','CANCELED','FAILED','TRIGGERED')),
                     failure_reason TEXT,
                     created_ms INTEGER NOT NULL,
@@ -242,13 +245,17 @@ class SQLiteRiskLedger:
                 if absent:
                     missing[table] = sorted(absent)
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if version > 4:
+            if version > 5:
                 raise RiskLedgerError(f"Risk ledger schema version {version} is newer than this code; fail closed.")
             if missing:
                 conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason='SCHEMA_MIGRATION_REQUIRED',updated_ms=? WHERE singleton_id=1",(self._now_ms(),))
                 conn.commit()
                 raise RiskLedgerError(f"Existing risk ledger schema is incompatible; manual migration and reconciliation required. Missing columns: {missing}")
-            conn.execute("PRAGMA user_version=4")
+            protection_columns = {row["name"] for row in conn.execute("PRAGMA table_info(risk_protective_orders)").fetchall()}
+            for name, sql_type in (("exchange_symbol","TEXT"),("exchange_side","TEXT"),("exchange_type","TEXT"),("exchange_trigger_price","REAL"),("exchange_status","TEXT"),("verified_at_ms","INTEGER"),("verified_position_quantity","REAL")):
+                if name not in protection_columns:
+                    conn.execute("ALTER TABLE risk_protective_orders ADD COLUMN " + name + " " + sql_type)
+            conn.execute("PRAGMA user_version=5")
 
     @staticmethod
     def _utc_day_start_ms(now_ms: int) -> int:
@@ -818,7 +825,7 @@ class SQLiteRiskLedger:
             conn.commit()
             return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
 
-    def confirm_protection(self, protection_id: str, *, exchange_order_id: str, exchange_status: str, now_ms: int | None = None) -> dict:
+    def confirm_protection(self, protection_id: str, *, exchange_order_id: str, exchange_status: str, verified_values: dict | None = None, position_quantity: float | None = None, now_ms: int | None = None) -> dict:
         order_id=str(exchange_order_id or "").strip()
         status=str(exchange_status or "").strip().upper()
         if status not in {"NEW","ACTIVE","WORKING"}:
@@ -833,7 +840,12 @@ class SQLiteRiskLedger:
             if not row["exchange_order_id"] or row["exchange_order_id"]!=order_id:
                 conn.rollback()
                 raise ReservationRejected("PROTECTIVE_EXCHANGE_ORDER_ID_MISMATCH")
-            conn.execute("UPDATE risk_protective_orders SET status='CONFIRMED',updated_ms=? WHERE protection_id=?",(ts,protection_id))
+            verified = verified_values or {}
+            if not verified.get("symbol") or not verified.get("side") or not verified.get("type") or verified.get("trigger_price") is None:
+                conn.rollback()
+                raise ReservationRejected("EXCHANGE_PROTECTION_EVIDENCE_REQUIRED")
+            conn.execute("UPDATE risk_protective_orders SET status='CONFIRMED',exchange_symbol=?,exchange_side=?,exchange_type=?,exchange_trigger_price=?,exchange_status=?,verified_at_ms=?,verified_position_quantity=?,updated_ms=? WHERE protection_id=?",
+                (str(verified["symbol"]).upper(),str(verified["side"]).upper(),str(verified["type"]).upper(),float(verified["trigger_price"]),status,ts,float(position_quantity or 0),ts,protection_id))
             conn.commit()
             return dict(conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone())
 

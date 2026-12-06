@@ -122,6 +122,32 @@ class BinanceDemoClient:
             raise BinanceDemoError("Binance Demo book-ticker bid/ask is invalid.")
         return result
 
+    async def create_user_data_listen_key(self) -> str:
+        self._require_credentials()
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(f"{self.base_url}/fapi/v1/listenKey", headers={"X-MBX-APIKEY": self.api_key})
+        if response.is_error:
+            raise BinanceDemoError(f"Binance Demo listenKey creation failed ({response.status_code}).")
+        payload = response.json()
+        key = str(payload.get("listenKey") or "").strip()
+        if not key:
+            raise BinanceDemoError("Binance Demo did not return a listenKey.")
+        return key
+
+    async def keepalive_user_data_listen_key(self, listen_key: str) -> None:
+        self._require_credentials()
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.put(f"{self.base_url}/fapi/v1/listenKey", params={"listenKey": listen_key}, headers={"X-MBX-APIKEY": self.api_key})
+        if response.is_error:
+            raise BinanceDemoError(f"Binance Demo listenKey keepalive failed ({response.status_code}).")
+
+    @staticmethod
+    def user_data_stream_url(listen_key: str) -> str:
+        key = str(listen_key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,256}", key):
+            raise BinanceDemoError("Invalid Binance Demo listenKey.")
+        return f"wss://demo-fstream.binance.com/ws/{key}"
+
     async def get_account(self) -> dict:
         return await self._signed_request(
             "GET",
@@ -192,6 +218,40 @@ class BinanceDemoClient:
                 )
             except BinanceDemoError:
                 raise ordinary_error
+
+    async def get_open_algo_orders(self, *, symbol: str | None = None) -> list:
+        params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
+        result = await self._signed_request("GET", "/fapi/v1/openAlgoOrders", params)
+        if not isinstance(result, list):
+            raise BinanceDemoError("Unexpected Binance Demo open Algo-order response shape.")
+        return [self._normalize_algo_order(row) for row in result if isinstance(row, dict)]
+
+    async def verify_protective_algo_order(self, *, symbol: str, algo_id: str | int,
+                                           expected_side: str, expected_type: str,
+                                           expected_trigger: float) -> dict:
+        """Independently read an acknowledged Algo order and verify its exchange values."""
+        sym = self._validate_symbol(symbol)
+        row = await self.get_algo_order(symbol=sym, algo_id=algo_id)
+        status = str(row.get("status", "")).upper()
+        try:
+            actual_trigger = float(row.get("stopPrice"))
+            expected = float(expected_trigger)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Binance protective order omitted a valid trigger price.") from exc
+        checks = {
+            "symbol": str(row.get("symbol", "")).upper() == sym,
+            "side": str(row.get("side", "")).upper() == str(expected_side).upper(),
+            "type": str(row.get("type", "")).upper() == str(expected_type).upper(),
+            "trigger_price": math.isfinite(actual_trigger) and math.isclose(actual_trigger, expected, rel_tol=1e-9, abs_tol=1e-10),
+            "status": status in {"NEW", "ACTIVE", "WORKING"},
+        }
+        if not all(checks.values()):
+            raise BinanceDemoError("Binance protective Algo order verification failed: " + ",".join(k for k,v in checks.items() if not v))
+        return {**row, "verified": True, "verified_values": {
+            "symbol": sym, "side": str(row.get("side")).upper(),
+            "type": str(row.get("type")).upper(), "trigger_price": actual_trigger,
+            "status": status, "algo_id": str(algo_id),
+        }}
 
     async def get_all_algo_orders(self, *, symbol: str, start_time_ms: int, end_time_ms: int, limit: int = 1000) -> list:
         """Read historical Binance Algo Service orders for a bounded audit window."""
