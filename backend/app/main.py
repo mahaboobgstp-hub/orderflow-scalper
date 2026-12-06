@@ -1453,6 +1453,9 @@ async def demo_risk_ledger_reset(request:DemoRiskResetRequest, x_control_token: 
         allowed_reset_reasons={"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE","RESTART_RECONCILIATION_INCOMPLETE","STARTUP_RECONCILIATION_REQUIRED"}
         if current_kill.get("reason") not in allowed_reset_reasons:
             raise HTTPException(status_code=409,detail="Kill switch reason is not an eligible reconciliation-only halt; it will not be cleared by this workflow.")
+        decision_kill=app.state.risk_management_engine.kill_switch_status()
+        if decision_kill.get("active") and decision_kill.get("reason") not in allowed_reset_reasons:
+            raise HTTPException(status_code=409,detail="Independent decision-engine kill switch is active for a non-reconciliation reason.")
         result=app.state.demo_risk_ledger.set_kill_switch(False,"OPERATOR_GUARDED_RESET_AFTER_VERIFIED_RECONCILIATION")
         # The Demo activation endpoint also halts the shared decision gate.
         # Clear that companion in-memory halt only after the durable Demo ledger
