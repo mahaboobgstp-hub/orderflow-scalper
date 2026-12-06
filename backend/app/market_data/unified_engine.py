@@ -77,10 +77,10 @@ class UnifiedMarketDataEngine:
             if topic.startswith("orderbook."):
                 typ=str(raw.get("type","")).lower()
                 if typ=="snapshot":
-                    b.bids.clear(); b.asks.clear(); self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
+                    b.bids.clear(); b.asks.clear(); self.apply(b.bids,data.get("b",[]),keep_highest=True); self.apply(b.asks,data.get("a",[]),keep_highest=False)
                     b.synchronized=bool(b.bids and b.asks); b.error=None if b.synchronized else "Empty snapshot"
                 elif typ=="delta":
-                    self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
+                    self.apply(b.bids,data.get("b",[]),keep_highest=True); self.apply(b.asks,data.get("a",[]),keep_highest=False)
                     b.synchronized=b.synchronized and b.error is None
                 b.sequence=self.as_int(data.get("u")) or b.sequence
                 self.touch(ex,b,ts); return {"type":"book_"+typ,"synchronized":b.synchronized}
