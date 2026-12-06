@@ -58,11 +58,11 @@ def test_persistent_demo_risk_ledger_api_is_authenticated_and_reset_guarded(monk
         status = client.get("/api/demo/risk-ledger/status", headers=headers)
         assert status.status_code == 200
         assert status.json()["kill_switch"]["active"] is True
-        activated = client.post("/api/demo/risk-ledger/kill-switch", headers=headers, json={"active": True, "reason": "API_TEST_HALT"})
+        activated = client.post("/api/demo/risk-ledger/kill-switch", headers=headers, json={"active": True, "reason": "RESTART_RECONCILIATION_INCOMPLETE"})
         assert activated.status_code == 200
         reset_without_confirmation = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": False})
         assert reset_without_confirmation.status_code == 400
-        reset = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
+        app.state.demo_risk_reconciliation = {\n            "complete": True,\n            "historical_breach_audit_complete": True,\n            "unresolved_historical_breach_count": 0,\n        }\n        reset = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert reset.status_code == 200
         assert reset.json()["execution_still_locked"] is True
         assert client.get("/api/demo/risk-ledger/status", headers=headers).json()["kill_switch"]["active"] is False
@@ -109,11 +109,11 @@ def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch, tmp_path):
         ledger = app.state.demo_risk_ledger
         ledger.set_kill_switch(False, "TEST_SETUP")
         ledger.reserve_entry(idempotency_key="reset-block", client_order_id="reset-block-order", symbol="ETHUSDT", side="BUY", quantity=0.01, entry_price=100000, stop_loss_price=95000, fee_rate=0.0, leverage=1, equity=10000, limits=RiskLimits())
-        ledger.set_kill_switch(True, "RESET_TEST")
+        ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
         blocked = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert blocked.status_code == 409
         ledger.release_confirmed("reset-block", reason="confirmed test cancellation", exchange_status="CANCELED", client_order_id="reset-block-order", reconciliation_id="reset-block-cancel-confirmation")
-        allowed = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
+        app.state.demo_risk_reconciliation = {\n            "complete": True,\n            "historical_breach_audit_complete": True,\n            "unresolved_historical_breach_count": 0,\n        }\n        allowed = client.post("/api/demo/risk-ledger/reset", headers=headers, json={"confirm_reset": True})
         assert allowed.status_code == 200
 
 
