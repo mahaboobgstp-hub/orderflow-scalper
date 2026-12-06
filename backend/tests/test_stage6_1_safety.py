@@ -637,3 +637,40 @@ def test_control_auth_check_is_authenticated_and_read_only(monkeypatch):
         assert valid.status_code == 200
         assert valid.json()["authenticated"] is True
         assert valid.json()["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
+
+
+@pytest.mark.asyncio
+async def test_binance_algo_order_is_independently_verified(monkeypatch):
+    client = BinanceDemoClient()
+    async def lookup(*, symbol, algo_id=None, client_algo_id=None):
+        assert symbol == "BTCUSDT"
+        assert str(algo_id) == "777"
+        return {
+            "orderId": "777", "symbol": "BTCUSDT", "side": "SELL",
+            "type": "STOP_MARKET", "stopPrice": "95000",
+            "status": "NEW",
+        }
+    monkeypatch.setattr(client, "get_algo_order", lookup)
+    verified = await client.verify_protective_algo_order(
+        symbol="BTCUSDT", algo_id="777", expected_side="SELL",
+        expected_type="STOP_MARKET", expected_trigger=95000,
+    )
+    assert verified["verified"] is True
+    assert verified["verified_values"]["algo_id"] == "777"
+
+
+@pytest.mark.asyncio
+async def test_binance_algo_order_verification_rejects_exchange_mismatch(monkeypatch):
+    client = BinanceDemoClient()
+    async def lookup(**kwargs):
+        return {
+            "orderId": "777", "symbol": "BTCUSDT", "side": "BUY",
+            "type": "TAKE_PROFIT_MARKET", "stopPrice": "96000",
+            "status": "CANCELED",
+        }
+    monkeypatch.setattr(client, "get_algo_order", lookup)
+    with pytest.raises(BinanceDemoError, match="verification failed"):
+        await client.verify_protective_algo_order(
+            symbol="BTCUSDT", algo_id="777", expected_side="SELL",
+            expected_type="STOP_MARKET", expected_trigger=95000,
+        )
