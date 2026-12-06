@@ -679,19 +679,19 @@ class DemoOrderService:
             item for item in positions
             if isinstance(item, dict) and str(item.get("symbol", "")).upper() == symbol
         ]
-        if len(matching_positions) != 1:
-            raise OrderRejected("Exchange position snapshot is missing or ambiguous for unknown-order reconciliation.")
-        amount = self._decimal(matching_positions[0].get("positionAmt", 0), "exchange position amount")
-        if abs(amount) > Decimal("1e-12"):
-            raise OrderRejected("A non-flat exchange position prevents unknown-order release.")
+        # Binance V3 /fapi/v3/positionRisk deliberately omits symbols that
+        # have neither a position nor an open order. Therefore an empty
+        # symbol result is a valid flat snapshot, not a missing response.
+        # Multiple rows can also occur in hedge mode; every returned side
+        # must be flat before this UNKNOWN reservation can be released.
+        for position in matching_positions:
+            amount = self._decimal(position.get("positionAmt", 0), "exchange position amount")
+            if abs(amount) > Decimal("1e-12"):
+                raise OrderRejected("A non-flat exchange position prevents unknown-order release.")
 
         open_orders = await self.client.get_open_orders(symbol=symbol)
-        if any(
-            isinstance(item, dict)
-            and str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
-            for item in open_orders
-        ):
-            raise OrderRejected("The unknown client order ID is still present in open orders.")
+        if open_orders:
+            raise OrderRejected("Exchange still has open standard or conditional orders for this symbol.")
 
         self.reconcile_entry_unknown(
             str(row["idempotency_key"]),
