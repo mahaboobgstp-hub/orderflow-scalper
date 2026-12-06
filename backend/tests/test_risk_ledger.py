@@ -453,8 +453,8 @@ def test_open_position_cannot_be_closed_until_protective_orders_are_canceled(led
     ledger.register_protection("close-protected", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="tp-close-protected", now_ms=NOW + 3)
     ledger.mark_protection_submitted("close-protected:STOP_LOSS", "stop-close-order", now_ms=NOW + 4)
     ledger.mark_protection_submitted("close-protected:TAKE_PROFIT", "tp-close-order", now_ms=NOW + 4)
-    ledger.confirm_protection("close-protected:STOP_LOSS", exchange_order_id="stop-close-order", exchange_status="NEW", now_ms=NOW + 5)
-    ledger.confirm_protection("close-protected:TAKE_PROFIT", exchange_order_id="tp-close-order", exchange_status="NEW", now_ms=NOW + 5)
+    ledger.confirm_protection("close-protected:STOP_LOSS", exchange_order_id="stop-close-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","trigger_price":95000}, position_quantity=0.01, now_ms=NOW + 5)
+    ledger.confirm_protection("close-protected:TAKE_PROFIT", exchange_order_id="tp-close-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","trigger_price":105000}, position_quantity=0.01, now_ms=NOW + 5)
     with pytest.raises(ReservationRejected, match="PROTECTIVE_ORDERS_NOT_CANCELED"):
         ledger.record_close("close-protected", net_pnl=0, now_ms=NOW + 6)
     ledger.cancel_protection_confirmed("close-protected:STOP_LOSS", exchange_status="CANCELED", now_ms=NOW + 7)
@@ -590,7 +590,7 @@ def test_fresh_schema_version_includes_protection_tables(tmp_path):
     with sqlite3.connect(path) as conn:
         version=conn.execute("PRAGMA user_version").fetchone()[0]
         tables={row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    assert version == 4
+    assert version == 5
     assert "risk_protective_orders" in tables
     assert "risk_protection_reconciliation_events" in tables
 
@@ -705,6 +705,8 @@ def test_restart_recovery_requires_exchange_recheck_even_for_previously_protecte
         "restart-open:STOP_LOSS",
         exchange_order_id="exchange-stop",
         exchange_status="NEW",
+        verified_values={"symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","trigger_price":95000},
+        position_quantity=0.01,
         now_ms=6,
     )
     ledger.register_protection(
@@ -720,6 +722,8 @@ def test_restart_recovery_requires_exchange_recheck_even_for_previously_protecte
         "restart-open:TAKE_PROFIT",
         exchange_order_id="exchange-tp",
         exchange_status="NEW",
+        verified_values={"symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","trigger_price":105000},
+        position_quantity=0.01,
         now_ms=9,
     )
     assert ledger.protection_status("restart-open")["protected"] is True
