@@ -42,6 +42,7 @@ export default function App() {
   const [apiBase, setApiBase] = useState(localStorage.getItem("ofs_api") || "");
   const [token, setToken] = useState(localStorage.getItem("ofs_token") || "");
   const [connected, setConnected] = useState(false);
+  const [controlAuthStatus, setControlAuthStatus] = useState("UNKNOWN");
   const [health, setHealth] = useState(null);
   const [marketObs, setMarketObs] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
@@ -134,7 +135,11 @@ export default function App() {
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
       setDemoAccount(p.status==="fulfilled" ? p.value : null);
-      if (controlStatus.status==="fulfilled") { setControl(controlStatus.value); setConfigDraft(prev => Object.keys(prev).length ? prev : (controlStatus.value.config || {})); }
+      if (controlStatus.status==="fulfilled") { setControl(controlStatus.value); setControlAuthStatus("VALID"); setConfigDraft(prev => Object.keys(prev).length ? prev : (controlStatus.value.config || {})); }
+      else {
+        const authError = controlStatus.reason?.message || "";
+        setControlAuthStatus(/invalid or missing control token/i.test(authError) ? "INVALID" : /control actions are disabled|CONTROL_API_TOKEN is not configured/i.test(authError) ? "NOT_CONFIGURED" : "UNVERIFIED");
+      }
       const controlEvents=controlLog.status==="fulfilled" ? controlLog.value.events || [] : [];
       const monitoringEvents=monitorLog.status==="fulfilled" ? (monitorLog.value.events || []).filter(evt=>evt.event!=="http_request") : [];
       setEvents([...controlEvents,...monitoringEvents].sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)).slice(0,100));
@@ -186,6 +191,29 @@ export default function App() {
     const phaseCTimer = setInterval(refreshPhaseCScanner, 45000);
     return () => { clearInterval(timer); clearInterval(scanTimer); clearInterval(phaseCTimer); };
   }, [apiBase, token]);
+
+  // Live Activity gets a lightweight runtime-status poll so completed scans
+  // appear promptly without waiting for the heavier 10-second dashboard refresh.
+  useEffect(() => {
+    if (page !== "live" || !base) return;
+    let active = true;
+    let inFlight = false;
+    const pollLiveRuntime = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const result = await api("/api/decision-engine/status");
+        if (active) setDecisionStatus(result);
+      } catch {
+        // Keep the last good scan visible during transient network failures.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void pollLiveRuntime();
+    const liveTimer = setInterval(pollLiveRuntime, 2000);
+    return () => { active = false; clearInterval(liveTimer); };
+  }, [page, apiBase, token]);
 
   async function command(cmd) {
     setBusy(true); setNotice("");
@@ -268,7 +296,7 @@ export default function App() {
   const displayEvents = useMemo(()=>events.slice(0,60),[events]);
 
   function header(title, subtitle) {
-    return <div className="page-heading"><div><p className="eyebrow">ORDERFLOW SCALPER · OPERATOR CONSOLE</p><h1>{title}</h1><p className="subtitle">{subtitle}</p></div><div className="live-badge"><span className={connected?"dot green":"dot red"}/>{connected?"API CONNECTED":"API OFFLINE"}</div></div>;
+    return <div className="page-heading"><div><p className="eyebrow">ORDERFLOW SCALPER · OPERATOR CONSOLE</p><h1>{title}</h1><p className="subtitle">{subtitle}</p></div><div className="live-badge"><span className={connected?"dot green":"dot red"}/>{connected?(controlAuthStatus==="VALID"?"API + CONTROL AUTHENTICATED":controlAuthStatus==="INVALID"?"API REACHABLE · CONTROL TOKEN INVALID":controlAuthStatus==="NOT_CONFIGURED"?"API REACHABLE · CONTROL TOKEN NOT CONFIGURED":"API REACHABLE · CONTROL AUTH UNVERIFIED"):"API OFFLINE"}</div></div>;
   }
   function stat(label, val, foot, tone="") {
     return <div className="stat-card"><span className="stat-label">{label}</span><strong className={tone}>{value(val)}</strong><small>{foot || ""}</small></div>;
@@ -536,7 +564,7 @@ export default function App() {
   function renderControls() {
     const cfg=control?.config||configDraft;
     return <>{header("Controls & Settings","Operator decisions sent to and validated by the backend")}
-      <div className="panel connection-panel"><h2>Backend Connection</h2><label>Backend API URL<input placeholder="https://your-backend-host" value={apiBase} onChange={e=>setApiBase(e.target.value)}/></label><label>Control API token<input type="password" placeholder="Backend CONTROL_API_TOKEN" value={token} onChange={e=>setToken(e.target.value)}/></label><div className="control-buttons"><button className="btn primary" onClick={refreshAll}>Test / Refresh Connection</button></div><p className="subtle">Token is saved in this browser's local storage. Configure CONTROL_API_TOKEN on your backend before using controls.</p></div>
+      <div className="panel connection-panel"><h2>Backend Connection</h2><label>Backend API URL<input placeholder="https://your-backend-host" value={apiBase} onChange={e=>setApiBase(e.target.value)}/></label><label>Control API token<input type="password" placeholder="Backend CONTROL_API_TOKEN" value={token} onChange={e=>{const next=e.target.value;setToken(next);localStorage.setItem("ofs_token",next);setControlAuthStatus("CHECKING");}}/></label><div className="control-buttons"><button className="btn primary" onClick={refreshAll}>Test / Refresh Connection</button></div><p className="subtle">Token is saved in this browser's local storage. Configure CONTROL_API_TOKEN on your backend before using controls.</p></div>
       <div className="panel"><div className="panel-title"><h2>Engine State</h2><span className="status-chip">{engineLabel}</span></div><p className="notice warning">Execution mode is Binance Futures Demo only. Automatic entries require server-side Demo execution enablement, verified PostgreSQL risk storage, a cleared persistent kill switch, and protected stop-loss/take-profit orders. Binance Live is not enabled.</p><div className="list-row"><b>Emergency risk halt</b><span className="status-chip">{control?.runtime?.risk_kill_switch?.active ? "ACTIVE — ENTRIES BLOCKED" : "CLEAR"}</span></div><div className="list-row"><b>Automatic Binance Demo execution</b><span className="status-chip">{control?.runtime?.automatic_exchange_order_execution ? "ENABLED" : "BLOCKED"}</span></div>{(control?.runtime?.automatic_demo_execution_blockers||[]).length>0&&<p className="subtle">Execution blockers: {(control.runtime.automatic_demo_execution_blockers||[]).join(", ")}</p>}{control?.runtime?.risk_kill_switch?.active && <button className="btn warn wide" onClick={resetEmergencyRiskHalt} disabled={busy||!connected||control?.runtime?.state!=="STOPPED"}>Reset Emergency Risk Halt (runtime must be stopped)</button>}<div className="control-buttons"><button className="btn primary" onClick={()=>command("START")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Start</button><button className="btn warn" onClick={()=>command("PAUSE")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Pause New Entries</button><button className="btn secondary" onClick={()=>command("RESUME")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Resume</button><button className="btn danger" onClick={()=>command("STOP")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Stop</button><button className="btn danger-outline" onClick={()=>command("EMERGENCY_HALT")} disabled={busy||!connected||!control?.autonomous_engine_integrated}>Emergency Halt</button></div></div>
       <div className="panel"><div className="panel-title"><h2>Trading Preferences</h2><span className="subtle">Saved to backend configuration only</span></div><div className="settings-grid"><label>Execution Mode<input value="Binance Futures Demo only" readOnly /></label><label>Trading Direction<select value={cfg.trading_direction||"BOTH"} onChange={e=>setConfigDraft(prev=>({...prev,trading_direction:e.target.value}))}><option value="BOTH">Long & Short</option><option value="LONG">Long Only</option><option value="SHORT">Short Only</option></select></label><label>Engine Session Duration<select value={Number(cfg.run_duration_seconds||604800)} onChange={e=>setConfigDraft(prev=>({...prev,run_duration_seconds:Number(e.target.value)}))}><option value={3600}>1 hour</option><option value={7200}>2 hours</option><option value={86400}>24 hours (1 day)</option><option value={604800}>7 days</option></select></label></div><p className="subtle">The selected duration is saved with your operator settings. Render restarts or service limits can interrupt a session; the duration does not guarantee uninterrupted hosting.</p><div className="notice warning">Only Binance Futures Demo is supported. Binance Live is not implemented or enabled.</div><div className="toggle-grid"><label className="toggle-row"><span>Persistent kill switch (checked = block automatic orders)</span><input type="checkbox" checked={demoStatus?.persistent_risk_ledger?.kill_switch_active!==false} disabled={busy||!connected||(demoStatus?.persistent_risk_ledger?.kill_switch_active!==false&&control?.runtime?.state!=="STOPPED")} onChange={e=>setPersistentDemoKillSwitch(e.target.checked)}/></label></div><p className="subtle">Unchecking is permitted only while the runtime is stopped and Binance Demo reconciliation confirms zero open positions and zero active reservations. If any check fails, the server keeps the kill switch ON.</p><div className="toggle-grid">{cfg.entry_mode==="AUTONOMOUS_DEMO"&&<label className="toggle-row"><span>Enable automatic Binance Demo orders</span><input type="checkbox" checked={Boolean(cfg.demo_auto_execution_enabled)} onChange={e=>setConfigDraft(prev=>({...prev,demo_auto_execution_enabled:e.target.checked}))}/></label>}<label className="toggle-row"><span>Market regime filter</span><input type="checkbox" checked={Boolean(cfg.market_regime_filter_enabled)} onChange={e=>setConfigDraft(prev=>({...prev,market_regime_filter_enabled:e.target.checked}))}/></label></div><h3 className="subsection-title">Strategy Enable / Disable</h3><div className="toggle-grid">{Object.entries(cfg.strategy_enabled||{}).map(([key,on])=><label className="toggle-row" key={key}><span>{key.replaceAll("_"," ")}</span><input type="checkbox" checked={Boolean(on)} onChange={e=>setConfigDraft(prev=>({...prev,strategy_enabled:{...(prev.strategy_enabled||cfg.strategy_enabled),[key]:e.target.checked}}))}/></label>)}</div><p className="subtle">These switches are persisted to Supabase when you save. An unchecked strategy remains disabled after a backend restart until you enable it and save again.</p><button className="btn primary wide" onClick={saveConfig} disabled={busy||!connected}>Save Operator Switches & Session Settings</button></div>
       <div className="panel"><div className="panel-title"><h2>Binance Demo Reconciliation</h2><span className="status-chip">{reconciliationResult?.complete ? "COMPLETE" : "REQUIRED / NOT CONFIRMED"}</span></div><p className="subtle">Checks actual Binance Demo positions, open orders, entry history and recorded stop-loss / take-profit protection against the durable PostgreSQL risk ledger. This operation does not submit new entry orders and never clears the persistent kill switch.</p><button className="btn primary wide" onClick={reconcileBinanceDemo} disabled={busy||!connected||control?.runtime?.state!=="STOPPED"}>{busy?"Reconciling…":"Reconcile Binance Demo Now"}</button>{control?.runtime?.state!=="STOPPED"&&<p className="subtle">Stop the runtime before running reconciliation.</p>}{reconciliationResult&&<><div className={"notice "+(reconciliationResult.complete?"success":"warning")}>{reconciliationResult.complete?"Reconciliation completed.":"Reconciliation incomplete. Review the unresolved items below."}</div><pre className="diagnostic">{JSON.stringify(reconciliationResult,null,2)}</pre></>}</div>
