@@ -715,7 +715,7 @@ async def test_restart_releases_reserved_entry_only_after_exchange_proves_absenc
         client_order_id="client-never-submitted",
         symbol="ICNTUSDT", side="BUY", quantity=10,
         entry_price=0.2, stop_loss_price=0.19,
-        leverage=2, equity=1000, now_ms=NOW,
+        leverage=2, equity=1000, now_ms=1796551730108,
     )
     client = AbsentReservedClient()
     service = DemoOrderService(client=client, risk_ledger=ledger)
