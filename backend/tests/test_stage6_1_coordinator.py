@@ -627,3 +627,67 @@ async def test_startup_reconciliation_reads_postgres_recovery_reservations_key(t
     assert result["reconciled"] == 1
     assert ledger.get_reservation("postgres-shape-unknown")["status"] == "RELEASED"
     assert ledger.kill_switch_status()["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_historical_breach_resolution_requires_closed_flat_and_no_open_orders(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "historical-resolution.sqlite3"))
+    ledger.reserve_entry(
+        idempotency_key="aria-historical-breach",
+        client_order_id="aria_historical_breach",
+        symbol="ARIAUSDT", side="SELL", quantity=2426,
+        entry_price=0.20544, stop_loss_price=0.20707,
+        leverage=20, equity=4975.24,
+    )
+    with ledger._connection() as conn:
+        conn.execute(
+            "UPDATE risk_reservations SET status='CLOSED', filled_quantity=2426, "
+            "filled_notional=498.39744, risk_breach_reason='TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL', "
+            "exchange_order_id='391457058' WHERE idempotency_key='aria-historical-breach'"
+        )
+        conn.commit()
+
+    class ContainmentClient:
+        api_key = "demo-key"
+        api_secret = "demo-secret"
+
+        def __init__(self, position="0", open_orders=None, algo_orders=None):
+            self.position = position
+            self.open_orders = open_orders or []
+            self.algo_orders = algo_orders or []
+
+        async def get_position_risk(self, *, symbol):
+            return [{"symbol": symbol, "positionAmt": self.position,
+                     "entryPrice": "0", "markPrice": "0", "unRealizedProfit": "0"}]
+
+        async def get_open_orders(self, *, symbol):
+            return self.open_orders
+
+        async def get_all_algo_orders(self, **kwargs):
+            return self.algo_orders
+
+    service = DemoOrderService(client=ContainmentClient(), risk_ledger=ledger)
+    with pytest.raises(OrderRejected, match="non-flat"):
+        await service.resolve_historical_breach(
+            idempotency_key="aria-historical-breach",
+            resolution_notes="Operator confirms incident investigated and contained.",
+        )
+
+    service.client.position = "0"
+    service.client.open_orders = [{"orderId": "still-open"}]
+    with pytest.raises(OrderRejected, match="open orders remain"):
+        await service.resolve_historical_breach(
+            idempotency_key="aria-historical-breach",
+            resolution_notes="Operator confirms incident investigated and contained.",
+        )
+
+    service.client.open_orders = []
+    result = await service.resolve_historical_breach(
+        idempotency_key="aria-historical-breach",
+        resolution_notes="Missing stop-loss confirmed. Position is flat and all orders are reconciled.",
+    )
+    assert result["resolution_status"] == "RESOLVED"
+    assert result["exchange_snapshot"]["exchange_position"]["positionAmt"] == "0"
+    assert result["exchange_snapshot"]["original_stop_loss_breach_preserved"] is True
+    assert ledger.get_reservation("aria-historical-breach")["risk_breach_reason"] == "TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL"
+    assert ledger.list_historical_breach_resolutions()[0]["resolution_status"] == "RESOLVED"
