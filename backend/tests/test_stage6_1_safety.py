@@ -640,3 +640,86 @@ def test_control_auth_check_is_authenticated_and_read_only(monkeypatch):
         assert valid.status_code == 200
         assert valid.json()["authenticated"] is True
         assert valid.json()["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
+
+
+
+@pytest.mark.asyncio
+async def test_unknown_reconciliation_accepts_empty_v3_position_rows_after_clean_order_and_trade_audits(tmp_path):
+    import time
+    from app.execution.risk_ledger import SQLiteRiskLedger
+
+    class FlatDemoClient:
+        async def get_all_orders(self, **kwargs):
+            return []
+        async def get_user_trades(self, **kwargs):
+            return []
+        async def get_position_risk(self, **kwargs):
+            # Binance V3 omits symbols with no position and no open orders.
+            return []
+        async def get_open_orders(self, **kwargs):
+            return []
+
+    now_ms = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "v3-flat-unknown.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    service = DemoOrderService(client=FlatDemoClient(), risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="v3-flat-unknown",
+        client_order_id="client-v3-flat-unknown",
+        symbol="AKEUSDT",
+        side="BUY",
+        quantity=100.0,
+        entry_price=0.5,
+        stop_loss_price=0.49,
+        leverage=1,
+        equity=10000,
+        fee_rate=0,
+        now_ms=now_ms,
+    )
+    service.mark_entry_unknown("v3-flat-unknown", now_ms=now_ms + 1)
+    row = ledger.get_reservation("v3-flat-unknown")
+
+    resolved = await service._resolve_unknown_if_exchange_confirms_absence(row)
+
+    assert resolved is True
+    assert ledger.get_reservation("v3-flat-unknown")["status"] == "RELEASED"
+
+
+@pytest.mark.asyncio
+async def test_unknown_reconciliation_still_blocks_nonflat_v3_position_rows(tmp_path):
+    import time
+    from app.execution.risk_ledger import SQLiteRiskLedger
+
+    class NonFlatDemoClient:
+        async def get_all_orders(self, **kwargs):
+            return []
+        async def get_user_trades(self, **kwargs):
+            return []
+        async def get_position_risk(self, **kwargs):
+            return [{"symbol": "AKEUSDT", "positionAmt": "100"}]
+        async def get_open_orders(self, **kwargs):
+            return []
+
+    now_ms = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "v3-nonflat-unknown.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    service = DemoOrderService(client=NonFlatDemoClient(), risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="v3-nonflat-unknown",
+        client_order_id="client-v3-nonflat-unknown",
+        symbol="AKEUSDT",
+        side="BUY",
+        quantity=100.0,
+        entry_price=0.5,
+        stop_loss_price=0.49,
+        leverage=1,
+        equity=10000,
+        fee_rate=0,
+        now_ms=now_ms,
+    )
+    service.mark_entry_unknown("v3-nonflat-unknown", now_ms=now_ms + 1)
+    row = ledger.get_reservation("v3-nonflat-unknown")
+
+    with pytest.raises(OrderRejected, match="non-flat exchange position"):
+        await service._resolve_unknown_if_exchange_confirms_absence(row)
+    assert ledger.get_reservation("v3-nonflat-unknown")["status"] == "UNKNOWN"
