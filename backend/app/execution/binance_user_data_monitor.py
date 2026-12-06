@@ -77,6 +77,8 @@ class BinanceDemoUserDataMonitor:
                                 await self._reconcile("USER_STREAM_" + event_type)
                             if event_type == "listenKeyExpired":
                                 break
+                        if not self._stop.is_set():
+                            await self.on_reconcile("USER_STREAM_DISCONNECTED")
                     finally:
                         keepalive.cancel()
                         try:
