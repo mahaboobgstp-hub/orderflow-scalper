@@ -1496,7 +1496,8 @@ async def demo_risk_ledger_reset(request:DemoRiskResetRequest, x_control_token: 
         if reconciliation.get("historical_breach_audit_complete") is not True or int(reconciliation.get("unresolved_historical_breach_count",1)) != 0:
             raise HTTPException(status_code=409,detail="All historical breach incidents must be resolved and re-audited before reset.")
         current_kill=status.get("kill_switch",{})
-        allowed_reset_reasons={"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE","RESTART_RECONCILIATION_INCOMPLETE","STARTUP_RECONCILIATION_REQUIRED"}
+        # OPERATOR_EMERGENCY_HALT may be cleared only through this explicit, authenticated, confirm_reset=true path after every reconciliation and flat-exposure guard above passes.
+        allowed_reset_reasons={"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE","RESTART_RECONCILIATION_INCOMPLETE","STARTUP_RECONCILIATION_REQUIRED","OPERATOR_EMERGENCY_HALT"}
         if current_kill.get("reason") not in allowed_reset_reasons:
             raise HTTPException(status_code=409,detail="Kill switch reason is not an eligible reconciliation-only halt; it will not be cleared by this workflow.")
         decision_kill=app.state.risk_management_engine.kill_switch_status()
