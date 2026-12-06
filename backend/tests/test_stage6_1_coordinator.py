@@ -710,6 +710,7 @@ async def test_restart_releases_reserved_entry_only_after_exchange_proves_absenc
             return []
 
     ledger = SQLiteRiskLedger()
+    ledger.set_kill_switch(False, "TEST_SETUP")
     ledger.reserve_entry(
         idempotency_key="reserved-never-submitted",
         client_order_id="client-never-submitted",
