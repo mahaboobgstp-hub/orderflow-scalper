@@ -25,6 +25,7 @@ class AutonomousPaperRuntime:
         self.demo_risk_storage_ready=False
         self._task=None; self._running=False; self._paused=False
         self._runtime_task_restart_count=0
+        self._supervisor_restart_delay_seconds=1.0
         self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
         self._run_deadline_monotonic=None; self._run_remaining_seconds=float(self._run_duration_seconds)
         self._run_expires_at=None; self._stop_reason=None
@@ -146,7 +147,7 @@ class AutonomousPaperRuntime:
                 break
             self._runtime_task_restart_count += 1
             logger.error("Autonomous scanner loop ended while session remained active; restarting loop (restart=%s)", self._runtime_task_restart_count)
-            await asyncio.sleep(min(5.0, self._remaining_run_seconds()))
+            await asyncio.sleep(min(self._supervisor_restart_delay_seconds, self._remaining_run_seconds()))
 
     def pause(self):
         if not self._running: raise RuntimeError("Engine is stopped; START it before PAUSE.")
