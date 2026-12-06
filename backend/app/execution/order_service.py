@@ -520,10 +520,15 @@ class DemoOrderService:
                     self.mark_protection_unknown(f"{idempotency_key}:{role}")
                     raise OrderRejected(f"{role} acknowledgement is not an active confirmed order.")
                 self.mark_protection_submitted(f"{idempotency_key}:{role}", str(protection_order_id))
+                order_type = "STOP_MARKET" if role == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+                verified = await self.client.verify_protective_algo_order(
+                    symbol=sym, algo_id=str(protection_order_id), expected_side=exit_side,
+                    expected_type=order_type, expected_trigger=trigger,
+                )
                 self.confirm_protection(
                     f"{idempotency_key}:{role}",
                     exchange_order_id=str(protection_order_id),
-                    exchange_status=str(result["status"]),
+                    exchange_status=str(verified["status"]),
                 )
             except Exception as exc:
                 try:
@@ -532,7 +537,47 @@ class DemoOrderService:
                     if row and row["status"] in {"PLANNED", "SUBMITTED"}:
                         self.mark_protection_unknown(f"{idempotency_key}:{role}")
                 finally:
-                    raise OrderRejected(f"{role} placement/confirmation failed; position remains reserved and durable halt is required.") from exc
+                    # Fail closed, then attempt a verified reduce-only emergency close.
+                    try:
+                        self.risk_ledger.set_kill_switch(True, f"PROTECTION_FAILURE:{idempotency_key}:{role}")
+                        live = await self.client.get_position_risk(symbol=sym)
+                        matches = [p for p in live if str(p.get("symbol", "")).upper() == sym]
+                        if len(matches) != 1:
+                            raise OrderRejected("Emergency close could not establish a unique exchange position.")
+                        amount = self._decimal(matches[0].get("positionAmt", 0), "emergency position amount")
+                        expected_amount = self._decimal(position.get("filled_quantity", 0), "filled quantity")
+                        signed_expected = expected_amount if direction == "BUY" else -expected_amount
+                        tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
+                        if abs(amount - signed_expected) > tolerance:
+                            raise OrderRejected("Emergency close position does not match the durable filled quantity.")
+                        if abs(amount) > tolerance:
+                            emergency = await self.client.close_position_market_order(
+                                symbol=sym, position_side=position_side, side=exit_side,
+                                quantity=float(abs(amount)),
+                                client_order_id=f"{client_order_id[:24]}_EMERGENCY",
+                            )
+                            emergency_id = emergency.get("orderId")
+                            executed = self._decimal(emergency.get("executedQty", 0), "emergency close quantity")
+                            if emergency_id is None or str(emergency.get("status", "")).upper() != "FILLED" or executed + tolerance < abs(amount):
+                                raise OrderRejected("Emergency reduce-only close was not fully acknowledged.")
+                            after = await self.client.get_position_risk(symbol=sym)
+                            after_matches = [p for p in after if str(p.get("symbol", "")).upper() == sym]
+                            if len(after_matches) != 1 or abs(self._decimal(after_matches[0].get("positionAmt", 0), "post-emergency position")) > tolerance:
+                                raise OrderRejected("Binance did not confirm a flat position after emergency close.")
+                        # Cancel any protective orders already accepted for this position.
+                        for item in self.risk_ledger.protection_status(idempotency_key).get("orders", []):
+                            if item.get("exchange_order_id"):
+                                try:
+                                    await self.client.cancel_algo_order(symbol=sym, algo_id=item["exchange_order_id"])
+                                except Exception:
+                                    pass
+                    except Exception as close_exc:
+                        try:
+                            self.risk_ledger.set_kill_switch(True, f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
+                        except Exception:
+                            pass
+                        raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; persistent halt remains active: {close_exc}") from exc
+                    raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed and persistent halt remains active.") from exc
 
         coverage = self.protection_status(idempotency_key)
         if not coverage.get("protected"):
