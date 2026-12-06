@@ -764,7 +764,7 @@ async def test_protective_order_timeout_or_cancellation_forces_verified_emergenc
     with pytest.raises(OrderRejected, match="emergency reduce-only close was confirmed"):
         await service.execute_protected_demo_order(
             idempotency_key=f"protection-failure-{failed_role}",
-            client_order_id=f"entry_protection_failure_{failed_role.lower()}",
+            client_order_id=("entry_prot_fail_sl" if failed_role == "STOP_MARKET" else "entry_prot_fail_tp"),
             symbol="BTCUSDT", side="BUY", quantity=0.01,
             entry_price=100000, stop_loss_price=95000,
             take_profit_price=105000, leverage=1, equity=12000,
