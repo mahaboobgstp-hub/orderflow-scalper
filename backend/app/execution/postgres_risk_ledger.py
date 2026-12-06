@@ -168,7 +168,7 @@ class PostgresRiskLedger:
     def confirm_protection(self, protection_id, *, exchange_order_id, exchange_status, verified_values, position_quantity, now_ms=None):
         payload={"protection_id":protection_id,"exchange_order_id":exchange_order_id,"exchange_status":exchange_status,
                  "verified_values":verified_values,"position_quantity":position_quantity,"now_ms":now_ms}
-        return self._rpc("execution_risk_confirm_protection_verified", {"p_payload":payload})
+        return self._rpc("execution_risk_confirm_protection_verified", payload)
 
     def mark_protection_unknown(self, protection_id, now_ms=None):
         return self._transition("mark_protection_unknown", protection_id=protection_id, now_ms=now_ms)
