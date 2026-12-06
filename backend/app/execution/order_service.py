@@ -491,6 +491,19 @@ class DemoOrderService:
 
         exit_side = "SELL" if direction == "BUY" else "BUY"
         position_side = "LONG" if direction == "BUY" else "SHORT"
+        # Verify the actual Binance position quantity before attaching closePosition exits.
+        live_positions = await self.client.get_position_risk(symbol=sym)
+        live_matches = [p for p in live_positions if str(p.get("symbol", "")).upper() == sym]
+        if len(live_matches) != 1:
+            self.risk_ledger.set_kill_switch(True, f"PROTECTION_POSITION_SNAPSHOT_AMBIGUOUS:{idempotency_key}")
+            raise OrderRejected("Cannot attach protection without one authoritative Binance position row.")
+        live_amount = self._decimal(live_matches[0].get("positionAmt", 0), "live position amount")
+        expected_amount = self._decimal(position.get("filled_quantity", 0), "durable filled quantity")
+        signed_expected = expected_amount if direction == "BUY" else -expected_amount
+        position_tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
+        if expected_amount <= 0 or abs(live_amount - signed_expected) > position_tolerance:
+            self.risk_ledger.set_kill_switch(True, f"PROTECTION_POSITION_COVERAGE_MISMATCH:{idempotency_key}")
+            raise OrderRejected("Binance live position quantity does not match the filled quantity; protection coverage cannot be certified.")
         actual_entry = float(position["entry_price"])
         protection_specs = (
             ("STOP_LOSS", float(stop), "STOP"),
