@@ -310,6 +310,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             raise HTTPException(status_code=503, detail=f"Could not persist operator configuration; settings were not applied ({type(exc).__name__}).") from exc
     if runtime is not None:
         runtime.apply_config(state["config"])
+# Runtime session recovery is persisted only when the concrete runtime supports it.
         status_method = getattr(runtime, "status", None)
         snapshot_method = getattr(runtime, "session_snapshot", None)
         if callable(status_method) and callable(snapshot_method) and status_method().get("state") == "RUNNING":
