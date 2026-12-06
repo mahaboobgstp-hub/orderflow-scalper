@@ -1083,11 +1083,39 @@ class DemoOrderService:
                         trade_qty_matches = abs(trade_qty - exchange_qty) <= max(Decimal("1e-10"), exchange_qty * Decimal("1e-8"))
                         trade_quote_matches = abs(trade_quote - exchange_quote) <= max(Decimal("1e-8"), exchange_quote * Decimal("1e-8"))
                         item["trade_history_audit"] = "MATCHED" if trade_qty_matches and trade_quote_matches else "MISMATCH"
-                        start_ms = max(0, int(breach.get("created_ms") or 0))
-                        end_ms = max(start_ms, int(breach.get("updated_ms") or int(time.time() * 1000)))
+                        reservation_created_ms = int(breach.get("created_ms") or 0)
+                        reservation_updated_ms = int(breach.get("updated_ms") or 0)
+                        # Search a wider bounded window around the trade, rather
+                        # than only the reservation timestamps. Protective Algo
+                        # orders can be created before/after ledger transitions.
+                        now_ms = int(time.time() * 1000)
+                        if reservation_created_ms <= 0:
+                            raise OrderRejected("Historical breach has no trustworthy creation timestamp.")
+                        start_ms = max(0, reservation_created_ms - 24 * 60 * 60 * 1000)
+                        end_ms = min(now_ms, max(reservation_updated_ms, reservation_created_ms + 24 * 60 * 60 * 1000))
+                        item["algo_history_window"] = {"start_time_ms": start_ms, "end_time_ms": end_ms}
                         algo_orders = await self.client.get_all_algo_orders(symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
                         if len(algo_orders) >= 1000:
                             raise OrderRejected("Historical Algo Service order history is truncated.")
+                        item["algo_history_count"] = len(algo_orders)
+                        item["algo_history_types"] = sorted({
+                            str(x.get("type") or x.get("orderType") or "UNKNOWN").upper()
+                            for x in algo_orders if isinstance(x, dict)
+                        })
+                        # Keep a bounded, non-secret evidence summary for every
+                        # returned Algo order so an unexpected schema/type or
+                        # side does not silently disappear from the audit.
+                        item["algo_history_evidence"] = [{
+                            "algo_id": str(x.get("orderId") or x.get("algoId") or ""),
+                            "type": str(x.get("type") or x.get("orderType") or ""),
+                            "side": str(x.get("side") or ""),
+                            "status": str(x.get("status") or x.get("algoStatus") or ""),
+                            "trigger_price": str(x.get("stopPrice") or x.get("triggerPrice") or ""),
+                            "quantity": str(x.get("quantity") or ""),
+                            "create_time_ms": x.get("createTime"),
+                            "update_time_ms": x.get("updateTime"),
+                            "trigger_time_ms": x.get("triggerTime"),
+                        } for x in algo_orders[:100]]
                         expected_side = "BUY" if item["side"] == "SELL" else "SELL"
                         entry_avg = (trade_quote / trade_qty) if trade_qty > 0 else Decimal("0")
                         candidates = []
