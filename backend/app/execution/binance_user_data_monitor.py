@@ -1,0 +1,109 @@
+import asyncio
+import json
+import logging
+from urllib.parse import urlparse
+
+import websockets
+
+logger = logging.getLogger("orderflow-scalper.binance-user-stream")
+
+
+class BinanceDemoUserDataMonitor:
+    """Demo-only private order event stream; every reconnect forces REST reconciliation."""
+
+    def __init__(self, *, client, on_reconcile, reconnect_delay: float = 3.0):
+        self.client = client
+        self.on_reconcile = on_reconcile
+        self.reconnect_delay = max(1.0, min(30.0, float(reconnect_delay)))
+        self._stop = asyncio.Event()
+        self._task = None
+        self._listen_key = None
+        self.last_event = None
+        self.connected = False
+        self.last_error = None
+
+    async def start(self):
+        if self._task and not self._task.done():
+            return
+        self._stop.clear()
+        self._task = asyncio.create_task(self.run(), name="binance-demo-user-data-stream")
+
+    async def stop(self):
+        self._stop.set()
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        self.connected = False
+
+    async def _reconcile(self, reason: str):
+        try:
+            result = await self.on_reconcile(reason)
+            if not isinstance(result, dict) or result.get("complete") is not True:
+                raise RuntimeError("REST exchange reconciliation did not complete")
+            self.last_error = None
+        except Exception as exc:
+            self.last_error = type(exc).__name__
+            logger.exception("Binance Demo user-stream reconciliation failed; execution must remain halted")
+            try:
+                self.client  # retain explicit client ownership; halt is performed by callback/service
+            finally:
+                raise
+
+    async def run(self):
+        while not self._stop.is_set():
+            try:
+                self._listen_key = await self.client.create_user_data_listen_key()
+                await self._reconcile("USER_STREAM_CONNECT")
+                url = self.client.user_data_stream_url(self._listen_key)
+                parsed = urlparse(url)
+                if parsed.scheme != "wss" or parsed.hostname != "demo-fstream.binance.com":
+                    raise RuntimeError("Unsafe Binance Demo user-stream host")
+                self.connected = True
+                async with websockets.connect(url, ping_interval=20, ping_timeout=20, close_timeout=5) as socket:
+                    keepalive = asyncio.create_task(self._keepalive())
+                    try:
+                        async for raw in socket:
+                            if self._stop.is_set():
+                                break
+                            event = json.loads(raw)
+                            if not isinstance(event, dict):
+                                continue
+                            event_type = str(event.get("e") or "")
+                            self.last_event = {"event": event_type, "event_time": event.get("E")}
+                            if event_type in {"ORDER_TRADE_UPDATE", "ACCOUNT_UPDATE", "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"}:
+                                await self._reconcile("USER_STREAM_" + event_type)
+                            if event_type == "listenKeyExpired":
+                                break
+                    finally:
+                        keepalive.cancel()
+                        try:
+                            await keepalive
+                        except asyncio.CancelledError:
+                            pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = type(exc).__name__
+                logger.warning("Binance Demo user stream disconnected; REST reconciliation required: %s", type(exc).__name__)
+            finally:
+                self.connected = False
+            if not self._stop.is_set():
+                await asyncio.sleep(self.reconnect_delay)
+
+    async def _keepalive(self):
+        while not self._stop.is_set() and self._listen_key:
+            await asyncio.sleep(30 * 60)
+            if not self._stop.is_set():
+                await self.client.keepalive_user_data_listen_key(self._listen_key)
+
+    def status(self):
+        return {
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "connected": self.connected,
+            "last_event": self.last_event,
+            "last_error": self.last_error,
+            "reconciliation_on_connect_and_events": True,
+        }
