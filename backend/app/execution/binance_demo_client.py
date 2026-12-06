@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import math
@@ -37,45 +38,57 @@ class BinanceDemoClient:
     ) -> dict:
         self._require_credentials()
 
-        payload = {
-            **params,
-            "timestamp": int(time.time() * 1000),
-            "recvWindow": 5000,
-        }
-
-        query = urlencode(payload)
-        signature = hmac.new(
-            self.api_secret.encode("utf-8"),
-            query.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-
-        url = f"{self.base_url}{path}?{query}&signature={signature}"
         headers = {"X-MBX-APIKEY": self.api_key}
 
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.request(
-                    method,
-                    url,
-                    headers=headers,
-                )
-        except httpx.TimeoutException as exc:
-            raise BinanceDemoError("Binance Demo request timed out; order state may be unknown and must be reconciled before retry.") from exc
-        except httpx.RequestError as exc:
-            raise BinanceDemoError("Binance Demo network request failed; order state may be unknown and must be reconciled before retry.") from exc
+        # Retry only read-only requests: POST/DELETE outcomes can be ambiguous.
+        attempts = 3 if method.upper() == "GET" else 1
+        response = None
+        last_error = None
+        for attempt in range(attempts):
+            # Rebuild timestamp and signature for every attempt. A connection
+            # timeout can consume most of recvWindow, so reusing the old signed
+            # timestamp would turn a recovered connection into a timestamp error.
+            payload = {**params, "timestamp": int(time.time() * 1000), "recvWindow": 5000}
+            query = urlencode(payload)
+            signature = hmac.new(
+                self.api_secret.encode("utf-8"),
+                query.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            url = f"{self.base_url}{path}?{query}&signature={signature}"
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=12.0)) as client:
+                    response = await client.request(method, url, headers=headers)
+                break
+            except httpx.TimeoutException as exc:
+                last_error = exc
+                if attempt + 1 >= attempts:
+                    raise BinanceDemoError(
+                        f"Binance Demo {method.upper()} {path} timed out after {attempts} safe attempt(s)."
+                    ) from exc
+            except httpx.RequestError as exc:
+                last_error = exc
+                if attempt + 1 >= attempts:
+                    raise BinanceDemoError(
+                        f"Binance Demo {method.upper()} {path} network failure after {attempts} safe attempt(s): {type(exc).__name__}."
+                    ) from exc
+            if attempt + 1 < attempts:
+                await asyncio.sleep(0.4 * (2 ** attempt))
+        if response is None:
+            raise BinanceDemoError(f"Binance Demo {method.upper()} {path} request failed.") from last_error
 
         if response.is_error:
             try:
                 detail = response.json()
             except ValueError:
                 detail = response.text[:500]
-
             raise BinanceDemoError(
-                f"Binance Demo API error ({response.status_code}): {detail}"
+                f"Binance Demo API error for {path} ({response.status_code}): {detail}"
             )
-
-        return response.json()
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise BinanceDemoError(f"Binance Demo {path} returned invalid JSON.") from exc
     async def _public_get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self.base_url}{path}"
 
@@ -123,11 +136,18 @@ class BinanceDemoClient:
         return result
 
     async def get_account(self) -> dict:
-        return await self._signed_request(
-            "GET",
-            "/fapi/v2/account",
-            {},
-        )
+        # Binance recommends Account Information V3 as the replacement for V2.
+        result = await self._signed_request("GET", "/fapi/v3/account", {})
+        if not isinstance(result, dict):
+            raise BinanceDemoError("Binance Demo account response must be an object.")
+        for field in ("totalWalletBalance", "totalMarginBalance"):
+            try:
+                value = float(result[field])
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise BinanceDemoError(f"Binance Demo account response is missing valid {field}.") from exc
+            if not math.isfinite(value) or value < 0:
+                raise BinanceDemoError(f"Binance Demo account response has invalid {field}.")
+        return result
 
     @staticmethod
     def _validate_symbol(symbol: str) -> str:
@@ -426,9 +446,10 @@ class BinanceDemoClient:
 
     async def get_position_risk(self, *, symbol: str | None = None) -> list:
         params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
-        result = await self._signed_request("GET", "/fapi/v2/positionRisk", params)
-        if not isinstance(result, list):
-            raise BinanceDemoError("Unexpected position-risk response shape.")
+        # V3 returns symbols with positions/open orders, enough for exposure reconciliation.
+        result = await self._signed_request("GET", "/fapi/v3/positionRisk", params)
+        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
+            raise BinanceDemoError("Unexpected Binance Demo V3 position-risk response shape.")
         return result
 
     async def get_user_trades(self, *, symbol: str, order_id: str | int | None = None,

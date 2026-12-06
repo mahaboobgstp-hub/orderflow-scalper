@@ -135,3 +135,57 @@ async def test_demo_set_leverage_accepts_125_when_exchange_confirms(monkeypatch)
     monkeypatch.setattr(client, "_signed_request", signed)
     result = await client.set_leverage(symbol="BTCUSDT", leverage=125)
     assert result["leverage"] == 125
+
+
+@pytest.mark.asyncio
+async def test_demo_account_snapshot_uses_v3_and_validates_equity_fields(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def signed(method, path, params):
+        calls.append((method, path, params))
+        return {"totalWalletBalance": "100.0", "totalMarginBalance": "102.5", "assets": []}
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    result = await client.get_account()
+    assert result["totalWalletBalance"] == "100.0"
+    assert calls == [("GET", "/fapi/v3/account", {})]
+
+
+@pytest.mark.asyncio
+async def test_demo_account_snapshot_rejects_invalid_equity(monkeypatch):
+    client = BinanceDemoClient()
+
+    async def signed(*args, **kwargs):
+        return {"totalWalletBalance": "NaN", "totalMarginBalance": "100"}
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    with pytest.raises(BinanceDemoError, match="invalid totalWalletBalance"):
+        await client.get_account()
+
+
+@pytest.mark.asyncio
+async def test_demo_position_risk_uses_v3_and_requires_list(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def signed(method, path, params):
+        calls.append((method, path, params))
+        return [{"symbol": "BTCUSDT", "positionAmt": "0", "entryPrice": "0"}]
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    result = await client.get_position_risk()
+    assert result[0]["symbol"] == "BTCUSDT"
+    assert calls == [("GET", "/fapi/v3/positionRisk", {})]
+
+
+@pytest.mark.asyncio
+async def test_demo_position_risk_rejects_malformed_response(monkeypatch):
+    client = BinanceDemoClient()
+
+    async def signed(*args, **kwargs):
+        return {"symbol": "BTCUSDT"}
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    with pytest.raises(BinanceDemoError, match="V3 position-risk"):
+        await client.get_position_risk()
