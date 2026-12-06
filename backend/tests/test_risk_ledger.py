@@ -437,8 +437,8 @@ def test_protective_orders_must_both_be_confirmed_to_mark_position_protected(led
     assert stop["status"] == take["status"] == "PLANNED"
     ledger.mark_protection_submitted("protected:STOP_LOSS", "stop-order", now_ms=NOW + 4)
     ledger.mark_protection_submitted("protected:TAKE_PROFIT", "tp-order", now_ms=NOW + 4)
-    ledger.confirm_protection("protected:STOP_LOSS", exchange_order_id="stop-order", exchange_status="NEW", now_ms=NOW + 5)
-    ledger.confirm_protection("protected:TAKE_PROFIT", exchange_order_id="tp-order", exchange_status="NEW", now_ms=NOW + 5)
+    ledger.confirm_protection("protected:STOP_LOSS", exchange_order_id="stop-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","trigger_price":95}, position_quantity=1, now_ms=NOW + 5)
+    ledger.confirm_protection("protected:TAKE_PROFIT", exchange_order_id="tp-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","trigger_price":105}, position_quantity=1, now_ms=NOW + 5)
     coverage = ledger.protection_status("protected")
     assert coverage["protected"] is True
     assert coverage["missing_roles"] == []
