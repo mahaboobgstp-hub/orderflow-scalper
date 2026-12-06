@@ -1022,17 +1022,23 @@ class DemoOrderService:
                     if protection.get("missing_roles"):
                         raise OrderRejected("Persisted stop-loss/take-profit protection plan is incomplete.")
                     for item in protection["orders"]:
-                        exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
-                        protection_status = str(exchange_order.get("status") or "").upper()
-                        exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
-                        if not exchange_id:
-                            raise OrderRejected("Protective exchange reconciliation omitted orderId.")
+                        if not item.get("exchange_order_id"):
+                            raise OrderRejected("Persisted protective order has no Binance Algo order ID.")
+                        expected_type = "STOP_MARKET" if item["role"] == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+                        verified = await self.client.verify_protective_algo_order(
+                            symbol=symbol, algo_id=item["exchange_order_id"],
+                            expected_side=item["side"], expected_type=expected_type,
+                            expected_trigger=float(item["trigger_price"]),
+                        )
+                        stored = item.get("exchange_trigger_price")
+                        if stored is None or not math.isclose(float(stored), float(verified["verified_values"]["trigger_price"]), rel_tol=1e-9, abs_tol=1e-10):
+                            raise OrderRejected("Restart protection evidence does not match the persisted exchange verification record.")
                         self.reconcile_protection(
                             item["protection_id"],
-                            reconciliation_id=f"RESTART:{item['protection_id']}:{protection_status}:{exchange_id or item['client_order_id']}",
+                            reconciliation_id=f"RESTART:{item['protection_id']}:{verified['status']}:{item['exchange_order_id']}",
                             client_order_id=item["client_order_id"],
-                            exchange_status=protection_status,
-                            exchange_order_id=exchange_id,
+                            exchange_status=verified["status"],
+                            exchange_order_id=item["exchange_order_id"],
                         )
                     if not self.protection_status(key).get("protected"):
                         raise OrderRejected("Exchange does not confirm both active protective orders.")
