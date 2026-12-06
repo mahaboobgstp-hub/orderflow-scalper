@@ -637,7 +637,7 @@ async def test_historical_breach_resolution_requires_closed_flat_and_no_open_ord
         client_order_id="aria_historical_breach",
         symbol="ARIAUSDT", side="SELL", quantity=2426,
         entry_price=0.20544, stop_loss_price=0.20707,
-        leverage=20, equity=4975.24,
+        leverage=5, equity=4975.24,
     )
     with ledger._connection() as conn:
         conn.execute(
