@@ -70,6 +70,29 @@ class OrderFlowRepository:
         open_positions = await self.db.select("positions", columns="id,symbol,side,quantity,entry_price,mark_price,stop_loss,take_profit,trailing_stop_price,trailing_take_profit_price,position_data,opened_at", filters={"status":"eq.OPEN"}, limit=500)
         return {"snapshot": (state_rows[0].get("state_json") if state_rows else {}) or {}, "open_positions": open_positions or []}
 
+    async def load_runtime_session(self) -> dict[str, Any] | None:
+        """Read the last operator-authorized runtime session intent after a process restart."""
+        rows = await self.db.select(
+            "engine_state", columns="state_json,updated_at",
+            limit=1, order="updated_at.desc"
+        )
+        if not rows:
+            return None
+        state_json = rows[0].get("state_json") or {}
+        session = state_json.get("runtime_session") if isinstance(state_json, dict) else None
+        return session if isinstance(session, dict) else None
+
+    async def save_runtime_session(self, session: dict[str, Any], *, status: str | None = None) -> bool:
+        """Persist session intent in the existing singleton engine-state JSON document."""
+        if not isinstance(session, dict):
+            return False
+        return await self.engine_state(
+            mode="BINANCE_FUTURES_DEMO_ONLY",
+            status=status or str(session.get("state", "stopped")).lower(),
+            execution_enabled=False,
+            state={"runtime_session": session, "live_execution_enabled": False},
+        )
+
     async def save_paper_state(self, snapshot: dict[str, Any]) -> bool:
         return await self.engine_state(mode="DEMO_PAPER_ONLY", status="running", execution_enabled=False, state={"paper_account":snapshot})
 
