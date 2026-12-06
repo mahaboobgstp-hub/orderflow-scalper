@@ -213,6 +213,19 @@ class SQLiteRiskLedger:
                 INSERT OR IGNORE INTO risk_control_state(singleton_id,kill_switch_active,kill_switch_reason,updated_ms)
                 VALUES(1,1,'SAFE_DEFAULT_UNINITIALIZED',0);
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS risk_breach_resolutions (
+                    idempotency_key TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    breach_reason TEXT NOT NULL,
+                    resolution_status TEXT NOT NULL CHECK(resolution_status='RESOLVED'),
+                    resolution_notes TEXT NOT NULL,
+                    exchange_snapshot TEXT NOT NULL,
+                    resolved_by TEXT NOT NULL,
+                    resolved_at_ms INTEGER NOT NULL,
+                    FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
+                )
+            """)
             required_columns = {
                 "risk_reservations": {"idempotency_key","client_order_id","symbol","side","quantity","entry_price","stop_loss_price","fee_rate","equity","max_daily_loss_cash","max_total_exposure_cash","max_total_open_risk_cash","max_position_notional_cash","max_risk_per_trade_cash","max_consecutive_losses","risk_breach_reason","notional","risk_cash","filled_quantity","filled_notional","filled_risk_cash","leverage","status","exchange_order_id","created_ms","updated_ms"},
                 "risk_closed_trades": {"idempotency_key","symbol","net_pnl","closed_ms"},
@@ -1028,6 +1041,50 @@ class SQLiteRiskLedger:
                 "SELECT * FROM risk_reservations WHERE risk_breach_reason IS NOT NULL AND risk_breach_reason<>'' ORDER BY updated_ms"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def list_historical_breach_resolutions(self) -> list[dict[str, Any]]:
+        import json
+        with self._connection() as conn:
+            rows = conn.execute("SELECT * FROM risk_breach_resolutions ORDER BY resolved_at_ms").fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["exchange_snapshot"] = json.loads(item["exchange_snapshot"])
+            result.append(item)
+        return result
+
+    def record_historical_breach_resolution(self, *, idempotency_key, symbol, breach_reason,
+                                            resolution_notes, exchange_snapshot,
+                                            resolved_by="authenticated_control_operator"):
+        import json
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            reservation = conn.execute(
+                "SELECT status,symbol,risk_breach_reason FROM risk_reservations WHERE idempotency_key=?",
+                (idempotency_key,),
+            ).fetchone()
+            if not reservation or reservation["status"] != "CLOSED" or not reservation["risk_breach_reason"]:
+                raise ReservationRejected("Only a closed reservation with a recorded breach can be resolved.")
+            if reservation["symbol"].upper() != str(symbol).upper() or reservation["risk_breach_reason"] != breach_reason:
+                raise ReservationRejected("Historical breach identity does not match the durable ledger.")
+            existing = conn.execute("SELECT * FROM risk_breach_resolutions WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+            snapshot = json.dumps(exchange_snapshot, sort_keys=True)
+            if existing:
+                if existing["exchange_snapshot"] == snapshot and existing["resolution_notes"] == resolution_notes:
+                    conn.commit()
+                    return dict(existing)
+                raise ReservationRejected("Historical breach resolution already exists with different evidence.")
+            now = self._now_ms()
+            conn.execute(
+                "INSERT INTO risk_breach_resolutions VALUES(?,?,?,?,?,?,?,?)",
+                (idempotency_key, str(symbol).upper(), breach_reason, "RESOLVED",
+                 resolution_notes, snapshot, resolved_by, now),
+            )
+            conn.commit()
+        return {"idempotency_key": idempotency_key, "symbol": str(symbol).upper(),
+                "breach_reason": breach_reason, "resolution_status": "RESOLVED",
+                "resolution_notes": resolution_notes, "exchange_snapshot": exchange_snapshot,
+                "resolved_by": resolved_by, "resolved_at_ms": now}
 
     def get_reservation(self, key: str) -> dict[str, Any] | None:
         with self._connection() as conn:

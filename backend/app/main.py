@@ -628,6 +628,9 @@ class DemoRiskKillSwitchRequest(BaseModel):
     reason:str=Field(default="OPERATOR_DEMO_RISK_HALT",max_length=160)
 class DemoRiskResetRequest(BaseModel):
     confirm_reset:bool=False
+class DemoRiskBreachResolutionRequest(BaseModel):
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    resolution_notes: str = Field(min_length=10, max_length=2000)
 
 @app.get("/")
 async def root():
@@ -1352,6 +1355,29 @@ async def demo_risk_ledger_status(x_control_token: str | None = Header(default=N
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable demo risk ledger unavailable; execution remains blocked.") from exc
 
+@app.post("/api/demo/risk-ledger/reconcile")
+async def reconcile_demo_risk_ledger(x_control_token: str | None = Header(default=None)):
+    """Run a fresh read-only exchange/ledger reconciliation; never resets the kill switch."""
+    control_auth(x_control_token)
+    if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
+        raise HTTPException(status_code=423, detail="Verified PostgreSQL risk storage is required for Demo reconciliation.")
+    try:
+        result = await app.state.demo_order_service.reconcile_persisted_state()
+        app.state.demo_risk_reconciliation = result
+        return {
+            **result,
+            "kill_switch_reset_performed": False,
+            "execution_enabled": False,
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        }
+    except Exception as exc:
+        logger.exception("Manual Demo risk reconciliation failed")
+        try:
+            app.state.demo_risk_ledger.set_kill_switch(True, "MANUAL_RECONCILIATION_FAILED")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503, detail="Reconciliation failed; persistent Demo kill switch remains active.") from exc
+
 @app.get("/api/demo/risk-ledger/recovery")
 async def demo_risk_ledger_recovery(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
@@ -1363,6 +1389,36 @@ async def demo_risk_ledger_recovery(x_control_token: str | None = Header(default
         return {**recovery,"exchange_reconciliation":getattr(app.state,"demo_risk_reconciliation",None)}
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable risk recovery unavailable; execution remains blocked.") from exc
+
+@app.post("/api/demo/risk-ledger/historical-breaches/resolve")
+async def resolve_demo_historical_breach(
+    request: DemoRiskBreachResolutionRequest,
+    x_control_token: str | None = Header(default=None),
+):
+    """Record incident containment after live, read-only Binance Demo checks."""
+    control_auth(x_control_token)
+    if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
+        raise HTTPException(status_code=423, detail="Verified PostgreSQL risk storage is required for historical breach resolution.")
+    try:
+        result = await app.state.demo_order_service.resolve_historical_breach(
+            idempotency_key=request.idempotency_key,
+            resolution_notes=request.resolution_notes,
+        )
+        return {
+            "resolved": True,
+            "resolution": result,
+            "original_breach_preserved": True,
+            "kill_switch_cleared": False,
+            "execution_enabled": False,
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        }
+    except OrderRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail="Binance Demo verification failed; breach remains unresolved.") from exc
+    except Exception as exc:
+        logger.exception("Historical Demo risk breach resolution failed")
+        raise HTTPException(status_code=503, detail="Historical breach resolution could not be persisted; execution remains blocked.") from exc
 
 @app.post("/api/demo/risk-ledger/kill-switch")
 async def demo_risk_ledger_kill_switch(request:DemoRiskKillSwitchRequest, x_control_token: str | None = Header(default=None)):
@@ -1388,7 +1444,19 @@ async def demo_risk_ledger_reset(request:DemoRiskResetRequest, x_control_token: 
         status=app.state.demo_risk_ledger.status()
         if status["active_reservations"]:
             raise HTTPException(status_code=409,detail="Cannot reset while active reservations exist.")
-        result=app.state.demo_risk_ledger.set_kill_switch(False,"OPERATOR_GUARDED_RESET")
+        reconciliation=getattr(app.state,"demo_risk_reconciliation",None)
+        if not isinstance(reconciliation,dict) or reconciliation.get("complete") is not True:
+            raise HTTPException(status_code=409,detail="A fresh complete Demo exchange reconciliation is required before reset.")
+        if reconciliation.get("historical_breach_audit_complete") is not True or int(reconciliation.get("unresolved_historical_breach_count",1)) != 0:
+            raise HTTPException(status_code=409,detail="All historical breach incidents must be resolved and re-audited before reset.")
+        current_kill=status.get("kill_switch",{})
+        allowed_reset_reasons={"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE","RESTART_RECONCILIATION_INCOMPLETE","STARTUP_RECONCILIATION_REQUIRED"}
+        if current_kill.get("reason") not in allowed_reset_reasons:
+            raise HTTPException(status_code=409,detail="Kill switch reason is not an eligible reconciliation-only halt; it will not be cleared by this workflow.")
+        decision_kill=app.state.risk_management_engine.kill_switch_status()
+        if decision_kill.get("active") and decision_kill.get("reason") not in allowed_reset_reasons:
+            raise HTTPException(status_code=409,detail="Independent decision-engine kill switch is active for a non-reconciliation reason.")
+        result=app.state.demo_risk_ledger.set_kill_switch(False,"OPERATOR_GUARDED_RESET_AFTER_VERIFIED_RECONCILIATION")
         # The Demo activation endpoint also halts the shared decision gate.
         # Clear that companion in-memory halt only after the durable Demo ledger
         # reset has succeeded and all reservations have been confirmed absent.
