@@ -363,6 +363,48 @@ async def lifespan(app: FastAPI):
         logger.exception("Exchange reconciliation failed; demo execution remains halted")
         app.state.demo_risk_ledger.set_kill_switch(True,"STARTUP_EXCHANGE_RECONCILIATION_FAILED")
         app.state.demo_risk_reconciliation={"attempted":False,"complete":False,"failures":["STARTUP_RECONCILIATION_EXCEPTION"],"kill_switch_cleared":False}
+
+    # One-shot, deployment-operator-authorized historical incident containment.
+    # This only records containment after the normal startup audit has matched
+    # the original entry order/trades and the resolver independently verifies
+    # the current Binance Futures Demo position and open standard/conditional
+    # orders. It never submits an order or clears the persistent kill switch.
+    historical_resolution_key = os.getenv("HISTORICAL_BREACH_RESOLUTION_KEY", "").strip()
+    if historical_resolution_key:
+        try:
+            if (app.state.demo_risk_storage_ready
+                    and app.state.demo_risk_storage_provider == "supabase_postgres"):
+                audited_breach = next((
+                    item for item in app.state.demo_risk_reconciliation.get("historical_breaches", [])
+                    if item.get("idempotency_key") == historical_resolution_key
+                ), None)
+                if audited_breach and audited_breach.get("resolution_status") != "RESOLVED":
+                    if (audited_breach.get("exchange_order_audit") != "MATCHED"
+                            or audited_breach.get("trade_history_audit") != "MATCHED"
+                            or audited_breach.get("protective_order_audit") != "MISSING_OR_UNVERIFIED"):
+                        raise RuntimeError("Historical breach evidence did not meet the expected immutable audit state.")
+                    await app.state.demo_order_service.resolve_historical_breach(
+                        idempotency_key=historical_resolution_key,
+                        resolution_notes=(
+                            "Historical ARIAUSDT incident containment recorded only after fresh Binance "
+                            "Futures Demo verification. Original stop-loss protection was not present; "
+                            "that historical protection failure remains preserved. Current position and "
+                            "standard/conditional open-order checks were independently verified by the resolver."
+                        ),
+                        resolved_by="render_one_shot_operator_authorization",
+                    )
+                    app.state.demo_risk_reconciliation = await app.state.demo_order_service.reconcile_persisted_state()
+                    # Preserve the operator's emergency halt regardless of reconciliation outcome.
+                    app.state.demo_risk_ledger.set_kill_switch(True, "OPERATOR_EMERGENCY_HALT")
+                    logger.info(
+                        "One-shot historical breach containment finished: complete=%s unresolved=%s",
+                        app.state.demo_risk_reconciliation.get("complete"),
+                        app.state.demo_risk_reconciliation.get("unresolved_historical_breach_count"),
+                    )
+        except Exception:
+            # Fail closed without replacing or clearing the operator's halt.
+            logger.exception("One-shot historical breach containment did not complete; operator halt retained")
+
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
     app.state.entry_simulator=EntrySimulator()
