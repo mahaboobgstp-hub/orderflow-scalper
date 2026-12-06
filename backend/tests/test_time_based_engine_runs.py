@@ -222,3 +222,27 @@ def test_runtime_does_not_restore_stopped_paused_or_non_demo_session(session):
         assert runtime.status()["state"] == "STOPPED"
 
     asyncio.run(run())
+
+
+
+def test_runtime_does_not_restore_expired_session():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+    expired = {
+        "active": True,
+        "state": "RUNNING",
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        "duration_seconds": 3600,
+        "started_at": "2026-01-01T00:00:00+00:00",
+        "expires_at": "2026-01-01T01:00:00+00:00",
+    }
+
+    async def run():
+        assert await runtime.restore_session(expired) is False
+        assert runtime.status()["state"] == "STOPPED"
+
+    asyncio.run(run())
