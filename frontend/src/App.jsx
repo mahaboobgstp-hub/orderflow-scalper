@@ -135,9 +135,12 @@ export default function App() {
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
       setDemoAccount(p.status==="fulfilled" ? p.value : null);
-      if (controlStatus.status==="fulfilled") { setControl(controlStatus.value); setControlAuthStatus("VALID"); setConfigDraft(prev => Object.keys(prev).length ? prev : (controlStatus.value.config || {})); }
+      if (controlStatus.status==="fulfilled") { setControl(controlStatus.value); setConfigDraft(prev => Object.keys(prev).length ? prev : (controlStatus.value.config || {})); }
+      // /api/control/status is intentionally public. Validate the token only
+      // against /api/control/events, which is protected by _auth.
+      if (controlLog.status==="fulfilled") setControlAuthStatus("VALID");
       else {
-        const authError = controlStatus.reason?.message || "";
+        const authError = controlLog.reason?.message || "";
         setControlAuthStatus(/invalid or missing control token/i.test(authError) ? "INVALID" : /control actions are disabled|CONTROL_API_TOKEN is not configured/i.test(authError) ? "NOT_CONFIGURED" : "UNVERIFIED");
       }
       const controlEvents=controlLog.status==="fulfilled" ? controlLog.value.events || [] : [];
