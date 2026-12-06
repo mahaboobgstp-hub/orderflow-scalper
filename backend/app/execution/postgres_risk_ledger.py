@@ -216,6 +216,52 @@ class PostgresRiskLedger:
             raise PostgresRiskLedgerError("Could not read historical risk breaches.")
         return rows
 
+    def list_historical_breach_resolutions(self):
+        rows = self._request("GET", "execution_risk_breach_resolutions", params={
+            "select": "*", "order": "resolved_at.asc",
+        })
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Could not read historical breach resolutions.")
+        return rows
+
+    def record_historical_breach_resolution(self, *, idempotency_key, symbol, breach_reason,
+                                            resolution_notes, exchange_snapshot,
+                                            resolved_by="authenticated_control_operator"):
+        payload = {
+            "idempotency_key": str(idempotency_key),
+            "symbol": str(symbol).upper(),
+            "breach_reason": str(breach_reason),
+            "resolution_status": "RESOLVED",
+            "resolution_notes": str(resolution_notes),
+            "reservation_closed": True,
+            "exchange_position_flat": True,
+            "no_open_orders": True,
+            "exchange_snapshot": exchange_snapshot,
+            "resolved_by": str(resolved_by)[:128],
+        }
+        try:
+            rows = self._request("POST", "execution_risk_breach_resolutions",
+                                 payload=[payload],
+                                 headers={"Prefer": "return=representation"})
+            if isinstance(rows, list) and len(rows) == 1:
+                return rows[0]
+        except PostgresRiskLedgerError as exc:
+            # Idempotent retry is allowed only when the existing record exactly
+            # matches the original incident and evidence. Resolution rows are immutable.
+            if "409" not in str(exc) and "duplicate" not in str(exc).lower() and "unique" not in str(exc).lower():
+                raise
+        existing = self._request("GET", "execution_risk_breach_resolutions", params={
+            "select": "*", "idempotency_key": f"eq.{idempotency_key}", "limit": "1",
+        })
+        if isinstance(existing, list) and len(existing) == 1:
+            row = existing[0]
+            if (row.get("symbol") == str(symbol).upper()
+                    and row.get("breach_reason") == str(breach_reason)
+                    and row.get("resolution_notes") == str(resolution_notes)
+                    and row.get("exchange_snapshot") == exchange_snapshot):
+                return row
+        raise PostgresRiskLedgerError("Historical breach resolution already exists with different evidence.")
+
     def get_reservation(self, key):
         rows = self._request("GET", "execution_risk_reservations",
                              params={"select": "*", "idempotency_key": f"eq.{key}", "limit": "1"})
