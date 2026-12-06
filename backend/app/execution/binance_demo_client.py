@@ -122,6 +122,32 @@ class BinanceDemoClient:
             raise BinanceDemoError("Binance Demo book-ticker bid/ask is invalid.")
         return result
 
+    async def create_user_data_listen_key(self) -> str:
+        self._require_credentials()
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(f"{self.base_url}/fapi/v1/listenKey", headers={"X-MBX-APIKEY": self.api_key})
+        if response.is_error:
+            raise BinanceDemoError(f"Binance Demo listenKey creation failed ({response.status_code}).")
+        payload = response.json()
+        key = str(payload.get("listenKey") or "").strip()
+        if not key:
+            raise BinanceDemoError("Binance Demo did not return a listenKey.")
+        return key
+
+    async def keepalive_user_data_listen_key(self, listen_key: str) -> None:
+        self._require_credentials()
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.put(f"{self.base_url}/fapi/v1/listenKey", params={"listenKey": listen_key}, headers={"X-MBX-APIKEY": self.api_key})
+        if response.is_error:
+            raise BinanceDemoError(f"Binance Demo listenKey keepalive failed ({response.status_code}).")
+
+    @staticmethod
+    def user_data_stream_url(listen_key: str) -> str:
+        key = str(listen_key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,256}", key):
+            raise BinanceDemoError("Invalid Binance Demo listenKey.")
+        return f"wss://demo-fstream.binance.com/ws/{key}"
+
     async def get_account(self) -> dict:
         return await self._signed_request(
             "GET",
