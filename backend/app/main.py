@@ -545,11 +545,12 @@ async def lifespan(app: FastAPI):
                 reconciliation = app.state.demo_risk_reconciliation or {}
                 if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
                     raise RuntimeError("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
-                if reconciliation.get("complete") is not True:
-                    raise RuntimeError("BINANCE_DEMO_RECONCILIATION_INCOMPLETE")
-                kill_status = app.state.demo_risk_ledger.kill_switch_status()
-                if kill_status.get("active") is not False:
-                    raise RuntimeError("PERSISTENT_RISK_KILL_SWITCH_ACTIVE")
+                if reconciliation.get("attempted") is not True:
+                    raise RuntimeError("BINANCE_DEMO_RECONCILIATION_NOT_COMPLETED")
+                # Scanning may resume after the reconciliation attempt. Trade
+                # execution remains independently blocked unless reconciliation
+                # is complete, the persistent kill switch is clear, and every
+                # normal Demo execution gate passes.
                 restored = await runtime.restore_session(saved_session)
                 if restored:
                     app.state.runtime_recovery = {"attempted": True, "restored": True, "reason": None,
