@@ -1040,6 +1040,22 @@ class DemoOrderService:
         active_state_complete = not failures and reconciled == len(reservations)
         historical_breaches = []
         historical_breach_read_error = None
+        historical_resolution_read_error = None
+        resolutions_by_key = {}
+        list_resolutions = getattr(self.risk_ledger, "list_historical_breach_resolutions", None)
+        if callable(list_resolutions):
+            try:
+                resolutions_by_key = {
+                    str(row.get("idempotency_key")): row
+                    for row in list_resolutions()
+                    if isinstance(row, dict) and row.get("idempotency_key")
+                       and row.get("resolution_status") == "RESOLVED"
+                }
+            except Exception as exc:
+                historical_resolution_read_error = type(exc).__name__
+        else:
+            historical_resolution_read_error = "HISTORICAL_BREACH_RESOLUTION_QUERY_UNAVAILABLE"
+
         list_breaches = getattr(self.risk_ledger, "list_historical_risk_breaches", None)
         if callable(list_breaches):
             try:
@@ -1048,6 +1064,7 @@ class DemoOrderService:
                     # Binance order/trade history and Algo Service protection
                     # history. Never mutate or fabricate historical ledger rows.
                     item = {
+                        "idempotency_key": str(breach.get("idempotency_key") or ""),
                         "symbol": str(breach.get("symbol") or ""),
                         "side": str(breach.get("side") or ""),
                         "status": str(breach.get("status") or ""),
@@ -1061,7 +1078,22 @@ class DemoOrderService:
                         "exchange_trade_count": 0,
                         "protection_candidates": [],
                         "audit_status": "PENDING_AUTHORITATIVE_EXCHANGE_AND_PROTECTION_AUDIT",
+                        "resolution_status": "PENDING",
                     }
+                    resolution = resolutions_by_key.get(item["idempotency_key"])
+                    if resolution:
+                        # A resolution is a separate immutable incident record.
+                        # It never edits the original breach marker or claims
+                        # that the missing historical stop-loss existed.
+                        item.update({
+                            "resolution_status": "RESOLVED",
+                            "resolution_notes": resolution.get("resolution_notes"),
+                            "resolved_at": resolution.get("resolved_at"),
+                            "exchange_resolution_evidence": resolution.get("exchange_snapshot"),
+                            "audit_status": "RESOLVED_INCIDENT_EXCHANGE_FLAT_AND_ORDERS_RECONCILED",
+                        })
+                        historical_breaches.append(item)
+                        continue
                     try:
                         symbol = item["symbol"]
                         order_id = item["exchange_order_id"]
@@ -1173,8 +1205,14 @@ class DemoOrderService:
         else:
             historical_breach_read_error = "HISTORICAL_BREACH_QUERY_UNAVAILABLE"
 
+        unresolved_historical_breaches = [
+            item for item in historical_breaches
+            if item.get("resolution_status") != "RESOLVED"
+        ]
         historical_breach_audit_complete = (
-            historical_breach_read_error is None and len(historical_breaches) == 0
+            historical_breach_read_error is None
+            and historical_resolution_read_error is None
+            and len(unresolved_historical_breaches) == 0
         )
         complete = active_state_complete and historical_breach_audit_complete
         if not complete:
@@ -1191,12 +1229,93 @@ class DemoOrderService:
             "reservation_count": len(reservations),
             "historical_breach_audit_complete": historical_breach_audit_complete,
             "historical_breach_count": len(historical_breaches),
+            "unresolved_historical_breach_count": len(unresolved_historical_breaches),
             "historical_breaches": historical_breaches,
             "historical_breach_read_error": historical_breach_read_error,
+            "historical_resolution_read_error": historical_resolution_read_error,
             "failures": failures,
             "kill_switch_cleared": False,
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
         }
+
+    async def resolve_historical_breach(self, *, idempotency_key: str,
+                                        resolution_notes: str,
+                                        resolved_by: str = "authenticated_control_operator") -> dict:
+        """Record incident containment only after a fresh read-only Demo exchange check.
+
+        The original breach remains on the reservation forever. This method
+        does not clear a kill switch or enable execution.
+        """
+        notes = str(resolution_notes or "").strip()
+        if len(notes) < 10 or len(notes) > 2000:
+            raise OrderRejected("Resolution notes must contain 10 to 2,000 characters.")
+        row = self.risk_ledger.get_reservation(idempotency_key)
+        if not row or not row.get("risk_breach_reason"):
+            raise OrderRejected("No historical risk breach exists for this reservation.")
+        if str(row.get("status") or "").upper() != "CLOSED":
+            raise OrderRejected("Only a CLOSED reservation can be marked contained; reconcile or close it first.")
+        symbol = str(row.get("symbol") or "").upper()
+        if not symbol:
+            raise OrderRejected("Historical breach is missing its symbol.")
+        if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
+            raise OrderRejected("Binance Futures Demo credentials are required for fresh containment verification.")
+
+        positions = await self.client.get_position_risk(symbol=symbol)
+        matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
+        if len(matching) != 1:
+            raise OrderRejected("Containment verification requires exactly one authoritative symbol position row.")
+        position_amount = self._decimal(matching[0].get("positionAmt", 0), "exchange position amount")
+        if abs(position_amount) > Decimal("1e-12"):
+            raise OrderRejected("Historical breach cannot be resolved while the Binance Demo position is non-flat.")
+
+        open_orders = await self.client.get_open_orders(symbol=symbol)
+        if not isinstance(open_orders, list) or open_orders:
+            raise OrderRejected("Historical breach cannot be resolved while standard open orders remain.")
+
+        now_ms = int(time.time() * 1000)
+        algo_history = await self.client.get_all_algo_orders(
+            symbol=symbol,
+            start_time_ms=max(0, int(row.get("created_ms") or now_ms) - 24 * 60 * 60 * 1000),
+            end_time_ms=now_ms,
+            limit=1000,
+        )
+        if not isinstance(algo_history, list) or len(algo_history) >= 1000:
+            raise OrderRejected("Conditional-order history is unavailable or truncated; containment cannot be verified.")
+        active_algo_orders = [
+            item for item in algo_history
+            if str(item.get("status") or item.get("algoStatus") or "").upper()
+            in {"NEW", "ACTIVE", "WORKING", "PENDING", "TRIGGERING"}
+        ]
+        if active_algo_orders:
+            raise OrderRejected("Historical breach cannot be resolved while active conditional orders remain.")
+
+        snapshot = {
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "verified_at_ms": now_ms,
+            "symbol": symbol,
+            "reservation_status": str(row["status"]),
+            "exchange_position": {
+                "positionAmt": str(position_amount),
+                "entryPrice": str(matching[0].get("entryPrice") or ""),
+                "markPrice": str(matching[0].get("markPrice") or ""),
+                "unRealizedProfit": str(matching[0].get("unRealizedProfit") or ""),
+            },
+            "standard_open_order_count": len(open_orders),
+            "conditional_order_history_count": len(algo_history),
+            "active_conditional_order_count": 0,
+            "original_stop_loss_breach_preserved": True,
+        }
+        record = getattr(self.risk_ledger, "record_historical_breach_resolution", None)
+        if not callable(record):
+            raise OrderRejected("Durable historical breach resolution storage is unavailable.")
+        return record(
+            idempotency_key=idempotency_key,
+            symbol=symbol,
+            breach_reason=str(row["risk_breach_reason"]),
+            resolution_notes=notes,
+            exchange_snapshot=snapshot,
+            resolved_by=resolved_by,
+        )
 
     async def place_market_order(self, *, symbol: str, side: str, quantity: float) -> dict:
         # Intentionally fail closed. Order submission stays disabled until the
