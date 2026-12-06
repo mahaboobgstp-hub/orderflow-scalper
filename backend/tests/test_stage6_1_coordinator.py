@@ -667,7 +667,7 @@ async def test_historical_breach_resolution_requires_closed_flat_and_no_open_ord
         async def get_all_algo_orders(self, **kwargs):
             return self.algo_orders
 
-    service = DemoOrderService(client=ContainmentClient(), risk_ledger=ledger)
+    service = DemoOrderService(client=ContainmentClient(position="0.01"), risk_ledger=ledger)
     with pytest.raises(OrderRejected, match="non-flat"):
         await service.resolve_historical_breach(
             idempotency_key="aria-historical-breach",
