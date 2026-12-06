@@ -95,6 +95,7 @@ class AutonomousPaperRuntime:
             "configured_run_duration_seconds":int(self.config.get("run_duration_seconds",self._run_duration_seconds)),
             "runtime_task_alive":bool(self._task and not self._task.done()),
             "runtime_task_restart_count":self._runtime_task_restart_count,
+            "restart_recovery":getattr(self,"restart_recovery_status",None),
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
             "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
