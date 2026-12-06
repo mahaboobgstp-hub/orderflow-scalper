@@ -36,12 +36,12 @@ declare
   tolerance double precision;
   result jsonb;
 begin
-  if jsonb_typeof(p_payload) <> 'object'
-     or jsonb_typeof(v) <> 'object'
+  if jsonb_typeof(p_payload) is distinct from 'object'
+     or jsonb_typeof(v) is distinct from 'object'
      or pid is null or exchange_oid is null
-     or sym is null or side_value not in ('BUY','SELL')
-     or kind not in ('STOP_MARKET','TAKE_PROFIT_MARKET')
-     or evidence_status not in ('NEW','ACTIVE','WORKING')
+     or sym is null or side_value is null or side_value not in ('BUY','SELL')
+     or kind is null or kind not in ('STOP_MARKET','TAKE_PROFIT_MARKET')
+     or evidence_status is null or evidence_status not in ('NEW','ACTIVE','WORKING')
      or supplied_status is distinct from evidence_status
      or evidence_algo_id is distinct from exchange_oid
      or nullif(v->>'trigger_price','') is null
@@ -96,6 +96,8 @@ begin
      or pr.exchange_order_id is distinct from exchange_oid
      or r.symbol <> sym
      or pr.side <> side_value
+     or (r.side='BUY' and side_value<>'SELL')
+     or (r.side='SELL' and side_value<>'BUY')
      or expected_kind is null or expected_kind <> kind
      or abs(trigger_value - pr.trigger_price) >
           greatest(1e-10, abs(pr.trigger_price) * 1e-9)
