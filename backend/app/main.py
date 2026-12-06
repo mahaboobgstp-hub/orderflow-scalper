@@ -10,6 +10,7 @@ from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
+from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
@@ -354,6 +355,20 @@ async def lifespan(app: FastAPI):
         logger.exception("Durable demo risk recovery failed; refusing startup")
         raise
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    async def reconcile_after_private_event(reason: str):
+        try:
+            result = await app.state.demo_order_service.reconcile_persisted_state()
+            app.state.demo_risk_reconciliation = result
+            if result.get("complete") is not True:
+                app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
+            return result
+        except Exception:
+            app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_FAILED")
+            raise
+    app.state.binance_user_data_monitor = BinanceDemoUserDataMonitor(
+        client=app.state.demo_order_service.client,
+        on_reconcile=reconcile_after_private_event,
+    )
     app.state.phase6_risk_engine=Phase6RiskEngine(ledger=app.state.demo_risk_ledger)
     # Reconcile exchange-side state only through the strict Binance Demo client.
     # Any unavailable credentials or mismatch leaves the durable kill switch on.
@@ -533,6 +548,8 @@ async def lifespan(app: FastAPI):
                 logger.info("L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=False reason=%s buffered_trades=%s",str(exc),len(probe_trades))
     try:
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
+        if app.state.demo_risk_storage_ready and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
+            await app.state.binance_user_data_monitor.start()
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
         await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
@@ -543,6 +560,8 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        try: await app.state.binance_user_data_monitor.stop()
+        except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
         if absorption_probe_task is not None:
             absorption_probe_task.cancel()
             try: await absorption_probe_task
