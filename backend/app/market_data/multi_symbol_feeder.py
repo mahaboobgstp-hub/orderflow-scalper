@@ -127,7 +127,9 @@ class MultiSymbolOrderBookFeeder:
         while not stop_event.is_set():
             # A reconnect starts with empty per-symbol buffers; never replay
             # depth deltas from an old socket into a new REST snapshot.
-            queues = {symbol: asyncio.Queue() for symbol in symbols}
+            # Backpressure is bounded per symbol. If a consumer falls behind, fail
+            # the group and resynchronize instead of retaining an unbounded event backlog.
+            queues = {symbol: asyncio.Queue(maxsize=1024) for symbol in symbols}
             consumers = []
             reader_task = None
             try:
@@ -167,7 +169,10 @@ class MultiSymbolOrderBookFeeder:
                                 if self.on_trade:
                                     self.on_trade(event)
                             elif "@depth" in stream_name or ("U" in event and "u" in event):
-                                await queues[symbol].put(event)
+                                try:
+                                    queues[symbol].put_nowait(event)
+                                except asyncio.QueueFull as exc:
+                                    raise RuntimeError(f"Depth event backlog exceeded for {symbol}; forcing safe resynchronization") from exc
 
                     reader_task = asyncio.create_task(dispatch_events())
                     done, _ = await asyncio.wait([reader_task, *consumers], return_when=asyncio.FIRST_COMPLETED)

@@ -7,6 +7,16 @@ class Tests(unittest.TestCase):
   self.e.process("bybit",s); self.assertTrue(self.e.get_book("bybit","BTCUSDT")["synchronized"])
   d={"topic":"orderbook.50.BTCUSDT","type":"delta","data":{"s":"BTCUSDT","b":[["100","0"],["99","4"]],"a":[],"u":2}}
   self.e.process("bybit",d); self.assertEqual(self.e.get_book("bybit","BTCUSDT")["best_bid"],99.0)
+ def test_book_storage_is_bounded_to_best_levels(self):
+  self.e=UnifiedMarketDataEngine(max_levels=5)
+  bids=[[str(price),"1"] for price in range(100,90,-1)]
+  asks=[[str(price),"1"] for price in range(101,111)]
+  self.e.process("bybit",{"topic":"orderbook.50.BTCUSDT","type":"snapshot","data":{"s":"BTCUSDT","b":bids,"a":asks,"u":1}})
+  book=self.e.books["bybit:BTCUSDT"]
+  self.assertEqual(len(book.bids),5)
+  self.assertEqual(len(book.asks),5)
+  self.assertEqual(book.best_bid(),100.0)
+  self.assertEqual(book.best_ask(),101.0)
  def test_trade(self):
   x=self.e.process("bybit",{"topic":"publicTrade.BTCUSDT","data":[{"s":"BTCUSDT","p":"101","v":"2","S":"Buy"}]})
   self.assertEqual(x["side"],"buy")

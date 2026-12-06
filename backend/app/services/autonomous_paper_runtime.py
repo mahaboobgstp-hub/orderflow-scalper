@@ -24,6 +24,8 @@ class AutonomousPaperRuntime:
         self.demo_execution_server_enabled=False
         self.demo_risk_storage_ready=False
         self._task=None; self._running=False; self._paused=False
+        self._runtime_task_restart_count=0
+        self._supervisor_restart_delay_seconds=1.0
         self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
         self._run_deadline_monotonic=None; self._run_remaining_seconds=float(self._run_duration_seconds)
         self._run_expires_at=None; self._stop_reason=None
@@ -90,6 +92,9 @@ class AutonomousPaperRuntime:
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
+            "configured_run_duration_seconds":int(self.config.get("run_duration_seconds",self._run_duration_seconds)),
+            "runtime_task_alive":bool(self._task and not self._task.done()),
+            "runtime_task_restart_count":self._runtime_task_restart_count,
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
             "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
@@ -98,9 +103,25 @@ class AutonomousPaperRuntime:
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     def apply_config(self,config):
-        self.config=dict(config)
+        previous_duration=int(self.config.get("run_duration_seconds",self._run_duration_seconds))
+        next_config=dict(config)
+        next_duration=int(next_config.get("run_duration_seconds",previous_duration))
+        self.config=next_config
         if self.decision_engine: self.decision_engine.config=dict(config)
         self.signal_to_trade_engine=SignalToTradeEngine(config)
+        # A saved session-duration change applies to the current session too.
+        # Preserve elapsed time; do not silently restart the session clock.
+        if next_duration in {3600,7200,86400,604800} and next_duration != previous_duration:
+            self._run_duration_seconds=next_duration
+            if self._running and self._started_at is not None:
+                elapsed=max(0.0,time.time()-self._started_at)
+                self._run_remaining_seconds=max(0.0,float(next_duration)-elapsed)
+                if self._paused:
+                    self._run_deadline_monotonic=None
+                    self._run_expires_at=None
+                else:
+                    self._run_deadline_monotonic=time.monotonic()+self._run_remaining_seconds
+                    self._run_expires_at=datetime.fromtimestamp(time.time()+self._run_remaining_seconds,timezone.utc).isoformat()
     def set_watchlist(self,watchlist): self.watchlist=list(watchlist)
     def _remaining_run_seconds(self):
         if self._running and not self._paused and self._run_deadline_monotonic is not None:
@@ -128,7 +149,68 @@ class AutonomousPaperRuntime:
         self._run_expires_at=datetime.fromtimestamp(time.time()+duration,timezone.utc).isoformat()
         self._stop_reason=None
         self._running=True; self._paused=False; self._started_at=time.time()
-        self._task=asyncio.create_task(self._loop())
+        self._task=asyncio.create_task(self._supervise_loop())
+    def session_snapshot(self):
+        """Return durable operator session intent; never persist monotonic clock values."""
+        if not self._running or self._paused or not self._run_expires_at:
+            return {"active": False, "state": "PAUSED" if self._running and self._paused else "STOPPED"}
+        return {
+            "active": True,
+            "state": "RUNNING",
+            "started_at": datetime.fromtimestamp(self._started_at, timezone.utc).isoformat() if self._started_at else None,
+            "expires_at": self._run_expires_at,
+            "duration_seconds": int(self._run_duration_seconds),
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        }
+
+    async def restore_session(self, session: dict[str, Any]) -> bool:
+        """Restore an unexpired operator-started session after exchange reconciliation."""
+        if not isinstance(session, dict) or session.get("active") is not True or session.get("state") != "RUNNING":
+            return False
+        if session.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
+            return False
+        try:
+            duration = int(session.get("duration_seconds"))
+            expires_at = datetime.fromisoformat(str(session.get("expires_at")).replace("Z", "+00:00"))
+            started_at = datetime.fromisoformat(str(session.get("started_at")).replace("Z", "+00:00"))
+            if duration not in {3600, 7200, 86400, 604800}:
+                return False
+            expires_epoch = expires_at.timestamp()
+            started_epoch = started_at.timestamp()
+            remaining = expires_epoch - time.time()
+            if remaining <= 0 or remaining > duration:
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+        self.config["run_duration_seconds"] = duration
+        self._run_duration_seconds = duration
+        self._running = True
+        self._paused = False
+        self._started_at = started_epoch
+        self._run_remaining_seconds = remaining
+        self._run_deadline_monotonic = time.monotonic() + remaining
+        self._run_expires_at = expires_at.astimezone(timezone.utc).isoformat()
+        self._stop_reason = None
+        self._task = asyncio.create_task(self._supervise_loop())
+        logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
+        return True
+
+    async def _supervise_loop(self):
+        """Keep the selected session alive if a scan-cycle task exits unexpectedly."""
+        while self._running:
+            try:
+                await self._loop()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._last_error=f"Runtime supervisor recovered {type(exc).__name__}: {str(exc)[:200]}"
+                logger.exception("Autonomous scanner loop exited unexpectedly; attempting recovery")
+            if not self._running or self._paused or self._remaining_run_seconds() <= 0:
+                break
+            self._runtime_task_restart_count += 1
+            logger.error("Autonomous scanner loop ended while session remained active; restarting loop (restart=%s)", self._runtime_task_restart_count)
+            await asyncio.sleep(min(self._supervisor_restart_delay_seconds, self._remaining_run_seconds()))
+
     def pause(self):
         if not self._running: raise RuntimeError("Engine is stopped; START it before PAUSE.")
         self._run_remaining_seconds=self._remaining_run_seconds()

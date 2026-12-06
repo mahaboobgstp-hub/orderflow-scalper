@@ -88,3 +88,57 @@ def test_runtime_stops_when_active_duration_expires():
         await runtime.stop()
 
     asyncio.run(run())
+
+
+def test_runtime_supervises_unexpected_scan_loop_exit():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        calls = {"count": 0}
+        blocked = asyncio.Event()
+
+        async def flaky_loop():
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return
+            await blocked.wait()
+
+        runtime._loop = flaky_loop
+        runtime._supervisor_restart_delay_seconds = 0.001
+        await runtime.start()
+        await asyncio.sleep(0.02)
+        status = runtime.status()
+        assert calls["count"] >= 2
+        assert status["runtime_task_alive"] is True
+        assert status["runtime_task_restart_count"] >= 1
+        await runtime.stop()
+
+    asyncio.run(run())
+
+
+def test_saved_duration_change_updates_active_session_without_resetting_elapsed_time():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        await runtime.start()
+        runtime._started_at = time.time() - 600
+        runtime._run_remaining_seconds = 3000
+        runtime._run_deadline_monotonic = time.monotonic() + 3000
+        runtime.apply_config({"run_duration_seconds": 86400})
+        status = runtime.status()
+        assert status["run_duration_seconds"] == 86400
+        assert status["configured_run_duration_seconds"] == 86400
+        assert 85200 <= status["run_remaining_seconds"] <= 86400
+        await runtime.stop()
+
+    asyncio.run(run())

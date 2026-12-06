@@ -25,8 +25,7 @@ class UnifiedMarketDataEngine:
         key=self.key(exchange,symbol)
         if key not in self.books: self.books[key]=Book(exchange.lower(),symbol.upper())
         return self.books[key]
-    @staticmethod
-    def apply(side,levels):
+    def apply(self,side,levels,keep_highest=True):
         if not isinstance(levels,list): return
         for row in levels:
             try: p,q=float(row[0]),float(row[1])
@@ -34,6 +33,13 @@ class UnifiedMarketDataEngine:
             if p<=0 or q<0: continue
             if q==0: side.pop(p,None)
             else: side[p]=q
+        # Keep the in-memory book bounded, not merely the API response.
+        # Retain the best prices: highest bids and lowest asks.
+        if len(side)>self.max_levels:
+            retained=sorted(side,reverse=bool(keep_highest))[:self.max_levels]
+            keep=set(retained)
+            for price in list(side):
+                if price not in keep: side.pop(price,None)
     @staticmethod
     def as_int(x):
         try: return int(x)
@@ -65,16 +71,16 @@ class UnifiedMarketDataEngine:
             # Binance depth diffs lack the snapshot bridge here: mark unusable for strategies.
             if ex=="binance" and str(raw.get("type","")).lower() != "snapshot" and ("b" in data or "a" in data) and ("U" in data or "u" in data):
                 u=self.as_int(data.get("u")); b.sequence=u if u is not None else b.sequence
-                self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
+                self.apply(b.bids,data.get("b",[]),keep_highest=True); self.apply(b.asks,data.get("a",[]),keep_highest=False)
                 b.synchronized=False; b.error="Needs REST snapshot synchronization"
                 self.touch(ex,b,ts); return {"type":"book_delta","synchronized":False}
             if topic.startswith("orderbook."):
                 typ=str(raw.get("type","")).lower()
                 if typ=="snapshot":
-                    b.bids.clear(); b.asks.clear(); self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
+                    b.bids.clear(); b.asks.clear(); self.apply(b.bids,data.get("b",[]),keep_highest=True); self.apply(b.asks,data.get("a",[]),keep_highest=False)
                     b.synchronized=bool(b.bids and b.asks); b.error=None if b.synchronized else "Empty snapshot"
                 elif typ=="delta":
-                    self.apply(b.bids,data.get("b",[])); self.apply(b.asks,data.get("a",[]))
+                    self.apply(b.bids,data.get("b",[]),keep_highest=True); self.apply(b.asks,data.get("a",[]),keep_highest=False)
                     b.synchronized=b.synchronized and b.error is None
                 b.sequence=self.as_int(data.get("u")) or b.sequence
                 self.touch(ex,b,ts); return {"type":"book_"+typ,"synchronized":b.synchronized}
@@ -82,7 +88,7 @@ class UnifiedMarketDataEngine:
                 typ=str(raw.get("type",raw.get("channel",data.get("action","")))).lower()
                 snap=typ in ("snapshot","initial")
                 if snap: b.bids.clear(); b.asks.clear()
-                self.apply(b.bids,data.get("buy",data.get("bids",[]))); self.apply(b.asks,data.get("sell",data.get("asks",[])))
+                self.apply(b.bids,data.get("buy",data.get("bids",[])),keep_highest=True); self.apply(b.asks,data.get("sell",data.get("asks",[])),keep_highest=False)
                 if snap: b.synchronized=bool(b.bids and b.asks); b.error=None if b.synchronized else "Empty snapshot"
                 self.touch(ex,b,ts); return {"type":"book_snapshot" if snap else "book_delta","synchronized":b.synchronized}
             tape=[]
