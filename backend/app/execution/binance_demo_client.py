@@ -38,20 +38,6 @@ class BinanceDemoClient:
     ) -> dict:
         self._require_credentials()
 
-        payload = {
-            **params,
-            "timestamp": int(time.time() * 1000),
-            "recvWindow": 5000,
-        }
-
-        query = urlencode(payload)
-        signature = hmac.new(
-            self.api_secret.encode("utf-8"),
-            query.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-
-        url = f"{self.base_url}{path}?{query}&signature={signature}"
         headers = {"X-MBX-APIKEY": self.api_key}
 
         # Retry only read-only requests: POST/DELETE outcomes can be ambiguous.
@@ -59,6 +45,17 @@ class BinanceDemoClient:
         response = None
         last_error = None
         for attempt in range(attempts):
+            # Rebuild timestamp and signature for every attempt. A connection
+            # timeout can consume most of recvWindow, so reusing the old signed
+            # timestamp would turn a recovered connection into a timestamp error.
+            payload = {**params, "timestamp": int(time.time() * 1000), "recvWindow": 5000}
+            query = urlencode(payload)
+            signature = hmac.new(
+                self.api_secret.encode("utf-8"),
+                query.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            url = f"{self.base_url}{path}?{query}&signature={signature}"
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=12.0)) as client:
                     response = await client.request(method, url, headers=headers)
