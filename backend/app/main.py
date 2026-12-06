@@ -566,11 +566,9 @@ async def lifespan(app: FastAPI):
             # resume. A blocked recovery is visible in logs and stays stopped.
             app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": str(recovery_exc)[:180]}
             logger.error("Automatic runtime recovery blocked; scanner remains stopped: %s", str(recovery_exc)[:180])
-            try:
-                await repository.save_runtime_session({"active": False, "state": "RECOVERY_BLOCKED",
-                    "reason": str(recovery_exc)[:180], "mode": "BINANCE_FUTURES_DEMO_ONLY"}, status="stopped")
-            except Exception:
-                logger.exception("Could not persist blocked runtime recovery state")
+            # Preserve the original active intent. A transient storage or
+            # reconciliation failure must not silently erase the operator's
+            # unexpired session; execution remains blocked by independent gates.
 
         runtime.restart_recovery_status = app.state.runtime_recovery
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
