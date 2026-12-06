@@ -504,8 +504,12 @@ class AutonomousPaperRuntime:
                             demo_risk_snapshot_status = "CONNECTED"
                         except Exception as demo_account_exc:
                             demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
-                            self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}"
-                            logger.warning("Binance Demo risk snapshot unavailable; entry gate fails closed: %s",type(demo_account_exc).__name__)
+                            safe_detail=str(demo_account_exc).replace("\\n"," ")[:240]
+                            self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}: {safe_detail}"
+                            logger.warning(
+                                "Binance Demo risk snapshot unavailable; entry gate remains fail-closed: exception_type=%s detail=%s",
+                                type(demo_account_exc).__name__, safe_detail,
+                            )
                     # L8 context uses scanner breadth from the full eligible contract universe,
                     # not the post-filter shortlist (which would introduce selection bias).
                     breadth=scan.get("market_breadth") if isinstance(scan,dict) else None
