@@ -88,6 +88,10 @@ class BinanceDemoUserDataMonitor:
             except Exception as exc:
                 self.last_error = type(exc).__name__
                 logger.warning("Binance Demo user stream disconnected; REST reconciliation required: %s", type(exc).__name__)
+                try:
+                    await self.on_reconcile("USER_STREAM_DISCONNECTED")
+                except Exception:
+                    pass
             finally:
                 self.connected = False
             if not self._stop.is_set():
