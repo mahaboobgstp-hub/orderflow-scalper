@@ -490,8 +490,8 @@ def test_demo_order_service_protective_order_workflow(tmp_path):
     service.register_protection("service-protection", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="service-tp")
     service.mark_protection_submitted("service-protection:STOP_LOSS", "service-stop-order")
     service.mark_protection_submitted("service-protection:TAKE_PROFIT", "service-tp-order")
-    service.confirm_protection("service-protection:STOP_LOSS", exchange_order_id="service-stop-order", exchange_status="NEW")
-    service.confirm_protection("service-protection:TAKE_PROFIT", exchange_order_id="service-tp-order", exchange_status="NEW")
+    service.confirm_protection("service-protection:STOP_LOSS", exchange_order_id="service-stop-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","trigger_price":95}, position_quantity=0.001)
+    service.confirm_protection("service-protection:TAKE_PROFIT", exchange_order_id="service-tp-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","trigger_price":105}, position_quantity=0.001)
     assert service.protection_status("service-protection")["protected"] is True
 
 
