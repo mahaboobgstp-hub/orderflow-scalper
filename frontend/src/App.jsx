@@ -518,6 +518,7 @@ export default function App() {
     const decisionTime=runtime.last_scan_time ? timeText(runtime.last_scan_time) : "Last scan time unavailable";
     const scan=runtime.last_scan_summary||{};
     const progress=runtime.scan_progress||{};
+    const liveElapsedSeconds=progress.started_at?Math.max(0,Date.now()/1000-Number(progress.started_at)):progress.elapsed_seconds;
     const completedDuration=scan.scan_duration_seconds??runtime.last_scan_duration_seconds??runtime.scan_duration_seconds;
     const durationLabel=completedDuration!=null&&Number.isFinite(Number(completedDuration))?Number(completedDuration).toFixed(2)+" sec":"Not completed yet";
     const bookReadiness=scan.order_book_readiness||{};
@@ -539,7 +540,7 @@ export default function App() {
           {stat("Current Scan ID",progress.scan_id||scan.scan_id||"--","Active or latest scan")}
           {stat("Symbols Evaluated",progress.completed_symbols??scan.scan_completed??"--","Decisions published incrementally")}
           {stat("Symbols In Scope",progress.total_symbols??scan.shortlist_count??"--","Qualified symbols for this cycle")}
-          {stat("Elapsed Time",Number.isFinite(Number(progress.elapsed_seconds))?Number(progress.elapsed_seconds).toFixed(2)+" sec":"--","Current scan runtime")}
+          {stat("Elapsed Time",liveElapsedSeconds!=null&&Number.isFinite(Number(liveElapsedSeconds))?Number(liveElapsedSeconds).toFixed(2)+" sec":"--","Current scan runtime")}
         </div>
         <div className="subtle">Last completed scan duration: {durationLabel}</div>
         <div className="list-row"><b>Scan ID</b><span>{scan.scan_id||"No completed scan reported"}</span></div>
