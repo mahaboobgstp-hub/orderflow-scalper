@@ -255,7 +255,12 @@ class SQLiteRiskLedger:
             for name, sql_type in (("exchange_symbol","TEXT"),("exchange_side","TEXT"),("exchange_type","TEXT"),("exchange_trigger_price","REAL"),("exchange_status","TEXT"),("verified_at_ms","INTEGER"),("verified_position_quantity","REAL")):
                 if name not in protection_columns:
                     conn.execute("ALTER TABLE risk_protective_orders ADD COLUMN " + name + " " + sql_type)
-            conn.execute("PRAGMA user_version=5")
+            reservation_columns = {row["name"] for row in conn.execute("PRAGMA table_info(risk_reservations)").fetchall()}
+            if "submission_started" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN submission_started INTEGER NOT NULL DEFAULT 0")
+            if "submission_started_ms" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN submission_started_ms INTEGER")
+            conn.execute("PRAGMA user_version=6")
 
     @staticmethod
     def _utc_day_start_ms(now_ms: int) -> int:
@@ -451,6 +456,53 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("EXCHANGE_ORDER_ID_ALREADY_USED") from exc
             return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
+
+    def mark_submission_started(self, key: str, now_ms: int | None = None) -> dict[str, Any]:
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            if (row is None or row["status"] != "RESERVED" or row["submission_started"]
+                    or float(row["filled_quantity"]) != 0 or float(row["filled_notional"]) != 0
+                    or row["exchange_order_id"] is not None):
+                conn.rollback()
+                raise ReservationRejected("INVALID_SUBMISSION_START_TRANSITION")
+            conn.execute(
+                "UPDATE risk_reservations SET submission_started=1,submission_started_ms=?,updated_ms=? WHERE idempotency_key=? AND status='RESERVED' AND submission_started=0",
+                (ts, ts, key),
+            )
+            if conn.total_changes < 1:
+                conn.rollback()
+                raise ReservationRejected("SUBMISSION_START_RACE")
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone())
+
+    def release_pre_submission(self, key: str, *, reason: str, preflight_completed: bool,
+                               submission_not_started: bool, now_ms: int | None = None) -> dict[str, Any]:
+        if preflight_completed is not True or submission_not_started is not True or not str(reason or "").strip():
+            raise ReservationRejected("PRE_SUBMISSION_RELEASE_PROOF_REQUIRED")
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            if row is None:
+                conn.rollback()
+                raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
+            if (row["status"] != "RESERVED" or bool(row["submission_started"])
+                    or row["submission_started_ms"] is not None
+                    or float(row["filled_quantity"]) != 0 or float(row["filled_notional"]) != 0
+                    or float(row["filled_risk_cash"]) != 0 or row["exchange_order_id"] is not None):
+                conn.rollback()
+                raise ReservationRejected("PRE_SUBMISSION_RELEASE_STATE_NOT_PROVEN")
+            conn.execute(
+                "UPDATE risk_reservations SET status='RELEASED',updated_ms=? WHERE idempotency_key=? AND status='RESERVED' AND submission_started=0 AND exchange_order_id IS NULL AND filled_quantity=0 AND filled_notional=0 AND filled_risk_cash=0",
+                (ts, key),
+            )
+            if conn.total_changes < 1:
+                conn.rollback()
+                raise ReservationRejected("PRE_SUBMISSION_RELEASE_RACE")
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone())
 
     def mark_submitted(self, key: str, order_id: str, now_ms: int | None = None) -> dict[str, Any]:
         if not str(order_id or "").strip():
