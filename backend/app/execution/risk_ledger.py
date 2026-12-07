@@ -496,7 +496,7 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("PRE_SUBMISSION_RELEASE_STATE_NOT_PROVEN")
             conn.execute(
-                "UPDATE risk_reservations SET status='RELEASED',updated_ms=? WHERE idempotency_key=? AND status='RESERVED' AND submission_started=0 AND exchange_order_id IS NULL AND filled_quantity=0 AND filled_notional=0 AND filled_risk_cash=0",
+                "UPDATE risk_reservations SET status='RELEASED',updated_ms=? WHERE idempotency_key=? AND status='RESERVED' AND submission_started IS NULL AND exchange_order_id IS NULL AND filled_quantity=0 AND filled_notional=0 AND filled_risk_cash=0",
                 (ts, key),
             )
             if conn.total_changes < 1:
