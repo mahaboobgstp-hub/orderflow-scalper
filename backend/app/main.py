@@ -247,8 +247,11 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         # The coordinator is the only owner of durable reservation creation.
         # Derive the same stable identity on every retry; an existing reservation
         # is reconciled, never silently re-submitted.
+        candidate_identity = str(candidate.get("candidate_id") or "").strip()
+        if not candidate_identity:
+            return lifecycle.reject("CANDIDATE_ID_REQUIRED_FOR_IDEMPOTENT_EXECUTION")
         reservation_digest = hashlib.sha256(
-            f"{candidate.get('candidate_id')}:{size['symbol']}:{size['quantity']}:{size['entry_price']}".encode()
+            ("BINANCE_FUTURES_DEMO:" + candidate_identity).encode()
         ).hexdigest()
         reserved = {
             "idempotency_key": "phase6_" + reservation_digest[:48],
