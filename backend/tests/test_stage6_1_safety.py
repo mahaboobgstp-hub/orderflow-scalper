@@ -295,6 +295,9 @@ async def test_signed_demo_read_timeout_retries_safely_and_reports_endpoint(monk
     client = BinanceDemoClient()
     client.api_key = "test-key"
     client.api_secret = "test-secret"
+    async def synced_time(*, force=False):
+        return 0
+    monkeypatch.setattr(client, "_sync_server_time", synced_time)
     with pytest.raises(BinanceDemoError, match="GET /fapi/v3/account timed out after 3 safe attempt"):
         await client.get_account()
     assert len(calls) == 3
