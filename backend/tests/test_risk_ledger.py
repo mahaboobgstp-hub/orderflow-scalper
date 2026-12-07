@@ -766,14 +766,15 @@ def test_same_symbol_cooldown_persists_after_position_is_closed(ledger):
         quantity=0.01, notional=1000, order_id="exchange-cooldown-first",
         now_ms=NOW + 2,
     )
-    ledger.record_close("cooldown-first", net_pnl=1.0, now_ms=NOW + 3)
+    ledger.record_close("cooldown-first", net_pnl=1.0, now_ms=NOW + 300_000)
+    # Cooldown starts at the confirmed close, not at the original entry.
     with pytest.raises(ReservationRejected, match="SAME_SYMBOL_ENTRY_COOLDOWN_ACTIVE"):
         reserve(
             ledger, key="cooldown-too-soon", symbol="BTCUSDT",
-            limits=limits, now_ms=NOW + 60_000,
+            limits=limits, now_ms=NOW + 360_000,
         )
     allowed = reserve(
         ledger, key="cooldown-expired", symbol="BTCUSDT",
-        limits=limits, now_ms=NOW + 120_000,
+        limits=limits, now_ms=NOW + 420_000,
     )
     assert allowed["status"] == "RESERVED"
