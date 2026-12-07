@@ -167,3 +167,12 @@ $$;
 
 revoke all on function public.execution_risk_reserve_entry(jsonb) from public,anon,authenticated;
 grant execute on function public.execution_risk_reserve_entry(jsonb) to service_role;
+
+-- Persist the operator's confirmed settings in the currently active Controls
+-- configuration so a legacy saved value of 1 does not override the new defaults.
+update public.strategy_config
+set config = jsonb_set(
+  jsonb_set(config, '{max_open_positions}', '10'::jsonb, true),
+  '{same_symbol_cooldown_seconds}', '120'::jsonb, true
+)
+where is_active = true;
