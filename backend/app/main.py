@@ -1157,6 +1157,8 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         raise
     except OrderRejected as exc: raise HTTPException(status_code=409,detail=str(exc))
     except BinanceDemoError as exc: raise HTTPException(status_code=502,detail=str(exc))
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504,detail="Binance Demo read-only preflight timed out; no reservation or order was submitted.") from exc
     except Exception as exc:
         logger.exception("Guarded demo execution failed; execution remains halted")
         try: app.state.demo_risk_ledger.set_kill_switch(True,"GUARDED_EXECUTION_UNEXPECTED_FAILURE")
