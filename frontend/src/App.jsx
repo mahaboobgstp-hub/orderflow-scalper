@@ -74,6 +74,8 @@ export default function App() {
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
   const [reconciliationResult, setReconciliationResult] = useState(null);
   const [activityFilter, setActivityFilter] = useState("ALL");
+  const [liveStatusUpdated, setLiveStatusUpdated] = useState(null);
+  const [liveStatusError, setLiveStatusError] = useState("");
   const base = apiBase.trim().replace(/\/$/, "");
 
   async function api(path, options = {}) {
@@ -207,15 +209,15 @@ export default function App() {
       inFlight = true;
       try {
         const result = await api("/api/decision-engine/status");
-        if (active) setDecisionStatus(result);
-      } catch {
-        // Keep the last good scan visible during transient network failures.
+        if (active) { setDecisionStatus(result); setLiveStatusUpdated(new Date()); setLiveStatusError(""); }
+      } catch (error) {
+        if (active) setLiveStatusError(error?.message || "Live status request failed");
       } finally {
         inFlight = false;
       }
     };
     void pollLiveRuntime();
-    const liveTimer = setInterval(pollLiveRuntime, 2000);
+    const liveTimer = setInterval(pollLiveRuntime, 5000);
     return () => { active = false; clearInterval(liveTimer); };
   }, [page, apiBase, token]);
 
@@ -491,8 +493,8 @@ export default function App() {
   }
   function renderActivity() {
     const runtime=decisionStatus?.runtime || {};
-    const decisions=[...(runtime.recent_decisions||[])].reverse();
-    const filtered=activityFilter==="ALL" ? decisions : decisions.filter(d=>String(d.decision||"").toUpperCase()===activityFilter);
+    const decisions=[...(runtime.recent_decisions||[])].slice().reverse();
+    const filtered=activityFilter==="ALL" ? decisions : activityFilter==="BUY_SELL" ? decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase())) : decisions.filter(d=>String(d.decision||"").toUpperCase()===activityFilter);
     const layerInfo={
       order_book_imbalance:["Order Book Imbalance","Bid vs ask depth pressure"],
       absorption:["Absorption","Aggressive flow versus price response"],
@@ -521,16 +523,20 @@ export default function App() {
     return <>
       {header("Live Activity","Live nine-layer decisions, Binance Futures Demo execution outcomes and backend events")}
       <div className="stats-grid">
-        {stat("Runtime State",runtime.state||"Unavailable","Autonomous Binance Futures Demo runtime")}
+        {stat("Runtime State",liveStatusError?"STALE":runtime.state||"Unavailable","Autonomous Binance Futures Demo runtime")}
         {stat("Decision Count",runtime.decision_count??"--","Runtime decision records")}
         {stat("Last Scan",decisionTime,"Latest scan timestamp")}
         {stat("Mode",runtime.mode||"BINANCE_FUTURES_DEMO_ONLY","Binance Futures Demo only")}
       </div>
-      <div className="panel"><div className="panel-title"><h2>Current Scan Integrity</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
+      <div className="panel"><div className="panel-title"><h2>Current Scan Integrity</h2><span className="subtle">Updated {timeText(liveStatusUpdated)} · {liveStatusError?"STALE · "+liveStatusError:"Polling every 5 seconds"}</span></div>
         <div className="list-row"><b>Scan ID</b><span>{scan.scan_id||"No completed scan reported"}</span></div>
         <div className="list-row"><b>Demo account risk snapshot</b><span>{scan.demo_risk_snapshot_status||"NOT REPORTED"}</span></div>
         <div className="stats-grid">
-          {stat("Symbols Scanned",scan.scanned??"--","Full Binance Demo futures universe")}
+          {stat("Universe Size",scan.universe_size??scan.scanned??"--","Symbols discovered by market scanner")}
+          {stat("Scan Attempted",scan.scan_attempted??"--","Symbols submitted to order-book readiness")}
+          {stat("Scan Completed",scan.scan_completed??decisionSummary.evaluated??"--","Nine-layer evaluations completed")}
+          {stat("Scan Failed",scan.scan_failed??"--","Ready symbols without a completed decision")}
+          {stat("Remaining",scan.scan_remaining??"--","Symbols not yet attempted in this cycle")}
           {stat("Qualified Candidates",scan.candidate_count??"--","Scanner-qualified candidates")}
           {stat("Order Books Ready",bookReadiness.ready??0,"Fresh and synchronized after this scan boundary")}
           {stat("Waiting / Rejected",bookReadiness.waiting??0,"Not evaluated without current-cycle evidence")}
@@ -543,19 +549,21 @@ export default function App() {
       <div className="panel">
         <div className="panel-title"><h2>Recent Nine-Layer Decisions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
         <div className="control-buttons">
-          <label>Filter decisions <select value={activityFilter} onChange={e=>setActivityFilter(e.target.value)}><option value="ALL">All</option><option value="BUY">BUY</option><option value="SELL">SELL</option><option value="HOLD">HOLD</option><option value="REJECT">REJECT</option></select></label>
+          <label>Filter decisions <select value={activityFilter} onChange={e=>setActivityFilter(e.target.value)}><option value="ALL">All</option><option value="BUY">BUY</option><option value="SELL">SELL</option><option value="BUY_SELL">BUY &amp; SELL</option><option value="HOLD">HOLD</option><option value="REJECT">REJECTED</option></select></label>
           <span className="subtle">Auto-refreshes with backend polling · displayed decisions are real backend responses, not sample data.</span>
         </div>
         {!connected ? <div className="empty-state">Connect to the backend to load decision traces.</div> : filtered.length===0 ? <div className="empty-state">No decisions for this filter yet. The engine may be stopped, scanning may be unavailable, or the current scan produced no records.</div> : filtered.map((d,i)=><div className="decision-card" key={d.symbol+"-"+i}>
           <div className="decision-head"><div><b>{d.symbol||"Unknown symbol"}</b><small>{timeText(d.evaluated_at||runtime.last_scan_time)} · Binance Futures Demo</small></div><span className={"status-chip "+(["BUY","SELL"].includes(String(d.decision).toUpperCase())?"paper":"")}>{String(d.decision||"UNKNOWN").toUpperCase()}</span></div>
+          <details className="decision-details"><summary>Expand · View all nine-layer details</summary>
           <div className="decision-metrics"><span>Score <b>{value(d.score)}</b></span><span>Consensus <b>{d.consensus_ratio==null?"--":(Number(d.consensus_ratio)*100).toFixed(1)+"%"}</b></span><span>Directional layers <b>{d.directional_layers_available??"--"}/{d.minimum_layers_required??"--"} min</b></span><span>Decision eligible <b>{typeof d.entry_eligible==="boolean"?(d.entry_eligible?"YES":"NO"):"UNKNOWN"}</b></span></div>
           <div className="layer-summary"><span>Available <b>{layerSummary(d).available}/9</b></span><span>Unavailable <b>{layerSummary(d).unavailable}</b></span><span>Missing <b>{layerSummary(d).missing}</b></span><span>BUY <b>{layerSummary(d).buy}</b></span><span>SELL <b>{layerSummary(d).sell}</b></span><span>Neutral <b>{layerSummary(d).neutral}</b></span><span>Blocks <b>{layerSummary(d).block}</b></span></div><div className="layer-grid">{decisionLayers(d).map(([key,l])=>{const isRiskGate=["risk_execution","spread_liquidity"].includes(key);const isVolatility=key==="volatility_regime";const gateStatus=l.data?.gate_status||(l.direction==="BLOCK"?"BLOCK":l.available?"PASS":"UNKNOWN");return <div className="layer-card" key={key}><b>{layerInfo[key]?.[0]||key.replaceAll("_"," ")}</b><small className="layer-purpose">{isRiskGate?"Permission check only · never determines BUY/SELL":layerInfo[key]?.[1]||"Decision evidence"}</small><span className={"status-chip "+(isRiskGate?(gateStatus==="PASS"?"good":"negative"):l.direction==="BUY"?"paper":l.direction==="SELL"?"negative":"")}>{l._missing?"MISSING":isRiskGate?"GATE "+gateStatus:isVolatility?(l.data?.regime||"UNAVAILABLE"):l.direction||"N/A"}</span>{isRiskGate?<small>Directional contribution <strong>0</strong> · Direction <strong>NONE</strong> · {l._missing?"Missing output":l.available?"Gate evaluated":"Unavailable"} · Confidence <strong>{l.confidence??"--"}</strong></small>:isVolatility?<small>Directional contribution <strong>0</strong> · Confidence <strong>{l.confidence??"--"}</strong> · {l._missing?"Missing output":l.available?"Candle evidence available":"Candle evidence unavailable"}</small>:<small>Score <strong>{l.score??"--"}</strong> · Confidence <strong>{l.confidence??"--"}</strong> · {l._missing?"Missing output":l.available?"Available":"Unavailable"}</small>}{!isRiskGate&&!isVolatility&&l.score!=null&&<div className="layer-score-track"><div className={"layer-score-fill "+(Number(l.score)>=0?"buy":"sell")} style={{width:(Math.min(100,Math.abs(Number(l.score))))+"%"}}/></div>}<p>{l._missing?"Layer output missing from backend decision record":(l.reasons||[]).join(" · ")||"No explanation supplied"}</p>{isRiskGate&&gateStatus==="BLOCK"&&<p className="negative">Blockers: {(l.data?.blockers||[]).join(", ")||"Risk permission not granted"}</p>}{l.data&&Object.keys(l.data).length>0&&<details><summary>Layer data</summary><pre className="diagnostic">{JSON.stringify(l.data,null,2)}</pre></details>}</div>})}</div>
           <div className="decision-outcome"><b>Backend records:</b> Decision {d.decision_persistence?.status||"NOT REPORTED"}{d.decision_persistence?.record_id?" · ID "+d.decision_persistence.record_id:""} · Signal {d.signal_persistence?.status||"NOT REPORTED"}{d.signal_persistence?.record_id?" · ID "+d.signal_persistence.record_id:""}</div><div className="decision-outcome"><b>Binance Demo execution:</b> {d.demo_execution?.status||"Not attempted"}{d.demo_execution?.reason? " — "+d.demo_execution.reason:""}{d.demo_execution?.blockers?.length? " · Blockers: "+d.demo_execution.blockers.join(", "):""}</div>
           <details><summary>Full decision data</summary><pre className="diagnostic">{JSON.stringify(d,null,2)}</pre></details>
+          </details>
         </div>)}
       </div>
       <div className="panel"><div className="panel-title"><h2>Backend / Operator Events</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{displayEvents.length===0?<div className="empty-state">No events recorded.</div>:displayEvents.map((e,i)=><div className="event-row full" key={i}><span className="event-time">{timeText(e.timestamp)}</span><b>{labelEvent(e)}</b><small>{JSON.stringify(e.details||{})}</small></div>)}</div>
-      <div className="notice">Decision records are sourced from the runtime's recent in-memory decision list. They are not yet a durable, searchable decision-history archive; the timestamp shown is the latest scan timestamp shared by this batch.</div>
+      <div className="notice">The list contains every symbol evaluated in the latest completed scan cycle. Older cycles remain subject to backend decision-history retention/API limits.</div>
     </>;
   }
   function renderPositions() {
