@@ -45,8 +45,7 @@ async def test_server_time_sync_uses_request_midpoint(monkeypatch):
     client = BinanceDemoClient()
     ticks = iter([1000.0, 1000.2])
     monkeypatch.setattr(client_module.time, "time", lambda: next(ticks))
-    monotonic_ticks = iter([10.0, 10.1, 10.2])
-    monkeypatch.setattr(client_module.time, "monotonic", lambda: next(monotonic_ticks))
+    monkeypatch.setattr(client_module.time, "monotonic", lambda: 10.2)
     monkeypatch.setattr(
         client_module.httpx,
         "AsyncClient",
