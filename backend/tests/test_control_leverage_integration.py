@@ -98,6 +98,7 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
             "symbol": "ALTUSDT",
             "side": "BUY",
             "exchange": "binance",
+            "expires_at_ms": int(__import__("time").time() * 1000) + 5000,
         },
         {
             "demo_auto_execution_enabled": True,
