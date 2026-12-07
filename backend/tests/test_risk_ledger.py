@@ -86,6 +86,44 @@ def test_unknown_submission_retains_reservation_and_cannot_be_released(ledger):
     assert ledger.kill_switch_status()["active"] is True
 
 
+
+def test_pre_submission_release_requires_proven_unsubmitted_zero_fill_reservation(ledger):
+    reserve(ledger, key="preflight-release")
+    released = ledger.release_pre_submission(
+        "preflight-release",
+        reason="FINAL_QUOTE_PREFLIGHT_TIMEOUT",
+        preflight_completed=True,
+        submission_not_started=True,
+        now_ms=NOW + 1,
+    )
+    assert released["status"] == "RELEASED"
+    assert released["filled_quantity"] == 0
+    assert ledger.status(NOW + 2)["active_reservations"] == 0
+
+
+def test_pre_submission_release_is_refused_after_submission_boundary(ledger):
+    reserve(ledger, key="submission-started")
+    ledger.mark_submission_started("submission-started", now_ms=NOW + 1)
+    with pytest.raises(ReservationRejected, match="PRE_SUBMISSION_RELEASE_STATE_NOT_PROVEN"):
+        ledger.release_pre_submission(
+            "submission-started",
+            reason="timeout",
+            preflight_completed=True,
+            submission_not_started=True,
+            now_ms=NOW + 2,
+        )
+    assert ledger.get_reservation("submission-started")["status"] == "RESERVED"
+    assert ledger.get_reservation("submission-started")["submission_started"] == 1
+
+
+def test_submission_boundary_is_atomic_and_cannot_be_started_twice(ledger):
+    reserve(ledger, key="single-submit")
+    first = ledger.mark_submission_started("single-submit", now_ms=NOW + 1)
+    assert first["submission_started"] == 1
+    with pytest.raises(ReservationRejected, match="INVALID_SUBMISSION_START_TRANSITION"):
+        ledger.mark_submission_started("single-submit", now_ms=NOW + 2)
+
+
 def test_confirmed_cancel_releases_capacity(ledger):
     reserve(ledger)
     ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
