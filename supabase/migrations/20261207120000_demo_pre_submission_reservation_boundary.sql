@@ -15,6 +15,7 @@ declare
   ts bigint := coalesce((p_payload->>'now_ms')::bigint,
     (extract(epoch from clock_timestamp())*1000)::bigint);
   r public.execution_risk_reservations%rowtype;
+  result jsonb;
 begin
   if jsonb_typeof(p_payload) is distinct from 'object'
      or reservation_key is null or ts <= 0 then
