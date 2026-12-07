@@ -35,7 +35,8 @@ class RiskLimits:
     max_position_notional_pct: float = 25.0
     max_total_open_risk_pct: float = 3.0
     max_trades_per_day: int = 20
-    max_open_positions: int = 3
+    max_open_positions: int = 10
+    same_symbol_cooldown_seconds: int = 120
     max_consecutive_losses: int = 3
     max_leverage: float = 5.0
     max_risk_per_trade_pct: float = 0.5
@@ -55,6 +56,7 @@ class RiskLimits:
         for name, value in {
             "max_trades_per_day": self.max_trades_per_day,
             "max_open_positions": self.max_open_positions,
+            "same_symbol_cooldown_seconds": self.same_symbol_cooldown_seconds,
             "max_consecutive_losses": self.max_consecutive_losses,
         }.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or int(value) < 1:
@@ -361,6 +363,16 @@ class SQLiteRiskLedger:
             if any(row["symbol"] == sym for row in active):
                 conn.rollback()
                 raise ReservationRejected("DUPLICATE_SYMBOL_ACTIVE_RESERVATION")
+            cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
+            if cooldown_ms > 0:
+                recent = conn.execute(
+                    "SELECT MAX(created_ms) FROM risk_reservations WHERE symbol=? AND status!='RELEASED'",
+                    (sym,),
+                ).fetchone()[0]
+                if recent is not None and ts - int(recent) < cooldown_ms:
+                    conn.rollback()
+                    remaining = max(0, cooldown_ms - (ts - int(recent)))
+                    raise ReservationRejected(f"SAME_SYMBOL_ENTRY_COOLDOWN_ACTIVE:{remaining}")
             active_notional = sum(self._active_totals(row)[0] for row in active)
             active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
