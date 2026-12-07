@@ -94,10 +94,17 @@ begin
     raise exception 'DUPLICATE_SYMBOL_ACTIVE_RESERVATION';
   end if;
 
-  if v_same_symbol_cooldown_seconds > 0 and exists(
-    select 1 from public.execution_risk_reservations
-    where symbol=v_symbol and status<>'RELEASED'
-      and created_ms > v_now - (v_same_symbol_cooldown_seconds::bigint * 1000)
+  if v_same_symbol_cooldown_seconds > 0 and (
+    exists(
+      select 1 from public.execution_risk_reservations
+      where symbol=v_symbol and status<>'RELEASED'
+        and created_ms > v_now - (v_same_symbol_cooldown_seconds::bigint * 1000)
+    )
+    or exists(
+      select 1 from public.execution_risk_closed_trades
+      where symbol=v_symbol
+        and closed_ms > v_now - (v_same_symbol_cooldown_seconds::bigint * 1000)
+    )
   ) then
     raise exception 'SAME_SYMBOL_ENTRY_COOLDOWN_ACTIVE';
   end if;
