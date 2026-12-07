@@ -1,4 +1,5 @@
 
+import asyncio
 import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
@@ -225,6 +226,16 @@ class DemoOrderService:
         except sqlite3.Error as exc:
             raise OrderRejected("Risk ledger unavailable; fail closed. No order may be submitted.") from exc
 
+    def mark_entry_submission_started(self, idempotency_key: str, now_ms: int | None = None) -> dict:
+        return self._risk_action("mark_submission_started", idempotency_key, now_ms=now_ms)
+
+    def release_entry_pre_submission(self, idempotency_key: str, *, reason: str, now_ms: int | None = None) -> dict:
+        return self._risk_action(
+            "release_pre_submission", idempotency_key,
+            reason=reason, preflight_completed=True, submission_not_started=True,
+            now_ms=now_ms,
+        )
+
     def mark_entry_submitted(self, idempotency_key: str, exchange_order_id: str, now_ms: int | None = None) -> dict:
         return self._risk_action("mark_submitted", idempotency_key, exchange_order_id, now_ms=now_ms)
 
@@ -340,6 +351,8 @@ class DemoOrderService:
         equity: float,
         limits: RiskLimits = RiskLimits(),
         max_slippage_pct: float = 0.2,
+        preflight_timeout_seconds: float = 8.0,
+        submission_deadline_ms: int | None = None,
     ) -> dict:
         """Execute one fully guarded Binance Futures Demo order.
 
@@ -365,23 +378,25 @@ class DemoOrderService:
         if lev != lev.to_integral_value():
             raise OrderRejected("Binance Futures Demo leverage must be an integer.")
 
-        # All read-only preflight checks happen before reserving or submitting.
-        await self._validate_exchange_rules(sym, qty)
+        # Every network read has a strict upper bound. All read-only preflight
+        # completes before the coordinator creates the durable reservation.
+        timeout_seconds = max(1.0, min(15.0, float(preflight_timeout_seconds)))
+        await asyncio.wait_for(self._validate_exchange_rules(sym, qty), timeout=timeout_seconds)
         try:
-            mode = await self.client.get_position_mode()
+            mode = await asyncio.wait_for(self.client.get_position_mode(), timeout=timeout_seconds)
             if bool(mode.get("dualSidePosition")):
                 raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
-            positions = await self.client.get_position_risk(symbol=sym)
+            positions = await asyncio.wait_for(self.client.get_position_risk(symbol=sym), timeout=timeout_seconds)
             matching = [p for p in positions if str(p.get("symbol", "")).upper() == sym]
             if len(matching) != 1 or abs(float(matching[0].get("positionAmt") or 0)) > 1e-12:
                 raise OrderRejected("A verified flat one-way Demo position is required before entry.")
-            open_orders = await self.client.get_open_orders(symbol=sym)
+            open_orders = await asyncio.wait_for(self.client.get_open_orders(symbol=sym), timeout=timeout_seconds)
             if open_orders:
                 raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
             slip_limit = self._decimal(max_slippage_pct, "maximum slippage percentage")
             if slip_limit <= 0 or slip_limit > Decimal("2"):
                 raise OrderRejected("Maximum slippage must be greater than zero and no more than 2%.")
-            quote = await self.client.get_book_ticker(sym)
+            quote = await asyncio.wait_for(self.client.get_book_ticker(sym), timeout=timeout_seconds)
             executable = self._decimal(quote.get("askPrice" if direction == "BUY" else "bidPrice"), "executable book price")
             if executable <= 0:
                 raise OrderRejected("Executable bid/ask is unavailable; entry is blocked.")
@@ -408,16 +423,45 @@ class DemoOrderService:
             raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
 
         try:
-            leverage_ack = await self.client.set_leverage(symbol=sym, leverage=int(lev))
+            # Leverage configuration is not an order submission. A timeout here
+            # is a safe pre-submission rejection and may release this reservation.
+            leverage_ack = await asyncio.wait_for(
+                self.client.set_leverage(symbol=sym, leverage=int(lev)),
+                timeout=timeout_seconds,
+            )
             if int(leverage_ack.get("leverage", 0)) != int(lev):
                 raise OrderRejected("Binance Demo leverage acknowledgement did not match the requested leverage.")
+        except Exception as exc:
+            try:
+                self.release_entry_pre_submission(
+                    idempotency_key, reason="LEVERAGE_PREFLIGHT_FAILED_BEFORE_ORDER_SUBMISSION",
+                )
+            except Exception:
+                self.risk_ledger.set_kill_switch(True, f"PRE_SUBMISSION_RELEASE_UNCONFIRMED:{idempotency_key}")
+            raise OrderRejected("Leverage preflight failed before order submission; reservation safely released when ledger proof was available.") from exc
+
+        # Enforce the 15-second execution lease at the last safe point
+        # before the exchange submission boundary. A timeout here is proven
+        # pre-submission, so release only through the ledger's proof-gated path.
+        if submission_deadline_ms is not None and int(time.time() * 1000) > int(submission_deadline_ms):
+            try:
+                self.release_entry_pre_submission(
+                    idempotency_key,
+                    reason="EXECUTION_LEASE_EXPIRED_BEFORE_ORDER_SUBMISSION",
+                )
+            except Exception:
+                self.risk_ledger.set_kill_switch(True, f"EXECUTION_LEASE_RELEASE_UNCONFIRMED:{idempotency_key}")
+            raise OrderRejected("15-second execution lease expired before Binance Demo market-order submission.")
+
+        # Persist the submission boundary before the network call. From this
+        # point onward, any timeout/transport failure is ambiguous and UNKNOWN.
+        self.mark_entry_submission_started(idempotency_key)
+        try:
             submitted = await self.client.place_market_order(
                 symbol=sym, side=direction, quantity=float(qty),
                 client_order_id=client_order_id,
             )
         except Exception as exc:
-            # A timeout or transport error can happen after Binance accepted the
-            # order. Never retry automatically and never free this reservation.
             self.mark_entry_unknown(idempotency_key)
             raise OrderRejected("Entry submission outcome is unknown; durable kill switch activated and exchange reconciliation is required.") from exc
 
@@ -431,8 +475,8 @@ class DemoOrderService:
         final_order = submitted
         if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
             try:
-                await self.client.cancel_order(symbol=sym, order_id=order_id)
-                final_order = await self.client.get_order(symbol=sym, order_id=order_id)
+                await asyncio.wait_for(self.client.cancel_order(symbol=sym, order_id=order_id), timeout=timeout_seconds)
+                final_order = await asyncio.wait_for(self.client.get_order(symbol=sym, order_id=order_id), timeout=timeout_seconds)
                 status = str(final_order.get("status") or "").upper()
             except Exception as cancel_exc:
                 # Market orders can fill between the initial ACK and our

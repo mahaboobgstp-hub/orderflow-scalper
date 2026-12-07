@@ -1,3 +1,4 @@
+import asyncio
 import time
 
 import pytest
@@ -867,3 +868,37 @@ async def test_restart_protection_timeout_is_not_accepted_as_verified(tmp_path):
     # Previously stored verification evidence must not override a failed
     # fresh exchange read after restart.
     assert ledger.protection_status("restart-protection-timeout")["protected"] is True
+
+
+@pytest.mark.asyncio
+async def test_direct_protected_execution_preflight_timeout_creates_no_reservation():
+    class TimeoutClient:
+        async def get_exchange_info(self):
+            await asyncio.sleep(0.05)
+            raise asyncio.TimeoutError("preflight timed out")
+
+    class CountingLedger:
+        def __init__(self):
+            self.reserve_calls = 0
+
+        def reserve_entry(self, **kwargs):
+            self.reserve_calls += 1
+            return {"status": "RESERVED"}
+
+    ledger = CountingLedger()
+    service = DemoOrderService(client=TimeoutClient(), risk_ledger=ledger)
+    with pytest.raises(asyncio.TimeoutError):
+        await service.execute_protected_demo_order(
+            idempotency_key="direct-preflight-timeout",
+            client_order_id="direct_preflight_1",
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.01,
+            entry_price=100000,
+            stop_loss_price=99000,
+            take_profit_price=102000,
+            leverage=1,
+            equity=10000,
+            preflight_timeout_seconds=1,
+        )
+    assert ledger.reserve_calls == 0

@@ -129,6 +129,20 @@ class PostgresRiskLedger:
         except PostgresRiskLedgerError as exc:
             raise ReservationRejected(str(exc)) from exc
 
+    def mark_submission_started(self, key, now_ms=None):
+        return self._rpc("execution_risk_mark_submission_started", {
+            "key": key, "now_ms": now_ms,
+        })
+
+    def release_pre_submission(self, key, *, reason, preflight_completed,
+                               submission_not_started, now_ms=None):
+        return self._rpc("execution_risk_release_pre_submission", {
+            "key": key, "reason": reason,
+            "preflight_completed": preflight_completed,
+            "submission_not_started": submission_not_started,
+            "now_ms": now_ms,
+        })
+
     def mark_submitted(self, key, order_id, now_ms=None):
         return self._transition("mark_submitted", key=key, order_id=order_id, now_ms=now_ms)
 

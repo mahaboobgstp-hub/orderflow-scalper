@@ -104,6 +104,9 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         )
         if freshness.get("valid") is not True:
             return lifecycle.reject(freshness.get("reason", "CANDIDATE_FRESHNESS_REVALIDATION_FAILED"))
+        signal_expires_at_ms = candidate.get("expires_at_ms")
+        if isinstance(signal_expires_at_ms, bool) or not isinstance(signal_expires_at_ms, (int, float)) or quote_observed_at_ms > int(signal_expires_at_ms):
+            return lifecycle.reject("SIGNAL_EXPIRED_BEFORE_EXECUTION_VALIDATION")
         reference_price = float(freshness["execution_price"])
         # The original signal expiry is retained for audit. Only a successful
         # live quote + synchronized-book revalidation grants a short execution
@@ -170,7 +173,10 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 }
                 return rejection
             size = sizing["sizing"]
-            bracket = await client.get_leverage_bracket_for_notional(symbol=symbol, notional=float(size["notional"]))
+            bracket = await asyncio.wait_for(
+                client.get_leverage_bracket_for_notional(symbol=symbol, notional=float(size["notional"])),
+                timeout=timeout_seconds,
+            )
             effective = min(requested_leverage, int(bracket["max_leverage"]), leverage)
             if effective == leverage:
                 break
@@ -228,7 +234,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         if protection.get("status") != "PROTECTION_PLANNED":
             return lifecycle.reject("PROTECTIVE_PLAN_REJECTED")
         lifecycle.transition("FINAL_REVALIDATION")
-        final_quote = await client.get_book_ticker(symbol)
+        final_quote = await asyncio.wait_for(client.get_book_ticker(symbol), timeout=timeout_seconds)
         final_observed_at_ms = int(time.time() * 1000)
         final_book = app.state.unified_market_data.get_book("binance", symbol)
         final_drift_limit = max(0.05, min(max_drift, float(config.get("candidate_final_price_drift_pct", 0.2))))
@@ -241,18 +247,31 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         )
         if final_freshness.get("valid") is not True:
             return lifecycle.reject(final_freshness.get("reason", "FINAL_CANDIDATE_REVALIDATION_FAILED"))
-        reserved = risk_engine.reserve(live_candidate, sizing, now_ms=final_observed_at_ms)
-        if reserved.get("status") != "RESERVED":
-            return lifecycle.reject("DURABLE_RISK_RESERVATION_REJECTED")
-        lifecycle.transition("RESERVED")
-        lifecycle.transition("ORDER_SUBMITTED")
+        # The coordinator is the only owner of durable reservation creation.
+        # Derive the same stable identity on every retry; an existing reservation
+        # is reconciled, never silently re-submitted.
+        candidate_identity = str(candidate.get("candidate_id") or "").strip()
+        if not candidate_identity:
+            return lifecycle.reject("CANDIDATE_ID_REQUIRED_FOR_IDEMPOTENT_EXECUTION")
+        reservation_digest = hashlib.sha256(
+            ("BINANCE_FUTURES_DEMO:" + candidate_identity).encode()
+        ).hexdigest()
+        reserved = {
+            "idempotency_key": "phase6_" + reservation_digest[:48],
+            "client_order_id": "p6_" + reservation_digest[:24],
+        }
         execution = await app.state.demo_order_service.execute_protected_demo_order(
             idempotency_key=reserved["idempotency_key"], client_order_id=reserved["client_order_id"],
             symbol=symbol, side=side, quantity=size["quantity"], entry_price=reference_price,
             stop_loss_price=protection["plan"]["stop_loss_price"],
             take_profit_price=protection["plan"]["take_profit_price"],
             leverage=leverage, equity=equity, limits=limits,
+            max_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
+            submission_deadline_ms=int(live_candidate["expires_at_ms"]),
         )
+        lifecycle.transition("RESERVED")
+        lifecycle.transition("ORDER_SUBMITTED")
+        reserved["reservation"] = execution.get("reservation")
         audit_persisted = False
         if execution.get("status") == "PROTECTED":
             audit_persisted = await repository.demo_trade_audit(
@@ -1117,7 +1136,11 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
     if not request.stop_loss_price or not request.take_profit_price or not request.idempotency_key:
         raise HTTPException(status_code=422,detail="stop_loss_price, take_profit_price and idempotency_key are mandatory for guarded demo execution.")
     try:
-        account=await app.state.demo_order_service.client.get_account()
+        direct_preflight_timeout = 8.0
+        account=await asyncio.wait_for(
+            app.state.demo_order_service.client.get_account(),
+            timeout=direct_preflight_timeout,
+        )
         equity=float(account.get("availableBalance",account.get("totalWalletBalance",0)))
         if not equity or equity<=0:
             raise HTTPException(status_code=503,detail="Binance Demo account equity is unavailable; execution fails closed.")
@@ -1128,7 +1151,7 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
             symbol=request.symbol,
             side=request.side,
             quantity=request.quantity,
-            entry_price=float((await app.state.demo_order_service.client.get_symbol_price(request.symbol)).get("price",0)),
+            entry_price=float((await asyncio.wait_for(app.state.demo_order_service.client.get_symbol_price(request.symbol), timeout=direct_preflight_timeout)).get("price",0)),
             stop_loss_price=request.stop_loss_price,
             take_profit_price=request.take_profit_price,
             leverage=request.leverage,
@@ -1139,6 +1162,8 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         raise
     except OrderRejected as exc: raise HTTPException(status_code=409,detail=str(exc))
     except BinanceDemoError as exc: raise HTTPException(status_code=502,detail=str(exc))
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504,detail="Binance Demo read-only preflight timed out; no reservation or order was submitted.") from exc
     except Exception as exc:
         logger.exception("Guarded demo execution failed; execution remains halted")
         try: app.state.demo_risk_ledger.set_kill_switch(True,"GUARDED_EXECUTION_UNEXPECTED_FAILURE")

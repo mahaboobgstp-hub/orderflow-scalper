@@ -152,23 +152,16 @@ def validate_candidate_freshness(
         return {"valid": False, "reason": "LIVE_QUOTE_BOOK_DIVERGENCE"}
 
     execution_price = ask if side == "BUY" else bid
-    reference = _number(candidate.get("reference_price"))
-    signal_drift = None
-    if reference is not None and reference > 0:
-        signal_drift = abs(execution_price - reference) / reference * 100
-        if signal_drift > max_price_drift_pct:
-            return {
-                "valid": False,
-                "reason": "SIGNAL_PRICE_MOVED_BEYOND_REVALIDATION_LIMIT",
-                "signal_price_drift_pct": signal_drift,
-            }
-
+    # The signal reference price is audit evidence, not an execution limit.
+    # A qualified signal executes at the current market price; ordinary movement
+    # away from the signal price must never invalidate it. Quote freshness,
+    # synchronized-book integrity and quote/book divergence remain enforced.
     return {
         "valid": True,
         "reason": None,
         "execution_price": execution_price,
         "quote_age_ms": quote_age,
         "book_age_ms": book_age,
-        "signal_price_drift_pct": signal_drift,
+        "signal_price_drift_pct": None,
         "quote_book_drift_pct": book_quote_drift,
     }
