@@ -1,4 +1,5 @@
 
+import math
 import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
@@ -372,9 +373,23 @@ class DemoOrderService:
             if bool(mode.get("dualSidePosition")):
                 raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
             positions = await self.client.get_position_risk(symbol=sym)
-            matching = [p for p in positions if str(p.get("symbol", "")).upper() == sym]
-            if len(matching) != 1 or abs(float(matching[0].get("positionAmt") or 0)) > 1e-12:
-                raise OrderRejected("A verified flat one-way Demo position is required before entry.")
+            if not isinstance(positions, list):
+                raise OrderRejected("Binance Demo position snapshot is invalid; entry is blocked.")
+            matching = [p for p in positions if isinstance(p, dict) and str(p.get("symbol", "")).upper() == sym]
+            # Binance USDⓈ-M Futures V3 omits a symbol when it has no position
+            # and no open orders. A successful empty list is therefore a valid
+            # flat snapshot; transport/shape failures still fail closed.
+            if len(matching) > 1:
+                raise OrderRejected("One-way Demo position snapshot is ambiguous for this symbol.")
+            if matching:
+                try:
+                    amount = float(matching[0].get("positionAmt") or 0)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise OrderRejected("Binance Demo position amount is invalid; entry is blocked.") from exc
+                if not math.isfinite(amount):
+                    raise OrderRejected("Binance Demo position amount is non-finite; entry is blocked.")
+                if abs(amount) > 1e-12:
+                    raise OrderRejected("An existing position for this symbol is not flat; close it before another entry. Same-symbol additions remain disabled until aggregate protection is implemented.")
             open_orders = await self.client.get_open_orders(symbol=sym)
             if open_orders:
                 raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")

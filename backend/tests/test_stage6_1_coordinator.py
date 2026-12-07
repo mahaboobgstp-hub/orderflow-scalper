@@ -23,6 +23,8 @@ class FakeDemoClient:
 
     async def get_position_risk(self, **kwargs):
         self.events.append("position_risk")
+        if self.position_amount is None:
+            return []
         return [{"symbol": kwargs.get("symbol", "BTCUSDT"), "positionAmt": self.position_amount}]
 
     async def get_open_orders(self, **kwargs):
@@ -725,3 +727,21 @@ async def test_restart_releases_reserved_entry_only_after_exchange_proves_absenc
     assert row["status"] == "RELEASED"
     assert row["filled_quantity"] == 0
     assert result["complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_demo_entry_accepts_empty_v3_position_rows_as_verified_flat(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    # Binance USD-M Futures V3 omits symbols that have no position and no
+    # open orders. A successful empty response is a valid flat snapshot.
+    client.position_amount = None
+    result = await service.execute_protected_demo_order(
+        idempotency_key="coordinator-empty-v3-flat",
+        client_order_id="entry_empty_v3_flat",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+    )
+    assert result["status"] == "PROTECTED"
+    assert ledger.get_reservation("coordinator-empty-v3-flat")["status"] == "OPEN"
+    assert ledger.kill_switch_status()["active"] is False

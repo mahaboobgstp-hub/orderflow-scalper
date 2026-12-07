@@ -35,7 +35,8 @@ class RiskLimits:
     max_position_notional_pct: float = 25.0
     max_total_open_risk_pct: float = 3.0
     max_trades_per_day: int = 20
-    max_open_positions: int = 3
+    max_open_positions: int = 10
+    same_symbol_cooldown_seconds: int = 120
     max_consecutive_losses: int = 3
     max_leverage: float = 5.0
     max_risk_per_trade_pct: float = 0.5
@@ -59,6 +60,9 @@ class RiskLimits:
         }.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or int(value) < 1:
                 raise ValueError(f"{name} must be a positive integer.")
+        cooldown = self.same_symbol_cooldown_seconds
+        if isinstance(cooldown, bool) or not isinstance(cooldown, (int, float)) or int(cooldown) != cooldown or not 0 <= int(cooldown) <= 3600:
+            raise ValueError("same_symbol_cooldown_seconds must be an integer between 0 and 3600.")
 
 
 def _finite_positive(value: Any, label: str, allow_zero: bool = False) -> float:
@@ -361,6 +365,25 @@ class SQLiteRiskLedger:
             if any(row["symbol"] == sym for row in active):
                 conn.rollback()
                 raise ReservationRejected("DUPLICATE_SYMBOL_ACTIVE_RESERVATION")
+            cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
+            if cooldown_ms > 0:
+                recent_entry = conn.execute(
+                    "SELECT MAX(created_ms) FROM risk_reservations WHERE symbol=? AND status!='RELEASED'",
+                    (sym,),
+                ).fetchone()[0]
+                recent_close = conn.execute(
+                    """SELECT MAX(c.closed_ms)
+                       FROM risk_closed_trades c
+                       JOIN risk_reservations r ON r.idempotency_key=c.idempotency_key
+                       WHERE r.symbol=?""",
+                    (sym,),
+                ).fetchone()[0]
+                recent_values = [int(value) for value in (recent_entry, recent_close) if value is not None]
+                recent = max(recent_values) if recent_values else None
+                if recent is not None and ts - recent < cooldown_ms:
+                    conn.rollback()
+                    remaining = max(0, cooldown_ms - (ts - recent))
+                    raise ReservationRejected(f"SAME_SYMBOL_ENTRY_COOLDOWN_ACTIVE:{remaining}")
             active_notional = sum(self._active_totals(row)[0] for row in active)
             active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
