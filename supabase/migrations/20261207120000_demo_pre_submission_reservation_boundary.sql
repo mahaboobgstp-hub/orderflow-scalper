@@ -1,8 +1,12 @@
 -- Proof-gated reservation lifecycle boundary for Demo execution.
 -- Existing reservation rows are retained; new columns default to "not submitted".
 alter table public.execution_risk_reservations
-  add column if not exists submission_started boolean not null default false,
+  add column if not exists submission_started boolean not null default true,
   add column if not exists submission_started_ms bigint;
+-- Legacy rows predate the durable boundary and must be treated as ambiguous.
+-- Only reservations inserted after this migration receive the false default.
+alter table public.execution_risk_reservations
+  alter column submission_started set default false;
 
 create or replace function public.execution_risk_mark_submission_started(p_payload jsonb)
 returns jsonb
