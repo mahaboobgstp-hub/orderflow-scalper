@@ -518,7 +518,7 @@ export default function App() {
     const decisionTime=runtime.last_scan_time ? timeText(runtime.last_scan_time) : "Last scan time unavailable";
     const scan=runtime.last_scan_summary||{};
     const progress=runtime.scan_progress||{};
-    const liveElapsedSeconds=progress.started_at?Math.max(0,Date.now()/1000-Number(progress.started_at)):progress.elapsed_seconds;
+    const liveElapsedSeconds=progress.status==="COMPLETED"?progress.duration_seconds:progress.started_at?Math.max(0,Date.now()/1000-Number(progress.started_at)):progress.elapsed_seconds;
     const completedDuration=scan.scan_duration_seconds??runtime.last_scan_duration_seconds??runtime.scan_duration_seconds;
     const durationLabel=completedDuration!=null&&Number.isFinite(Number(completedDuration))?Number(completedDuration).toFixed(2)+" sec":"Not completed yet";
     const bookReadiness=scan.order_book_readiness||{};
