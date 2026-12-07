@@ -564,6 +564,23 @@ class AutonomousPaperRuntime:
                             demo_risk_snapshot=demo_risk_snapshot,
                         )
                         if result:
+                            # Publish the decision as soon as nine-layer evaluation
+                            # finishes; execution is a separate, potentially slower stage.
+                            result["demo_execution"]={"status":"PENDING","reason":"Demo execution evaluation in progress"}
+                            decision_rows.append(result)
+                            self._last_decisions_by_symbol[result["symbol"]]=result
+                            self._decisions=list(decision_rows)
+                            if isinstance(self._scan_progress, dict):
+                                self._scan_progress.update({
+                                    "scan_id": scan_id,
+                                    "completed_symbols": len(decision_rows),
+                                    "last_symbol": result.get("symbol"),
+                                    "buy": sum(1 for row in decision_rows if row.get("decision") == "BUY"),
+                                    "sell": sum(1 for row in decision_rows if row.get("decision") == "SELL"),
+                                    "hold": sum(1 for row in decision_rows if row.get("decision") == "HOLD"),
+                                    "reject": sum(1 for row in decision_rows if row.get("decision") == "REJECT"),
+                                    "elapsed_seconds": round(max(0.0, time.monotonic() - scan_started_monotonic), 3),
+                                })
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
                             if (self.demo_execution_callback
                                 and self.config.get("demo_auto_execution_enabled") is True
@@ -586,22 +603,8 @@ class AutonomousPaperRuntime:
                                     result["demo_execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last)))}
                             else:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
-                            decision_rows.append(result); self._last_decisions_by_symbol[result["symbol"]]=result
-                            # Publish each completed decision immediately. The Live tab
-                            # can now display current-cycle results while remaining
-                            # symbols are still being evaluated or execution is pending.
+                            # Update the already-published row with the final execution outcome.
                             self._decisions=list(decision_rows)
-                            if isinstance(self._scan_progress, dict):
-                                self._scan_progress.update({
-                                    "scan_id": scan_id,
-                                    "completed_symbols": len(decision_rows),
-                                    "last_symbol": result.get("symbol"),
-                                    "buy": sum(1 for row in decision_rows if row.get("decision") == "BUY"),
-                                    "sell": sum(1 for row in decision_rows if row.get("decision") == "SELL"),
-                                    "hold": sum(1 for row in decision_rows if row.get("decision") == "HOLD"),
-                                    "reject": sum(1 for row in decision_rows if row.get("decision") == "REJECT"),
-                                    "elapsed_seconds": round(max(0.0, time.monotonic() - scan_started_monotonic), 3),
-                                })
                     self._decisions=list(decision_rows)
                     # Publish scan freshness as soon as market evaluation completes;
                     # slow Supabase audit writes must not make the UI look frozen.
