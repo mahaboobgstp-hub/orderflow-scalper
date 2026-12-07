@@ -37,9 +37,9 @@ begin
       and submission_started=false and exchange_order_id is null
       and filled_quantity=0 and filled_notional=0 and filled_risk_cash=0;
   if not found then raise exception 'SUBMISSION_START_RACE'; end if;
-  select to_jsonb(x) into r from public.execution_risk_reservations x
+  select to_jsonb(x) into result from public.execution_risk_reservations x
     where idempotency_key=reservation_key;
-  return to_jsonb(r);
+  return result;
 end;
 $$;
 
