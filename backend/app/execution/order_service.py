@@ -352,6 +352,7 @@ class DemoOrderService:
         limits: RiskLimits = RiskLimits(),
         max_slippage_pct: float = 0.2,
         preflight_timeout_seconds: float = 8.0,
+        submission_deadline_ms: int | None = None,
     ) -> dict:
         """Execute one fully guarded Binance Futures Demo order.
 
@@ -438,6 +439,19 @@ class DemoOrderService:
             except Exception:
                 self.risk_ledger.set_kill_switch(True, f"PRE_SUBMISSION_RELEASE_UNCONFIRMED:{idempotency_key}")
             raise OrderRejected("Leverage preflight failed before order submission; reservation safely released when ledger proof was available.") from exc
+
+        # Enforce the 15-second execution lease at the last safe point
+        # before the exchange submission boundary. A timeout here is proven
+        # pre-submission, so release only through the ledger's proof-gated path.
+        if submission_deadline_ms is not None and int(time.time() * 1000) > int(submission_deadline_ms):
+            try:
+                self.release_entry_pre_submission(
+                    idempotency_key,
+                    reason="EXECUTION_LEASE_EXPIRED_BEFORE_ORDER_SUBMISSION",
+                )
+            except Exception:
+                self.risk_ledger.set_kill_switch(True, f"EXECUTION_LEASE_RELEASE_UNCONFIRMED:{idempotency_key}")
+            raise OrderRejected("15-second execution lease expired before Binance Demo market-order submission.")
 
         # Persist the submission boundary before the network call. From this
         # point onward, any timeout/transport failure is ambiguous and UNKNOWN.
