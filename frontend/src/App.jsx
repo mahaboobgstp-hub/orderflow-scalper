@@ -217,7 +217,7 @@ export default function App() {
       }
     };
     void pollLiveRuntime();
-    const liveTimer = setInterval(pollLiveRuntime, 5000);
+    const liveTimer = setInterval(pollLiveRuntime, 2000);
     return () => { active = false; clearInterval(liveTimer); };
   }, [page, apiBase, token]);
 
@@ -517,6 +517,9 @@ export default function App() {
     };
     const decisionTime=runtime.last_scan_time ? timeText(runtime.last_scan_time) : "Last scan time unavailable";
     const scan=runtime.last_scan_summary||{};
+    const progress=runtime.scan_progress||{};
+    const completedDuration=scan.scan_duration_seconds??runtime.last_scan_duration_seconds??runtime.scan_duration_seconds;
+    const durationLabel=Number.isFinite(Number(completedDuration))?Number(completedDuration).toFixed(2)+" sec":"Not completed yet";
     const bookReadiness=scan.order_book_readiness||{};
     const decisionSummary=scan.decision_summary||{};
     const rejectedEvidence=scan.evidence_rejected||{};
@@ -525,10 +528,20 @@ export default function App() {
       <div className="stats-grid">
         {stat("Runtime State",liveStatusError?"STALE":runtime.state||"Unavailable","Autonomous Binance Futures Demo runtime")}
         {stat("Decision Count",runtime.decision_count??"--","Runtime decision records")}
-        {stat("Last Scan",decisionTime,"Latest scan timestamp")}
+        {stat("Last Scan",decisionTime,"Latest completed scan timestamp")}
+        {stat("Scan Duration",durationLabel,"Time taken by the latest completed scan")}
         {stat("Mode",runtime.mode||"BINANCE_FUTURES_DEMO_ONLY","Binance Futures Demo only")}
       </div>
-      <div className="panel"><div className="panel-title"><h2>Current Scan Integrity</h2><span className="subtle">Updated {timeText(liveStatusUpdated)} · {liveStatusError?"STALE · "+liveStatusError:"Polling every 5 seconds"}</span></div>
+      <div className="panel"><div className="panel-title"><h2>Current Scan Integrity</h2><span className="subtle">Updated {timeText(liveStatusUpdated)} · {liveStatusError?"STALE · "+liveStatusError:"Polling every 2 seconds"}</span></div>
+        <div className="list-row"><b>Current scan status</b><span className={"status-chip "+(progress.status==="COMPLETED"?"good":progress.status==="ERROR"?"bad":"")}>{progress.status||"WAITING"}</span></div>
+        <div className="list-row"><b>Current scan stage</b><span>{progress.stage||"Waiting for next scan"}</span></div>
+        <div className="stats-grid">
+          {stat("Current Scan ID",progress.scan_id||scan.scan_id||"--","Active or latest scan")}
+          {stat("Symbols Evaluated",progress.completed_symbols??scan.scan_completed??"--","Decisions published incrementally")}
+          {stat("Symbols In Scope",progress.total_symbols??scan.shortlist_count??"--","Qualified symbols for this cycle")}
+          {stat("Elapsed Time",Number.isFinite(Number(progress.elapsed_seconds))?Number(progress.elapsed_seconds).toFixed(2)+" sec":"--","Current scan runtime")}
+        </div>
+        <div className="subtle">Last completed scan duration: {durationLabel}</div>
         <div className="list-row"><b>Scan ID</b><span>{scan.scan_id||"No completed scan reported"}</span></div>
         <div className="list-row"><b>Demo account risk snapshot</b><span>{scan.demo_risk_snapshot_status||"NOT REPORTED"}</span></div>
         <div className="stats-grid">
