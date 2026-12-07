@@ -1128,7 +1128,11 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
     if not request.stop_loss_price or not request.take_profit_price or not request.idempotency_key:
         raise HTTPException(status_code=422,detail="stop_loss_price, take_profit_price and idempotency_key are mandatory for guarded demo execution.")
     try:
-        account=await app.state.demo_order_service.client.get_account()
+        direct_preflight_timeout = 8.0
+        account=await asyncio.wait_for(
+            app.state.demo_order_service.client.get_account(),
+            timeout=direct_preflight_timeout,
+        )
         equity=float(account.get("availableBalance",account.get("totalWalletBalance",0)))
         if not equity or equity<=0:
             raise HTTPException(status_code=503,detail="Binance Demo account equity is unavailable; execution fails closed.")
@@ -1139,7 +1143,7 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
             symbol=request.symbol,
             side=request.side,
             quantity=request.quantity,
-            entry_price=float((await app.state.demo_order_service.client.get_symbol_price(request.symbol)).get("price",0)),
+            entry_price=float((await asyncio.wait_for(app.state.demo_order_service.client.get_symbol_price(request.symbol), timeout=direct_preflight_timeout)).get("price",0)),
             stop_loss_price=request.stop_loss_price,
             take_profit_price=request.take_profit_price,
             leverage=request.leverage,
