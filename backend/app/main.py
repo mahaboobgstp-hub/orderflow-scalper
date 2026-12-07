@@ -266,6 +266,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             stop_loss_price=protection["plan"]["stop_loss_price"],
             take_profit_price=protection["plan"]["take_profit_price"],
             leverage=leverage, equity=equity, limits=limits,
+            max_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
             submission_deadline_ms=int(live_candidate["expires_at_ms"]),
         )
         lifecycle.transition("RESERVED")
