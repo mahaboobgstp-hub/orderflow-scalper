@@ -23,12 +23,65 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unsafe Binance demo URL rejected. Only https://demo-fapi.binance.com is allowed.")
         self.api_key = settings.binance_api_key
         self.api_secret = settings.binance_api_secret
+        self._server_time_offset_ms = 0
+        self._server_time_synced_at = 0.0
+        self._time_sync_lock = asyncio.Lock()
 
     def _require_credentials(self):
         if not self.api_key or not self.api_secret:
             raise BinanceDemoError(
                 "Binance Demo API credentials are not configured."
             )
+
+    async def _sync_server_time(self, *, force: bool = False) -> int:
+        """Synchronize signed-request timestamps against Binance Demo server time.
+
+        The offset is measured against the midpoint of the public time request,
+        reducing network-latency bias. A short cache avoids adding a REST call
+        to every signed request; callers can force a refresh after -1021.
+        """
+        now = time.monotonic()
+        if not force and self._server_time_synced_at and now - self._server_time_synced_at < 300:
+            return self._server_time_offset_ms
+
+        async with self._time_sync_lock:
+            now = time.monotonic()
+            if not force and self._server_time_synced_at and now - self._server_time_synced_at < 300:
+                return self._server_time_offset_ms
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
+                    started_ms = time.time() * 1000
+                    response = await client.get(f"{self.base_url}/fapi/v1/time")
+                    response.raise_for_status()
+                    payload = response.json()
+                    finished_ms = time.time() * 1000
+            except (httpx.HTTPError, httpx.TimeoutException, httpx.RequestError, ValueError) as exc:
+                raise BinanceDemoError(
+                    f"Binance Demo server-time synchronization failed: {type(exc).__name__}."
+                ) from exc
+            except Exception as exc:
+                raise BinanceDemoError(
+                    f"Binance Demo server-time synchronization failed: {type(exc).__name__}."
+                ) from exc
+
+            try:
+                server_time_ms = int(payload["serverTime"])
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise BinanceDemoError("Binance Demo server-time response is invalid.") from exc
+            if server_time_ms <= 0 or finished_ms < started_ms:
+                raise BinanceDemoError("Binance Demo server-time response is invalid.")
+            midpoint_ms = (started_ms + finished_ms) / 2
+            self._server_time_offset_ms = int(round(server_time_ms - midpoint_ms))
+            self._server_time_synced_at = time.monotonic()
+            return self._server_time_offset_ms
+
+    @staticmethod
+    def _is_timestamp_error(response: httpx.Response) -> bool:
+        try:
+            body = response.json()
+            return isinstance(body, dict) and body.get("code") == -1021
+        except (ValueError, TypeError):
+            return False
 
     async def _signed_request(
         self,
@@ -37,18 +90,24 @@ class BinanceDemoClient:
         params: dict,
     ) -> dict:
         self._require_credentials()
-
+        verb = method.upper()
+        is_read_only = verb == "GET"
+        # POST/DELETE are never retried: their outcome can be ambiguous.
+        network_attempts = 3 if is_read_only else 1
+        timestamp_retry_used = False
+        network_attempt = 0
+        last_error = None
         headers = {"X-MBX-APIKEY": self.api_key}
 
-        # Retry only read-only requests: POST/DELETE outcomes can be ambiguous.
-        attempts = 3 if method.upper() == "GET" else 1
-        response = None
-        last_error = None
-        for attempt in range(attempts):
-            # Rebuild timestamp and signature for every attempt. A connection
-            # timeout can consume most of recvWindow, so reusing the old signed
-            # timestamp would turn a recovered connection into a timestamp error.
-            payload = {**params, "timestamp": int(time.time() * 1000), "recvWindow": 5000}
+        # Synchronize before every signed operation (cached for five minutes).
+        await self._sync_server_time()
+
+        while network_attempt < network_attempts:
+            payload = {
+                **params,
+                "timestamp": int(time.time() * 1000) + self._server_time_offset_ms,
+                "recvWindow": 10000,
+            }
             query = urlencode(payload)
             signature = hmac.new(
                 self.api_secret.encode("utf-8"),
@@ -58,37 +117,49 @@ class BinanceDemoClient:
             url = f"{self.base_url}{path}?{query}&signature={signature}"
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=12.0)) as client:
-                    response = await client.request(method, url, headers=headers)
-                break
+                    response = await client.request(verb, url, headers=headers)
             except httpx.TimeoutException as exc:
                 last_error = exc
-                if attempt + 1 >= attempts:
+                network_attempt += 1
+                if network_attempt >= network_attempts:
                     raise BinanceDemoError(
-                        f"Binance Demo {method.upper()} {path} timed out after {attempts} safe attempt(s)."
+                        f"Binance Demo {verb} {path} timed out after {network_attempts} safe attempt(s)."
                     ) from exc
+                await asyncio.sleep(0.4 * (2 ** (network_attempt - 1)))
+                continue
             except httpx.RequestError as exc:
                 last_error = exc
-                if attempt + 1 >= attempts:
+                network_attempt += 1
+                if network_attempt >= network_attempts:
                     raise BinanceDemoError(
-                        f"Binance Demo {method.upper()} {path} network failure after {attempts} safe attempt(s): {type(exc).__name__}."
+                        f"Binance Demo {verb} {path} network failure after {network_attempts} safe attempt(s): {type(exc).__name__}."
                     ) from exc
-            if attempt + 1 < attempts:
-                await asyncio.sleep(0.4 * (2 ** attempt))
-        if response is None:
-            raise BinanceDemoError(f"Binance Demo {method.upper()} {path} request failed.") from last_error
+                await asyncio.sleep(0.4 * (2 ** (network_attempt - 1)))
+                continue
 
-        if response.is_error:
+            if response.is_error and self._is_timestamp_error(response):
+                # A timestamp rejection is safe to retry only for GET. For a
+                # mutation, refresh the clock for the next operation but do
+                # not repeat a potentially ambiguous order/cancel request.
+                await self._sync_server_time(force=True)
+                if is_read_only and not timestamp_retry_used:
+                    timestamp_retry_used = True
+                    continue
+
+            if response.is_error:
+                try:
+                    detail = response.json()
+                except ValueError:
+                    detail = response.text[:500]
+                raise BinanceDemoError(
+                    f"Binance Demo API error for {path} ({response.status_code}): {detail}"
+                )
             try:
-                detail = response.json()
-            except ValueError:
-                detail = response.text[:500]
-            raise BinanceDemoError(
-                f"Binance Demo API error for {path} ({response.status_code}): {detail}"
-            )
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise BinanceDemoError(f"Binance Demo {path} returned invalid JSON.") from exc
+                return response.json()
+            except ValueError as exc:
+                raise BinanceDemoError(f"Binance Demo {path} returned invalid JSON.") from exc
+
+        raise BinanceDemoError(f"Binance Demo {verb} {path} request failed.") from last_error
     async def _public_get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self.base_url}{path}"
 
