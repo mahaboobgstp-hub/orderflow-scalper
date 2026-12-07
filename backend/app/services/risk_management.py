@@ -77,10 +77,10 @@ class RiskManagementEngine:
         leverage_limit=float(cfg.get("max_leverage",5.0))
         if leverage_value is None or leverage_value<1: raise ValueError("proposed_leverage must be at least 1 and finite.")
         open_limit=eq*float(cfg.get("max_total_open_risk_pct",3.0))/100
-        max_positions=int(cfg.get("max_open_positions",10)); cooldown=max(0,int(cfg.get("same_symbol_cooldown_seconds",120)))
+        max_positions=int(cfg.get("max_open_positions",10)); cooldown=max(0,int(cfg.get("same_symbol_cooldown_seconds",cfg.get("cooldown_seconds",120))))
         symbol_key=str(symbol).upper()
         last_entry=max((int(o.get("created_at_ms",0) or 0) for o in filled
-                        if str(o.get("symbol","")).upper()==symbol_key),default=0)
+                        if not o.get("symbol") or str(o.get("symbol","")).upper()==symbol_key),default=0)
         remaining=max(0,cooldown-(now-last_entry)/1000) if last_entry else 0
         blockers=[]
         if self.kill_switch_status()["active"]: blockers.append("RISK_KILL_SWITCH_ACTIVE")
