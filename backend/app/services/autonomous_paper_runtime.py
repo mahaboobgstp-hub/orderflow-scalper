@@ -85,7 +85,7 @@ class AutonomousPaperRuntime:
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
-            "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],
+            "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
@@ -550,7 +550,7 @@ class AutonomousPaperRuntime:
                             else:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
                             decision_rows.append(result); self._last_decisions_by_symbol[result["symbol"]]=result
-                    self._decisions=decision_rows[-100:]
+                    self._decisions=list(decision_rows)
                     # Publish scan freshness as soon as market evaluation completes;
                     # slow Supabase audit writes must not make the UI look frozen.
                     self._last_scan_time=time.time()
@@ -563,7 +563,11 @@ class AutonomousPaperRuntime:
                     self._last_scan={"scan_id":scan_id,"scan_started_at_ms":scan_started_at_ms,"market_snapshot_at_ms":market_snapshot_at_ms,
                         "demo_risk_snapshot_status":demo_risk_snapshot_status,
                         "evidence_captured_at_ms":cycle_evidence["captured_at_ms"],"evidence_rejected":cycle_evidence["rejected"],
-                        "scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
+                        "scanned":scan.get("total_symbols_scanned",0),"universe_size":scan.get("total_symbols_scanned",len(markets)),
+                         "scan_attempted":len(feed_readiness.get("ready",[])),"scan_completed":len(decision_rows),
+                         "scan_failed":max(0,len(feed_readiness.get("ready",[]))-len(decision_rows)),
+                         "scan_remaining":len(feed_readiness.get("waiting",[])),
+                         "candidate_count":scan.get("candidate_count",0),
                         "shortlist_count":len(filtered),
                         "order_book_readiness":{"requested":len(feed_symbols),"ready":len(feed_readiness["ready"]),
                             "waiting":len(feed_readiness["waiting"]),"waiting_symbols":feed_readiness["waiting"][:30]},
