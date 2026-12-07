@@ -257,7 +257,8 @@ class SQLiteRiskLedger:
                     conn.execute("ALTER TABLE risk_protective_orders ADD COLUMN " + name + " " + sql_type)
             reservation_columns = {row["name"] for row in conn.execute("PRAGMA table_info(risk_reservations)").fetchall()}
             if "submission_started" not in reservation_columns:
-                conn.execute("ALTER TABLE risk_reservations ADD COLUMN submission_started INTEGER NOT NULL DEFAULT 0")
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN submission_started INTEGER")
+                conn.execute("UPDATE risk_reservations SET submission_started=1 WHERE submission_started IS NULL")
             if "submission_started_ms" not in reservation_columns:
                 conn.execute("ALTER TABLE risk_reservations ADD COLUMN submission_started_ms INTEGER")
             conn.execute("PRAGMA user_version=6")
@@ -468,7 +469,7 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("INVALID_SUBMISSION_START_TRANSITION")
             conn.execute(
-                "UPDATE risk_reservations SET submission_started=1,submission_started_ms=?,updated_ms=? WHERE idempotency_key=? AND status='RESERVED' AND submission_started=0",
+                "UPDATE risk_reservations SET submission_started=1,submission_started_ms=?,updated_ms=? WHERE idempotency_key=? AND status='RESERVED' AND submission_started IS NULL",
                 (ts, ts, key),
             )
             if conn.total_changes < 1:
