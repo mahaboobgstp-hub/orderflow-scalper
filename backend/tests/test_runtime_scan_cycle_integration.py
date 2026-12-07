@@ -140,6 +140,11 @@ def test_one_scan_uses_one_frozen_binance_demo_book_and_trade_window_for_decisio
     asyncio.run(run_one_cycle())
 
     assert runtime._last_scan["scanned"] == 500
+    assert runtime._last_scan["scan_duration_seconds"] >= 0
+    assert runtime._last_scan["scan_completed_at_ms"] >= runtime._last_scan["scan_started_at_ms"]
+    assert runtime._scan_progress["status"] == "COMPLETED"
+    assert runtime._scan_progress["duration_seconds"] == runtime._last_scan["scan_duration_seconds"]
+    assert runtime._scan_progress["completed_symbols"] == 1
     assert runtime._last_scan["order_book_readiness"]["requested"] == 1
     assert runtime._last_scan["order_book_readiness"]["ready"] == 1
     assert runtime._last_scan["decision_summary"]["evaluated"] == 1
