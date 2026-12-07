@@ -104,6 +104,9 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         )
         if freshness.get("valid") is not True:
             return lifecycle.reject(freshness.get("reason", "CANDIDATE_FRESHNESS_REVALIDATION_FAILED"))
+        signal_expires_at_ms = candidate.get("expires_at_ms")
+        if isinstance(signal_expires_at_ms, bool) or not isinstance(signal_expires_at_ms, (int, float)) or quote_observed_at_ms > int(signal_expires_at_ms):
+            return lifecycle.reject("SIGNAL_EXPIRED_BEFORE_EXECUTION_VALIDATION")
         reference_price = float(freshness["execution_price"])
         # The original signal expiry is retained for audit. Only a successful
         # live quote + synchronized-book revalidation grants a short execution
@@ -263,6 +266,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             stop_loss_price=protection["plan"]["stop_loss_price"],
             take_profit_price=protection["plan"]["take_profit_price"],
             leverage=leverage, equity=equity, limits=limits,
+            submission_deadline_ms=int(live_candidate["expires_at_ms"]),
         )
         lifecycle.transition("RESERVED")
         lifecycle.transition("ORDER_SUBMITTED")
