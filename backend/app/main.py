@@ -170,7 +170,10 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 }
                 return rejection
             size = sizing["sizing"]
-            bracket = await client.get_leverage_bracket_for_notional(symbol=symbol, notional=float(size["notional"]))
+            bracket = await asyncio.wait_for(
+                client.get_leverage_bracket_for_notional(symbol=symbol, notional=float(size["notional"])),
+                timeout=timeout_seconds,
+            )
             effective = min(requested_leverage, int(bracket["max_leverage"]), leverage)
             if effective == leverage:
                 break
@@ -228,7 +231,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         if protection.get("status") != "PROTECTION_PLANNED":
             return lifecycle.reject("PROTECTIVE_PLAN_REJECTED")
         lifecycle.transition("FINAL_REVALIDATION")
-        final_quote = await client.get_book_ticker(symbol)
+        final_quote = await asyncio.wait_for(client.get_book_ticker(symbol), timeout=timeout_seconds)
         final_observed_at_ms = int(time.time() * 1000)
         final_book = app.state.unified_market_data.get_book("binance", symbol)
         final_drift_limit = max(0.05, min(max_drift, float(config.get("candidate_final_price_drift_pct", 0.2))))
@@ -241,11 +244,16 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         )
         if final_freshness.get("valid") is not True:
             return lifecycle.reject(final_freshness.get("reason", "FINAL_CANDIDATE_REVALIDATION_FAILED"))
-        reserved = risk_engine.reserve(live_candidate, sizing, now_ms=final_observed_at_ms)
-        if reserved.get("status") != "RESERVED":
-            return lifecycle.reject("DURABLE_RISK_RESERVATION_REJECTED")
-        lifecycle.transition("RESERVED")
-        lifecycle.transition("ORDER_SUBMITTED")
+        # The coordinator is the only owner of durable reservation creation.
+        # Derive the same stable identity on every retry; an existing reservation
+        # is reconciled, never silently re-submitted.
+        reservation_digest = hashlib.sha256(
+            f"{candidate.get('candidate_id')}:{size['symbol']}:{size['quantity']}:{size['entry_price']}".encode()
+        ).hexdigest()
+        reserved = {
+            "idempotency_key": "phase6_" + reservation_digest[:48],
+            "client_order_id": "p6_" + reservation_digest[:24],
+        }
         execution = await app.state.demo_order_service.execute_protected_demo_order(
             idempotency_key=reserved["idempotency_key"], client_order_id=reserved["client_order_id"],
             symbol=symbol, side=side, quantity=size["quantity"], entry_price=reference_price,
@@ -253,6 +261,9 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             take_profit_price=protection["plan"]["take_profit_price"],
             leverage=leverage, equity=equity, limits=limits,
         )
+        lifecycle.transition("RESERVED")
+        lifecycle.transition("ORDER_SUBMITTED")
+        reserved["reservation"] = execution.get("reservation")
         audit_persisted = False
         if execution.get("status") == "PROTECTED":
             audit_persisted = await repository.demo_trade_audit(
