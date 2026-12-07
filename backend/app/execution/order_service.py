@@ -389,7 +389,7 @@ class DemoOrderService:
                 if not math.isfinite(amount):
                     raise OrderRejected("Binance Demo position amount is non-finite; entry is blocked.")
                 if abs(amount) > 1e-12:
-                    raise OrderRejected("An existing position for this symbol must be closed before another entry; same-symbol additions remain disabled until aggregate protection is implemented.")
+                    raise OrderRejected("An existing position for this symbol is not flat; close it before another entry. Same-symbol additions remain disabled until aggregate protection is implemented.")
             open_orders = await self.client.get_open_orders(symbol=sym)
             if open_orders:
                 raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
