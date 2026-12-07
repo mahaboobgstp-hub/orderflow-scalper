@@ -56,11 +56,13 @@ class RiskLimits:
         for name, value in {
             "max_trades_per_day": self.max_trades_per_day,
             "max_open_positions": self.max_open_positions,
-            "same_symbol_cooldown_seconds": self.same_symbol_cooldown_seconds,
             "max_consecutive_losses": self.max_consecutive_losses,
         }.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or int(value) < 1:
                 raise ValueError(f"{name} must be a positive integer.")
+        cooldown = self.same_symbol_cooldown_seconds
+        if isinstance(cooldown, bool) or not isinstance(cooldown, (int, float)) or int(cooldown) != cooldown or not 0 <= int(cooldown) <= 3600:
+            raise ValueError("same_symbol_cooldown_seconds must be an integer between 0 and 3600.")
 
 
 def _finite_positive(value: Any, label: str, allow_zero: bool = False) -> float:
