@@ -519,7 +519,7 @@ export default function App() {
     const scan=runtime.last_scan_summary||{};
     const progress=runtime.scan_progress||{};
     const completedDuration=scan.scan_duration_seconds??runtime.last_scan_duration_seconds??runtime.scan_duration_seconds;
-    const durationLabel=Number.isFinite(Number(completedDuration))?Number(completedDuration).toFixed(2)+" sec":"Not completed yet";
+    const durationLabel=completedDuration!=null&&Number.isFinite(Number(completedDuration))?Number(completedDuration).toFixed(2)+" sec":"Not completed yet";
     const bookReadiness=scan.order_book_readiness||{};
     const decisionSummary=scan.decision_summary||{};
     const rejectedEvidence=scan.evidence_rejected||{};
