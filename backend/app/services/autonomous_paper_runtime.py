@@ -533,7 +533,7 @@ class AutonomousPaperRuntime:
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                                 symbol=str(candidate.get("symbol","")).upper()
                                 now=time.time()
-                                cooldown=max(0,int(self.config.get("cooldown_seconds",300)))
+                                cooldown=max(0,int(self.config.get("same_symbol_cooldown_seconds",120)))
                                 last=self._last_demo_attempt_by_symbol.get(symbol,0)
                                 if now-last >= cooldown:
                                     try:
