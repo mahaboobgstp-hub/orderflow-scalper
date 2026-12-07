@@ -367,13 +367,22 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("DUPLICATE_SYMBOL_ACTIVE_RESERVATION")
             cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
             if cooldown_ms > 0:
-                recent = conn.execute(
+                recent_entry = conn.execute(
                     "SELECT MAX(created_ms) FROM risk_reservations WHERE symbol=? AND status!='RELEASED'",
                     (sym,),
                 ).fetchone()[0]
-                if recent is not None and ts - int(recent) < cooldown_ms:
+                recent_close = conn.execute(
+                    """SELECT MAX(c.closed_ms)
+                       FROM risk_closed_trades c
+                       JOIN risk_reservations r ON r.idempotency_key=c.idempotency_key
+                       WHERE r.symbol=?""",
+                    (sym,),
+                ).fetchone()[0]
+                recent_values = [int(value) for value in (recent_entry, recent_close) if value is not None]
+                recent = max(recent_values) if recent_values else None
+                if recent is not None and ts - recent < cooldown_ms:
                     conn.rollback()
-                    remaining = max(0, cooldown_ms - (ts - int(recent)))
+                    remaining = max(0, cooldown_ms - (ts - recent))
                     raise ReservationRejected(f"SAME_SYMBOL_ENTRY_COOLDOWN_ACTIVE:{remaining}")
             active_notional = sum(self._active_totals(row)[0] for row in active)
             active_risk = sum(self._active_totals(row)[1] for row in active)
