@@ -1422,9 +1422,13 @@ async def manual_demo_execution_batch(
         try:
             result = await manual_demo_execution(order, x_control_token)
             item = {"index": index, "symbol": order.symbol, "side": order.side.upper(), **result}
-            results.append(item)
             if item.get("status") != "PROTECTED" or item.get("protection_verified") is not True:
-                raise RuntimeError("Manual handler did not confirm both protective orders.")
+                item["status"] = "FAILED_OR_BLOCKED"
+                item["error"] = "Both protective orders are not confirmed. Reconcile before submitting another order."
+                item["live_execution_enabled"] = False
+                results.append(item)
+                break
+            results.append(item)
         except HTTPException as exc:
             results.append({
                 "index": index,
@@ -1440,15 +1444,14 @@ async def manual_demo_execution_batch(
             logger.exception("ChatGPT batch manual Demo order %s failed closed", index)
             # Stop immediately after any uncertain or unprotected outcome. Reconcile
             # before another order is attempted; never continue into unknown exposure.
-            if len(results) < attempted or results[-1].get("status") != "PROTECTED":
-                results.append({
-                    "index": index,
-                    "symbol": order.symbol,
-                    "side": order.side.upper(),
-                    "status": "FAILED_OR_BLOCKED",
-                    "error": "Execution/protection outcome is not confirmed. Stop and reconcile before submitting another order.",
-                    "live_execution_enabled": False,
-                })
+            results.append({
+                "index": index,
+                "symbol": order.symbol,
+                "side": order.side.upper(),
+                "status": "FAILED_OR_BLOCKED",
+                "error": "Execution/protection outcome is not confirmed. Stop and reconcile before submitting another order.",
+                "live_execution_enabled": False,
+            })
             break
     for index in range(attempted, len(request.orders)):
         order = request.orders[index]
