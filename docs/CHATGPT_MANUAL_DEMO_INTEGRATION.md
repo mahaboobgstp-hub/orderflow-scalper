@@ -14,9 +14,10 @@ This integration lets a Custom GPT submit manual orders through the same guarded
 1. Open the GPT builder and create a private GPT named **OrderFlow Manual Demo Trader**.
 2. Add an Action and import `orderflow-chatgpt-openapi.yaml`.
 3. Replace the server URL in the schema with the HTTPS URL of the deployed OrderFlow FastAPI backend.
-4. Set Authentication to **API Key**, location **Custom header**, header name **X-Control-Token**.
-5. Supply the same operator control token used by the OrderFlow Test panel. Keep it in the GPT Action authentication configuration; never paste it into chat instructions or user messages.
-6. Save the GPT as private. Test only against the configured Binance Futures Demo backend.
+4. In Render, add a strong random environment secret named `ORDERFLOW_CHATGPT_TOKEN` to the OrderFlow backend service. Keep the existing `CONTROL_API_TOKEN` configured separately; the backend uses it internally when forwarding to the Test-panel handler.
+5. Set Action Authentication to **API Key**, location **Custom header**, header name **X-OrderFlow-ChatGPT-Token**, and use the value of `ORDERFLOW_CHATGPT_TOKEN`.
+6. Do not reuse or expose `CONTROL_API_TOKEN` in ChatGPT. The dedicated ChatGPT token is accepted only by the batch-order route.
+7. Save the GPT as private. Test only against the configured Binance Futures Demo backend.
 
 ## Suggested GPT instructions
 
