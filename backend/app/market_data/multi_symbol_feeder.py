@@ -303,10 +303,10 @@ class MultiSymbolOrderBookFeeder:
             "reconnect_count": stream.reconnect_count,
             "recovery_count": stream.recovery_count,
             "messages_received": stream.messages_received,
-            "depth_events_received": stream.depth_events_received,
+            "depth_events_received": getattr(stream, "depth_events_received", 0),
             "last_depth_event_age_seconds": (
                 round(max(0.0, now - stream.last_depth_event_at), 3)
-                if stream.last_depth_event_at is not None else None
+                if getattr(stream, "last_depth_event_at", None) is not None else None
             ),
             "snapshot_count": stream.snapshot_count,
             "sequence_gaps": stream.sequence_gap_count,
