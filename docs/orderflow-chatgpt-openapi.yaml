@@ -9,37 +9,6 @@ info:
 servers:
   - url: https://YOUR-ORDERFLOW-RENDER-HOST
 paths:
-  /api/demo/manual-execution:
-    post:
-      operationId: executeManualDemoOrder
-      summary: Execute one protected manual Binance Futures Demo order
-      description: >
-        Use only when the user explicitly instructs you to execute/place/submit.
-        This calls the same guarded backend handler as the Test tab manual order
-        panel. Requires confirm_demo_only=true. Never retry after an uncertain
-        timeout; reconcile before retrying.
-      security:
-        - OrderFlowControlToken: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ManualDemoOrder'
-      responses:
-        '200':
-          description: Order protected and verified
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  status: { type: string, enum: [PROTECTED] }
-                  protection_verified: { type: boolean }
-                  mode: { type: string, enum: [BINANCE_FUTURES_DEMO_ONLY] }
-                  live_execution_enabled: { type: boolean, enum: [false] }
-        default:
-          description: Rejected, blocked, or failed execution
   /api/demo/manual-execution/batch:
     post:
       operationId: executeManualDemoOrderBatch
@@ -52,7 +21,7 @@ paths:
         limits, kill switch, reconciliation, balance, symbol filters, and
         protective-order verification remain authoritative.
       security:
-        - OrderFlowControlToken: []
+        - OrderFlowChatGPTToken: []
       requestBody:
         required: true
         content:
@@ -98,10 +67,10 @@ paths:
           description: Authentication or request validation failure
 components:
   securitySchemes:
-    OrderFlowControlToken:
+    OrderFlowChatGPTToken:
       type: apiKey
       in: header
-      name: X-Control-Token
+      name: X-OrderFlow-ChatGPT-Token
   schemas:
     ManualDemoOrder:
       type: object
