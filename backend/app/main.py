@@ -756,7 +756,9 @@ class ManualDemoExecutionRequest(BaseModel):
     order_type: str = "MARKET"
     stop_loss_price: float = Field(gt=0)
     take_profit_price: float = Field(gt=0)
-    leverage: int = Field(default=1, ge=1, le=5)
+    # Manual research path permits requests up to 20x; effective leverage is still
+    # clamped by the symbol/notional Binance bracket and independent risk sizing.
+    leverage: int = Field(default=1, ge=1, le=20)
     confirm_demo_only: bool = False
 
 class Phase6DemoCloseRequest(BaseModel):
@@ -1298,7 +1300,7 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         min_rr = float(config.get("min_risk_reward", 1.0))
         if not math.isfinite(rr) or rr < min_rr:
             raise HTTPException(status_code=422, detail=f"Risk/reward {rr:.3f} is below configured minimum {min_rr:.3f}.")
-        max_leverage = int(config.get("max_leverage", 1))
+        max_leverage = 20  # Manual Demo research ceiling; Binance bracket remains authoritative.
         requested_leverage = min(int(request.leverage), max_leverage, int(bracket.get("max_leverage", 1)))
         if requested_leverage < 1:
             raise HTTPException(status_code=422, detail="No valid leverage is available for this symbol/notional tier.")
