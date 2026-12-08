@@ -27,6 +27,8 @@ class MultiSymbolFeederStatusTests(unittest.TestCase):
         self.stream.snapshot_count = 1
         self.stream.sequence_gap_count = 0
         self.stream.messages_received = 500
+        self.stream.depth_events_received = 420
+        self.stream.last_depth_event_at = now - 0.15
         self.feeder.streams["BTCUSDT"] = self.stream
 
     def test_status_exposes_certification_counters_and_timestamps(self):
@@ -40,6 +42,8 @@ class MultiSymbolFeederStatusTests(unittest.TestCase):
         self.assertEqual(status["recovery_count"], 0)
         self.assertEqual(status["snapshot_count"], 1)
         self.assertEqual(status["sequence_gaps"], 0)
+        self.assertEqual(status["depth_events_received"], 420)
+        self.assertLessEqual(status["last_depth_event_age_seconds"], 3.0)
         self.assertIsNotNone(status["connected_at"])
         self.assertIsNotNone(status["synchronized_since"])
         self.assertLessEqual(status["last_book_update_age_seconds"], 3.0)

@@ -85,6 +85,8 @@ class BinanceOrderBookStream:
         self.last_sync_at: float | None = None
         self.last_disconnect_at: float | None = None
         self.messages_received = 0
+        self.depth_events_received = 0
+        self.last_depth_event_at: float | None = None
         self.snapshot_count = 0
         self.sequence_gap_count = 0
         self.connection_attempt_count = 0
