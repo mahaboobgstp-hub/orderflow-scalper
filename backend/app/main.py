@@ -762,6 +762,10 @@ class ManualDemoExecutionRequest(BaseModel):
     leverage: int = Field(default=1, ge=1, le=20)
     confirm_demo_only: bool = False
 
+class ManualDemoExecutionBatchRequest(BaseModel):
+    # Orders are submitted sequentially through the same guarded route as the Test panel.
+    orders: list[ManualDemoExecutionRequest] = Field(min_length=1, max_length=10)
+
 class Phase6DemoCloseRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
     close_client_order_id: str | None = Field(default=None, min_length=1, max_length=36)
@@ -1403,6 +1407,48 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         except Exception:
             pass
         raise HTTPException(status_code=503, detail="Manual Demo execution failed; persistent safety halt requested.") from exc
+
+@app.post("/api/demo/manual-execution/batch")
+async def manual_demo_execution_batch(
+    request: ManualDemoExecutionBatchRequest,
+    x_control_token: str | None = Header(default=None),
+):
+    """Execute up to ten manual Demo orders sequentially through the existing protected Test-panel path."""
+    control_auth(x_control_token)
+    results = []
+    for index, order in enumerate(request.orders):
+        try:
+            result = await manual_demo_execution(order, x_control_token)
+            results.append({"index": index, "symbol": order.symbol, "side": order.side.upper(), **result})
+        except HTTPException as exc:
+            results.append({
+                "index": index,
+                "symbol": order.symbol,
+                "side": order.side.upper(),
+                "status": "FAILED_OR_BLOCKED",
+                "http_status": exc.status_code,
+                "error": exc.detail,
+                "live_execution_enabled": False,
+            })
+        except Exception as exc:
+            logger.exception("ChatGPT batch manual Demo order %s failed closed", index)
+            results.append({
+                "index": index,
+                "symbol": order.symbol,
+                "side": order.side.upper(),
+                "status": "FAILED_OR_BLOCKED",
+                "error": "Unexpected batch execution failure; inspect backend logs and reconciliation before retrying.",
+                "live_execution_enabled": False,
+            })
+    protected = sum(1 for item in results if item.get("status") == "PROTECTED" and item.get("protection_verified") is True)
+    return {
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        "submitted_count": len(results),
+        "protected_count": protected,
+        "failed_or_blocked_count": len(results) - protected,
+        "results": results,
+        "live_execution_enabled": False,
+    }
 
 @app.get("/api/demo/manual-execution/status")
 async def manual_demo_execution_status(x_control_token: str | None = Header(default=None)):
