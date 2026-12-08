@@ -179,6 +179,13 @@ class MultiSymbolOrderBookFeeder:
                             elif "@depth" in stream_name or ("U" in event and "u" in event):
                                 stream.depth_events_received += 1
                                 stream.last_depth_event_at = time.time()
+                                try:
+                                    stream.last_depth_first_update_id = int(event.get("U"))
+                                    stream.last_depth_final_update_id = int(event.get("u"))
+                                    previous_id = event.get("pu")
+                                    stream.last_depth_previous_final_id = int(previous_id) if previous_id is not None else None
+                                except (TypeError, ValueError):
+                                    stream.last_error = "Invalid Binance depth event sequence fields"
                                 self._enqueue_depth_event(queues[symbol], event, symbol)
 
                     reader_task = asyncio.create_task(dispatch_events())
@@ -308,6 +315,9 @@ class MultiSymbolOrderBookFeeder:
                 round(max(0.0, now - stream.last_depth_event_at), 3)
                 if getattr(stream, "last_depth_event_at", None) is not None else None
             ),
+            "last_depth_first_update_id": getattr(stream, "last_depth_first_update_id", None),
+            "last_depth_final_update_id": getattr(stream, "last_depth_final_update_id", None),
+            "last_depth_previous_final_id": getattr(stream, "last_depth_previous_final_id", None),
             "snapshot_count": stream.snapshot_count,
             "sequence_gaps": stream.sequence_gap_count,
             "error": stream.last_error,

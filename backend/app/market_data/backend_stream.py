@@ -87,6 +87,9 @@ class BinanceOrderBookStream:
         self.messages_received = 0
         self.depth_events_received = 0
         self.last_depth_event_at: float | None = None
+        self.last_depth_first_update_id: int | None = None
+        self.last_depth_final_update_id: int | None = None
+        self.last_depth_previous_final_id: int | None = None
         self.snapshot_count = 0
         self.sequence_gap_count = 0
         self.connection_attempt_count = 0
