@@ -552,26 +552,38 @@ class DemoOrderService:
         self.mark_entry_submitted(idempotency_key, str(order_id))
 
         status = str(submitted.get("status") or "").upper()
-        final_order = submitted
-        if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+        terminal_statuses = {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
+        # The immediate MARKET acknowledgement is not the authoritative fill
+        # record. Even when it says FILLED, Binance may omit cumQuote/avgPrice
+        # from that response. Always fetch the order detail before accounting
+        # fills or attempting any protective exit.
+        if status not in terminal_statuses:
             try:
-                await asyncio.wait_for(self.client.cancel_order(symbol=sym, order_id=order_id), timeout=timeout_seconds)
-                final_order = await asyncio.wait_for(self.client.get_order(symbol=sym, order_id=order_id), timeout=timeout_seconds)
-                status = str(final_order.get("status") or "").upper()
-            except Exception as cancel_exc:
-                # Market orders can fill between the initial ACK and our
-                # cancel request. Binance may reject cancellation because the
-                # order is already FILLED; that is not an unknown outcome.
-                # Always query the authoritative order record before halting.
-                try:
-                    final_order = await self.client.get_order(symbol=sym, order_id=order_id)
-                    status = str(final_order.get("status") or "").upper()
-                except Exception as lookup_exc:
-                    self.mark_entry_unknown(idempotency_key)
-                    raise OrderRejected("Could not establish terminal entry state after cancellation; durable kill switch activated.") from lookup_exc
-                if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
-                    self.mark_entry_unknown(idempotency_key)
-                    raise OrderRejected("Entry remains non-terminal after cancellation; durable kill switch activated.") from cancel_exc
+                await asyncio.wait_for(
+                    self.client.cancel_order(symbol=sym, order_id=order_id),
+                    timeout=timeout_seconds,
+                )
+            except Exception:
+                # A market order may have filled while cancellation raced it.
+                # The authoritative order lookup below decides the outcome.
+                pass
+        try:
+            final_order = await asyncio.wait_for(
+                self.client.get_order(symbol=sym, order_id=order_id),
+                timeout=timeout_seconds,
+            )
+            status = str(final_order.get("status") or "").upper()
+        except Exception as lookup_exc:
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected(
+                "Could not retrieve authoritative Binance order details after entry acknowledgement; "
+                "durable kill switch activated."
+            ) from lookup_exc
+        if status not in terminal_statuses:
+            self.mark_entry_unknown(idempotency_key)
+            raise OrderRejected(
+                "Entry remains non-terminal after authoritative order lookup; durable kill switch activated."
+            )
 
         try:
             filled_qty = self._decimal(final_order.get("executedQty", "0"), "executed quantity")
