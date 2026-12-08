@@ -288,7 +288,7 @@ def test_demo_preliminary_risk_gate_does_not_assume_full_per_trade_budget():
     assert gate.kwargs["risk_limit_basis_equity"] == 4500
 
 
-def test_diagnostic_risk_gate_uses_zero_un sized_proposal_before_final_sizing():
+def test_diagnostic_risk_gate_uses_zero_unsized_proposal_before_final_sizing():
     runtime = build_runtime(None)
     gate = CaptureRuntimeRiskGate()
     runtime.risk_engine = gate
