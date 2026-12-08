@@ -171,6 +171,24 @@ class PostgresRiskLedger:
                                 order_id=order_id, filled_quantity=filled_quantity,
                                 filled_notional=filled_notional, now_ms=now_ms)
 
+    def rebase_filled_position_risk(self, key, *, entry_price, stop_loss_price, now_ms=None):
+        """Atomically rebase confirmed fill risk through the durable Postgres RPC."""
+        payload = {
+            "key": str(key),
+            "entry_price": float(entry_price),
+            "stop_loss_price": float(stop_loss_price),
+            "now_ms": now_ms,
+        }
+        try:
+            return self._rpc("execution_risk_rebase_filled_position", payload)
+        except PostgresRiskLedgerError as exc:
+            if any(token in str(exc) for token in (
+                "INVALID_", "MISMATCH", "REQUIRES_", "BREACHED", "NOT_PROTECTIVE",
+                "CALCULATION_INVALID", "AUTHORITATIVE_FILLS",
+            )):
+                raise ReservationRejected(str(exc)) from exc
+            raise
+
     def register_protection(self, key, *, role, side, trigger_price, client_order_id, now_ms=None):
         return self._transition("register_protection", key=key, role=role, side=side,
                                 trigger_price=trigger_price, client_order_id=client_order_id,
