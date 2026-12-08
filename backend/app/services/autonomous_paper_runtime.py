@@ -36,6 +36,21 @@ class AutonomousPaperRuntime:
         self._scan_progress=None
         self._scan_duration_seconds=None
         self._last_scan_duration_seconds=None
+        # Combined-stream subscriptions are expensive to rebuild. Refresh the live
+        # depth subscription set on a slow cadence, not on every scanner cycle.
+        # Newly qualified symbols without a synchronized book remain fail-closed.
+        self._feed_subscription_refresh_seconds=900.0
+        self._last_feed_subscription_refresh_monotonic=None
+        self._feed_subscription_symbols=()
+
+    def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
+        """Avoid tearing down healthy combined sockets on every scanner shortlist change."""
+        now_monotonic = time.monotonic() if now_monotonic is None else float(now_monotonic)
+        desired = tuple(sorted(set(symbols)))
+        if desired == self._feed_subscription_symbols:
+            return False
+        last_refresh = self._last_feed_subscription_refresh_monotonic
+        return last_refresh is None or now_monotonic - last_refresh >= self._feed_subscription_refresh_seconds
 
     def _demo_risk_status(self):
         ledger = getattr(self, "demo_risk_ledger", None)
@@ -603,7 +618,11 @@ class AutonomousPaperRuntime:
                     # synchronized book for each candidate.
                     feed_symbols=self._select_order_book_feed_symbols(filtered)
                     if self.feeder:
-                        await self.feeder.set_symbols(feed_symbols)
+                        now_monotonic=time.monotonic()
+                        if self._feed_subscription_refresh_due(feed_symbols, now_monotonic):
+                            await self.feeder.set_symbols(feed_symbols)
+                            self._feed_subscription_symbols=tuple(sorted(set(feed_symbols)))
+                            self._last_feed_subscription_refresh_monotonic=now_monotonic
                     # Subscribing a stream is not the same as having a usable book.
                     # Wait briefly for sequence synchronization before evaluating
                     # directional layers; never score a symbol from an unready book.
