@@ -2,16 +2,29 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+def _valid_manual_demo_payload(**overrides):
+    payload = {
+        "symbol": "ETHUSDT",
+        "side": "BUY",
+        "amount_usdt": 10,
+        "order_type": "MARKET",
+        "stop_loss_pct": 1,
+        "take_profit_pct": 2,
+        "leverage": 1,
+        "confirm_demo_only": True,
+    }
+    payload.update(overrides)
+    return payload
+
+
 def test_manual_demo_route_requires_control_auth():
     from app.main import app
 
     with TestClient(app) as client:
-        response = client.post("/api/demo/manual-execution", json={
-            "symbol": "ETHUSDT", "side": "BUY", "quantity": 0.01,
-            "order_type": "MARKET", "stop_loss_price": 1900,
-            "take_profit_price": 2100, "leverage": 1,
-            "confirm_demo_only": True,
-        })
+        response = client.post(
+            "/api/demo/manual-execution",
+            json=_valid_manual_demo_payload(),
+        )
         assert response.status_code in (401, 503)
 
 
@@ -20,14 +33,11 @@ def test_manual_demo_route_requires_explicit_demo_confirmation(monkeypatch):
     from app.main import app
 
     with TestClient(app) as client:
-        response = client.post("/api/demo/manual-execution",
+        response = client.post(
+            "/api/demo/manual-execution",
             headers={"X-Control-Token": "manual-demo-test-token"},
-            json={
-                "symbol": "ETHUSDT", "side": "BUY", "quantity": 0.01,
-                "order_type": "MARKET", "stop_loss_price": 1900,
-                "take_profit_price": 2100, "leverage": 1,
-                "confirm_demo_only": False,
-            })
+            json=_valid_manual_demo_payload(confirm_demo_only=False),
+        )
         assert response.status_code == 422
         assert "Demo confirmation" in response.json()["detail"]
 
@@ -37,13 +47,10 @@ def test_manual_demo_route_rejects_limit_until_protected_limit_lifecycle_exists(
     from app.main import app
 
     with TestClient(app) as client:
-        response = client.post("/api/demo/manual-execution",
+        response = client.post(
+            "/api/demo/manual-execution",
             headers={"X-Control-Token": "manual-demo-test-token"},
-            json={
-                "symbol": "ETHUSDT", "side": "BUY", "quantity": 0.01,
-                "order_type": "LIMIT", "stop_loss_price": 1900,
-                "take_profit_price": 2100, "leverage": 1,
-                "confirm_demo_only": True,
-            })
+            json=_valid_manual_demo_payload(order_type="LIMIT"),
+        )
         assert response.status_code == 422
         assert "Only MARKET" in response.json()["detail"]
