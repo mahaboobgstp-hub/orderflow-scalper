@@ -1258,10 +1258,28 @@ class DemoOrderService:
                 for row in account_open_orders
             }
             if actual_open_order_ids != expected_protection_ids:
+                # Keep a non-secret, bounded evidence summary so an operator can
+                # distinguish missing Algo exits from valid-but-unrecorded exits.
+                # Never treat these rows as protection until they are matched to
+                # the durable plan and independently verified by algo ID.
+                actual_algo_summary = [{
+                    "symbol": str(item.get("symbol") or "").upper(),
+                    "algo_id": str(item.get("orderId") or ""),
+                    "client_algo_id": str(item.get("clientOrderId") or ""),
+                    "type": str(item.get("type") or "").upper(),
+                    "side": str(item.get("side") or "").upper(),
+                    "status": str(item.get("status") or "").upper(),
+                    "trigger_price": str(item.get("stopPrice") or ""),
+                    "close_position": bool(item.get("closePosition", False)),
+                    "reduce_only": bool(item.get("reduceOnly", False)),
+                    "position_side": str(item.get("positionSide") or "").upper(),
+                    "working_type": str(item.get("workingType") or "").upper(),
+                } for item in account_open_orders if item.get("isAlgoOrder")][:20]
                 failures.append({
                     "reason": "ACCOUNT_OPEN_ORDER_SET_MISMATCH",
                     "expected": sorted(expected_protection_ids),
                     "actual": sorted(actual_open_order_ids),
+                    "actual_algo_order_evidence": actual_algo_summary,
                 })
         except Exception as exc:
             failures.append({"reason": "ACCOUNT_WIDE_RECONCILIATION_FAILED", "detail": type(exc).__name__})
