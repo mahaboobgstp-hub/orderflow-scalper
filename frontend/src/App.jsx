@@ -73,6 +73,25 @@ export default function App() {
   const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",quantity:"0.01",stop_loss_price:"",take_profit_price:"",stop_loss_pct:"",take_profit_pct:"",leverage:"1",confirm_demo_only:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
+  useEffect(() => {
+    const symbol = String(manualDemo.symbol || "").trim().toUpperCase();
+    const book = marketObs?.unified_market_data?.books?.["binance:" + symbol] || {};
+    const reference = Number(manualDemo.side === "BUY" ? book.best_ask : book.best_bid);
+    if (!(reference > 0)) return;
+    setManualDemo(prev => {
+      const next = {...prev};
+      if (Number(prev.stop_loss_pct) > 0) {
+        const price = reference * (prev.side === "BUY" ? 1 - Number(prev.stop_loss_pct)/100 : 1 + Number(prev.stop_loss_pct)/100);
+        next.stop_loss_price = Number(price.toPrecision(10)).toString();
+      }
+      if (Number(prev.take_profit_pct) > 0) {
+        const price = reference * (prev.side === "BUY" ? 1 + Number(prev.take_profit_pct)/100 : 1 - Number(prev.take_profit_pct)/100);
+        next.take_profit_price = Number(price.toPrecision(10)).toString();
+      }
+      return next;
+    });
+  }, [marketObs, manualDemo.symbol, manualDemo.side, manualDemo.stop_loss_pct, manualDemo.take_profit_pct]);
+
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
