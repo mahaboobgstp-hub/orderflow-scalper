@@ -464,6 +464,7 @@ class DemoOrderService:
                 raise
 
         await preflight_call("EXCHANGE_SYMBOL_RULES", self._validate_exchange_rules(sym, qty))
+        protection_filters = await preflight_call("PROTECTION_PRICE_TICK", self.get_symbol_filters(sym))
         mode, position_amount, open_orders, quote = await preflight_batch([
             ("POSITION_MODE", self.client.get_position_mode()),
             ("POSITION_RISK", self._symbol_position_amount_or_flat(sym)),
@@ -632,8 +633,7 @@ class DemoOrderService:
         # use this shared coordinator, so Binance receives identical protection.
         if stop_pct is not None:
             from decimal import ROUND_CEILING, ROUND_FLOOR
-            symbol_filters = await self.get_symbol_filters(sym)
-            tick = self._decimal(symbol_filters.get("price_tick"), "Binance price tick")
+            tick = self._decimal(protection_filters.get("price_tick"), "Binance price tick")
             if tick <= 0:
                 self.risk_ledger.set_kill_switch(True, f"PROTECTION_TICK_UNAVAILABLE:{idempotency_key}")
                 raise OrderRejected("Cannot calculate protective triggers without a valid Binance price tick.")
