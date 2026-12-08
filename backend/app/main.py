@@ -1416,10 +1416,15 @@ async def manual_demo_execution_batch(
     """Execute up to ten manual Demo orders sequentially through the existing protected Test-panel path."""
     control_auth(x_control_token)
     results = []
+    attempted = 0
     for index, order in enumerate(request.orders):
+        attempted += 1
         try:
             result = await manual_demo_execution(order, x_control_token)
-            results.append({"index": index, "symbol": order.symbol, "side": order.side.upper(), **result})
+            item = {"index": index, "symbol": order.symbol, "side": order.side.upper(), **result}
+            results.append(item)
+            if item.get("status") != "PROTECTED" or item.get("protection_verified") is not True:
+                raise RuntimeError("Manual handler did not confirm both protective orders.")
         except HTTPException as exc:
             results.append({
                 "index": index,
@@ -1430,22 +1435,41 @@ async def manual_demo_execution_batch(
                 "error": exc.detail,
                 "live_execution_enabled": False,
             })
-        except Exception as exc:
+            break
+        except Exception:
             logger.exception("ChatGPT batch manual Demo order %s failed closed", index)
-            results.append({
-                "index": index,
-                "symbol": order.symbol,
-                "side": order.side.upper(),
-                "status": "FAILED_OR_BLOCKED",
-                "error": "Unexpected batch execution failure; inspect backend logs and reconciliation before retrying.",
-                "live_execution_enabled": False,
-            })
+            # Stop immediately after any uncertain or unprotected outcome. Reconcile
+            # before another order is attempted; never continue into unknown exposure.
+            if len(results) < attempted or results[-1].get("status") != "PROTECTED":
+                results.append({
+                    "index": index,
+                    "symbol": order.symbol,
+                    "side": order.side.upper(),
+                    "status": "FAILED_OR_BLOCKED",
+                    "error": "Execution/protection outcome is not confirmed. Stop and reconcile before submitting another order.",
+                    "live_execution_enabled": False,
+                })
+            break
+    for index in range(attempted, len(request.orders)):
+        order = request.orders[index]
+        results.append({
+            "index": index,
+            "symbol": order.symbol,
+            "side": order.side.upper(),
+            "status": "NOT_ATTEMPTED",
+            "error": "Earlier order did not complete with verified protection; reconcile before continuing.",
+            "live_execution_enabled": False,
+        })
     protected = sum(1 for item in results if item.get("status") == "PROTECTED" and item.get("protection_verified") is True)
+    failed = sum(1 for item in results if item.get("status") == "FAILED_OR_BLOCKED")
+    not_attempted = sum(1 for item in results if item.get("status") == "NOT_ATTEMPTED")
     return {
         "mode": "BINANCE_FUTURES_DEMO_ONLY",
-        "submitted_count": len(results),
+        "requested_count": len(request.orders),
+        "attempted_count": attempted,
         "protected_count": protected,
-        "failed_or_blocked_count": len(results) - protected,
+        "failed_or_blocked_count": failed,
+        "not_attempted_count": not_attempted,
         "results": results,
         "live_execution_enabled": False,
     }
