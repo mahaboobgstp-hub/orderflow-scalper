@@ -246,3 +246,18 @@ def test_runtime_does_not_restore_expired_session():
         assert runtime.status()["state"] == "STOPPED"
 
     asyncio.run(run())
+
+
+def test_feed_subscriptions_are_not_rebuilt_for_every_scanner_shortlist_change():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+    assert runtime._feed_subscription_refresh_due(["BTCUSDT", "ETHUSDT"], 100.0)
+    runtime._feed_subscription_symbols = ("BTCUSDT", "ETHUSDT")
+    runtime._last_feed_subscription_refresh_monotonic = 100.0
+    assert not runtime._feed_subscription_refresh_due(["BTCUSDT", "ETHUSDT"], 101.0)
+    assert not runtime._feed_subscription_refresh_due(["BTCUSDT", "SOLUSDT"], 101.0)
+    assert runtime._feed_subscription_refresh_due(["BTCUSDT", "SOLUSDT"], 1000.0)
