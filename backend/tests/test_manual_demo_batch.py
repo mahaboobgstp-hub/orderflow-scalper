@@ -20,9 +20,8 @@ async def test_manual_demo_batch_calls_existing_guarded_handler_sequentially(mon
     from app import main
 
     calls = []
-
-    def allow_control_auth(token):
-        assert token == "chatgpt-test-token"
+    monkeypatch.setenv("ORDERFLOW_CHATGPT_TOKEN", "chatgpt-test-token")
+    monkeypatch.setenv("CONTROL_API_TOKEN", "internal-test-control-token")
 
     async def fake_manual_execution(request, x_control_token=None):
         calls.append((request.symbol, request.side, x_control_token))
@@ -33,7 +32,6 @@ async def test_manual_demo_batch_calls_existing_guarded_handler_sequentially(mon
             "live_execution_enabled": False,
         }
 
-    monkeypatch.setattr(main, "control_auth", allow_control_auth)
     monkeypatch.setattr(main, "manual_demo_execution", fake_manual_execution)
 
     payload = main.ManualDemoExecutionBatchRequest(
@@ -42,8 +40,8 @@ async def test_manual_demo_batch_calls_existing_guarded_handler_sequentially(mon
     result = await main.manual_demo_execution_batch(payload, "chatgpt-test-token")
 
     assert calls == [
-        ("BTCUSDT", "BUY", "chatgpt-test-token"),
-        ("ETHUSDT", "SELL", "chatgpt-test-token"),
+        ("BTCUSDT", "BUY", "internal-test-control-token"),
+        ("ETHUSDT", "SELL", "internal-test-control-token"),
     ]
     assert result["requested_count"] == 2
     assert result["attempted_count"] == 2
@@ -57,7 +55,8 @@ async def test_manual_demo_batch_reports_partial_failure_without_claiming_protec
     from app import main
     from fastapi import HTTPException
 
-    monkeypatch.setattr(main, "control_auth", lambda token: None)
+    monkeypatch.setenv("ORDERFLOW_CHATGPT_TOKEN", "test-token")
+    monkeypatch.setenv("CONTROL_API_TOKEN", "internal-test-control-token")
     calls = 0
 
     async def fake_manual_execution(request, x_control_token=None):
