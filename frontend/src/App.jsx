@@ -70,7 +70,7 @@ export default function App() {
   const [symbolInput, setSymbolInput] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",quantity:"0.01",stop_loss_price:"",take_profit_price:"",leverage:"1",confirm_demo_only:false});
+  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"10",stop_loss_pct:"1",take_profit_pct:"2",leverage:"1",confirm_demo_only:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
@@ -256,10 +256,10 @@ export default function App() {
       const payload = {
         symbol:String(manualDemo.symbol||"").trim().toUpperCase(),
         side:manualDemo.side,
-        quantity:Number(manualDemo.quantity),
+        amount_usdt:Number(manualDemo.amount_usdt),
         order_type:"MARKET",
-        stop_loss_price:Number(manualDemo.stop_loss_price),
-        take_profit_price:Number(manualDemo.take_profit_price),
+        stop_loss_pct:Number(manualDemo.stop_loss_pct),
+        take_profit_pct:Number(manualDemo.take_profit_pct),
         leverage:Number(manualDemo.leverage),
         confirm_demo_only:manualDemo.confirm_demo_only === true
       };
@@ -365,18 +365,19 @@ export default function App() {
       <div className="panel manual-demo-panel">
         <div className="panel-title"><h2>Manual Binance Demo Protection Test</h2><span className="status-chip">DEMO ONLY</span></div>
         <p className="subtle">This independent test path bypasses the scanner and nine-layer signal engine. It still requires authenticated operator access, verified PostgreSQL risk storage, a clear persistent kill switch, Binance account checks, exchange filters, risk sizing, flat-position checks and independently verified stop-loss / take-profit Algo orders.</p>
+        <div className="notice info">Binance Demo balance: Wallet {demoAccount?.account?.total_wallet_balance != null ? Number(demoAccount.account.total_wallet_balance).toFixed(2) + " USDT" : "unavailable"} · Available {demoAccount?.account?.available_balance != null ? Number(demoAccount.account.available_balance).toFixed(2) + " USDT" : "unavailable"}. Amount is your margin budget; leverage determines approximate position notional. The server checks current available balance and may reduce size through the risk engine.</div>
         <div className="settings-grid">
           <label>Binance Futures symbol<input value={manualDemo.symbol} onChange={e=>setManualDemo(p=>({...p,symbol:e.target.value.toUpperCase()}))} placeholder="ETHUSDT"/></label>
           <label>Direction<select value={manualDemo.side} onChange={e=>setManualDemo(p=>({...p,side:e.target.value}))}><option value="BUY">LONG / BUY</option><option value="SELL">SHORT / SELL</option></select></label>
-          <label>Requested quantity<input type="number" min="0" step="any" value={manualDemo.quantity} onChange={e=>setManualDemo(p=>({...p,quantity:e.target.value}))}/></label>
+          <label>Amount to spend (USDT margin)<input type="number" min="0.01" step="0.01" value={manualDemo.amount_usdt} onChange={e=>setManualDemo(p=>({...p,amount_usdt:e.target.value}))} placeholder="e.g. 10.00"/></label>
           <label>Entry type<input value="MARKET" readOnly/></label>
-          <label>Stop-loss trigger price<input type="number" min="0" step="any" value={manualDemo.stop_loss_price} onChange={e=>setManualDemo(p=>({...p,stop_loss_price:e.target.value}))} placeholder="Required"/></label>
-          <label>Take-profit trigger price<input type="number" min="0" step="any" value={manualDemo.take_profit_price} onChange={e=>setManualDemo(p=>({...p,take_profit_price:e.target.value}))} placeholder="Required"/></label>
+          <label>Stop-loss (%)<input type="number" min="0.01" max="50" step="0.01" value={manualDemo.stop_loss_pct} onChange={e=>setManualDemo(p=>({...p,stop_loss_pct:e.target.value}))} placeholder="e.g. 1.00"/></label>
+          <label>Take-profit (%)<input type="number" min="0.01" max="100" step="0.01" value={manualDemo.take_profit_pct} onChange={e=>setManualDemo(p=>({...p,take_profit_pct:e.target.value}))} placeholder="e.g. 2.00"/></label>
           <label>Requested leverage<input type="number" min="1" max="20" step="1" value={manualDemo.leverage} onChange={e=>setManualDemo(p=>({...p,leverage:e.target.value}))}/></label>
         </div>
         <label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a real Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>
-        <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested quantity may be reduced by the server risk engine.</div>
-        <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.quantity)<=0||Number(manualDemo.stop_loss_price)<=0||Number(manualDemo.take_profit_price)<=0}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
+        <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
+        <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
         {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?"Both protective orders are confirmed by Binance Demo.":manualDemoResult.error||"Review the execution result; protection is not certified."}</div><pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
       </div>
