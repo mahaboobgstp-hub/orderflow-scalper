@@ -76,11 +76,17 @@ class FakeDemoClient:
         return {"status": "CANCELED"}
 
     async def get_order(self, **kwargs):
-        if self.mode == "CANCEL_RACE":
-            return {"orderId": 101, "status": "FILLED", "executedQty": "0.01", "cumQuote": "1000"}
+        self.events.append("get_order")
+        if self.mode in {"FILLED", "CANCEL_RACE"}:
+            return {
+                "orderId": 101, "status": "FILLED",
+                "executedQty": "0.01", "cumQuote": "1000",
+                "avgPrice": "100000",
+            }
         return {
             "orderId": 101, "status": "CANCELED",
             "executedQty": "0.005", "cumQuote": "500",
+            "avgPrice": "100000",
         }
 
     async def place_stop_loss(self, **kwargs):
