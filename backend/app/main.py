@@ -1251,8 +1251,13 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Persistent risk ledger unavailable; execution fails closed.") from exc
 
+    reconciliation = getattr(app.state, "demo_risk_reconciliation", None)
+    if not isinstance(reconciliation, dict) or reconciliation.get("complete") is not True:
+        raise HTTPException(status_code=423, detail="Fresh complete Binance Demo reconciliation is required before manual execution.")
     config = operator_control_state.get("config", {})
     client = app.state.demo_order_service.client
+    if client.base_url != "https://demo-fapi.binance.com":
+        raise HTTPException(status_code=423, detail="Manual execution is restricted to the exact Binance Futures Demo host.")
     symbol = request.symbol.upper()
     side = request.side.upper()
     try:
