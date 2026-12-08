@@ -650,6 +650,22 @@ class DemoOrderService:
                 raise OrderRejected("Fill-based LONG protection prices are invalid after Binance tick rounding.")
             if direction == "SELL" and not take < actual < stop:
                 raise OrderRejected("Fill-based SHORT protection prices are invalid after Binance tick rounding.")
+        # Rebase the durable risk reservation to the authoritative fill and final
+        # rounded stop before any Binance Algo protection order is submitted.
+        try:
+            position = self._risk_action(
+                "rebase_filled_position_risk", idempotency_key,
+                entry_price=actual_entry, stop_loss_price=float(stop),
+            )
+        except Exception:
+            self.risk_ledger.set_kill_switch(True, f"POST_FILL_STOP_REBASE_FAILED:{idempotency_key}")
+            raise
+        if position.get("status") != "OPEN" or not math.isclose(
+            float(position.get("stop_loss_price", 0)), float(stop), rel_tol=1e-9, abs_tol=1e-8
+        ):
+            self.risk_ledger.set_kill_switch(True, f"POST_FILL_STOP_REBASE_UNVERIFIED:{idempotency_key}")
+            raise OrderRejected("Durable risk ledger did not confirm the final fill-based stop price.")
+
         protection_specs = (
             ("STOP_LOSS", float(stop), "STOP"),
             ("TAKE_PROFIT", float(take), "TAKE"),
