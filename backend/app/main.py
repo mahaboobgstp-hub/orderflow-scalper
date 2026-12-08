@@ -1385,8 +1385,8 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         return {
             "status":"PROTECTED", "mode":"BINANCE_FUTURES_DEMO_ONLY",
             "scanner_bypassed":True, "nine_layer_engine_bypassed":True,
-            "requested_quantity":request.quantity, "risk_approved_quantity":sizing["sizing"]["quantity"],
-            "entry_reference_price":entry, "stop_loss_price":stop, "take_profit_price":take,
+            "requested_margin_usdt":request.amount_usdt, "risk_approved_quantity":sizing["sizing"]["quantity"],
+            "entry_reference_price":entry, "requested_stop_loss_pct":request.stop_loss_pct, "requested_take_profit_pct":request.take_profit_pct,
             "risk_sizing":sizing, "effective_leverage":requested_leverage,
             "execution":result, "trade_audit_persisted":audit_ok,
             "protection_verified":bool(result.get("protection",{}).get("protected")),
