@@ -122,11 +122,13 @@ class UnifiedMarketDataEngine:
         records=self.trades.get(self.key(exchange,symbol),[])[-max(1,min(int(limit),500)):]
         return [{"exchange":t.exchange,"symbol":t.symbol,"price":t.price,"quantity":t.quantity,"side":t.side,
           "exchange_timestamp_ms":t.exchange_ts,"received_timestamp_ms":t.received_ts} for t in records]
-    def get_status(self):
+    def get_status(self, symbols: set[str] | None = None):
         now=time.time()
         exchanges=sorted(set(self.counts)|{b.exchange for b in self.books.values()})
         books={}
         for key,b in self.books.items():
+            if symbols is not None and key.rsplit(":",1)[-1] not in symbols:
+                continue
             age=None if b.received_ts is None else max(0.0,now-b.received_ts/1000)
             bids=sorted(b.bids.items(),reverse=True)[:10]
             asks=sorted(b.asks.items())[:10]
@@ -140,4 +142,4 @@ class UnifiedMarketDataEngine:
               "received_timestamp_ms":b.received_ts,"exchange_timestamp_ms":b.exchange_ts}
         return {"phase":3,"engine":"unified_market_data","stale_after_seconds":self.stale_after_seconds,
           "exchanges":{x:{"messages_received":self.counts.get(x,0),"last_message_age_seconds":round(now-self.last_seen[x],3) if x in self.last_seen else None} for x in exchanges},
-          "books":books,"trade_streams":{k:len(v) for k,v in self.trades.items()},"errors":self.errors.copy()}
+          "books":books,"trade_streams":{k:len(v) for k,v in self.trades.items() if symbols is None or k.rsplit(":",1)[-1] in symbols},"errors":self.errors.copy()}
