@@ -359,7 +359,7 @@ export default function App() {
         <div className="list-row"><b>Persistent risk ledger</b><span>{ledger.status||"UNAVAILABLE"}</span></div>
         <div className="list-row"><b>Persistent kill switch</b><span>{ledger.kill_switch_active===false?"CLEAR":"ACTIVE / UNVERIFIED"}</span></div>
         <div className="list-row"><b>Protected execution route</b><span>{demoStatus?.execution_route_enabled?"READY":"BLOCKED"}</span></div>
-        <div className="notice warning">The Test Center is now a Binance Demo connection and safety monitor. It does not start a separate simulation session or submit an order from this screen.</div>
+        <div className="notice warning">This connection monitor is read-only. Use the separate Manual Binance Demo Protection Test panel below to submit a guarded Demo test order.</div>
         <pre className="diagnostic">{JSON.stringify(demoStatus||{},null,2)}</pre>
       </div>
       <div className="panel manual-demo-panel">
