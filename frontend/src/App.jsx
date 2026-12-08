@@ -89,7 +89,11 @@ export default function App() {
     if (token) headers["X-Control-Token"] = token;
     const response = await fetch(base + path, { ...options, headers });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.detail || data.message || "API request failed (" + response.status + ")");
+    if (!response.ok) {
+      const detail = data.detail ?? data.message;
+      const readable = typeof detail === "string" ? detail : detail != null ? JSON.stringify(detail) : "API request failed (" + response.status + ")";
+      throw new Error(readable);
+    }
     return data;
   }
 
