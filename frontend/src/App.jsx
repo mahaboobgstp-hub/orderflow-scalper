@@ -372,7 +372,7 @@ export default function App() {
           <label>Entry type<input value="MARKET" readOnly/></label>
           <label>Stop-loss trigger price<input type="number" min="0" step="any" value={manualDemo.stop_loss_price} onChange={e=>setManualDemo(p=>({...p,stop_loss_price:e.target.value}))} placeholder="Required"/></label>
           <label>Take-profit trigger price<input type="number" min="0" step="any" value={manualDemo.take_profit_price} onChange={e=>setManualDemo(p=>({...p,take_profit_price:e.target.value}))} placeholder="Required"/></label>
-          <label>Requested leverage<input type="number" min="1" max="5" step="1" value={manualDemo.leverage} onChange={e=>setManualDemo(p=>({...p,leverage:e.target.value}))}/></label>
+          <label>Requested leverage<input type="number" min="1" max="20" step="1" value={manualDemo.leverage} onChange={e=>setManualDemo(p=>({...p,leverage:e.target.value}))}/></label>
         </div>
         <label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a real Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested quantity may be reduced by the server risk engine.</div>
