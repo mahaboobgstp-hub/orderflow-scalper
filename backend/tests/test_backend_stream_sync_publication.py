@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest.mock import AsyncMock
 
 from app.market_data.backend_stream import (
     BinanceOrderBookStream,
@@ -116,3 +117,36 @@ class BinanceSnapshotBridgePublicationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _CountingQueue(asyncio.Queue):
+    def __init__(self):
+        super().__init__()
+        self.get_count = 0
+        self.got = []
+    async def get(self):
+        self.get_count += 1
+        event = await super().get()
+        self.got.append(event)
+        return event
+
+class BinanceExternalConsumerSnapshotBacklogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_initial_snapshot_discards_covered_buffered_events_before_bridge(self):
+        stream = BinanceOrderBookStream("SOLUSDT")
+        stream._fetch_snapshot = AsyncMock(return_value={"lastUpdateId":100,"bids":[["60","2"]],"asks":[["61","3"]]})
+        queue = _CountingQueue()
+        queue.put_nowait({"U":90,"u":99,"b":[],"a":[]})
+        queue.put_nowait({"U":99,"u":101,"b":[["60","1.5"]],"a":[]})
+        queue.put_nowait({"U":102,"u":103,"pu":101,"b":[],"a":[]})
+        task=asyncio.create_task(stream.consume_external_events(queue))
+        try:
+            for _ in range(20):
+                if stream.synchronized and stream.last_update_id == 103: break
+                await asyncio.sleep(0)
+            self.assertTrue(stream.synchronized)
+            self.assertEqual(stream.last_update_id,103)
+            self.assertEqual([event["U"] for event in queue.got], [99,102])
+            self.assertEqual(stream._fetch_snapshot.await_count,1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)

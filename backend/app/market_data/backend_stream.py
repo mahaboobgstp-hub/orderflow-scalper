@@ -234,6 +234,15 @@ class BinanceOrderBookStream:
             self._load_snapshot(snapshot)
         if self.last_update_id is None:
             raise RuntimeError("Binance Demo REST depth snapshot did not provide an update ID")
+        # The REST snapshot already represents every queued delta with u <= its
+        # update ID. Drop those before bridge search so slow snapshot responses do
+        # not force consumers to drain an obsolete backlog one event at a time.
+        discarded, retained = _discard_depth_events_covered_by_snapshot(event_queue, self.last_update_id)
+        if discarded:
+            logger.debug(
+                "Discarded buffered depth events covered by initial snapshot: %s discarded=%s retained=%s",
+                self.symbol, discarded, retained,
+            )
 
         pending_event = None
         while not self.synchronized and not self._stop_event.is_set():
