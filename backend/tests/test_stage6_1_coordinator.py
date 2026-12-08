@@ -902,3 +902,28 @@ async def test_direct_protected_execution_preflight_timeout_creates_no_reservati
             preflight_timeout_seconds=1,
         )
     assert ledger.reserve_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_demo_preflight_accepts_successful_empty_v3_flat_snapshot(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    original = client.get_position_risk
+    calls = {"count": 0}
+
+    async def empty_flat_then_filled(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return []
+        return await original(**kwargs)
+
+    client.get_position_risk = empty_flat_then_filled
+    result = await service.execute_protected_demo_order(
+        idempotency_key="coordinator-empty-v3-flat",
+        client_order_id="entry_empty_v3_flat",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+    )
+    assert result["status"] == "PROTECTED"
+    assert calls["count"] >= 2
+    assert ledger.get_reservation("coordinator-empty-v3-flat")["status"] == "OPEN"
