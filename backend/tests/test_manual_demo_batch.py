@@ -45,7 +45,8 @@ async def test_manual_demo_batch_calls_existing_guarded_handler_sequentially(mon
         ("BTCUSDT", "BUY", "chatgpt-test-token"),
         ("ETHUSDT", "SELL", "chatgpt-test-token"),
     ]
-    assert result["submitted_count"] == 2
+    assert result["requested_count"] == 2
+    assert result["attempted_count"] == 2
     assert result["protected_count"] == 2
     assert result["failed_or_blocked_count"] == 0
     assert result["live_execution_enabled"] is False
@@ -68,7 +69,7 @@ async def test_manual_demo_batch_reports_partial_failure_without_claiming_protec
 
     monkeypatch.setattr(main, "manual_demo_execution", fake_manual_execution)
     payload = main.ManualDemoExecutionBatchRequest(
-        orders=[_order("BTCUSDT"), _order("ETHUSDT", "SELL")]
+        orders=[_order("BTCUSDT"), _order("ETHUSDT", "SELL"), _order("SOLUSDT")]
     )
     result = await main.manual_demo_execution_batch(payload, "test-token")
 
@@ -76,6 +77,9 @@ async def test_manual_demo_batch_reports_partial_failure_without_claiming_protec
     assert result["failed_or_blocked_count"] == 1
     assert result["results"][1]["status"] == "FAILED_OR_BLOCKED"
     assert result["results"][1]["http_status"] == 423
+    assert result["results"][2]["status"] == "NOT_ATTEMPTED"
+    assert result["attempted_count"] == 2
+    assert result["not_attempted_count"] == 1
     assert result["live_execution_enabled"] is False
 
 
