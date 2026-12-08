@@ -496,8 +496,8 @@ def test_demo_order_service_protective_order_workflow(tmp_path):
     service.register_protection("service-protection", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="service-tp")
     service.mark_protection_submitted("service-protection:STOP_LOSS", "service-stop-order")
     service.mark_protection_submitted("service-protection:TAKE_PROFIT", "service-tp-order")
-    service.confirm_protection("service-protection:STOP_LOSS", exchange_order_id="service-stop-order", exchange_status="NEW")
-    service.confirm_protection("service-protection:TAKE_PROFIT", exchange_order_id="service-tp-order", exchange_status="NEW")
+    service.confirm_protection("service-protection:STOP_LOSS", exchange_order_id="service-stop-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","trigger_price":95}, position_quantity=0.001)
+    service.confirm_protection("service-protection:TAKE_PROFIT", exchange_order_id="service-tp-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","trigger_price":105}, position_quantity=0.001)
     assert service.protection_status("service-protection")["protected"] is True
 
 
@@ -645,6 +645,47 @@ def test_control_auth_check_is_authenticated_and_read_only(monkeypatch):
         assert valid.json()["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
 
 
+@pytest.mark.asyncio
+async def test_binance_algo_order_is_independently_verified(monkeypatch):
+    client = BinanceDemoClient()
+    async def lookup(*, symbol, algo_id=None, client_algo_id=None):
+        assert symbol == "BTCUSDT"
+        assert str(algo_id) == "777"
+        return {
+            "orderId": "777", "symbol": "BTCUSDT", "side": "SELL",
+            "type": "STOP_MARKET", "stopPrice": "95000",
+            "status": "NEW",
+        }
+    monkeypatch.setattr(client, "get_algo_order", lookup)
+    verified = await client.verify_protective_algo_order(
+        symbol="BTCUSDT", algo_id="777", expected_side="SELL",
+        expected_type="STOP_MARKET", expected_trigger=95000,
+    )
+    assert verified["verified"] is True
+    assert verified["verified_values"]["algo_id"] == "777"
+
+
+@pytest.mark.asyncio
+async def test_binance_algo_order_verification_rejects_exchange_mismatch(monkeypatch):
+    client = BinanceDemoClient()
+    async def lookup(**kwargs):
+        return {
+            "orderId": "777", "symbol": "BTCUSDT", "side": "BUY",
+            "type": "TAKE_PROFIT_MARKET", "stopPrice": "96000",
+            "status": "CANCELED",
+        }
+    monkeypatch.setattr(client, "get_algo_order", lookup)
+    with pytest.raises(BinanceDemoError, match="verification failed"):
+        await client.verify_protective_algo_order(
+            symbol="BTCUSDT", algo_id="777", expected_side="SELL",
+            expected_type="STOP_MARKET", expected_trigger=95000,
+        )
+
+
+def test_binance_user_data_stream_url_is_demo_only():
+    assert BinanceDemoClient.user_data_stream_url("A" * 32) == "wss://demo-fstream.binance.com/ws/" + ("A" * 32)
+    with pytest.raises(BinanceDemoError, match="Invalid"):
+        BinanceDemoClient.user_data_stream_url("bad key")
 
 @pytest.mark.asyncio
 async def test_unknown_reconciliation_accepts_empty_v3_position_rows_after_clean_order_and_trade_audits(tmp_path):

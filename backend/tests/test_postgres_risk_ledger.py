@@ -172,3 +172,51 @@ def test_simulated_position_store_rejects_stale_compare_and_swap_update():
     assert calls[0].url.params.get("updated_ms") == "eq.1000"
     assert calls[0].headers.get("Prefer") == "return=representation"
     client.close()
+
+
+def test_verified_protection_rpc_sends_flat_payload_and_exchange_evidence():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "protection_id": "position-1:STOP_LOSS",
+            "status": "CONFIRMED",
+            "exchange_symbol": "BTCUSDT",
+            "exchange_side": "SELL",
+            "exchange_type": "STOP_MARKET",
+            "exchange_trigger_price": 95000.0,
+            "exchange_status": "NEW",
+            "verified_position_quantity": 0.01,
+        })
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(
+        url="https://example.supabase.co",
+        key="sb_secret_test_secret",
+        client=client,
+    )
+    result = ledger.confirm_protection(
+        "position-1:STOP_LOSS",
+        exchange_order_id="algo-601",
+        exchange_status="NEW",
+        verified_values={
+            "symbol": "BTCUSDT",
+            "side": "SELL",
+            "type": "STOP_MARKET",
+            "trigger_price": 95000.0,
+            "status": "NEW",
+            "algo_id": "algo-601",
+        },
+        position_quantity=0.01,
+    )
+    assert result["status"] == "CONFIRMED"
+    assert seen["path"].endswith("/rpc/execution_risk_confirm_protection_verified")
+    payload = seen["payload"]["p_payload"]
+    assert payload["protection_id"] == "position-1:STOP_LOSS"
+    assert payload["exchange_order_id"] == "algo-601"
+    assert payload["verified_values"]["symbol"] == "BTCUSDT"
+    assert payload["position_quantity"] == 0.01
+    assert "p_payload" not in payload
+    client.close()

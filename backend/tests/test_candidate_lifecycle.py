@@ -57,14 +57,15 @@ def test_stale_or_unsynchronized_book_is_rejected():
     assert result["reason"] == "FRESH_SYNCHRONIZED_ORDER_BOOK_REQUIRED"
 
 
-def test_signal_price_move_beyond_limit_is_rejected():
+def test_market_price_movement_does_not_invalidate_directional_signal():
     now = int(time.time() * 1000)
     quote = {"bidPrice": "1.03", "askPrice": "1.031", "observed_at_ms": now}
     book = fresh_book(now)
     book.update({"best_bid": 1.03, "best_ask": 1.031})
     result = validate_candidate_freshness(candidate(), quote, book, now_ms=now)
-    assert result["valid"] is False
-    assert result["reason"] == "SIGNAL_PRICE_MOVED_BEYOND_REVALIDATION_LIMIT"
+    assert result["valid"] is True
+    assert result["execution_price"] == 1.03
+    assert result["signal_price_drift_pct"] is None
 
 
 def test_lifecycle_rejects_invalid_transition():

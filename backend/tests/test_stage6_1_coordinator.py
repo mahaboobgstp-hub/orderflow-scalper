@@ -1,3 +1,4 @@
+import asyncio
 import time
 
 import pytest
@@ -87,6 +88,17 @@ class FakeDemoClient:
 
     async def place_take_profit(self, **kwargs):
         return {"orderId": 202, "status": "NEW"}
+
+    async def verify_protective_algo_order(self, **kwargs):
+        role_type = kwargs["expected_type"]
+        return {
+            "orderId": str(kwargs["algo_id"]), "status": "NEW", "verified": True,
+            "verified_values": {
+                "symbol": kwargs["symbol"], "side": kwargs["expected_side"],
+                "type": role_type, "trigger_price": float(kwargs["expected_trigger"]),
+                "status": "NEW", "algo_id": str(kwargs["algo_id"]),
+            },
+        }
 
     async def close_position_market_order(self, **kwargs):
         self.events.append("close_position_market_order")
@@ -729,6 +741,184 @@ async def test_restart_releases_reserved_entry_only_after_exchange_proves_absenc
     assert result["complete"] is True
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failed_role,error",
+    [
+        ("STOP_MARKET", TimeoutError("protective order lookup timed out")),
+        ("TAKE_PROFIT_MARKET", BinanceDemoError("protective order is CANCELLED")),
+    ],
+)
+async def test_protective_order_timeout_or_cancellation_forces_verified_emergency_close(
+    tmp_path, failed_role, error
+):
+    class InjectedProtectionFailureClient(FakeDemoClient):
+        async def verify_protective_algo_order(self, **kwargs):
+            if kwargs["expected_type"] == failed_role:
+                raise error
+            return await super().verify_protective_algo_order(**kwargs)
+
+    ledger = SQLiteRiskLedger(str(tmp_path / f"protection-failure-{failed_role}.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    client = InjectedProtectionFailureClient()
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+
+    with pytest.raises(OrderRejected, match="emergency reduce-only close was confirmed"):
+        await service.execute_protected_demo_order(
+            idempotency_key=f"protection-failure-{failed_role}",
+            client_order_id=("entry_prot_fail_sl" if failed_role == "STOP_MARKET" else "entry_prot_fail_tp"),
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+        )
+
+    assert client.position_amount == "0"
+    assert ledger.kill_switch_status()["active"] is True
+    # A successful emergency close is not permission to clear the halt or
+    # silently certify the original protective-order workflow.
+    assert ledger.get_reservation(f"protection-failure-{failed_role}")["status"] == "OPEN"
+    assert ledger.protection_status(f"protection-failure-{failed_role}")["protected"] is False
+
+
+@pytest.mark.asyncio
+async def test_protective_order_failure_with_unconfirmed_emergency_close_stays_halted(tmp_path):
+    class UnconfirmedEmergencyCloseClient(FakeDemoClient):
+        async def verify_protective_algo_order(self, **kwargs):
+            raise TimeoutError("protective order lookup timed out")
+
+        async def close_position_market_order(self, **kwargs):
+            self.events.append("close_position_market_order")
+            return {"orderId": 303, "status": "NEW", "executedQty": "0"}
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "unconfirmed-emergency.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    client = UnconfirmedEmergencyCloseClient()
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+
+    with pytest.raises(OrderRejected, match="emergency close is unconfirmed"):
+        await service.execute_protected_demo_order(
+            idempotency_key="unconfirmed-emergency",
+            client_order_id="entry_unconfirmed_emergency",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+        )
+
+    assert client.position_amount == "0.01"
+    assert ledger.kill_switch_status()["active"] is True
+    assert ledger.get_reservation("unconfirmed-emergency")["status"] == "OPEN"
+
+
+@pytest.mark.asyncio
+async def test_restart_protection_timeout_is_not_accepted_as_verified(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "restart-protection-timeout.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="restart-protection-timeout",
+        client_order_id="restart_protection_entry",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000,
+    )
+    ledger.mark_submitted("restart-protection-timeout", "501")
+    ledger.record_fill(
+        "restart-protection-timeout", fill_id="restart-protection-fill",
+        quantity=0.01, notional=1000, order_id="501",
+    )
+    for role, side, trigger, order_id, kind in (
+        ("STOP_LOSS", "SELL", 95000, "601", "STOP_MARKET"),
+        ("TAKE_PROFIT", "SELL", 105000, "602", "TAKE_PROFIT_MARKET"),
+    ):
+        protection_id = f"restart-protection-timeout:{role}"
+        ledger.register_protection(
+            "restart-protection-timeout", role=role, side=side,
+            trigger_price=trigger, client_order_id=f"restart_{role.lower()}",
+        )
+        ledger.mark_protection_submitted(protection_id, order_id)
+        ledger.confirm_protection(
+            protection_id, exchange_order_id=order_id, exchange_status="NEW",
+            verified_values={
+                "symbol": "BTCUSDT", "side": side, "type": kind,
+                "trigger_price": trigger, "status": "NEW", "algo_id": order_id,
+            },
+            position_quantity=0.01,
+        )
+
+    class RestartTimeoutClient(FakeRecoveryClient):
+        api_key = "demo-test-key"
+        api_secret = "demo-test-secret"
+
+        async def get_position_risk(self, **kwargs):
+            return [{"symbol": "BTCUSDT", "positionAmt": "0.01"}]
+
+        async def get_all_open_orders(self):
+            return []
+
+        async def verify_protective_algo_order(self, **kwargs):
+            raise TimeoutError("Binance Demo Algo order lookup timed out after restart")
+
+    service = DemoOrderService(
+        client=RestartTimeoutClient(positions=[{"symbol": "BTCUSDT", "positionAmt": "0.01"}]),
+        risk_ledger=ledger,
+    )
+    result = await service.reconcile_persisted_state()
+
+    assert result["complete"] is False
+    assert result["failures"]
+    assert ledger.kill_switch_status()["active"] is True
+    # Previously stored verification evidence must not override a failed
+    # fresh exchange read after restart.
+    assert ledger.protection_status("restart-protection-timeout")["protected"] is True
+
+
+@pytest.mark.asyncio
+async def test_direct_protected_execution_preflight_timeout_creates_no_reservation():
+    class TimeoutClient:
+        async def get_exchange_info(self):
+            await asyncio.sleep(0.05)
+            raise asyncio.TimeoutError("preflight timed out")
+
+    class CountingLedger:
+        def __init__(self):
+            self.reserve_calls = 0
+
+        def reserve_entry(self, **kwargs):
+            self.reserve_calls += 1
+            return {"status": "RESERVED"}
+
+    ledger = CountingLedger()
+    service = DemoOrderService(client=TimeoutClient(), risk_ledger=ledger)
+    with pytest.raises(asyncio.TimeoutError):
+        await service.execute_protected_demo_order(
+            idempotency_key="direct-preflight-timeout",
+            client_order_id="direct_preflight_1",
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.01,
+            entry_price=100000,
+            stop_loss_price=99000,
+            take_profit_price=102000,
+            leverage=1,
+            equity=10000,
+            preflight_timeout_seconds=1,
+        )
+    assert ledger.reserve_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_demo_preflight_accepts_successful_empty_v3_flat_snapshot(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    original = client.get_position_risk
+    calls = {"count": 0}
+
+    async def empty_flat_then_filled(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return []
+        return await original(**kwargs)
+
+    client.get_position_risk = empty_flat_then_filled
 @pytest.mark.asyncio
 async def test_demo_entry_accepts_empty_v3_position_rows_as_verified_flat(tmp_path):
     service, ledger, client = _service(tmp_path)

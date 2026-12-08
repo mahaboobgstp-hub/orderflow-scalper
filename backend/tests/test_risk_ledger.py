@@ -86,6 +86,44 @@ def test_unknown_submission_retains_reservation_and_cannot_be_released(ledger):
     assert ledger.kill_switch_status()["active"] is True
 
 
+
+def test_pre_submission_release_requires_proven_unsubmitted_zero_fill_reservation(ledger):
+    reserve(ledger, key="preflight-release")
+    released = ledger.release_pre_submission(
+        "preflight-release",
+        reason="FINAL_QUOTE_PREFLIGHT_TIMEOUT",
+        preflight_completed=True,
+        submission_not_started=True,
+        now_ms=NOW + 1,
+    )
+    assert released["status"] == "RELEASED"
+    assert released["filled_quantity"] == 0
+    assert ledger.status(NOW + 2)["active_reservations"] == 0
+
+
+def test_pre_submission_release_is_refused_after_submission_boundary(ledger):
+    reserve(ledger, key="submission-started")
+    ledger.mark_submission_started("submission-started", now_ms=NOW + 1)
+    with pytest.raises(ReservationRejected, match="PRE_SUBMISSION_RELEASE_STATE_NOT_PROVEN"):
+        ledger.release_pre_submission(
+            "submission-started",
+            reason="timeout",
+            preflight_completed=True,
+            submission_not_started=True,
+            now_ms=NOW + 2,
+        )
+    assert ledger.get_reservation("submission-started")["status"] == "RESERVED"
+    assert ledger.get_reservation("submission-started")["submission_started"] == 1
+
+
+def test_submission_boundary_is_atomic_and_cannot_be_started_twice(ledger):
+    reserve(ledger, key="single-submit")
+    first = ledger.mark_submission_started("single-submit", now_ms=NOW + 1)
+    assert first["submission_started"] == 1
+    with pytest.raises(ReservationRejected, match="INVALID_SUBMISSION_START_TRANSITION"):
+        ledger.mark_submission_started("single-submit", now_ms=NOW + 2)
+
+
 def test_confirmed_cancel_releases_capacity(ledger):
     reserve(ledger)
     ledger.mark_submitted("k1", "order-123", now_ms=NOW + 1)
@@ -437,8 +475,8 @@ def test_protective_orders_must_both_be_confirmed_to_mark_position_protected(led
     assert stop["status"] == take["status"] == "PLANNED"
     ledger.mark_protection_submitted("protected:STOP_LOSS", "stop-order", now_ms=NOW + 4)
     ledger.mark_protection_submitted("protected:TAKE_PROFIT", "tp-order", now_ms=NOW + 4)
-    ledger.confirm_protection("protected:STOP_LOSS", exchange_order_id="stop-order", exchange_status="NEW", now_ms=NOW + 5)
-    ledger.confirm_protection("protected:TAKE_PROFIT", exchange_order_id="tp-order", exchange_status="NEW", now_ms=NOW + 5)
+    ledger.confirm_protection("protected:STOP_LOSS", exchange_order_id="stop-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","trigger_price":95}, position_quantity=1, now_ms=NOW + 5)
+    ledger.confirm_protection("protected:TAKE_PROFIT", exchange_order_id="tp-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","trigger_price":105}, position_quantity=1, now_ms=NOW + 5)
     coverage = ledger.protection_status("protected")
     assert coverage["protected"] is True
     assert coverage["missing_roles"] == []
@@ -453,8 +491,8 @@ def test_open_position_cannot_be_closed_until_protective_orders_are_canceled(led
     ledger.register_protection("close-protected", role="TAKE_PROFIT", side="SELL", trigger_price=105000, client_order_id="tp-close-protected", now_ms=NOW + 3)
     ledger.mark_protection_submitted("close-protected:STOP_LOSS", "stop-close-order", now_ms=NOW + 4)
     ledger.mark_protection_submitted("close-protected:TAKE_PROFIT", "tp-close-order", now_ms=NOW + 4)
-    ledger.confirm_protection("close-protected:STOP_LOSS", exchange_order_id="stop-close-order", exchange_status="NEW", now_ms=NOW + 5)
-    ledger.confirm_protection("close-protected:TAKE_PROFIT", exchange_order_id="tp-close-order", exchange_status="NEW", now_ms=NOW + 5)
+    ledger.confirm_protection("close-protected:STOP_LOSS", exchange_order_id="stop-close-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","trigger_price":95000}, position_quantity=0.01, now_ms=NOW + 5)
+    ledger.confirm_protection("close-protected:TAKE_PROFIT", exchange_order_id="tp-close-order", exchange_status="NEW", verified_values={"symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","trigger_price":105000}, position_quantity=0.01, now_ms=NOW + 5)
     with pytest.raises(ReservationRejected, match="PROTECTIVE_ORDERS_NOT_CANCELED"):
         ledger.record_close("close-protected", net_pnl=0, now_ms=NOW + 6)
     ledger.cancel_protection_confirmed("close-protected:STOP_LOSS", exchange_status="CANCELED", now_ms=NOW + 7)
@@ -590,7 +628,7 @@ def test_fresh_schema_version_includes_protection_tables(tmp_path):
     with sqlite3.connect(path) as conn:
         version=conn.execute("PRAGMA user_version").fetchone()[0]
         tables={row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    assert version == 4
+    assert version == 6
     assert "risk_protective_orders" in tables
     assert "risk_protection_reconciliation_events" in tables
 
@@ -705,6 +743,8 @@ def test_restart_recovery_requires_exchange_recheck_even_for_previously_protecte
         "restart-open:STOP_LOSS",
         exchange_order_id="exchange-stop",
         exchange_status="NEW",
+        verified_values={"symbol":"BTCUSDT","side":"SELL","type":"STOP_MARKET","trigger_price":95000},
+        position_quantity=0.01,
         now_ms=6,
     )
     ledger.register_protection(
@@ -720,6 +760,8 @@ def test_restart_recovery_requires_exchange_recheck_even_for_previously_protecte
         "restart-open:TAKE_PROFIT",
         exchange_order_id="exchange-tp",
         exchange_status="NEW",
+        verified_values={"symbol":"BTCUSDT","side":"SELL","type":"TAKE_PROFIT_MARKET","trigger_price":105000},
+        position_quantity=0.01,
         now_ms=9,
     )
     assert ledger.protection_status("restart-open")["protected"] is True
