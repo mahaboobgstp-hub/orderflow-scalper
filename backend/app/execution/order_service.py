@@ -1,11 +1,15 @@
 
 import asyncio
+import logging
 import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
 
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.execution.risk_ledger import RiskLimits, ReservationRejected, SQLiteRiskLedger
+
+
+logger = logging.getLogger(__name__)
 
 
 class OrderRejected(ValueError):
@@ -394,36 +398,85 @@ class DemoOrderService:
         if lev != lev.to_integral_value():
             raise OrderRejected("Binance Futures Demo leverage must be an integer.")
 
-        # Every network read has a strict upper bound. All read-only preflight
-        # completes before the coordinator creates the durable reservation.
+        # The preflight budget is a TOTAL wall-clock budget, not a fresh timeout
+        # for every sequential Binance request. Independent read-only checks run
+        # concurrently and every failure retains its exact stage and exception.
         timeout_seconds = max(1.0, min(15.0, float(preflight_timeout_seconds)))
-        await asyncio.wait_for(self._validate_exchange_rules(sym, qty), timeout=timeout_seconds)
-        try:
-            mode = await asyncio.wait_for(self.client.get_position_mode(), timeout=timeout_seconds)
-            if bool(mode.get("dualSidePosition")):
-                raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
-            position_amount = await asyncio.wait_for(
-                self._symbol_position_amount_or_flat(sym), timeout=timeout_seconds
-            )
-            if abs(position_amount) > Decimal("1e-12"):
-                raise OrderRejected("A verified flat one-way Demo position is required before entry.")
-            open_orders = await asyncio.wait_for(self.client.get_open_orders(symbol=sym), timeout=timeout_seconds)
-            if open_orders:
-                raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
-            slip_limit = self._decimal(max_slippage_pct, "maximum slippage percentage")
-            if slip_limit <= 0 or slip_limit > Decimal("2"):
-                raise OrderRejected("Maximum slippage must be greater than zero and no more than 2%.")
-            quote = await asyncio.wait_for(self.client.get_book_ticker(sym), timeout=timeout_seconds)
-            executable = self._decimal(quote.get("askPrice" if direction == "BUY" else "bidPrice"), "executable book price")
-            if executable <= 0:
-                raise OrderRejected("Executable bid/ask is unavailable; entry is blocked.")
-            adverse = ((executable - entry) / entry * 100) if direction == "BUY" else ((entry - executable) / entry * 100)
-            if adverse > slip_limit:
-                raise OrderRejected("Pre-trade slippage guard rejected the executable price.")
-        except OrderRejected:
-            raise
-        except Exception as exc:
-            raise OrderRejected("Demo position/order preflight failed; entry is blocked.") from exc
+        preflight_started = time.monotonic()
+        preflight_deadline = preflight_started + timeout_seconds
+
+        async def preflight_call(stage: str, awaitable):
+            remaining = preflight_deadline - time.monotonic()
+            if remaining <= 0:
+                raise OrderRejected(
+                    f"Demo preflight total deadline exceeded before {stage} "
+                    f"({timeout_seconds:.2f}s budget)."
+                )
+            try:
+                return await asyncio.wait_for(awaitable, timeout=remaining)
+            except asyncio.TimeoutError as exc:
+                elapsed = time.monotonic() - preflight_started
+                logger.exception(
+                    "Binance Demo preflight timed out: stage=%s symbol=%s elapsed_ms=%d budget_ms=%d",
+                    stage, sym, int(elapsed * 1000), int(timeout_seconds * 1000),
+                )
+                raise OrderRejected(
+                    f"Demo preflight timed out at {stage} after {elapsed:.2f}s "
+                    f"(total budget {timeout_seconds:.2f}s)."
+                ) from exc
+            except OrderRejected:
+                raise
+            except Exception as exc:
+                elapsed = time.monotonic() - preflight_started
+                logger.exception(
+                    "Binance Demo preflight failed: stage=%s symbol=%s exception_type=%s elapsed_ms=%d",
+                    stage, sym, type(exc).__name__, int(elapsed * 1000),
+                )
+                detail = " ".join(str(exc).split())[:160]
+                raise OrderRejected(
+                    f"Demo preflight failed at {stage}: {type(exc).__name__}"
+                    + (f": {detail}" if detail else "")
+                ) from exc
+
+        async def preflight_batch(calls):
+            tasks = [asyncio.create_task(preflight_call(stage, awaitable)) for stage, awaitable in calls]
+            try:
+                remaining = preflight_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise OrderRejected(
+                        f"Demo preflight total deadline exceeded before parallel account checks "
+                        f"({timeout_seconds:.2f}s budget)."
+                    )
+                return await asyncio.wait_for(asyncio.gather(*tasks), timeout=remaining)
+            except BaseException:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+
+        await preflight_call("EXCHANGE_SYMBOL_RULES", self._validate_exchange_rules(sym, qty))
+        mode, position_amount, open_orders, quote = await preflight_batch([
+            ("POSITION_MODE", self.client.get_position_mode()),
+            ("POSITION_RISK", self._symbol_position_amount_or_flat(sym)),
+            ("OPEN_ORDERS_STANDARD_AND_ALGO", self.client.get_open_orders(symbol=sym)),
+            ("EXECUTABLE_BOOK_TICKER", self.client.get_book_ticker(sym)),
+        ])
+        if bool(mode.get("dualSidePosition")):
+            raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
+        if abs(position_amount) > Decimal("1e-12"):
+            raise OrderRejected("A verified flat one-way Demo position is required before entry.")
+        if open_orders:
+            raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
+        slip_limit = self._decimal(max_slippage_pct, "maximum slippage percentage")
+        if slip_limit <= 0 or slip_limit > Decimal("2"):
+            raise OrderRejected("Maximum slippage must be greater than zero and no more than 2%.")
+        executable = self._decimal(quote.get("askPrice" if direction == "BUY" else "bidPrice"), "executable book price")
+        if executable <= 0:
+            raise OrderRejected("Executable bid/ask is unavailable; entry is blocked.")
+        adverse = ((executable - entry) / entry * 100) if direction == "BUY" else ((entry - executable) / entry * 100)
+        if adverse > slip_limit:
+            raise OrderRejected("Pre-trade slippage guard rejected the executable price.")
         reservation = self.reserve_entry_risk(
             idempotency_key=idempotency_key,
             client_order_id=client_order_id,
