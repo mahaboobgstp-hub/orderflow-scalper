@@ -815,14 +815,10 @@ async def get_order_book():
 @app.get("/api/market-data/observability")
 async def market_data_observability(symbols: str | None = None, include_probe: bool = True):
     """Read-only consolidated feed diagnostics for the monitoring UI."""
-    primary=app.state.multi_symbol_feeder.status()
-    unified=app.state.unified_market_data.get_status()
     requested_symbols={item.strip().upper() for item in (symbols or "").split(",") if item.strip()}
-    if requested_symbols:
-        primary["symbol_status"]={k:v for k,v in primary.get("symbol_status",{}).items() if k in requested_symbols}
-        primary["active_symbols"]=[k for k in primary.get("active_symbols",[]) if k in requested_symbols]
-        unified["books"]={k:v for k,v in unified.get("books",{}).items() if k.rsplit(":",1)[-1] in requested_symbols}
-    exchanges=await app.state.exchange_manager.status()
+    selected=requested_symbols or None
+    primary=app.state.multi_symbol_feeder.status(symbols=selected) if selected else app.state.multi_symbol_feeder.status()
+    unified=app.state.unified_market_data.get_status(symbols=selected) if selected else app.state.unified_market_data.get_status()
     if include_probe:
         get_probe_book=getattr(app.state.unified_market_data,"get_book",None)
         get_probe_trades=getattr(app.state.unified_market_data,"get_recent_trades",None)

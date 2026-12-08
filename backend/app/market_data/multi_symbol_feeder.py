@@ -328,8 +328,9 @@ class MultiSymbolOrderBookFeeder:
             "ask_level_count": len(asks_snapshot),
         }
 
-    def status(self) -> dict[str, Any]:
+    def status(self, symbols: set[str] | None = None) -> dict[str, Any]:
         now = time.time()
+        selected_streams = {symbol: stream for symbol, stream in self.streams.items() if symbols is None or symbol in symbols}
         return {
             "mode": "BINANCE_USDM_DEMO_PUBLIC_BOOKS",
             "observed_at_ms": int(now * 1000),
@@ -338,9 +339,9 @@ class MultiSymbolOrderBookFeeder:
             "subscription_architecture": "BINANCE_COMBINED_STREAMS",
             "websocket_group_count": len(self._group_tasks),
             "symbols_per_group": {str(group): len(symbols) for group, symbols in self._group_symbols.items()},
-            "active_symbols": sorted(list(self.streams.keys())),
+            "active_symbols": sorted(list(selected_streams.keys())),
             "symbol_status": {
                 symbol: self._stream_diagnostics(stream, now)
-                for symbol, stream in list(self.streams.items())
+                for symbol, stream in selected_streams.items()
             },
         }
