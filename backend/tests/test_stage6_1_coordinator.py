@@ -5,7 +5,7 @@ import pytest
 
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_demo_client import BinanceDemoError
-from app.execution.risk_ledger import SQLiteRiskLedger
+from app.execution.risk_ledger import ReservationRejected, SQLiteRiskLedger
 
 
 class FakeDemoClient:
@@ -981,3 +981,33 @@ async def test_percentage_protection_is_recalculated_from_authoritative_average_
     assert client.take_args["stop_price"] == pytest.approx(103020)
     assert result["reservation"]["entry_price"] == pytest.approx(101000)
     assert result["protection"]["protected"] is True
+
+
+
+def test_post_fill_stop_rebase_rechecks_risk_and_halts_on_breach(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "stop-rebase-risk-breach.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="stop-rebase-risk-breach",
+        client_order_id="stop_rebase_breach",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=99000,
+        leverage=1, equity=12000,
+    )
+    ledger.mark_submission_started("stop-rebase-risk-breach")
+    ledger.mark_submitted("stop-rebase-risk-breach", "101")
+    ledger.record_fill(
+        "stop-rebase-risk-breach", fill_id="BINANCE:101:9001",
+        quantity=0.01, notional=1010, order_id="101",
+    )
+
+    with pytest.raises(ReservationRejected, match="POST_FILL_STOP_REBASE_RISK_BREACH"):
+        ledger.rebase_filled_position_risk(
+            "stop-rebase-risk-breach", entry_price=101000, stop_loss_price=90000,
+        )
+
+    reservation = ledger.get_reservation("stop-rebase-risk-breach")
+    assert reservation["stop_loss_price"] == pytest.approx(90000)
+    assert reservation["risk_cash"] > reservation["max_risk_per_trade_cash"]
+    assert reservation["risk_breach_reason"]
+    assert ledger.kill_switch_status()["active"] is True
