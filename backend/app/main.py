@@ -301,7 +301,10 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         }
     except (OrderRejected, BinanceDemoError, asyncio.TimeoutError) as exc:
         if lifecycle is not None:
-            return lifecycle.reject("BINANCE_PREFLIGHT_TIMEOUT" if isinstance(exc, asyncio.TimeoutError) else str(exc)[:200])
+            reason = str(exc).strip()[:200] or (
+                "BINANCE_PREFLIGHT_TIMEOUT" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
+            )
+            return lifecycle.reject(reason)
         return {"status": "REJECTED", "reason": str(exc)[:240]}
     except Exception as exc:
         logger.exception("Autonomous Binance Demo execution failed")
