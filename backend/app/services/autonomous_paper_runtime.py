@@ -419,6 +419,15 @@ class AutonomousPaperRuntime:
                     orders=demo_risk_snapshot.get("orders",[]),
                     positions=demo_risk_snapshot.get("positions",{}),
                     symbol=symbol,config=cfg,synchronized_book=bool(book),
+                    # This is the scanner's portfolio-eligibility check, before
+                    # a candidate has an execution quote, stop, or sized quantity.
+                    # Do not substitute the full per-trade allowance here: the
+                    # protected execution coordinator calculates the candidate's
+                    # actual stop risk/notional and applies the aggregate limits
+                    # again before reservation and submission.
+                    proposed_trade_risk_cash=0.0,
+                    proposed_notional=0.0,
+                    proposed_leverage=1.0,
                     risk_limit_basis_equity=risk_basis,
                     fee_rate=float(demo_risk_snapshot.get("fee_rate",0.0004)),
                 )
@@ -441,6 +450,7 @@ class AutonomousPaperRuntime:
                 account_equity=equity,closed_trades=self.paper_engine.closed_trades,
                 orders=self.paper_engine.orders,positions=self.paper_engine.positions,
                 symbol=symbol,config=cfg,synchronized_book=bool(book),
+                proposed_trade_risk_cash=0.0,proposed_notional=0.0,proposed_leverage=1.0,
                 risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
         risk_blockers=risk["blockers"]
         risk["exchange"]=exchange

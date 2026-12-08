@@ -237,3 +237,89 @@ def test_automatic_demo_execution_status_fails_closed_when_runtime_is_stopped_or
     runtime._paused=True
     status=runtime.status()
     assert status["automatic_exchange_order_execution"] is False
+
+
+class CaptureRuntimeRiskGate:
+    def __init__(self):
+        self.kwargs = None
+
+    def evaluate_runtime_gate(self, **kwargs):
+        self.kwargs = kwargs
+        return {"allowed": True, "blockers": [], "gate_status": "PASS"}
+
+
+def _risk_gate_evidence(runtime, scan_id):
+    book = runtime.market_data.get_book("binance", "BTCUSDT")
+    return {
+        "book": book,
+        "trades": runtime.market_data.get_recent_trades("binance", "BTCUSDT", 500),
+        "provenance": {
+            "scan_id": scan_id,
+            "book_received_at_ms": int(__import__("time").time() * 1000),
+        },
+    }
+
+
+def test_demo_preliminary_risk_gate_does_not_assume_full_per_trade_budget():
+    runtime = build_runtime(None)
+    gate = CaptureRuntimeRiskGate()
+    runtime.risk_engine = gate
+    snapshot = {
+        "account_equity": 5000,
+        "risk_limit_basis_equity": 4500,
+        "positions": {},
+        "closed_trades": [],
+        "orders": [],
+        "fee_rate": 0.0004,
+    }
+
+    runtime._evaluate_symbol(
+        market_fixture(),
+        {"score": 40, "confidence": 70},
+        evidence_snapshot=_risk_gate_evidence(runtime, "demo-preliminary-risk"),
+        demo_risk_snapshot=snapshot,
+    )
+
+    assert gate.kwargs is not None
+    assert gate.kwargs["proposed_trade_risk_cash"] == 0.0
+    assert gate.kwargs["proposed_notional"] == 0.0
+    assert gate.kwargs["proposed_leverage"] == 1.0
+    assert gate.kwargs["account_equity"] == 5000
+    assert gate.kwargs["risk_limit_basis_equity"] == 4500
+
+
+def test_diagnostic_risk_gate_uses_zero_unsized_proposal_before_final_sizing():
+    runtime = build_runtime(None)
+    gate = CaptureRuntimeRiskGate()
+    runtime.risk_engine = gate
+
+    runtime._evaluate_symbol(
+        market_fixture(),
+        {"score": 40, "confidence": 70},
+    )
+
+    assert gate.kwargs is not None
+    assert gate.kwargs["proposed_trade_risk_cash"] == 0.0
+    assert gate.kwargs["proposed_notional"] == 0.0
+    assert gate.kwargs["proposed_leverage"] == 1.0
+
+
+def test_preliminary_zero_sized_proposal_does_not_disable_final_risk_guardrails():
+    engine = RiskManagementEngine()
+    engine.set_kill_switch(True, "TEST_OPERATOR_HALT")
+    result = engine.evaluate_runtime_gate(
+        account_equity=5000,
+        closed_trades=[],
+        orders=[],
+        positions={},
+        symbol="BTCUSDT",
+        config={"risk_per_trade_pct": 0.5, "cooldown_seconds": 0},
+        synchronized_book=True,
+        proposed_trade_risk_cash=0.0,
+        proposed_notional=0.0,
+        proposed_leverage=1.0,
+        now_ms=1796710000000,
+    )
+
+    assert result["allowed"] is False
+    assert "RISK_KILL_SWITCH_ACTIVE" in result["blockers"]
