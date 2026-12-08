@@ -1233,6 +1233,13 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         raise HTTPException(status_code=422, detail="Only MARKET entry is currently supported by the protected manual test route.")
     if not settings.execution_enabled:
         raise HTTPException(status_code=423, detail="Server Demo execution feature flag is disabled.")
+    try:
+        if app.state.risk_management_engine.kill_switch_status().get("active") is True:
+            raise HTTPException(status_code=423, detail="In-memory emergency risk kill switch is active.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="In-memory risk state unavailable; execution fails closed.") from exc
     if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
         raise HTTPException(status_code=423, detail="Verified Supabase PostgreSQL risk ledger is required.")
     try:
