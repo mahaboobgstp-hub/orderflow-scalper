@@ -367,6 +367,8 @@ class DemoOrderService:
         entry_price: float,
         stop_loss_price: float,
         take_profit_price: float,
+        stop_loss_pct: float | None = None,
+        take_profit_pct: float | None = None,
         leverage: float,
         equity: float,
         limits: RiskLimits = RiskLimits(),
@@ -395,6 +397,12 @@ class DemoOrderService:
             raise OrderRejected("LONG order requires stop-loss < entry < take-profit.")
         if direction == "SELL" and not (take < entry < stop):
             raise OrderRejected("SHORT order requires take-profit < entry < stop-loss.")
+        if (stop_loss_pct is None) != (take_profit_pct is None):
+            raise OrderRejected("Stop-loss and take-profit percentages must be supplied together.")
+        stop_pct = self._decimal(stop_loss_pct, "stop-loss percentage") if stop_loss_pct is not None else None
+        take_pct = self._decimal(take_profit_pct, "take-profit percentage") if take_profit_pct is not None else None
+        if stop_pct is not None and (not Decimal("0") < stop_pct < Decimal("50") or not Decimal("0") < take_pct < Decimal("100")):
+            raise OrderRejected("Protective percentages are outside the supported range.")
         if lev != lev.to_integral_value():
             raise OrderRejected("Binance Futures Demo leverage must be an integer.")
 
@@ -619,6 +627,29 @@ class DemoOrderService:
             self.risk_ledger.set_kill_switch(True, f"PROTECTION_POSITION_COVERAGE_MISMATCH:{idempotency_key}")
             raise OrderRejected("Binance live position quantity does not match the filled quantity; protection coverage cannot be certified.")
         actual_entry = float(position["entry_price"])
+        # Percentage exits are anchored to the authoritative weighted-average
+        # trade fill, not the pre-entry quote. Both manual and autonomous paths
+        # use this shared coordinator, so Binance receives identical protection.
+        if stop_pct is not None:
+            from decimal import ROUND_CEILING, ROUND_FLOOR
+            symbol_filters = await self.get_symbol_filters(sym)
+            tick = self._decimal(symbol_filters.get("price_tick"), "Binance price tick")
+            if tick <= 0:
+                self.risk_ledger.set_kill_switch(True, f"PROTECTION_TICK_UNAVAILABLE:{idempotency_key}")
+                raise OrderRejected("Cannot calculate protective triggers without a valid Binance price tick.")
+            actual = self._decimal(actual_entry, "authoritative average fill price")
+            stop_raw = actual * (Decimal("1") - stop_pct / Decimal("100") if direction == "BUY" else Decimal("1") + stop_pct / Decimal("100"))
+            take_raw = actual * (Decimal("1") + take_pct / Decimal("100") if direction == "BUY" else Decimal("1") - take_pct / Decimal("100"))
+            if direction == "BUY":
+                stop = (stop_raw / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+                take = (take_raw / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+            else:
+                stop = (stop_raw / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+                take = (take_raw / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+            if direction == "BUY" and not stop < actual < take:
+                raise OrderRejected("Fill-based LONG protection prices are invalid after Binance tick rounding.")
+            if direction == "SELL" and not take < actual < stop:
+                raise OrderRejected("Fill-based SHORT protection prices are invalid after Binance tick rounding.")
         protection_specs = (
             ("STOP_LOSS", float(stop), "STOP"),
             ("TAKE_PROFIT", float(take), "TAKE"),
