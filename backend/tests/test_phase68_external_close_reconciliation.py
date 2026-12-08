@@ -49,9 +49,9 @@ async def test_reconcile_manually_closed_position_when_binance_v3_omits_flat_sym
         side="BUY",
         quantity=30000,
         entry_price=0.01067,
-        stop_loss_price=0.0101,
+        stop_loss_price=0.0106,
         leverage=20,
-        equity=1000,
+        equity=10000,
         fee_rate=0,
         now_ms=now_ms,
     )
