@@ -46,8 +46,9 @@ paths:
       summary: Execute multiple protected manual Binance Futures Demo orders
       description: >
         Submit up to 10 orders sequentially. Every item uses the exact same
-        protected handler as the Test-tab manual order panel. Each result is
-        reported independently; a batch can partially succeed. Existing risk
+        protected handler as the Test-tab manual order panel. Stop the batch
+        immediately after the first failed or unverified outcome; reconcile
+        before continuing. A batch can partially succeed. Existing risk
         limits, kill switch, reconciliation, balance, symbol filters, and
         protective-order verification remain authoritative.
       security:
@@ -75,9 +76,11 @@ paths:
                 type: object
                 properties:
                   mode: { type: string, enum: [BINANCE_FUTURES_DEMO_ONLY] }
-                  submitted_count: { type: integer }
+                  requested_count: { type: integer }
+                  attempted_count: { type: integer }
                   protected_count: { type: integer }
                   failed_or_blocked_count: { type: integer }
+                  not_attempted_count: { type: integer }
                   live_execution_enabled: { type: boolean, enum: [false] }
                   results:
                     type: array
