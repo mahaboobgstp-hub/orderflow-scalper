@@ -94,7 +94,7 @@ class Stage3LiveCertificationTests(unittest.TestCase):
         collected = collect("https://example.invalid")
         self.assertEqual(collected["feed"], sample["feed"])
         self.assertEqual(collected["unified"], sample["unified"])
-        self.assertEqual(fetch.call_args.args[0], "https://example.invalid/api/market-data/observability")
+        self.assertEqual(fetch.call_args.args[0], "https://example.invalid/api/market-data/observability?symbols=BTCUSDT,ETHUSDT,SOLUSDT&include_probe=false")
 
     def test_crossed_book_fails_readiness(self):
         sample = make_sample()

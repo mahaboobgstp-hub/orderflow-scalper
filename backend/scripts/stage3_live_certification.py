@@ -41,7 +41,7 @@ def fetch_json(url: str, timeout: float = 15.0):
 def collect(base_url: str):
     # One consolidated endpoint avoids cross-request sequence races and keeps
     # sampling close to one second.
-    observability = fetch_json(base_url.rstrip("/") + "/api/market-data/observability")
+    observability = fetch_json(base_url.rstrip("/") + "/api/market-data/observability?symbols=" + ",".join(REQUIRED) + "&include_probe=false")
     feed = observability.get("primary_binance_demo_feeder")
     unified = observability.get("unified_market_data")
     if not isinstance(feed, dict) or not isinstance(unified, dict):

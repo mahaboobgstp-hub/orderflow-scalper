@@ -813,35 +813,36 @@ async def get_order_book():
         raise HTTPException(status_code=503,detail="BTCUSDT demo order book is not synchronized and fresh yet.")
     return {"symbol":"BTCUSDT","order_book":book}
 @app.get("/api/market-data/observability")
-async def market_data_observability():
+async def market_data_observability(symbols: str | None = None, include_probe: bool = True):
     """Read-only consolidated feed diagnostics for the monitoring UI."""
     primary=app.state.multi_symbol_feeder.status()
     unified=app.state.unified_market_data.get_status()
+    requested_symbols={item.strip().upper() for item in (symbols or "").split(",") if item.strip()}
+    if requested_symbols:
+        primary["symbol_status"]={k:v for k,v in primary.get("symbol_status",{}).items() if k in requested_symbols}
+        primary["active_symbols"]=[k for k in primary.get("active_symbols",[]) if k in requested_symbols]
+        unified["books"]={k:v for k,v in unified.get("books",{}).items() if k.rsplit(":",1)[-1] in requested_symbols}
     exchanges=await app.state.exchange_manager.status()
-    get_probe_book=getattr(app.state.unified_market_data,"get_book",None)
-    get_probe_trades=getattr(app.state.unified_market_data,"get_recent_trades",None)
-    probe_book=get_probe_book("binance","BTCUSDT") if callable(get_probe_book) else None
-    probe_trades=get_probe_trades("binance","BTCUSDT",500) if callable(get_probe_trades) else []
-    if probe_book is None:
-        absorption_probe={"symbol":"BTCUSDT","score_available":False,"score_reason":"NO_NORMALIZED_BOOK",
-            "trade_buffer_count":len(probe_trades)}
+    if include_probe:
+        get_probe_book=getattr(app.state.unified_market_data,"get_book",None)
+        get_probe_trades=getattr(app.state.unified_market_data,"get_recent_trades",None)
+        probe_book=get_probe_book("binance","BTCUSDT") if callable(get_probe_book) else None
+        probe_trades=get_probe_trades("binance","BTCUSDT",500) if callable(get_probe_trades) else []
+        if probe_book is None:
+            absorption_probe={"symbol":"BTCUSDT","score_available":False,"score_reason":"NO_NORMALIZED_BOOK","trade_buffer_count":len(probe_trades)}
+        else:
+            try:
+                absorption_probe=app.state.absorption_live_probe.analyze(probe_book,probe_trades,lookback_seconds=15)
+                absorption_probe["trade_buffer_count"]=len(probe_trades)
+            except ValueError as exc:
+                absorption_probe={"symbol":"BTCUSDT","score_available":False,"score_reason":str(exc),"trade_buffer_count":len(probe_trades)}
+        probe_metrics=absorption_probe.get("metrics",{})
+        logger.info(
+            "L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=%s reason=%s progress_source=%s classification=%s valid_trades=%s buffered_trades=%s buy_qty=%s sell_qty=%s buy_score=%s sell_score=%s",
+            absorption_probe.get("score_available"),absorption_probe.get("score_reason"),absorption_probe.get("progress_source"),absorption_probe.get("classification"),absorption_probe.get("trade_count",0),absorption_probe.get("trade_buffer_count",0),probe_metrics.get("aggressive_buy_quantity"),probe_metrics.get("aggressive_sell_quantity"),probe_metrics.get("buy_absorption_score"),probe_metrics.get("sell_absorption_score"),
+        )
     else:
-        try:
-            absorption_probe=app.state.absorption_live_probe.analyze(probe_book,probe_trades,lookback_seconds=15)
-            absorption_probe["trade_buffer_count"]=len(probe_trades)
-        except ValueError as exc:
-            absorption_probe={"symbol":"BTCUSDT","score_available":False,"score_reason":str(exc),
-                "trade_buffer_count":len(probe_trades)}
-    probe_metrics=absorption_probe.get("metrics",{})
-    logger.info(
-        "L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=%s reason=%s progress_source=%s "
-        "classification=%s valid_trades=%s buffered_trades=%s buy_qty=%s sell_qty=%s buy_score=%s sell_score=%s",
-        absorption_probe.get("score_available"),absorption_probe.get("score_reason"),
-        absorption_probe.get("progress_source"),absorption_probe.get("classification"),
-        absorption_probe.get("trade_count",0),absorption_probe.get("trade_buffer_count",0),
-        probe_metrics.get("aggressive_buy_quantity"),probe_metrics.get("aggressive_sell_quantity"),
-        probe_metrics.get("buy_absorption_score"),probe_metrics.get("sell_absorption_score"),
-    )
+        absorption_probe={"symbol":"BTCUSDT","score_available":False,"score_reason":"PROBE_SKIPPED_FOR_LIGHTWEIGHT_CERTIFICATION","trade_buffer_count":0}
     primary_symbols=primary.get("symbol_status",{})
     healthy_primary=sum(1 for s in primary_symbols.values() if s.get("healthy") is True and s.get("book_valid", True))
     primary_errors=sum(1 for s in primary_symbols.values() if s.get("error"))
