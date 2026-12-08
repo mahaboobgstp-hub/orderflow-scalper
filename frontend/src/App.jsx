@@ -70,7 +70,7 @@ export default function App() {
   const [symbolInput, setSymbolInput] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",quantity:"0.01",stop_loss_price:"",take_profit_price:"",leverage:"1",confirm_demo_only:false});
+  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",quantity:"0.01",stop_loss_price:"",take_profit_price:"",stop_loss_pct:"",take_profit_pct:"",leverage:"1",confirm_demo_only:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
@@ -336,6 +336,14 @@ export default function App() {
     return <div className="stat-card"><span className="stat-label">{label}</span><strong className={tone}>{value(val)}</strong><small>{foot || ""}</small></div>;
   }
   function renderTestCenter() {
+    const manualBook = marketObs?.unified_market_data?.books?.["binance:" + String(manualDemo.symbol||"").trim().toUpperCase()] || {};
+    const manualReferencePrice = Number(manualDemo.side === "BUY" ? manualBook.best_ask : manualBook.best_bid);
+    const manualStopFromPct = Number(manualDemo.stop_loss_pct) > 0 && manualReferencePrice > 0
+      ? manualReferencePrice * (manualDemo.side === "BUY" ? 1 - Number(manualDemo.stop_loss_pct)/100 : 1 + Number(manualDemo.stop_loss_pct)/100) : null;
+    const manualTakeFromPct = Number(manualDemo.take_profit_pct) > 0 && manualReferencePrice > 0
+      ? manualReferencePrice * (manualDemo.side === "BUY" ? 1 + Number(manualDemo.take_profit_pct)/100 : 1 - Number(manualDemo.take_profit_pct)/100) : null;
+    const manualPriceText = (price) => price == null ? "" : Number(price.toPrecision(10)).toString();
+
     const readiness=demoStatus?.demo_readiness || {};
     const ledger=demoStatus?.persistent_risk_ledger || {};
     const decisions=decisionStatus?.runtime?.recent_decisions || [];
@@ -370,8 +378,11 @@ export default function App() {
           <label>Direction<select value={manualDemo.side} onChange={e=>setManualDemo(p=>({...p,side:e.target.value}))}><option value="BUY">LONG / BUY</option><option value="SELL">SHORT / SELL</option></select></label>
           <label>Requested quantity<input type="number" min="0" step="any" value={manualDemo.quantity} onChange={e=>setManualDemo(p=>({...p,quantity:e.target.value}))}/></label>
           <label>Entry type<input value="MARKET" readOnly/></label>
-          <label>Stop-loss trigger price<input type="number" min="0" step="any" value={manualDemo.stop_loss_price} onChange={e=>setManualDemo(p=>({...p,stop_loss_price:e.target.value}))} placeholder="Required"/></label>
-          <label>Take-profit trigger price<input type="number" min="0" step="any" value={manualDemo.take_profit_price} onChange={e=>setManualDemo(p=>({...p,take_profit_price:e.target.value}))} placeholder="Required"/></label>
+          <label>Stop-loss percentage (%)<input type="number" min="0.01" max="50" step="0.01" value={manualDemo.stop_loss_pct} onChange={e=>{const pct=e.target.value;setManualDemo(p=>({...p,stop_loss_pct:pct,stop_loss_price:Number(pct)>0&&manualReferencePrice>0?manualPriceText(manualReferencePrice*(p.side==="BUY"?1-Number(pct)/100:1+Number(pct)/100)):p.stop_loss_price}))}} placeholder="e.g. 1"/></label>
+          <label>Take-profit percentage (%)<input type="number" min="0.01" max="100" step="0.01" value={manualDemo.take_profit_pct} onChange={e=>{const pct=e.target.value;setManualDemo(p=>({...p,take_profit_pct:pct,take_profit_price:Number(pct)>0&&manualReferencePrice>0?manualPriceText(manualReferencePrice*(p.side==="BUY"?1+Number(pct)/100:1-Number(pct)/100)):p.take_profit_price}))}} placeholder="e.g. 2"/></label>
+          <label>Stop-loss trigger price<input type="number" min="0" step="any" value={manualDemo.stop_loss_price} onChange={e=>setManualDemo(p=>({...p,stop_loss_price:e.target.value,stop_loss_pct:""}))} placeholder="Auto-calculated or enter manually"/></label>
+          <label>Take-profit trigger price<input type="number" min="0" step="any" value={manualDemo.take_profit_price} onChange={e=>setManualDemo(p=>({...p,take_profit_price:e.target.value,take_profit_pct:""}))} placeholder="Auto-calculated or enter manually"/></label>
+          <p className="subtle">Percentages use the latest Binance Demo order-book price ({manualReferencePrice>0?manualReferencePrice.toLocaleString(undefined,{maximumSignificantDigits:10}):"waiting for a fresh bid/ask"}). BUY: stop-loss below and take-profit above the reference price. SELL: stop-loss above and take-profit below. Prices refresh when you change the percentage; verify the calculated trigger prices before execution.</p>
           <label>Requested leverage<input type="number" min="1" max="5" step="1" value={manualDemo.leverage} onChange={e=>setManualDemo(p=>({...p,leverage:e.target.value}))}/></label>
         </div>
         <label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a real Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>
