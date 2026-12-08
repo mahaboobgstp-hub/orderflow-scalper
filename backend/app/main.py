@@ -1250,11 +1250,10 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
     side = request.side.upper()
     try:
         timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
-        book, filters, account, bracket = await asyncio.wait_for(asyncio.gather(
+        book, filters, account = await asyncio.wait_for(asyncio.gather(
             client.get_book_ticker(symbol),
             app.state.demo_order_service.get_symbol_filters(symbol),
             client.get_account(),
-            client.get_leverage_bracket_for_notional(symbol=symbol, notional=max(1.0, request.quantity * float((await client.get_book_ticker(symbol)).get("askPrice" if side == "BUY" else "bidPrice", 0)))),
         ), timeout=timeout)
         equity = float(account.get("totalWalletBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
@@ -1276,6 +1275,10 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             units = Decimal(str(price)) / Decimal(str(tick))
             if units != units.to_integral_value():
                 raise HTTPException(status_code=422, detail=f"{label} price does not match Binance tick size {tick}.")
+        bracket = await asyncio.wait_for(
+            client.get_leverage_bracket_for_notional(symbol=symbol, notional=request.quantity * entry),
+            timeout=timeout,
+        )
         stop_pct = abs(entry - stop) / entry * 100
         risk_cash = abs(entry - stop)
         reward_cash = abs(take - entry)
