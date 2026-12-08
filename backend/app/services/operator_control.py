@@ -188,6 +188,29 @@ async def engine_command(request: EngineCommandRequest, x_control_token: str | N
         else:
             await runtime.stop()
             state["engine_state"] = "STOPPED"
+
+        # Persist explicit operator intent so a Render process restart can
+        # restore only a still-valid RUNNING session. PAUSE and STOP are not
+        # eligible for automatic restart.
+        repository = getattr(runtime, "repository", None)
+        if repository is None or not hasattr(repository, "save_runtime_session"):
+            if command == "START":
+                await runtime.stop()
+                raise HTTPException(status_code=503, detail="Durable runtime-session storage is unavailable; session was stopped.")
+        else:
+            try:
+                persisted = await repository.save_runtime_session(
+                    runtime.session_snapshot(),
+                    status=str(runtime.status().get("state", "STOPPED")).lower(),
+                )
+            except Exception:
+                persisted = False
+            if not persisted and command == "START":
+                await runtime.stop()
+                state["engine_state"] = "STOPPED"
+                raise HTTPException(status_code=503, detail="Could not persist the runtime session; session was stopped to prevent an unrecoverable run.")
+            if not persisted:
+                logger.error("Could not persist runtime session after %s; automatic restart intent may be stale", command)
         _event("engine_command_applied", {"command": command})
         return {"applied": True, "command": command, "engine_state": state["engine_state"], "risk_kill_switch_persisted": persisted if command == "EMERGENCY_HALT" else None, "runtime": runtime.status()}
     except RuntimeError as exc:
@@ -288,6 +311,16 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             raise HTTPException(status_code=503, detail=f"Could not persist operator configuration; settings were not applied ({type(exc).__name__}).") from exc
     if runtime is not None:
         runtime.apply_config(state["config"])
+# Runtime session recovery is persisted only when the concrete runtime supports it.
+        status_method = getattr(runtime, "status", None)
+        snapshot_method = getattr(runtime, "session_snapshot", None)
+        if callable(status_method) and callable(snapshot_method) and status_method().get("state") == "RUNNING":
+            repository = getattr(runtime, "repository", None)
+            if repository and hasattr(repository, "save_runtime_session"):
+                try:
+                    await repository.save_runtime_session(snapshot_method(), status="running")
+                except Exception:
+                    logger.exception("Could not refresh persisted session expiry after configuration update")
     _event("configuration_updated", {"version": config_version, "fields": sorted(request.config.keys())})
     return {"accepted": True, "config": state["config"], "config_version": config_version, "persisted": True, "message": "Configuration version saved to Supabase and applied to the running decision runtime. Binance Futures Demo remains subject to its separate execution and risk gates."}
 

@@ -1,0 +1,31 @@
+name: Keep Render Free Backend Awake
+
+on:
+  schedule:
+    # Render Free web services spin down after 15 minutes without inbound traffic.
+    # A 10-minute inbound health request keeps this demo service active.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-free-backend-waker
+  cancel-in-progress: true
+
+jobs:
+  wake-render:
+    name: Send inbound health request to Render
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Wake and verify backend
+        env:
+          HEALTH_URL: https://orderflow-scalper.onrender.com/health
+        run: |
+          set -euo pipefail
+          echo "Sending inbound health request to Render Free backend"
+          curl --fail --silent --show-error --max-time 30 --retry 4 --retry-all-errors --retry-delay 15 --retry-max-time 100 "$HEALTH_URL"
+          echo
+          echo "Render backend responded successfully"

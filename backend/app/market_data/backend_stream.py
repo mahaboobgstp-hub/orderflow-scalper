@@ -65,6 +65,7 @@ class BinanceOrderBookStream:
         self.symbol = symbol.upper()
         self.stream_symbol = symbol.lower()
         self.snapshot_limit = snapshot_limit
+        self.max_book_levels = 200
         self.stale_after_seconds = max(0.1, float(stale_after_seconds))
         self.on_book = on_book
         self.on_trade = on_trade
@@ -527,6 +528,7 @@ class BinanceOrderBookStream:
             if float(quantity) > 0
         }
 
+        self._trim_book_levels()
         self.last_update_id = int(
             snapshot["lastUpdateId"]
         )
@@ -614,12 +616,22 @@ class BinanceOrderBookStream:
             event.get("a", []),
         )
 
+        self._trim_book_levels()
         self.last_update_id = final_update_id
         # A progressing, accepted depth event—not mere message receipt—refreshes
         # the book's usable-data freshness clock.
         self.last_book_update_at = time.time()
 
         return True
+
+    def _trim_book_levels(self):
+        """Bound per-symbol order-book memory while retaining best executable levels."""
+        if len(self.bids) > self.max_book_levels:
+            keep = set(sorted(self.bids, reverse=True)[:self.max_book_levels])
+            self.bids = {price: qty for price, qty in self.bids.items() if price in keep}
+        if len(self.asks) > self.max_book_levels:
+            keep = set(sorted(self.asks)[:self.max_book_levels])
+            self.asks = {price: qty for price, qty in self.asks.items() if price in keep}
 
     @staticmethod
     def _update_levels(
