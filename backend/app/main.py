@@ -1411,7 +1411,7 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
 @app.post("/api/demo/manual-execution/batch")
 async def manual_demo_execution_batch(
     request: ManualDemoExecutionBatchRequest,
-    x_control_token: str | None = Header(default=None),
+    x_orderflow_chatgpt_token: str | None = Header(default=None),
 ):
     """Execute up to ten manual Demo orders sequentially through the existing protected Test-panel path."""
     # Give ChatGPT a dedicated, narrowly scoped secret instead of exposing the
@@ -1420,7 +1420,7 @@ async def manual_demo_execution_batch(
     expected_chatgpt_token = os.getenv("ORDERFLOW_CHATGPT_TOKEN", "")
     if not expected_chatgpt_token:
         raise HTTPException(status_code=503, detail="ORDERFLOW_CHATGPT_TOKEN is not configured; ChatGPT execution is disabled.")
-    if not x_control_token or not secrets.compare_digest(x_control_token, expected_chatgpt_token):
+    if not x_orderflow_chatgpt_token or not secrets.compare_digest(x_orderflow_chatgpt_token, expected_chatgpt_token):
         raise HTTPException(status_code=401, detail="Invalid or missing OrderFlow ChatGPT token.")
     internal_control_token = os.getenv("CONTROL_API_TOKEN", "")
     if not internal_control_token:
