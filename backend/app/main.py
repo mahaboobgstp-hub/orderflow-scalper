@@ -1414,13 +1414,23 @@ async def manual_demo_execution_batch(
     x_control_token: str | None = Header(default=None),
 ):
     """Execute up to ten manual Demo orders sequentially through the existing protected Test-panel path."""
-    control_auth(x_control_token)
+    # Give ChatGPT a dedicated, narrowly scoped secret instead of exposing the
+    # general operator control token to an external Action.
+    import secrets
+    expected_chatgpt_token = os.getenv("ORDERFLOW_CHATGPT_TOKEN", "")
+    if not expected_chatgpt_token:
+        raise HTTPException(status_code=503, detail="ORDERFLOW_CHATGPT_TOKEN is not configured; ChatGPT execution is disabled.")
+    if not x_control_token or not secrets.compare_digest(x_control_token, expected_chatgpt_token):
+        raise HTTPException(status_code=401, detail="Invalid or missing OrderFlow ChatGPT token.")
+    internal_control_token = os.getenv("CONTROL_API_TOKEN", "")
+    if not internal_control_token:
+        raise HTTPException(status_code=503, detail="CONTROL_API_TOKEN is not configured; manual Demo execution is disabled.")
     results = []
     attempted = 0
     for index, order in enumerate(request.orders):
         attempted += 1
         try:
-            result = await manual_demo_execution(order, x_control_token)
+            result = await manual_demo_execution(order, internal_control_token)
             item = {"index": index, "symbol": order.symbol, "side": order.side.upper(), **result}
             if item.get("status") != "PROTECTED" or item.get("protection_verified") is not True:
                 item["status"] = "FAILED_OR_BLOCKED"
