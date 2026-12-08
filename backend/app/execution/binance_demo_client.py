@@ -363,11 +363,26 @@ class BinanceDemoClient:
         return [self._normalize_algo_order(row) for row in result if isinstance(row, dict)]
 
     async def get_open_orders(self, *, symbol: str) -> list:
+        """Fetch standard and conditional open orders concurrently for one symbol."""
         sym = self._validate_symbol(symbol)
-        regular = await self._signed_request("GET", "/fapi/v1/openOrders", {"symbol": sym})
-        algo = await self._signed_request("GET", "/fapi/v1/openAlgoOrders", {"symbol": sym})
-        if not isinstance(regular, list) or not isinstance(algo, list):
-            raise BinanceDemoError("Unexpected Binance Demo open-orders response shape.")
+
+        async def fetch(endpoint: str):
+            try:
+                return await self._signed_request("GET", endpoint, {"symbol": sym})
+            except Exception as exc:
+                raise BinanceDemoError(
+                    f"Binance Demo {endpoint.rsplit('/', 1)[-1]} lookup failed: "
+                    f"{type(exc).__name__}: {' '.join(str(exc).split())[:120]}"
+                ) from exc
+
+        regular, algo = await asyncio.gather(
+            fetch("/fapi/v1/openOrders"),
+            fetch("/fapi/v1/openAlgoOrders"),
+        )
+        if not isinstance(regular, list):
+            raise BinanceDemoError("Binance Demo standard open-orders response was not a list.")
+        if not isinstance(algo, list):
+            raise BinanceDemoError("Binance Demo conditional Algo open-orders response was not a list.")
         return regular + [self._normalize_algo_order(row) for row in algo if isinstance(row, dict)]
 
     async def get_all_open_orders(self) -> list:
