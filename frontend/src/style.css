@@ -39,3 +39,6 @@
 .table-wrap th,.table-wrap td{padding:9px 8px;text-align:left;white-space:nowrap;border-bottom:1px solid #26384f}
 .table-wrap th{color:#91a8c5;font-weight:600;background:#101e30}
 .table-wrap tbody tr:hover{background:#13243a}
+
+/* Compact, expandable Live Activity decision rows */
+.decision-details{margin-top:10px;border-top:1px solid #29394f;padding-top:9px}.decision-details>summary{cursor:pointer;color:#a9c4e8;font-size:11px;font-weight:600;padding:5px 0}.decision-head .status-chip{flex-shrink:0}

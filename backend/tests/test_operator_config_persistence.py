@@ -101,7 +101,7 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.store.rows), 1)
         seeded = self.store.rows[0]["config"]
         self.assertEqual(seeded["max_daily_loss_pct"], 1.0)
-        self.assertEqual(seeded["max_open_positions"], 1)
+        self.assertEqual(seeded["max_open_positions"], 10)
         self.assertEqual(seeded["requested_leverage"], 3)
         self.assertEqual(seeded["max_trades_per_day"], 3)
         self.assertFalse(seeded["demo_auto_execution_enabled"])

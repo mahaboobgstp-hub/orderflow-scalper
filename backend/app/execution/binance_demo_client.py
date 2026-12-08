@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import math
@@ -22,12 +23,65 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unsafe Binance demo URL rejected. Only https://demo-fapi.binance.com is allowed.")
         self.api_key = settings.binance_api_key
         self.api_secret = settings.binance_api_secret
+        self._server_time_offset_ms = 0
+        self._server_time_synced_at = 0.0
+        self._time_sync_lock = asyncio.Lock()
 
     def _require_credentials(self):
         if not self.api_key or not self.api_secret:
             raise BinanceDemoError(
                 "Binance Demo API credentials are not configured."
             )
+
+    async def _sync_server_time(self, *, force: bool = False) -> int:
+        """Synchronize signed-request timestamps against Binance Demo server time.
+
+        The offset is measured against the midpoint of the public time request,
+        reducing network-latency bias. A short cache avoids adding a REST call
+        to every signed request; callers can force a refresh after -1021.
+        """
+        now = time.monotonic()
+        if not force and self._server_time_synced_at and now - self._server_time_synced_at < 300:
+            return self._server_time_offset_ms
+
+        async with self._time_sync_lock:
+            now = time.monotonic()
+            if not force and self._server_time_synced_at and now - self._server_time_synced_at < 300:
+                return self._server_time_offset_ms
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
+                    started_ms = time.time() * 1000
+                    response = await client.get(f"{self.base_url}/fapi/v1/time")
+                    response.raise_for_status()
+                    payload = response.json()
+                    finished_ms = time.time() * 1000
+            except (httpx.HTTPError, httpx.TimeoutException, httpx.RequestError, ValueError) as exc:
+                raise BinanceDemoError(
+                    f"Binance Demo server-time synchronization failed: {type(exc).__name__}."
+                ) from exc
+            except Exception as exc:
+                raise BinanceDemoError(
+                    f"Binance Demo server-time synchronization failed: {type(exc).__name__}."
+                ) from exc
+
+            try:
+                server_time_ms = int(payload["serverTime"])
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise BinanceDemoError("Binance Demo server-time response is invalid.") from exc
+            if server_time_ms <= 0 or finished_ms < started_ms:
+                raise BinanceDemoError("Binance Demo server-time response is invalid.")
+            midpoint_ms = (started_ms + finished_ms) / 2
+            self._server_time_offset_ms = int(round(server_time_ms - midpoint_ms))
+            self._server_time_synced_at = time.monotonic()
+            return self._server_time_offset_ms
+
+    @staticmethod
+    def _is_timestamp_error(response: httpx.Response) -> bool:
+        try:
+            body = response.json()
+            return isinstance(body, dict) and body.get("code") == -1021
+        except (ValueError, TypeError):
+            return False
 
     async def _signed_request(
         self,
@@ -36,46 +90,76 @@ class BinanceDemoClient:
         params: dict,
     ) -> dict:
         self._require_credentials()
-
-        payload = {
-            **params,
-            "timestamp": int(time.time() * 1000),
-            "recvWindow": 5000,
-        }
-
-        query = urlencode(payload)
-        signature = hmac.new(
-            self.api_secret.encode("utf-8"),
-            query.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-
-        url = f"{self.base_url}{path}?{query}&signature={signature}"
+        verb = method.upper()
+        is_read_only = verb == "GET"
+        # POST/DELETE are never retried: their outcome can be ambiguous.
+        network_attempts = 3 if is_read_only else 1
+        timestamp_retry_used = False
+        network_attempt = 0
+        last_error = None
         headers = {"X-MBX-APIKEY": self.api_key}
 
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.request(
-                    method,
-                    url,
-                    headers=headers,
-                )
-        except httpx.TimeoutException as exc:
-            raise BinanceDemoError("Binance Demo request timed out; order state may be unknown and must be reconciled before retry.") from exc
-        except httpx.RequestError as exc:
-            raise BinanceDemoError("Binance Demo network request failed; order state may be unknown and must be reconciled before retry.") from exc
+        # Synchronize before every signed operation (cached for five minutes).
+        await self._sync_server_time()
 
-        if response.is_error:
+        while network_attempt < network_attempts:
+            payload = {
+                **params,
+                "timestamp": int(time.time() * 1000) + self._server_time_offset_ms,
+                "recvWindow": 10000,
+            }
+            query = urlencode(payload)
+            signature = hmac.new(
+                self.api_secret.encode("utf-8"),
+                query.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            url = f"{self.base_url}{path}?{query}&signature={signature}"
             try:
-                detail = response.json()
-            except ValueError:
-                detail = response.text[:500]
+                async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=12.0)) as client:
+                    response = await client.request(verb, url, headers=headers)
+            except httpx.TimeoutException as exc:
+                last_error = exc
+                network_attempt += 1
+                if network_attempt >= network_attempts:
+                    raise BinanceDemoError(
+                        f"Binance Demo {verb} {path} timed out after {network_attempts} safe attempt(s)."
+                    ) from exc
+                await asyncio.sleep(0.4 * (2 ** (network_attempt - 1)))
+                continue
+            except httpx.RequestError as exc:
+                last_error = exc
+                network_attempt += 1
+                if network_attempt >= network_attempts:
+                    raise BinanceDemoError(
+                        f"Binance Demo {verb} {path} network failure after {network_attempts} safe attempt(s): {type(exc).__name__}."
+                    ) from exc
+                await asyncio.sleep(0.4 * (2 ** (network_attempt - 1)))
+                continue
 
-            raise BinanceDemoError(
-                f"Binance Demo API error ({response.status_code}): {detail}"
-            )
+            if response.is_error and self._is_timestamp_error(response):
+                # A timestamp rejection is safe to retry only for GET. For a
+                # mutation, refresh the clock for the next operation but do
+                # not repeat a potentially ambiguous order/cancel request.
+                await self._sync_server_time(force=True)
+                if is_read_only and not timestamp_retry_used:
+                    timestamp_retry_used = True
+                    continue
 
-        return response.json()
+            if response.is_error:
+                try:
+                    detail = response.json()
+                except ValueError:
+                    detail = response.text[:500]
+                raise BinanceDemoError(
+                    f"Binance Demo API error for {path} ({response.status_code}): {detail}"
+                )
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise BinanceDemoError(f"Binance Demo {path} returned invalid JSON.") from exc
+
+        raise BinanceDemoError(f"Binance Demo {verb} {path} request failed.") from last_error
     async def _public_get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self.base_url}{path}"
 
@@ -149,11 +233,18 @@ class BinanceDemoClient:
         return f"wss://demo-fstream.binance.com/ws/{key}"
 
     async def get_account(self) -> dict:
-        return await self._signed_request(
-            "GET",
-            "/fapi/v2/account",
-            {},
-        )
+        # Binance recommends Account Information V3 as the replacement for V2.
+        result = await self._signed_request("GET", "/fapi/v3/account", {})
+        if not isinstance(result, dict):
+            raise BinanceDemoError("Binance Demo account response must be an object.")
+        for field in ("totalWalletBalance", "totalMarginBalance"):
+            try:
+                value = float(result[field])
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise BinanceDemoError(f"Binance Demo account response is missing valid {field}.") from exc
+            if not math.isfinite(value) or value < 0:
+                raise BinanceDemoError(f"Binance Demo account response has invalid {field}.")
+        return result
 
     @staticmethod
     def _validate_symbol(symbol: str) -> str:
@@ -486,9 +577,10 @@ class BinanceDemoClient:
 
     async def get_position_risk(self, *, symbol: str | None = None) -> list:
         params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
-        result = await self._signed_request("GET", "/fapi/v2/positionRisk", params)
-        if not isinstance(result, list):
-            raise BinanceDemoError("Unexpected position-risk response shape.")
+        # V3 returns symbols with positions/open orders, enough for exposure reconciliation.
+        result = await self._signed_request("GET", "/fapi/v3/positionRisk", params)
+        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
+            raise BinanceDemoError("Unexpected Binance Demo V3 position-risk response shape.")
         return result
 
     async def get_user_trades(self, *, symbol: str, order_id: str | int | None = None,

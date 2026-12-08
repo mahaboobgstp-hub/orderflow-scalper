@@ -795,24 +795,13 @@ class DemoOrderService:
         if trades:
             raise OrderRejected("Exchange trade activity exists in the unknown-order window; manual reconciliation is required.")
 
-        positions = await self.client.get_position_risk(symbol=symbol)
-        matching_positions = [
-            item for item in positions
-            if isinstance(item, dict) and str(item.get("symbol", "")).upper() == symbol
-        ]
-        if len(matching_positions) != 1:
-            raise OrderRejected("Exchange position snapshot is missing or ambiguous for unknown-order reconciliation.")
-        amount = self._decimal(matching_positions[0].get("positionAmt", 0), "exchange position amount")
+        amount = await self._symbol_position_amount_or_flat(symbol)
         if abs(amount) > Decimal("1e-12"):
             raise OrderRejected("A non-flat exchange position prevents unknown-order release.")
 
         open_orders = await self.client.get_open_orders(symbol=symbol)
-        if any(
-            isinstance(item, dict)
-            and str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
-            for item in open_orders
-        ):
-            raise OrderRejected("The unknown client order ID is still present in open orders.")
+        if open_orders:
+            raise OrderRejected("Exchange still has open standard or conditional orders for this symbol.")
 
         self.reconcile_entry_unknown(
             str(row["idempotency_key"]),
@@ -839,11 +828,7 @@ class DemoOrderService:
         if created_ms < ts - 7 * 24 * 60 * 60 * 1000:
             raise OrderRejected("External-close trade history is outside Binance's verifiable order-history window.")
 
-        positions = await self.client.get_position_risk(symbol=symbol)
-        matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
-        if len(matching) != 1:
-            raise OrderRejected("External-close position snapshot is missing or ambiguous.")
-        amount = self._decimal(matching[0].get("positionAmt", 0), "exchange position amount")
+        amount = await self._symbol_position_amount_or_flat(symbol)
         tolerance = max(Decimal("1e-10"), expected_qty * Decimal("1e-8"))
         if abs(amount) > tolerance:
             raise OrderRejected("External-close reconciliation requires Binance to confirm a flat position.")
@@ -1075,11 +1060,7 @@ class DemoOrderService:
                     row = self.risk_ledger.get_reservation(key)
 
                 if row and row["status"] == "OPEN":
-                    positions = await self.client.get_position_risk(symbol=symbol)
-                    matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
-                    if len(matching) != 1:
-                        raise OrderRejected("Exchange position snapshot is missing or ambiguous.")
-                    amount = float(matching[0].get("positionAmt") or 0)
+                    amount = float(await self._symbol_position_amount_or_flat(symbol))
                     expected = float(row["filled_quantity"]) * (1 if row["side"] == "BUY" else -1)
                     tolerance = max(1e-10, abs(expected) * 1e-8)
                     if abs(amount - expected) > tolerance:

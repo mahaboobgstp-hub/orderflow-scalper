@@ -31,6 +31,9 @@ class AutonomousPaperRuntime:
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
         self._pending_persistence_by_symbol={}
         self._persistence_task=None
+        self._scan_progress=None
+        self._scan_duration_seconds=None
+        self._last_scan_duration_seconds=None
 
     def _demo_risk_status(self):
         ledger = getattr(self, "demo_risk_ledger", None)
@@ -81,11 +84,14 @@ class AutonomousPaperRuntime:
             "last_scan_time":self._last_scan_time,
             "last_scan_started_at":self._scan_started_at,
             "last_scan_age_seconds":max(0.0,time.time()-self._last_scan_time) if self._last_scan_time else None,
+            "scan_progress":dict(self._scan_progress) if isinstance(self._scan_progress,dict) else None,
+            "scan_duration_seconds":self._scan_duration_seconds,
+            "last_scan_duration_seconds":self._last_scan_duration_seconds,
             "scanner_interval_seconds":max(5,int(self.config.get("scanner_interval_seconds",30))),
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
-            "decision_count":len(self._decisions),"recent_decisions":self._decisions[-10:],
+            "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
@@ -473,6 +479,24 @@ class AutonomousPaperRuntime:
             if self._finish_if_expired():
                 break
             if not self._paused:
+                scan_wall_started_at = time.time()
+                scan_started_monotonic = time.monotonic()
+                self._scan_progress = {
+                    "scan_id": None,
+                    "status": "SCANNING",
+                    "stage": "MARKET_SCAN",
+                    "started_at": scan_wall_started_at,
+                    "started_at_ms": int(scan_wall_started_at * 1000),
+                    "completed_symbols": 0,
+                    "total_symbols": 0,
+                    "buy": 0,
+                    "sell": 0,
+                    "hold": 0,
+                    "reject": 0,
+                    "last_symbol": None,
+                }
+                self._decisions = []
+                self._scan_duration_seconds = None
                 try:
                     if hasattr(self.scanner,"min_quote_volume_usdt"):
                         self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
@@ -481,6 +505,13 @@ class AutonomousPaperRuntime:
                     scan_started_at_ms = int(self._scan_started_at * 1000)
                     market_snapshot_at_ms = int(time.time() * 1000)
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
+                    if isinstance(self._scan_progress, dict):
+                        self._scan_progress.update({
+                            "scan_id": scan_id,
+                            "stage": "ORDER_BOOK_SYNC",
+                            "total_symbols": len(markets),
+                            "scanner_symbols": int(scan.get("total_symbols_scanned", len(markets)) or 0),
+                        })
                     watched=[m for m in markets if m.get("symbol") in watch]
                     min_score=float(self.config.get("min_opportunity_score",70))
                     filtered=[m for m in markets if float(m.get("suitability_score",0))>=min_score]
@@ -504,8 +535,12 @@ class AutonomousPaperRuntime:
                             demo_risk_snapshot_status = "CONNECTED"
                         except Exception as demo_account_exc:
                             demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
-                            self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}"
-                            logger.warning("Binance Demo risk snapshot unavailable; entry gate fails closed: %s",type(demo_account_exc).__name__)
+                            safe_detail=str(demo_account_exc).replace("\n"," ")[:240]
+                            self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}: {safe_detail}"
+                            logger.warning(
+                                "Binance Demo risk snapshot unavailable; entry gate remains fail-closed: exception_type=%s detail=%s",
+                                type(demo_account_exc).__name__, safe_detail,
+                            )
                     # L8 context uses scanner breadth from the full eligible contract universe,
                     # not the post-filter shortlist (which would introduce selection bias).
                     breadth=scan.get("market_breadth") if isinstance(scan,dict) else None
@@ -514,6 +549,12 @@ class AutonomousPaperRuntime:
                     broader={**breadth,"age_seconds":breadth_age_seconds,"scan_id":scan_id,
                         "source":"binance_demo_usdt_perpetual_market_breadth"} if isinstance(breadth,dict) and breadth.get("btc_change_pct") is not None and breadth.get("coverage_count",0)>0 else None
                     decision_rows=[]
+                    if isinstance(self._scan_progress, dict):
+                        self._scan_progress.update({
+                            "stage": "NINE_LAYER_EVALUATION",
+                            "ready_symbols": len(ready_symbols),
+                            "total_symbols": len(filtered),
+                        })
                     for market in filtered:
                         if str(market.get("symbol", "")).upper() not in ready_symbols:
                             continue
@@ -523,13 +564,30 @@ class AutonomousPaperRuntime:
                             demo_risk_snapshot=demo_risk_snapshot,
                         )
                         if result:
+                            # Publish the decision as soon as nine-layer evaluation
+                            # finishes; execution is a separate, potentially slower stage.
+                            result["demo_execution"]={"status":"PENDING","reason":"Demo execution evaluation in progress"}
+                            decision_rows.append(result)
+                            self._last_decisions_by_symbol[result["symbol"]]=result
+                            self._decisions=list(decision_rows)
+                            if isinstance(self._scan_progress, dict):
+                                self._scan_progress.update({
+                                    "scan_id": scan_id,
+                                    "completed_symbols": len(decision_rows),
+                                    "last_symbol": result.get("symbol"),
+                                    "buy": sum(1 for row in decision_rows if row.get("decision") == "BUY"),
+                                    "sell": sum(1 for row in decision_rows if row.get("decision") == "SELL"),
+                                    "hold": sum(1 for row in decision_rows if row.get("decision") == "HOLD"),
+                                    "reject": sum(1 for row in decision_rows if row.get("decision") == "REJECT"),
+                                    "elapsed_seconds": round(max(0.0, time.monotonic() - scan_started_monotonic), 3),
+                                })
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
                             if (self.demo_execution_callback
                                 and self.config.get("demo_auto_execution_enabled") is True
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                                 symbol=str(candidate.get("symbol","")).upper()
                                 now=time.time()
-                                cooldown=max(0,int(self.config.get("cooldown_seconds",300)))
+                                cooldown=max(0,int(self.config.get("same_symbol_cooldown_seconds",120)))
                                 last=self._last_demo_attempt_by_symbol.get(symbol,0)
                                 if now-last >= cooldown:
                                     try:
@@ -545,11 +603,14 @@ class AutonomousPaperRuntime:
                                     result["demo_execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last)))}
                             else:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
-                            decision_rows.append(result); self._last_decisions_by_symbol[result["symbol"]]=result
-                    self._decisions=decision_rows[-100:]
+                            # Update the already-published row with the final execution outcome.
+                            self._decisions=list(decision_rows)
+                    self._decisions=list(decision_rows)
                     # Publish scan freshness as soon as market evaluation completes;
                     # slow Supabase audit writes must not make the UI look frozen.
                     self._last_scan_time=time.time()
+                    self._last_scan_duration_seconds=round(max(0.0, time.monotonic() - scan_started_monotonic), 3)
+                    self._scan_duration_seconds=self._last_scan_duration_seconds
                     self._scan_count+=1
                     self._last_error=None
                     # Database audit writes are coalesced and bounded in a
@@ -557,9 +618,15 @@ class AutonomousPaperRuntime:
                     # market scanner's next 30-second cycle hostage.
                     self._queue_decision_persistence(decision_rows)
                     self._last_scan={"scan_id":scan_id,"scan_started_at_ms":scan_started_at_ms,"market_snapshot_at_ms":market_snapshot_at_ms,
+                        "scan_duration_seconds":self._last_scan_duration_seconds,
+                        "scan_completed_at_ms":int(self._last_scan_time * 1000),
                         "demo_risk_snapshot_status":demo_risk_snapshot_status,
                         "evidence_captured_at_ms":cycle_evidence["captured_at_ms"],"evidence_rejected":cycle_evidence["rejected"],
-                        "scanned":scan.get("total_symbols_scanned",0),"candidate_count":scan.get("candidate_count",0),
+                        "scanned":scan.get("total_symbols_scanned",0),"universe_size":scan.get("total_symbols_scanned",len(markets)),
+                         "scan_attempted":len(feed_readiness.get("ready",[])),"scan_completed":len(decision_rows),
+                         "scan_failed":max(0,len(feed_readiness.get("ready",[]))-len(decision_rows)),
+                         "scan_remaining":len(feed_readiness.get("waiting",[])),
+                         "candidate_count":scan.get("candidate_count",0),
                         "shortlist_count":len(filtered),
                         "order_book_readiness":{"requested":len(feed_symbols),"ready":len(feed_readiness["ready"]),
                             "waiting":len(feed_readiness["waiting"]),"waiting_symbols":feed_readiness["waiting"][:30]},
@@ -591,8 +658,26 @@ class AutonomousPaperRuntime:
                         ok=await self.repository.save_monitoring_snapshot(self._last_scan,self._scan_count,scan_at)
                         if not ok:
                             self._last_scan["persistence_status"]="ERROR"
+                    if isinstance(self._scan_progress, dict):
+                        self._scan_progress.update({
+                            "status": "COMPLETED",
+                            "stage": "COMPLETE",
+                            "completed_at": self._last_scan_time,
+                            "completed_at_ms": int(self._last_scan_time * 1000),
+                            "duration_seconds": self._last_scan_duration_seconds,
+                            "completed_symbols": len(decision_rows),
+                            "total_symbols": len(filtered),
+                            "elapsed_seconds": self._last_scan_duration_seconds,
+                        })
                 except Exception as exc:
                     self._last_error=f"{type(exc).__name__}: {str(exc)[:250]}"
+                    if isinstance(self._scan_progress, dict):
+                        self._scan_progress.update({
+                            "status": "ERROR",
+                            "stage": self._scan_progress.get("stage", "UNKNOWN"),
+                            "error": self._last_error,
+                            "elapsed_seconds": round(max(0.0, time.monotonic() - scan_started_monotonic), 3),
+                        })
             if self._finish_if_expired():
                 break
             interval=max(5,int(self.config.get("scanner_interval_seconds",30)))

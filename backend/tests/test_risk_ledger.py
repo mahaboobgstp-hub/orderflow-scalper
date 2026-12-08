@@ -776,3 +776,47 @@ def test_restart_recovery_requires_exchange_recheck_even_for_previously_protecte
     assert restarted.protection_status("restart-open")["protected"] is True
     assert restarted.kill_switch_status()["active"] is True
 
+
+
+
+def test_multi_symbol_limit_allows_ten_distinct_positions_and_blocks_eleventh(ledger):
+    limits = RiskLimits(max_open_positions=10, max_total_exposure_pct=25.0)
+    symbols = [
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT",
+        "DOGEUSDT", "LINKUSDT", "AVAXUSDT", "BNBUSDT", "DOTUSDT",
+    ]
+    for index, symbol in enumerate(symbols):
+        reserve(
+            ledger, key=f"multi-{index}", symbol=symbol,
+            quantity=0.01, notional=100, risk_cash=1,
+            limits=limits, now_ms=NOW + index,
+        )
+    with pytest.raises(ReservationRejected, match="MAX_OPEN_POSITIONS_REACHED"):
+        reserve(
+            ledger, key="multi-eleventh", symbol="LTCUSDT",
+            quantity=0.01, notional=100, risk_cash=1,
+            limits=limits, now_ms=NOW + 20,
+        )
+
+
+def test_same_symbol_cooldown_persists_after_position_is_closed(ledger):
+    limits = RiskLimits(same_symbol_cooldown_seconds=120)
+    reserve(ledger, key="cooldown-first", symbol="BTCUSDT", limits=limits, now_ms=NOW)
+    ledger.mark_submitted("cooldown-first", "exchange-cooldown-first", now_ms=NOW + 1)
+    ledger.record_fill(
+        "cooldown-first", fill_id="fill-cooldown-first",
+        quantity=0.01, notional=1000, order_id="exchange-cooldown-first",
+        now_ms=NOW + 2,
+    )
+    ledger.record_close("cooldown-first", net_pnl=1.0, now_ms=NOW + 300_000)
+    # Cooldown starts at the confirmed close, not at the original entry.
+    with pytest.raises(ReservationRejected, match="SAME_SYMBOL_ENTRY_COOLDOWN_ACTIVE"):
+        reserve(
+            ledger, key="cooldown-too-soon", symbol="BTCUSDT",
+            limits=limits, now_ms=NOW + 360_000,
+        )
+    allowed = reserve(
+        ledger, key="cooldown-expired", symbol="BTCUSDT",
+        limits=limits, now_ms=NOW + 420_000,
+    )
+    assert allowed["status"] == "RESERVED"

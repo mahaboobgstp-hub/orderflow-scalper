@@ -77,8 +77,10 @@ class RiskManagementEngine:
         leverage_limit=float(cfg.get("max_leverage",5.0))
         if leverage_value is None or leverage_value<1: raise ValueError("proposed_leverage must be at least 1 and finite.")
         open_limit=eq*float(cfg.get("max_total_open_risk_pct",3.0))/100
-        max_positions=int(cfg.get("max_open_positions",3)); cooldown=max(0,int(cfg.get("cooldown_seconds",0)))
-        last_entry=max((int(o.get("created_at_ms",0) or 0) for o in filled),default=0)
+        max_positions=int(cfg.get("max_open_positions",10)); cooldown=max(0,int(cfg.get("same_symbol_cooldown_seconds",cfg.get("cooldown_seconds",120))))
+        symbol_key=str(symbol).upper()
+        last_entry=max((int(o.get("created_at_ms",0) or 0) for o in filled
+                        if not o.get("symbol") or str(o.get("symbol","")).upper()==symbol_key),default=0)
         remaining=max(0,cooldown-(now-last_entry)/1000) if last_entry else 0
         blockers=[]
         if self.kill_switch_status()["active"]: blockers.append("RISK_KILL_SWITCH_ACTIVE")
@@ -90,12 +92,12 @@ class RiskManagementEngine:
         if daily_loss>=daily_limit: blockers.append("DAILY_LOSS_LIMIT_REACHED")
         if trade_count>=trade_limit: blockers.append("MAX_TRADES_PER_DAY_REACHED")
         if streak>=loss_limit: blockers.append("CONSECUTIVE_LOSS_LIMIT_REACHED")
-        if len(positions)>=max_positions: blockers.append("MAX_OPEN_POSITIONS_REACHED")
+        if symbol_key not in positions and len(positions)>=max_positions: blockers.append("MAX_OPEN_POSITIONS_REACHED")
         if missing_stop_count: blockers.append("OPEN_POSITION_WITHOUT_VALID_STOP_LOSS")
         if str(symbol).upper() in positions: blockers.append("DUPLICATE_SYMBOL_POSITION")
         if open_risk+proposed>open_limit: blockers.append("TOTAL_OPEN_RISK_LIMIT_WOULD_BE_EXCEEDED")
         if remaining>0: blockers.append("COOLDOWN_ACTIVE")
-        return {"allowed":not blockers,"blockers":blockers,"equity":eq,"risk_limit_basis_equity":round(basis,8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(daily_loss,8),"daily_loss_limit":round(daily_limit,8),"daily_trade_count":trade_count,"daily_trade_limit":trade_limit,"open_positions":len(positions),"max_open_positions":max_positions,"open_stop_risk":round(open_risk,8),"risk_gate_fee_rate":fee_rate_value,"open_positions_missing_stop":missing_stop_count,"proposed_trade_risk":round(proposed,8),"per_trade_risk_limit":round(per_trade_limit,8),"open_notional":round(open_notional,8),"proposed_notional":round(proposed_notional_value,8),"total_exposure_limit":round(exposure_limit,8),"single_position_notional_limit":round(position_limit,8),"proposed_leverage":leverage_value,"leverage_limit":leverage_limit,"open_risk_limit":round(open_limit,8),"consecutive_losses":streak,"consecutive_loss_limit":loss_limit,"cooldown_seconds":cooldown,"cooldown_remaining_seconds":round(remaining,3),"kill_switch":self.kill_switch_status(),"mode":"BINANCE_FUTURES_DEMO_ONLY","execution_enabled":False}
+        return {"allowed":not blockers,"blockers":blockers,"equity":eq,"risk_limit_basis_equity":round(basis,8),"daily_net_pnl":round(daily_net,8),"daily_realized_loss":round(daily_loss,8),"daily_loss_limit":round(daily_limit,8),"daily_trade_count":trade_count,"daily_trade_limit":trade_limit,"open_positions":len(positions),"max_open_positions":max_positions,"open_stop_risk":round(open_risk,8),"risk_gate_fee_rate":fee_rate_value,"open_positions_missing_stop":missing_stop_count,"proposed_trade_risk":round(proposed,8),"per_trade_risk_limit":round(per_trade_limit,8),"open_notional":round(open_notional,8),"proposed_notional":round(proposed_notional_value,8),"total_exposure_limit":round(exposure_limit,8),"single_position_notional_limit":round(position_limit,8),"proposed_leverage":leverage_value,"leverage_limit":leverage_limit,"open_risk_limit":round(open_limit,8),"consecutive_losses":streak,"consecutive_loss_limit":loss_limit,"same_symbol_cooldown_seconds":cooldown,"cooldown_seconds":cooldown,"cooldown_remaining_seconds":round(remaining,3),"kill_switch":self.kill_switch_status(),"mode":"BINANCE_FUTURES_DEMO_ONLY","execution_enabled":False}
     def calculate(self, request: dict[str,Any]) -> dict[str,Any]:
         equity=self._finite(request.get("account_equity")); entry=self._finite(request.get("entry_price")); stop=self._finite(request.get("stop_loss_price"))
         risk_pct=self._finite(request.get("risk_per_trade_pct")) or self.defaults["risk_per_trade_pct"]

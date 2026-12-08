@@ -120,6 +120,7 @@ class PostgresRiskLedger:
             "max_total_open_risk_pct": limits.max_total_open_risk_pct,
             "max_trades_per_day": limits.max_trades_per_day,
             "max_open_positions": limits.max_open_positions,
+            "same_symbol_cooldown_seconds": limits.same_symbol_cooldown_seconds,
             "max_consecutive_losses": limits.max_consecutive_losses,
             "max_leverage": limits.max_leverage,
             "max_risk_per_trade_pct": limits.max_risk_per_trade_pct,
@@ -329,7 +330,7 @@ class PostgresRiskLedger:
     def status(self, now_ms=None):
         active = self.get_open_positions()
         closed = self._request("GET", "execution_risk_closed_trades",
-                               params={"select": "net_pnl,closed_ms"})
+                               params={"select": "symbol,net_pnl,closed_ms"})
         control = self.kill_switch_status()
         return {"kill_switch": control, "active_reservations": len(active),
                 "open_positions": sum(1 for row in active if row["status"] == "OPEN"),

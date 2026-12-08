@@ -148,7 +148,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
                 max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
                 max_trades_per_day=int(config.get("max_trades_per_day", 20)),
-                max_open_positions=int(config.get("max_open_positions", 3)),
+                max_open_positions=int(config.get("max_open_positions", 10)),
+                same_symbol_cooldown_seconds=int(config.get("same_symbol_cooldown_seconds", 120)),
                 max_consecutive_losses=int(config.get("max_consecutive_losses", 3)),
                 max_leverage=float(leverage),
                 max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
@@ -509,11 +510,11 @@ async def lifespan(app: FastAPI):
                 continue
             closed_ms=row.get("closed_ms")
             closed_trades.append({"net_pnl":row.get("net_pnl"),"closed_at_ms":closed_ms})
-            orders.append({"status":"FILLED","created_at_ms":closed_ms})
+            orders.append({"status":"FILLED","created_at_ms":closed_ms,"symbol":str(row.get("symbol","")).upper()})
         for row in reservations:
             if not isinstance(row,dict):
                 continue
-            orders.append({"status":str(row.get("status","")).upper(),"created_at_ms":row.get("created_ms")})
+            orders.append({"status":str(row.get("status","")).upper(),"created_at_ms":row.get("created_ms"),"symbol":str(row.get("symbol","")).upper(),"side":str(row.get("side","")).upper()})
         wallet=float(account.get("totalWalletBalance",0))
         margin=float(account.get("totalMarginBalance",wallet))
         equity=margin if math.isfinite(margin) and margin>0 else wallet
