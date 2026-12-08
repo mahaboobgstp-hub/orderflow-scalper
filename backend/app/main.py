@@ -266,6 +266,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             symbol=symbol, side=side, quantity=size["quantity"], entry_price=reference_price,
             stop_loss_price=protection["plan"]["stop_loss_price"],
             take_profit_price=protection["plan"]["take_profit_price"],
+            stop_loss_pct=stop_pct, take_profit_pct=take_pct,
             leverage=leverage, equity=equity, limits=limits,
             max_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
             submission_deadline_ms=int(live_candidate["expires_at_ms"]),
@@ -1365,6 +1366,7 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             idempotency_key=idempotency_key, client_order_id=client_order_id,
             symbol=symbol, side=side, quantity=float(sizing["sizing"]["quantity"]),
             entry_price=entry, stop_loss_price=stop, take_profit_price=take,
+            stop_loss_pct=request.stop_loss_pct, take_profit_pct=request.take_profit_pct,
             leverage=requested_leverage, equity=equity, limits=limits,
             max_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
         )
@@ -1383,8 +1385,8 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         return {
             "status":"PROTECTED", "mode":"BINANCE_FUTURES_DEMO_ONLY",
             "scanner_bypassed":True, "nine_layer_engine_bypassed":True,
-            "requested_quantity":request.quantity, "risk_approved_quantity":sizing["sizing"]["quantity"],
-            "entry_reference_price":entry, "stop_loss_price":stop, "take_profit_price":take,
+            "requested_margin_usdt":request.amount_usdt, "risk_approved_quantity":sizing["sizing"]["quantity"],
+            "entry_reference_price":entry, "requested_stop_loss_pct":request.stop_loss_pct, "requested_take_profit_pct":request.take_profit_pct,
             "risk_sizing":sizing, "effective_leverage":requested_leverage,
             "execution":result, "trade_audit_persisted":audit_ok,
             "protection_verified":bool(result.get("protection",{}).get("protected")),

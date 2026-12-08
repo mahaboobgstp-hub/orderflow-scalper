@@ -220,3 +220,54 @@ def test_verified_protection_rpc_sends_flat_payload_and_exchange_evidence():
     assert payload["position_quantity"] == 0.01
     assert "p_payload" not in payload
     client.close()
+
+
+def test_fill_risk_rebase_uses_transactional_postgres_rpc():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "idempotency_key": "risk-rebase-1",
+            "status": "OPEN",
+            "entry_price": 101000.0,
+            "stop_loss_price": 99990.0,
+            "filled_quantity": 0.01,
+            "filled_notional": 1010.0,
+            "filled_risk_cash": 10.180396,
+            "risk_breach": [],
+        })
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(
+        url="https://example.supabase.co", key="sb_secret_test_secret", client=client,
+    )
+    result = ledger.rebase_filled_position_risk(
+        "risk-rebase-1", entry_price=101000, stop_loss_price=99990, now_ms=123456789,
+    )
+    assert result["status"] == "OPEN"
+    assert seen["path"].endswith("/rpc/execution_risk_rebase_filled_position")
+    assert seen["payload"]["p_payload"] == {
+        "key": "risk-rebase-1",
+        "entry_price": 101000.0,
+        "stop_loss_price": 99990.0,
+        "now_ms": 123456789,
+    }
+    client.close()
+
+
+def test_fill_risk_rebase_maps_database_risk_breach_to_reservation_rejected():
+    def handler(request):
+        return httpx.Response(400, json={"message": "POST_FILL_STOP_REBASE_RISK_BREACH:PER_TRADE_RISK_LIMIT_BREACHED_AFTER_STOP_REBASE"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(
+        url="https://example.supabase.co", key="sb_secret_test_secret", client=client,
+    )
+    from app.execution.risk_ledger import ReservationRejected
+    with pytest.raises(ReservationRejected, match="POST_FILL_STOP_REBASE_RISK_BREACH"):
+        ledger.rebase_filled_position_risk(
+            "risk-rebase-1", entry_price=101000, stop_loss_price=90000,
+        )
+    client.close()

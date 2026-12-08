@@ -828,6 +828,78 @@ class SQLiteRiskLedger:
             result["risk_breach"] = breaches
             return result
 
+    def rebase_filled_position_risk(self, key: str, *, entry_price: float, stop_loss_price: float, now_ms: int | None = None) -> dict[str, Any]:
+        """Atomically rebase a confirmed fill to its final fill-based stop and recheck every risk budget."""
+        entry = _finite_positive(entry_price, "authoritative fill entry")
+        stop = _finite_positive(stop_loss_price, "fill-based stop loss")
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            if row is None or row["status"] != "OPEN":
+                conn.rollback()
+                raise ReservationRejected("RISK_REBASE_REQUIRES_CONFIRMED_OPEN_POSITION")
+            qty = float(row["filled_quantity"])
+            notional = float(row["filled_notional"])
+            if qty <= 0 or notional <= 0 or not math.isclose(entry, notional / qty, rel_tol=1e-9, abs_tol=1e-8):
+                conn.rollback()
+                raise ReservationRejected("RISK_REBASE_ENTRY_MUST_MATCH_AUTHORITATIVE_FILLS")
+            if (row["side"] == "BUY" and stop >= entry) or (row["side"] == "SELL" and stop <= entry):
+                conn.rollback()
+                raise ReservationRejected("RISK_REBASE_STOP_IS_NOT_PROTECTIVE")
+            fee = float(row["fee_rate"])
+            risk = qty * abs(entry - stop) + qty * (entry + stop) * fee
+            exposure = qty * entry
+            if not math.isfinite(risk) or risk <= 0 or not math.isfinite(exposure) or exposure <= 0:
+                conn.rollback()
+                raise ReservationRejected("RISK_REBASE_CALCULATION_INVALID")
+
+            # Reprice each immutable fill event consistently with the final weighted-average entry.
+            conn.execute(
+                "UPDATE risk_fill_events SET risk_cash=quantity * (? + ?) WHERE idempotency_key=?",
+                (abs(entry - stop) + (entry + stop) * fee, 0.0, key),
+            )
+            conn.execute(
+                """UPDATE risk_reservations SET entry_price=?,stop_loss_price=?,notional=?,
+                   risk_cash=?,filled_risk_cash=?,updated_ms=? WHERE idempotency_key=?""",
+                (entry, stop, exposure, risk, risk, ts, key),
+            )
+            updated = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
+            active = conn.execute(
+                "SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
+            ).fetchall()
+            totals = [self._active_totals(item) for item in active]
+            total_exposure = sum(item[0] for item in totals)
+            total_risk = sum(item[1] for item in totals)
+            day_start = self._utc_day_start_ms(ts)
+            closed = conn.execute(
+                "SELECT net_pnl FROM risk_closed_trades WHERE closed_ms>=? AND closed_ms<=?",
+                (day_start, ts),
+            ).fetchall()
+            daily_loss = max(0.0, -sum(float(item["net_pnl"]) for item in closed))
+            breaches = []
+            if risk > float(row["max_risk_per_trade_cash"]):
+                breaches.append("PER_TRADE_RISK_LIMIT_BREACHED_AFTER_STOP_REBASE")
+            if exposure > float(row["max_position_notional_cash"]):
+                breaches.append("POSITION_NOTIONAL_LIMIT_BREACHED_AFTER_STOP_REBASE")
+            if active and total_exposure > min(float(item["max_total_exposure_cash"]) for item in active):
+                breaches.append("TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_STOP_REBASE")
+            if active and total_risk > min(float(item["max_total_open_risk_cash"]) for item in active):
+                breaches.append("TOTAL_OPEN_RISK_LIMIT_BREACHED_AFTER_STOP_REBASE")
+            if active and daily_loss + total_risk > min(float(item["max_daily_loss_cash"]) for item in active):
+                breaches.append("DAILY_LOSS_RISK_BUDGET_BREACHED_AFTER_STOP_REBASE")
+            if breaches:
+                reason = ",".join(breaches)[:150]
+                conn.execute("UPDATE risk_reservations SET risk_breach_reason=? WHERE idempotency_key=?", (reason, key))
+                conn.execute(
+                    "UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",
+                    ("POST_FILL_STOP_REBASE_RISK_BREACH:" + reason, ts),
+                )
+                conn.commit()
+                raise ReservationRejected("POST_FILL_STOP_REBASE_RISK_BREACH:" + reason)
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone())
+
     def register_protection(self, key: str, *, role: str, side: str, trigger_price: float, client_order_id: str, now_ms: int | None = None) -> dict:
         protection_role = str(role or "").strip().upper()
         direction = str(side or "").strip().upper()

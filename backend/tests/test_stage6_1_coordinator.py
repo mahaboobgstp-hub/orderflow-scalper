@@ -5,7 +5,7 @@ import pytest
 
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_demo_client import BinanceDemoError
-from app.execution.risk_ledger import SQLiteRiskLedger
+from app.execution.risk_ledger import ReservationRejected, SQLiteRiskLedger
 
 
 class FakeDemoClient:
@@ -935,3 +935,79 @@ async def test_demo_entry_accepts_empty_v3_position_rows_as_verified_flat(tmp_pa
     assert result["status"] == "PROTECTED"
     assert ledger.get_reservation("coordinator-empty-v3-flat")["status"] == "OPEN"
     assert ledger.kill_switch_status()["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_percentage_protection_is_recalculated_from_authoritative_average_fill(tmp_path):
+    class DifferentFillPriceClient(FakeDemoClient):
+        def __init__(self):
+            super().__init__()
+            self.stop_args = None
+            self.take_args = None
+
+        async def place_market_order(self, **kwargs):
+            self.events.append("place_market_order")
+            self.last_entry_side = kwargs["side"]
+            self.position_amount = "0.01"
+            return {"orderId": 101, "status": "FILLED", "executedQty": "0.01", "cumQuote": "1010"}
+
+        async def get_user_trades(self, **kwargs):
+            if str(kwargs.get("order_id")) == "101":
+                return [{"id": 9001, "orderId": 101, "qty": "0.01", "price": "101000", "quoteQty": "1010", "realizedPnl": "0", "commission": "0.04"}]
+            return []
+
+        async def place_stop_loss(self, **kwargs):
+            self.stop_args = kwargs
+            return {"orderId": 201, "status": "NEW"}
+
+        async def place_take_profit(self, **kwargs):
+            self.take_args = kwargs
+            return {"orderId": 202, "status": "NEW"}
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "fill-based-protection.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    client = DifferentFillPriceClient()
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    result = await service.execute_protected_demo_order(
+        idempotency_key="fill-based-percentage-protection",
+        client_order_id="entry_fill_based_pct",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=99000,
+        take_profit_price=102000, stop_loss_pct=1, take_profit_pct=2,
+        leverage=1, equity=12000,
+    )
+    assert result["status"] == "PROTECTED"
+    assert client.stop_args["stop_price"] == pytest.approx(99990)
+    assert client.take_args["stop_price"] == pytest.approx(103020)
+    assert result["reservation"]["entry_price"] == pytest.approx(101000)
+    assert result["protection"]["protected"] is True
+
+
+
+def test_post_fill_stop_rebase_rechecks_risk_and_halts_on_breach(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "stop-rebase-risk-breach.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="stop-rebase-risk-breach",
+        client_order_id="stop_rebase_breach",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=99000,
+        leverage=1, equity=12000,
+    )
+    ledger.mark_submission_started("stop-rebase-risk-breach")
+    ledger.mark_submitted("stop-rebase-risk-breach", "101")
+    ledger.record_fill(
+        "stop-rebase-risk-breach", fill_id="BINANCE:101:9001",
+        quantity=0.01, notional=1010, order_id="101",
+    )
+
+    with pytest.raises(ReservationRejected, match="POST_FILL_STOP_REBASE_RISK_BREACH"):
+        ledger.rebase_filled_position_risk(
+            "stop-rebase-risk-breach", entry_price=101000, stop_loss_price=90000,
+        )
+
+    reservation = ledger.get_reservation("stop-rebase-risk-breach")
+    assert reservation["stop_loss_price"] == pytest.approx(90000)
+    assert reservation["risk_cash"] > reservation["max_risk_per_trade_cash"]
+    assert reservation["risk_breach_reason"]
+    assert ledger.kill_switch_status()["active"] is True
