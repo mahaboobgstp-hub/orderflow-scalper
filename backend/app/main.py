@@ -752,10 +752,11 @@ class Phase6DemoExecutionRequest(BaseModel):
 class ManualDemoExecutionRequest(BaseModel):
     symbol: str = Field(min_length=3, max_length=20, pattern=r"^[A-Z0-9]{3,20}$")
     side: str
-    quantity: float = Field(gt=0, le=1000000000)
+    # Amount is the operator's intended isolated margin budget in USDT.
+    amount_usdt: float = Field(gt=0, le=1000000000)
     order_type: str = "MARKET"
-    stop_loss_price: float = Field(gt=0)
-    take_profit_price: float = Field(gt=0)
+    stop_loss_pct: float = Field(gt=0.01, le=50)
+    take_profit_pct: float = Field(gt=0.01, le=100)
     # Manual research path permits requests up to 20x; effective leverage is still
     # clamped by the symbol/notional Binance bracket and independent risk sizing.
     leverage: int = Field(default=1, ge=1, le=20)
@@ -1273,8 +1274,27 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         if not math.isfinite(equity) or equity <= 0:
             raise HTTPException(status_code=503, detail="Binance Demo wallet equity is unavailable.")
         entry = float(book.get("askPrice" if side == "BUY" else "bidPrice", 0))
-        stop = float(request.stop_loss_price)
-        take = float(request.take_profit_price)
+        available_balance = float(account.get("availableBalance", 0))
+        if not math.isfinite(available_balance) or available_balance <= 0:
+            raise HTTPException(status_code=503, detail="Binance Demo available balance is unavailable.")
+        if request.amount_usdt > available_balance:
+            raise HTTPException(status_code=422, detail=f"Requested margin budget {request.amount_usdt:.4f} USDT exceeds available Demo balance {available_balance:.4f} USDT.")
+        if not math.isfinite(entry) or entry <= 0:
+            raise HTTPException(status_code=503, detail="Fresh executable market price is unavailable.")
+        stop = entry * (1 - request.stop_loss_pct / 100 if side == "BUY" else 1 + request.stop_loss_pct / 100)
+        take = entry * (1 + request.take_profit_pct / 100 if side == "BUY" else 1 - request.take_profit_pct / 100)
+        # Round triggers to the exchange tick in the protective direction.
+        from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
+        tick_decimal = Decimal(str(filters.get("price_tick", 0)))
+        if tick_decimal <= 0:
+            raise HTTPException(status_code=503, detail="Valid Binance price tick is unavailable.")
+        stop_raw, take_raw = Decimal(str(stop)), Decimal(str(take))
+        if side == "BUY":
+            stop = float((stop_raw / tick_decimal).to_integral_value(rounding=ROUND_FLOOR) * tick_decimal)
+            take = float((take_raw / tick_decimal).to_integral_value(rounding=ROUND_CEILING) * tick_decimal)
+        else:
+            stop = float((stop_raw / tick_decimal).to_integral_value(rounding=ROUND_CEILING) * tick_decimal)
+            take = float((take_raw / tick_decimal).to_integral_value(rounding=ROUND_FLOOR) * tick_decimal)
         if not all(math.isfinite(x) and x > 0 for x in (entry, stop, take)):
             raise HTTPException(status_code=422, detail="Entry, stop-loss and take-profit prices must be finite and positive.")
         if side == "BUY" and not stop < entry < take:
@@ -1289,8 +1309,9 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             units = Decimal(str(price)) / Decimal(str(tick))
             if units != units.to_integral_value():
                 raise HTTPException(status_code=422, detail=f"{label} price does not match Binance tick size {tick}.")
+        requested_notional = request.amount_usdt * int(request.leverage)
         bracket = await asyncio.wait_for(
-            client.get_leverage_bracket_for_notional(symbol=symbol, notional=request.quantity * entry),
+            client.get_leverage_bracket_for_notional(symbol=symbol, notional=requested_notional),
             timeout=timeout,
         )
         stop_pct = abs(entry - stop) / entry * 100
@@ -1325,9 +1346,10 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             "status": "ELIGIBLE_DEMO_CANDIDATE", "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
             "execution_authorized": False, "reference_price": entry, "expires_at_ms": now_ms + 15000,
         }
+        requested_quantity = (request.amount_usdt * requested_leverage) / entry
         sizing = risk_engine.calculate(
             candidate, account_equity=equity, stop_loss_pct=stop_pct,
-            leverage=requested_leverage, requested_quantity=request.quantity,
+            leverage=requested_leverage, requested_quantity=requested_quantity,
             filters=filters, now_ms=now_ms,
             max_adverse_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
         )
