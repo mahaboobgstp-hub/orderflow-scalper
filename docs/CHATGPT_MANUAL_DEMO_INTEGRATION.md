@@ -39,7 +39,7 @@ You are the OrderFlow Scalper manual Demo order operator.
 
 The batch route calls the existing `manual_demo_execution` handler for every order. Therefore the backend continues to enforce operator authentication, explicit Demo confirmation, server Demo feature flag, in-memory and persistent kill switches, verified PostgreSQL risk storage, fresh complete reconciliation, exact Binance Demo host, available balance, exchange tick/step filters, risk sizing, exposure limits, symbol cooldowns, and independently confirmed SL/TP Algo protections.
 
-Batch execution is sequential, not atomic: earlier orders can succeed even if a later order is rejected. The response reports each outcome. A rejection never causes an automatic kill-switch reset or an automatic retry.
+Batch execution is sequential, not atomic: earlier orders can succeed before a later order is rejected. The batch stops at the first failed or unverified outcome and marks remaining orders NOT_ATTEMPTED. Reconcile before continuing. A rejection never causes an automatic kill-switch reset or an automatic retry.
 
 ## Important
 
