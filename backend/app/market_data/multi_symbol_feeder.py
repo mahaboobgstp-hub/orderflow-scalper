@@ -177,6 +177,8 @@ class MultiSymbolOrderBookFeeder:
                                 if self.on_trade:
                                     self.on_trade(event)
                             elif "@depth" in stream_name or ("U" in event and "u" in event):
+                                stream.depth_events_received += 1
+                                stream.last_depth_event_at = time.time()
                                 self._enqueue_depth_event(queues[symbol], event, symbol)
 
                     reader_task = asyncio.create_task(dispatch_events())
@@ -301,6 +303,11 @@ class MultiSymbolOrderBookFeeder:
             "reconnect_count": stream.reconnect_count,
             "recovery_count": stream.recovery_count,
             "messages_received": stream.messages_received,
+            "depth_events_received": getattr(stream, "depth_events_received", 0),
+            "last_depth_event_age_seconds": (
+                round(max(0.0, now - stream.last_depth_event_at), 3)
+                if getattr(stream, "last_depth_event_at", None) is not None else None
+            ),
             "snapshot_count": stream.snapshot_count,
             "sequence_gaps": stream.sequence_gap_count,
             "error": stream.last_error,
