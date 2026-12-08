@@ -77,6 +77,8 @@ class FakeDemoClient:
 
     async def get_order(self, **kwargs):
         self.events.append("get_order")
+        if kwargs.get("client_order_id"):
+            return {"orderId": 201, "status": "CANCELED"}
         if self.mode in {"FILLED", "CANCEL_RACE"}:
             return {
                 "orderId": 101, "status": "FILLED",
