@@ -949,7 +949,16 @@ async def test_percentage_protection_is_recalculated_from_authoritative_average_
             self.events.append("place_market_order")
             self.last_entry_side = kwargs["side"]
             self.position_amount = "0.01"
-            return {"orderId": 101, "status": "FILLED", "executedQty": "0.01", "cumQuote": "1010"}
+            # Binance's immediate RESULT acknowledgement may omit both fill
+            # notional fields even though the order is already FILLED.
+            return {"orderId": 101, "status": "FILLED", "executedQty": "0.01"}
+
+        async def get_order(self, **kwargs):
+            self.events.append("get_order_authoritative")
+            return {
+                "orderId": 101, "status": "FILLED",
+                "executedQty": "0.01", "cumQuote": "1010", "avgPrice": "101000",
+            }
 
         async def get_user_trades(self, **kwargs):
             if str(kwargs.get("order_id")) == "101":
@@ -977,6 +986,8 @@ async def test_percentage_protection_is_recalculated_from_authoritative_average_
         leverage=1, equity=12000,
     )
     assert result["status"] == "PROTECTED"
+    assert "get_order_authoritative" in client.events
+    assert client.events.index("get_order_authoritative") > client.events.index("place_market_order")
     assert client.stop_args["stop_price"] == pytest.approx(99990)
     assert client.take_args["stop_price"] == pytest.approx(103020)
     assert result["reservation"]["entry_price"] == pytest.approx(101000)
