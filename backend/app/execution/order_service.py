@@ -420,7 +420,7 @@ class DemoOrderService:
                     "Binance Demo preflight timed out: stage=%s symbol=%s elapsed_ms=%d budget_ms=%d",
                     stage, sym, int(elapsed * 1000), int(timeout_seconds * 1000),
                 )
-                raise OrderRejected(
+                raise asyncio.TimeoutError(
                     f"Demo preflight timed out at {stage} after {elapsed:.2f}s "
                     f"(total budget {timeout_seconds:.2f}s)."
                 ) from exc
