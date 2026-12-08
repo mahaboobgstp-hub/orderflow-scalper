@@ -720,6 +720,30 @@ class DemoOrderService:
         )
         return True
 
+    async def _symbol_position_amount_or_flat(self, symbol: str) -> Decimal:
+        """Return a verified symbol position amount; Binance V3 empty rows mean flat.
+
+        This helper is only used after a successful, symbol-scoped authenticated
+        position-risk request. Transport errors and malformed/foreign rows still
+        fail closed; an empty list is not treated as a generic API failure.
+        """
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            raise OrderRejected("A valid symbol is required for position reconciliation.")
+        rows = await self.client.get_position_risk(symbol=sym)
+        if not isinstance(rows, list) or any(not isinstance(item, dict) for item in rows):
+            raise OrderRejected("Exchange position snapshot is malformed or ambiguous.")
+        if any(str(item.get("symbol", "")).upper() != sym for item in rows):
+            raise OrderRejected("Symbol-scoped exchange position snapshot returned a foreign symbol.")
+        if len(rows) > 1:
+            raise OrderRejected("Exchange position snapshot contains multiple one-way rows.")
+        if not rows:
+            # USDⓈ-M Futures V3 omits a symbol when it has no position and no
+            # open orders. This is authoritative flat evidence for this query.
+            return Decimal("0")
+        amount = self._decimal(rows[0].get("positionAmt", 0), "exchange position amount")
+        return amount
+
     async def _reconcile_external_flattened_position(self, row: dict, *, now_ms: int | None = None) -> dict:
         """Close a durable OPEN reservation only when Binance Demo proves a full external close."""
         symbol = str(row.get("symbol", "")).upper()
@@ -733,11 +757,7 @@ class DemoOrderService:
         if created_ms < ts - 7 * 24 * 60 * 60 * 1000:
             raise OrderRejected("External-close trade history is outside Binance's verifiable order-history window.")
 
-        positions = await self.client.get_position_risk(symbol=symbol)
-        matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
-        if len(matching) != 1:
-            raise OrderRejected("External-close position snapshot is missing or ambiguous.")
-        amount = self._decimal(matching[0].get("positionAmt", 0), "exchange position amount")
+        amount = await self._symbol_position_amount_or_flat(symbol)
         tolerance = max(Decimal("1e-10"), expected_qty * Decimal("1e-8"))
         if abs(amount) > tolerance:
             raise OrderRejected("External-close reconciliation requires Binance to confirm a flat position.")
@@ -969,11 +989,7 @@ class DemoOrderService:
                     row = self.risk_ledger.get_reservation(key)
 
                 if row and row["status"] == "OPEN":
-                    positions = await self.client.get_position_risk(symbol=symbol)
-                    matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
-                    if len(matching) != 1:
-                        raise OrderRejected("Exchange position snapshot is missing or ambiguous.")
-                    amount = float(matching[0].get("positionAmt") or 0)
+                    amount = float(await self._symbol_position_amount_or_flat(symbol))
                     expected = float(row["filled_quantity"]) * (1 if row["side"] == "BUY" else -1)
                     tolerance = max(1e-10, abs(expected) * 1e-8)
                     if abs(amount - expected) > tolerance:
