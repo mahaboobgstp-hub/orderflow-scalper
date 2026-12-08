@@ -218,6 +218,22 @@ class DemoOrderService:
                         f"notional of {min_notional}."
                     )
 
+    async def _symbol_position_amount_or_flat(self, symbol: str) -> Decimal:
+        """Return a verified symbol position amount; V3 empty rows mean flat."""
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            raise OrderRejected("A valid symbol is required for position reconciliation.")
+        rows = await self.client.get_position_risk(symbol=sym)
+        if not isinstance(rows, list) or any(not isinstance(item, dict) for item in rows):
+            raise OrderRejected("Exchange position snapshot is malformed or ambiguous.")
+        if any(str(item.get("symbol", "")).upper() != sym for item in rows):
+            raise OrderRejected("Symbol-scoped exchange position snapshot returned a foreign symbol.")
+        if len(rows) > 1:
+            raise OrderRejected("Exchange position snapshot contains multiple one-way rows.")
+        if not rows:
+            return Decimal("0")
+        return self._decimal(rows[0].get("positionAmt", 0), "exchange position amount")
+
     def _risk_action(self, method_name: str, *args, **kwargs):
         try:
             return getattr(self.risk_ledger, method_name)(*args, **kwargs)
@@ -386,9 +402,10 @@ class DemoOrderService:
             mode = await asyncio.wait_for(self.client.get_position_mode(), timeout=timeout_seconds)
             if bool(mode.get("dualSidePosition")):
                 raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
-            positions = await asyncio.wait_for(self.client.get_position_risk(symbol=sym), timeout=timeout_seconds)
-            matching = [p for p in positions if str(p.get("symbol", "")).upper() == sym]
-            if len(matching) != 1 or abs(float(matching[0].get("positionAmt") or 0)) > 1e-12:
+            position_amount = await asyncio.wait_for(
+                self._symbol_position_amount_or_flat(sym), timeout=timeout_seconds
+            )
+            if abs(position_amount) > Decimal("1e-12"):
                 raise OrderRejected("A verified flat one-way Demo position is required before entry.")
             open_orders = await asyncio.wait_for(self.client.get_open_orders(symbol=sym), timeout=timeout_seconds)
             if open_orders:
