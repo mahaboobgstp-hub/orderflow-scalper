@@ -160,5 +160,17 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["config"]["run_duration_seconds"], duration)
 
 
+    async def test_config_update_supports_runtime_without_status_diagnostics(self):
+        """Config persistence must not require optional runtime status methods."""
+        request = controls.ConfigRequest(config={"initial_stop_loss_pct": 1.35})
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            result = await controls.update_config(request, "test-control-token")
+
+        self.assertTrue(result["persisted"])
+        self.assertEqual(result["config"]["initial_stop_loss_pct"], 1.35)
+        self.assertEqual(self.runtime.applied["initial_stop_loss_pct"], 1.35)
+        self.assertEqual(self.store.rows[0]["version"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -115,6 +115,14 @@ class MultiSymbolOrderBookFeeder:
             "active": sorted(self.streams), "websocket_group_count": len(self._group_tasks),
         }
 
+    @staticmethod
+    def _enqueue_depth_event(event_queue: asyncio.Queue, event: dict[str, Any], symbol: str) -> None:
+        """Enqueue without growing memory; overflow forces caller resynchronization."""
+        try:
+            event_queue.put_nowait(event)
+        except asyncio.QueueFull as exc:
+            raise RuntimeError(f"Depth event backlog exceeded for {symbol}; forcing safe resynchronization") from exc
+
     async def _run_group_forever(self, group_id: int, symbols: list[str], stop_event: asyncio.Event):
         """One Binance combined-stream socket carries depth and aggTrade for a symbol group."""
         streams = {symbol: self.streams[symbol] for symbol in symbols}
@@ -127,7 +135,9 @@ class MultiSymbolOrderBookFeeder:
         while not stop_event.is_set():
             # A reconnect starts with empty per-symbol buffers; never replay
             # depth deltas from an old socket into a new REST snapshot.
-            queues = {symbol: asyncio.Queue() for symbol in symbols}
+            # Backpressure is bounded per symbol. If a consumer falls behind, fail
+            # the group and resynchronize instead of retaining an unbounded event backlog.
+            queues = {symbol: asyncio.Queue(maxsize=1024) for symbol in symbols}
             consumers = []
             reader_task = None
             try:
@@ -167,7 +177,7 @@ class MultiSymbolOrderBookFeeder:
                                 if self.on_trade:
                                     self.on_trade(event)
                             elif "@depth" in stream_name or ("U" in event and "u" in event):
-                                await queues[symbol].put(event)
+                                self._enqueue_depth_event(queues[symbol], event, symbol)
 
                     reader_task = asyncio.create_task(dispatch_events())
                     done, _ = await asyncio.wait([reader_task, *consumers], return_when=asyncio.FIRST_COMPLETED)

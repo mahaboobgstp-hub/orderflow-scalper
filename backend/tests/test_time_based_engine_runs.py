@@ -88,3 +88,161 @@ def test_runtime_stops_when_active_duration_expires():
         await runtime.stop()
 
     asyncio.run(run())
+
+
+def test_runtime_supervises_unexpected_scan_loop_exit():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        calls = {"count": 0}
+        blocked = asyncio.Event()
+
+        async def flaky_loop():
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return
+            await blocked.wait()
+
+        runtime._loop = flaky_loop
+        runtime._supervisor_restart_delay_seconds = 0.001
+        await runtime.start()
+        await asyncio.sleep(0.02)
+        status = runtime.status()
+        assert calls["count"] >= 2
+        assert status["runtime_task_alive"] is True
+        assert status["runtime_task_restart_count"] >= 1
+        await runtime.stop()
+
+    asyncio.run(run())
+
+
+def test_saved_duration_change_updates_active_session_without_resetting_elapsed_time():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        await runtime.start()
+        runtime._started_at = time.time() - 600
+        runtime._run_remaining_seconds = 3000
+        runtime._run_deadline_monotonic = time.monotonic() + 3000
+        runtime.apply_config({"run_duration_seconds": 86400})
+        status = runtime.status()
+        assert status["run_duration_seconds"] == 86400
+        assert status["configured_run_duration_seconds"] == 86400
+        assert 85200 <= status["run_remaining_seconds"] <= 86400
+        await runtime.stop()
+
+    asyncio.run(run())
+
+
+
+def test_persisted_session_snapshot_contains_wall_clock_expiry():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        await runtime.start()
+        snapshot = runtime.session_snapshot()
+        assert snapshot["active"] is True
+        assert snapshot["state"] == "RUNNING"
+        assert snapshot["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
+        assert snapshot["duration_seconds"] == 3600
+        assert snapshot["started_at"]
+        assert snapshot["expires_at"]
+        await runtime.stop()
+
+    asyncio.run(run())
+
+
+def test_runtime_restores_unexpired_operator_session_after_process_restart():
+    from datetime import datetime, timedelta, timezone
+
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+    now = datetime.now(timezone.utc)
+    session = {
+        "active": True,
+        "state": "RUNNING",
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        "duration_seconds": 86400,
+        "started_at": (now - timedelta(minutes=10)).isoformat(),
+        "expires_at": (now + timedelta(hours=23, minutes=50)).isoformat(),
+    }
+
+    async def run():
+        restored = await runtime.restore_session(session)
+        assert restored is True
+        status = runtime.status()
+        assert status["state"] == "RUNNING"
+        assert status["run_duration_seconds"] == 86400
+        assert 85700 <= status["run_remaining_seconds"] <= 85800
+        await runtime.stop()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("session", [
+    {"active": False, "state": "STOPPED", "mode": "BINANCE_FUTURES_DEMO_ONLY",
+     "duration_seconds": 3600, "started_at": "2026-01-01T00:00:00+00:00",
+     "expires_at": "2026-01-01T01:00:00+00:00"},
+    {"active": True, "state": "PAUSED", "mode": "BINANCE_FUTURES_DEMO_ONLY",
+     "duration_seconds": 3600, "started_at": "2026-01-01T00:00:00+00:00",
+     "expires_at": "2026-01-01T01:00:00+00:00"},
+    {"active": True, "state": "RUNNING", "mode": "LIVE",
+     "duration_seconds": 3600, "started_at": "2026-01-01T00:00:00+00:00",
+     "expires_at": "2026-01-01T01:00:00+00:00"},
+])
+def test_runtime_does_not_restore_stopped_paused_or_non_demo_session(session):
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+
+    async def run():
+        assert await runtime.restore_session(session) is False
+        assert runtime.status()["state"] == "STOPPED"
+
+    asyncio.run(run())
+
+
+
+def test_runtime_does_not_restore_expired_session():
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+    expired = {
+        "active": True,
+        "state": "RUNNING",
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        "duration_seconds": 3600,
+        "started_at": "2026-01-01T00:00:00+00:00",
+        "expires_at": "2026-01-01T01:00:00+00:00",
+    }
+
+    async def run():
+        assert await runtime.restore_session(expired) is False
+        assert runtime.status()["state"] == "STOPPED"
+
+    asyncio.run(run())

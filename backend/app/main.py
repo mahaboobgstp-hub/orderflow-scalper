@@ -572,6 +572,46 @@ async def lifespan(app: FastAPI):
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         if app.state.demo_risk_storage_ready and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
             await app.state.binance_user_data_monitor.start()
+
+        # Restore only an unexpired session that the operator explicitly
+        # started. This runs after durable-ledger recovery and Binance Demo
+        # exchange reconciliation above, and after market-data startup here.
+        app.state.runtime_recovery = {"attempted": False, "restored": False, "reason": "NO_ACTIVE_PERSISTED_SESSION"}
+        try:
+            saved_session = await repository.load_runtime_session()
+            if isinstance(saved_session, dict) and saved_session.get("active") is True:
+                app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "SAFETY_RECONCILIATION_REQUIRED"}
+                reconciliation = app.state.demo_risk_reconciliation or {}
+                if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
+                    raise RuntimeError("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
+                if reconciliation.get("attempted") is not True:
+                    raise RuntimeError("BINANCE_DEMO_RECONCILIATION_NOT_COMPLETED")
+                if reconciliation.get("complete") is not True:
+                    raise RuntimeError("BINANCE_DEMO_RECONCILIATION_INCOMPLETE")
+                # Require complete durable-ledger and exchange reconciliation,
+                # including verified protective-order coverage, before restoring
+                # the scanner session. Entry execution still uses every normal
+                # independent Demo risk and protection gate.
+                restored = await runtime.restore_session(saved_session)
+                if restored:
+                    app.state.runtime_recovery = {"attempted": True, "restored": True, "reason": None,
+                        "expires_at": runtime.status().get("run_expires_at")}
+                    await repository.save_runtime_session(runtime.session_snapshot(), status="running")
+                    logger.info("Automatically restored the operator-authorized runtime session after backend restart")
+                else:
+                    app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "SESSION_EXPIRED_OR_INVALID"}
+                    await repository.save_runtime_session({"active": False, "state": "STOPPED",
+                        "reason": "SESSION_EXPIRED_OR_INVALID", "mode": "BINANCE_FUTURES_DEMO_ONLY"}, status="stopped")
+        except Exception as recovery_exc:
+            # Never clear a kill switch or bypass exchange reconciliation to
+            # resume. A blocked recovery is visible in logs and stays stopped.
+            app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": str(recovery_exc)[:180]}
+            logger.error("Automatic runtime recovery blocked; scanner remains stopped: %s", str(recovery_exc)[:180])
+            # Preserve the original active intent. A transient storage or
+            # reconciliation failure must not silently erase the operator's
+            # unexpired session; execution remains blocked by independent gates.
+
+        runtime.restart_recovery_status = app.state.runtime_recovery
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
         await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
