@@ -749,6 +749,16 @@ class Phase6DemoExecutionRequest(BaseModel):
     leverage: int = Field(default=1, ge=1, le=5)
     requested_quantity: float | None = Field(default=None, gt=0)
 
+class ManualDemoExecutionRequest(BaseModel):
+    symbol: str = Field(min_length=3, max_length=20, pattern=r"^[A-Z0-9]{3,20}$")
+    side: str
+    quantity: float = Field(gt=0, le=1000000000)
+    order_type: str = "MARKET"
+    stop_loss_price: float = Field(gt=0)
+    take_profit_price: float = Field(gt=0)
+    leverage: int = Field(default=1, ge=1, le=5)
+    confirm_demo_only: bool = False
+
 class Phase6DemoCloseRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
     close_client_order_id: str | None = Field(default=None, min_length=1, max_length=36)
@@ -1210,6 +1220,162 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         try: app.state.demo_risk_ledger.set_kill_switch(True,"GUARDED_EXECUTION_UNEXPECTED_FAILURE")
         except Exception: pass
         raise HTTPException(status_code=503,detail="Guarded demo execution failed; durable safety halt requested.") from exc
+
+@app.post("/api/demo/manual-execution")
+async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_token: str | None = Header(default=None)):
+    """Manual market-entry test path; bypasses scanner/signals but retains all Demo risk/protection gates."""
+    control_auth(x_control_token)
+    if request.confirm_demo_only is not True:
+        raise HTTPException(status_code=422, detail="Explicit Binance Futures Demo confirmation is required.")
+    if request.side.upper() not in {"BUY", "SELL"}:
+        raise HTTPException(status_code=422, detail="side must be BUY (LONG) or SELL (SHORT).")
+    if request.order_type.upper() != "MARKET":
+        raise HTTPException(status_code=422, detail="Only MARKET entry is currently supported by the protected manual test route.")
+    if not settings.execution_enabled:
+        raise HTTPException(status_code=423, detail="Server Demo execution feature flag is disabled.")
+    if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
+        raise HTTPException(status_code=423, detail="Verified Supabase PostgreSQL risk ledger is required.")
+    try:
+        kill = app.state.demo_risk_ledger.kill_switch_status()
+        if kill.get("active") is not False:
+            raise HTTPException(status_code=423, detail="Persistent risk kill switch is active; manual Demo execution is blocked.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Persistent risk ledger unavailable; execution fails closed.") from exc
+
+    config = operator_control_state.get("config", {})
+    client = app.state.demo_order_service.client
+    symbol = request.symbol.upper()
+    side = request.side.upper()
+    try:
+        timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
+        book, filters, account, bracket = await asyncio.wait_for(asyncio.gather(
+            client.get_book_ticker(symbol),
+            app.state.demo_order_service.get_symbol_filters(symbol),
+            client.get_account(),
+            client.get_leverage_bracket_for_notional(symbol=symbol, notional=max(1.0, request.quantity * float((await client.get_book_ticker(symbol)).get("askPrice" if side == "BUY" else "bidPrice", 0)))),
+        ), timeout=timeout)
+        equity = float(account.get("totalWalletBalance", 0))
+        if not math.isfinite(equity) or equity <= 0:
+            raise HTTPException(status_code=503, detail="Binance Demo wallet equity is unavailable.")
+        entry = float(book.get("askPrice" if side == "BUY" else "bidPrice", 0))
+        stop = float(request.stop_loss_price)
+        take = float(request.take_profit_price)
+        if not all(math.isfinite(x) and x > 0 for x in (entry, stop, take)):
+            raise HTTPException(status_code=422, detail="Entry, stop-loss and take-profit prices must be finite and positive.")
+        if side == "BUY" and not stop < entry < take:
+            raise HTTPException(status_code=422, detail="LONG requires stop-loss < executable entry < take-profit.")
+        if side == "SELL" and not take < entry < stop:
+            raise HTTPException(status_code=422, detail="SHORT requires take-profit < executable entry < stop-loss.")
+        tick = float(filters.get("price_tick", 0))
+        if tick <= 0:
+            raise HTTPException(status_code=503, detail="Valid Binance price tick is unavailable.")
+        from decimal import Decimal
+        for label, price in (("stop-loss", stop), ("take-profit", take)):
+            units = Decimal(str(price)) / Decimal(str(tick))
+            if units != units.to_integral_value():
+                raise HTTPException(status_code=422, detail=f"{label} price does not match Binance tick size {tick}.")
+        stop_pct = abs(entry - stop) / entry * 100
+        risk_cash = abs(entry - stop)
+        reward_cash = abs(take - entry)
+        rr = reward_cash / risk_cash if risk_cash > 0 else 0
+        min_rr = float(config.get("min_risk_reward", 1.0))
+        if not math.isfinite(rr) or rr < min_rr:
+            raise HTTPException(status_code=422, detail=f"Risk/reward {rr:.3f} is below configured minimum {min_rr:.3f}.")
+        max_leverage = int(config.get("max_leverage", 1))
+        requested_leverage = min(int(request.leverage), max_leverage, int(bracket.get("max_leverage", 1)))
+        if requested_leverage < 1:
+            raise HTTPException(status_code=422, detail="No valid leverage is available for this symbol/notional tier.")
+        limits = RiskLimits(
+            max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
+            max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
+            max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+            max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
+            max_trades_per_day=int(config.get("max_trades_per_day", 20)),
+            max_open_positions=int(config.get("max_open_positions", 10)),
+            same_symbol_cooldown_seconds=int(config.get("same_symbol_cooldown_seconds", 120)),
+            max_consecutive_losses=int(config.get("max_consecutive_losses", 3)),
+            max_leverage=float(max_leverage),
+            max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
+        )
+        risk_engine = app.state.phase6_risk_engine
+        risk_engine.limits = limits
+        now_ms = int(time.time() * 1000)
+        candidate = {
+            "candidate_id": "manual_" + hashlib.sha256(f"{symbol}:{side}:{now_ms}".encode()).hexdigest()[:24],
+            "symbol": symbol, "side": side, "exchange": "binance",
+            "status": "ELIGIBLE_DEMO_CANDIDATE", "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
+            "execution_authorized": False, "reference_price": entry, "expires_at_ms": now_ms + 15000,
+        }
+        sizing = risk_engine.calculate(
+            candidate, account_equity=equity, stop_loss_pct=stop_pct,
+            leverage=requested_leverage, requested_quantity=request.quantity,
+            filters=filters, now_ms=now_ms,
+            max_adverse_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
+        )
+        if sizing.get("status") != "SIZED":
+            raise HTTPException(status_code=409, detail={"message":"Manual test blocked by Phase 6.6 risk sizing.", "risk_sizing":sizing})
+        # Never let the sizing engine silently change the operator's protective trigger.
+        if abs(float(sizing["sizing"]["stop_loss_price"]) - stop) > tick * 0.500001:
+            raise HTTPException(status_code=422, detail="Requested stop-loss does not align with the risk engine's exchange-rounded trigger.")
+        digest = hashlib.sha256((candidate["candidate_id"] + ":MANUAL_DEMO").encode()).hexdigest()
+        idempotency_key = "manual_" + digest[:48]
+        client_order_id = "mtest_" + digest[:24]
+        result = await app.state.demo_order_service.execute_protected_demo_order(
+            idempotency_key=idempotency_key, client_order_id=client_order_id,
+            symbol=symbol, side=side, quantity=float(sizing["sizing"]["quantity"]),
+            entry_price=entry, stop_loss_price=stop, take_profit_price=take,
+            leverage=requested_leverage, equity=equity, limits=limits,
+            max_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
+        )
+        audit_ok = False
+        if result.get("status") == "PROTECTED":
+            audit_ok = await repository.demo_trade_audit(
+                idempotency_key=idempotency_key, symbol=symbol, side=side,
+                candidate_id=candidate["candidate_id"], execution_status="PROTECTED",
+                config_version=operator_control_module.config_version,
+                decision_snapshot={"manual_test":True,"request":request.model_dump(),"risk_sizing":sizing,
+                    "effective_leverage":requested_leverage,"execution":result,
+                    "mode":"BINANCE_FUTURES_DEMO_ONLY","captured_at":datetime.now(timezone.utc).isoformat()},
+            )
+        if result.get("status") != "PROTECTED":
+            raise HTTPException(status_code=409, detail={"message":"Manual Demo execution did not achieve verified protection.", "execution":result})
+        return {
+            "status":"PROTECTED", "mode":"BINANCE_FUTURES_DEMO_ONLY",
+            "scanner_bypassed":True, "nine_layer_engine_bypassed":True,
+            "requested_quantity":request.quantity, "risk_approved_quantity":sizing["sizing"]["quantity"],
+            "entry_reference_price":entry, "stop_loss_price":stop, "take_profit_price":take,
+            "risk_sizing":sizing, "effective_leverage":requested_leverage,
+            "execution":result, "trade_audit_persisted":audit_ok,
+            "protection_verified":bool(result.get("protection",{}).get("protected")),
+            "live_execution_enabled":False,
+        }
+    except HTTPException:
+        raise
+    except (OrderRejected, BinanceDemoError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Binance Demo preflight timed out; no order should be assumed submitted.") from exc
+    except Exception as exc:
+        logger.exception("Manual Binance Demo execution failed closed")
+        try:
+            app.state.demo_risk_ledger.set_kill_switch(True, "MANUAL_DEMO_EXECUTION_UNEXPECTED_FAILURE")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503, detail="Manual Demo execution failed; persistent safety halt requested.") from exc
+
+@app.get("/api/demo/manual-execution/status")
+async def manual_demo_execution_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return await app.state.demo_order_service.reconcile_persisted_state()
+    except Exception as exc:
+        try:
+            app.state.demo_risk_ledger.set_kill_switch(True, "MANUAL_DEMO_STATUS_RECONCILIATION_FAILED")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503, detail="Manual Demo protection status could not be reconciled.") from exc
 
 @app.get("/api/phase6-recovery/status")
 async def phase6_recovery_status():
