@@ -275,6 +275,84 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
 
 
 @pytest.mark.asyncio
+async def test_manual_multi_entry_close_flattens_net_and_closes_all_reservations(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-group-close.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    for key, order_id in (("manual-close-a", "500"), ("manual-close-b", "600")):
+        ledger.reserve_entry(
+            idempotency_key=key,
+            client_order_id="client_" + key,
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+        )
+        ledger.mark_submitted(key, order_id, now_ms=1001)
+        ledger.record_fill(
+            key, fill_id="fill_" + key, quantity=0.01,
+            notional=1000, order_id=order_id, now_ms=1002,
+        )
+    for role, trigger, client_id, algo_id, order_type in (
+        ("STOP_LOSS", 95000, "manual_close_stop", "algo-close-stop", "STOP_MARKET"),
+        ("TAKE_PROFIT", 105000, "manual_close_take", "algo-close-take", "TAKE_PROFIT_MARKET"),
+    ):
+        protection_id = f"manual-close-a:{role}"
+        ledger.register_protection(
+            "manual-close-a", role=role, side="SELL",
+            trigger_price=trigger, client_order_id=client_id, now_ms=1003,
+        )
+        ledger.mark_protection_submitted(protection_id, algo_id, now_ms=1004)
+        ledger.confirm_protection(
+            protection_id, exchange_order_id=algo_id, exchange_status="NEW",
+            verified_values={
+                "symbol":"BTCUSDT","side":"SELL","type":order_type,
+                "trigger_price":trigger,"status":"NEW",
+            },
+            position_quantity=0.01, now_ms=1005,
+        )
+
+    class AggregateCloseClient(FakeDemoClient):
+        def __init__(self):
+            super().__init__()
+            self.position_amount = "0.02"
+
+        async def close_position_market_order(self, **kwargs):
+            self.events.append("close_position_market_order")
+            self.position_amount = "0"
+            return {"orderId":303,"status":"FILLED","executedQty":str(kwargs["quantity"]),"avgPrice":"101"}
+
+        async def get_user_trades(self, **kwargs):
+            order_id = str(kwargs.get("order_id"))
+            if order_id in {"500", "600"}:
+                return [{
+                    "id": 9100 if order_id == "500" else 9101,
+                    "orderId": int(order_id), "qty":"0.01", "price":"100000",
+                    "quoteQty":"1000", "realizedPnl":"0", "commission":"0.04",
+                }]
+            if order_id == "303":
+                return [{
+                    "id": 9102, "orderId":303, "qty":"0.02", "price":"101",
+                    "quoteQty":"2.02", "realizedPnl":"2", "commission":"0.08",
+                }]
+            return []
+
+    client = AggregateCloseClient()
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    result = await service.close_protected_demo_position(
+        "manual-close-b",
+        close_client_order_id="manual_group_close",
+        now_ms=1010,
+    )
+    assert result["status"] == "CLOSED"
+    assert result["risk_ledger"]["status"] == "CLOSED"
+    assert len(result["risk_ledger"]["closed_reservations"]) == 2
+    assert ledger.get_reservation("manual-close-a")["status"] == "CLOSED"
+    assert ledger.get_reservation("manual-close-b")["status"] == "CLOSED"
+    assert client.position_amount == "0"
+    assert client.events.count("close_position_market_order") == 1
+    assert ledger.kill_switch_status()["active"] is False
+
+
+@pytest.mark.asyncio
 async def test_manual_addon_rejects_existing_unprotected_net_position_before_submission(tmp_path):
     ledger = SQLiteRiskLedger(str(tmp_path / "manual-addon-unprotected.sqlite3"))
     ledger.set_kill_switch(False, "TEST_SETUP")
