@@ -210,7 +210,7 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
         idempotency_key="manual-addon",
         client_order_id="manual_addon",
         symbol="BTCUSDT", side="BUY", quantity=0.01,
-        entry_price=100000, stop_loss_price=94000,
+        entry_price=100000, stop_loss_price=94500,
         take_profit_price=106000, leverage=1, equity=12000,
         execution_mode="MANUAL_DEMO",
     )
