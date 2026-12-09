@@ -339,6 +339,24 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unexpected Binance Demo open Algo-order response shape.")
         return [self._normalize_algo_order(row) for row in result if isinstance(row, dict)]
 
+    async def get_all_algo_orders(self, *, symbol: str, start_time_ms: int, end_time_ms: int, limit: int = 1000) -> list:
+        """Read authoritative Algo-order history for restart/terminal-state reconciliation."""
+        sym = self._validate_symbol(symbol)
+        if isinstance(start_time_ms, bool) or isinstance(end_time_ms, bool):
+            raise BinanceDemoError("Algo-order history timestamps must be integers.")
+        start = int(start_time_ms)
+        end = int(end_time_ms)
+        size = int(limit)
+        if start < 0 or end < start or not 1 <= size <= 1000:
+            raise BinanceDemoError("Invalid Algo-order history query window.")
+        result = await self._signed_request(
+            "GET", "/fapi/v1/allAlgoOrders",
+            {"symbol": sym, "startTime": start, "endTime": end, "limit": size},
+        )
+        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
+            raise BinanceDemoError("Unexpected Binance Demo Algo-order history response shape.")
+        return [self._normalize_algo_order(row) for row in result]
+
     async def verify_protective_algo_order(self, *, symbol: str, algo_id: str | int | None = None,
                                            client_algo_id: str | None = None,
                                            expected_side: str, expected_type: str,
