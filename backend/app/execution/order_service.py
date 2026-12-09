@@ -754,7 +754,8 @@ class DemoOrderService:
                 self.mark_protection_submitted(f"{idempotency_key}:{role}", str(protection_order_id))
                 order_type = "STOP_MARKET" if role == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
                 verified = await self.client.verify_protective_algo_order(
-                    symbol=sym, algo_id=str(protection_order_id), expected_side=exit_side,
+                    symbol=sym, algo_id=str(protection_order_id),
+                    client_algo_id=protection_id, expected_side=exit_side,
                     expected_type=order_type, expected_trigger=trigger,
                 )
                 self.confirm_protection(
