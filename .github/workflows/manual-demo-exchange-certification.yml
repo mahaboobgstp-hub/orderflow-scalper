@@ -1,0 +1,49 @@
+name: Manual Demo Exchange Certification
+
+on:
+  push:
+    branches:
+      - feat/manual-demo-multi-position-readiness
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-demo-exchange-certification
+  cancel-in-progress: false
+
+jobs:
+  exchange-certification:
+    if: contains(github.event.head_commit.message, '[demo-certify]')
+    name: Small-notional Binance Futures Demo SL/TP and cleanup
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BINANCE_DEMO_API_KEY: ${{ secrets.BINANCE_DEMO_API_KEY }}
+      BINANCE_DEMO_API_SECRET: ${{ secrets.BINANCE_DEMO_API_SECRET }}
+      BINANCE_DEMO_BASE_URL: https://demo-fapi.binance.com
+      MANUAL_DEMO_EXECUTION_ENABLED: "true"
+      DEMO_EXECUTION_ENABLED: "false"
+      MAX_DEMO_ORDER_QUANTITY: "1"
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v5
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Verify Demo credentials are available
+        run: |
+          test -n "$BINANCE_DEMO_API_KEY" || { echo "::error::Missing GitHub repository secret BINANCE_DEMO_API_KEY"; exit 1; }
+          test -n "$BINANCE_DEMO_API_SECRET" || { echo "::error::Missing GitHub repository secret BINANCE_DEMO_API_SECRET"; exit 1; }
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt
+      - name: Run isolated Binance Demo exchange certification
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python integration/manual_demo_exchange_certification.py
