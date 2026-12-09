@@ -150,6 +150,48 @@ async def test_guarded_demo_coordinator_reserves_fills_and_confirms_both_protect
 
 
 @pytest.mark.asyncio
+async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-addon-aggregate.sqlite3"))
+    ledger.set_kill_switch(True, "AUTONOMOUS_RECONCILIATION_INCOMPLETE")
+    existing = ledger.reserve_entry(
+        idempotency_key="manual-existing",
+        client_order_id="manual_existing",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+    )
+    ledger.mark_submitted("manual-existing", "500", now_ms=1001)
+    ledger.record_fill(
+        "manual-existing", fill_id="manual-existing-fill",
+        quantity=0.01, notional=1000, order_id="500", now_ms=1002,
+    )
+
+    class AddOnClient(FakeDemoClient):
+        async def place_market_order(self, **kwargs):
+            result = await super().place_market_order(**kwargs)
+            self.position_amount = "0.02"
+            return result
+
+    client = AddOnClient()
+    client.position_amount = "0.01"
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    result = await service.execute_protected_demo_order(
+        idempotency_key="manual-addon",
+        client_order_id="manual_addon",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+        execution_mode="MANUAL_DEMO",
+    )
+    assert result["status"] == "PROTECTED"
+    assert result["protection"]["protected"] is True
+    assert ledger.get_reservation("manual-addon")["status"] == "OPEN"
+    # The unrelated autonomous persistent halt is not modified by manual flow.
+    assert ledger.kill_switch_status()["active"] is True
+    assert "set_kill_switch" not in client.events
+
+
+@pytest.mark.asyncio
 async def test_pretrade_slippage_guard_rejects_adverse_quote_before_reservation_or_order(tmp_path):
     service, ledger, client = _service(tmp_path)
     async def adverse_quote(symbol):
