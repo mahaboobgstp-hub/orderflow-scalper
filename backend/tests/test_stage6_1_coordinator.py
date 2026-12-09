@@ -1,5 +1,6 @@
 import asyncio
 import time
+from decimal import Decimal
 
 import pytest
 
