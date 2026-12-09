@@ -789,6 +789,7 @@ class DemoOrderService:
             raise OrderRejected("Manual Demo fill accounting failed; reconcile this order only." if execution_mode == "MANUAL_DEMO" else "Entry fill accounting failed; durable autonomous kill switch activated.") from exc
 
         if filled_qty <= 0:
+            abandon_manual_protection_plans("ENTRY_CONFIRMED_WITHOUT_FILL")
             return {"status": status, "filled_quantity": 0, "reservation": self.risk_ledger.get_reservation(idempotency_key)}
 
         # A canceled partial order is promoted to OPEN by release_entry_confirmed.
