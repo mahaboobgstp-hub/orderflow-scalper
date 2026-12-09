@@ -436,7 +436,7 @@ export default function App() {
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
         {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?(manualDemoResult.execution?.aggregate_protection_inherited?"The existing aggregate Binance Demo SL/TP pair protects this net position.":"Both protective orders are confirmed by Binance Demo."):manualDemoResult.error||"Review the execution result; protection is not certified."}</div>
           {manualDemoResult.protection_verified&&manualDemoResult.execution?.reservation?.idempotency_key&&<button className="btn secondary wide" onClick={verifyManualDemoProtection} disabled={manualProtectionVerifyBusy||busy}>{manualProtectionVerifyBusy?"Checking Binance Demo exits…":"Verify Aggregate SL/TP on Binance Demo"}</button>}
-          {manualDemoResult.idempotency_key&&<button className="btn secondary wide" onClick={reconcileManualDemoOrder} disabled={manualReconcileBusy||busy}>{manualReconcileBusy?"Reconciling this order…":"Reconcile This Manual Demo Order"}</button>}
+          {manualDemoResult.idempotency_key&&!["RELEASED","CLOSED","EXCHANGE_VERIFIED"].includes(manualDemoResult.status)&&<button className="btn secondary wide" onClick={reconcileManualDemoOrder} disabled={manualReconcileBusy||busy}>{manualReconcileBusy?"Reconciling this order…":"Reconcile This Manual Demo Order"}</button>}
           {manualProtectionVerification&&<pre className="diagnostic">{JSON.stringify(manualProtectionVerification,null,2)}</pre>}
           <pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
       </div>
