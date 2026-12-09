@@ -35,15 +35,17 @@ class ManualDemoReconciliationWorker:
                 pass
 
     async def run(self):
-        attempt = 0
+        retry_index = 0
         while not self._stop.is_set():
             try:
                 self.last_result = await self.order_service.reconcile_all_manual_demo_reservations()
                 self.last_error = None
                 if self.last_result.get("complete") is True:
-                    attempt = 0
+                    retry_index = 0
+                    delay = self.interval_seconds
                 else:
-                    attempt = min(attempt + 1, len(self.RETRY_DELAYS) - 1)
+                    delay = self.RETRY_DELAYS[retry_index]
+                    retry_index = min(retry_index + 1, len(self.RETRY_DELAYS) - 1)
                     logger.warning(
                         "Manual Demo reconciliation has unresolved reservations: %s",
                         self.last_result.get("failures", []),
@@ -52,9 +54,9 @@ class ManualDemoReconciliationWorker:
                 raise
             except Exception as exc:
                 self.last_error = type(exc).__name__
-                attempt = min(attempt + 1, len(self.RETRY_DELAYS) - 1)
+                delay = self.RETRY_DELAYS[retry_index]
+                retry_index = min(retry_index + 1, len(self.RETRY_DELAYS) - 1)
                 logger.exception("Manual Demo reconciliation cycle failed")
-            delay = self.RETRY_DELAYS[attempt] if attempt < len(self.RETRY_DELAYS) else self.interval_seconds
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=delay)
             except asyncio.TimeoutError:
