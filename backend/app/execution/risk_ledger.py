@@ -364,7 +364,7 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             kill = conn.execute("SELECT kill_switch_active,kill_switch_reason FROM risk_control_state WHERE singleton_id=1").fetchone()
-            if kill is None or bool(kill["kill_switch_active"]):
+            if kill is None or (mode != "MANUAL_DEMO" and bool(kill["kill_switch_active"])):
                 conn.rollback()
                 raise ReservationRejected("RISK_KILL_SWITCH_ACTIVE_OR_UNINITIALIZED")
             existing = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
