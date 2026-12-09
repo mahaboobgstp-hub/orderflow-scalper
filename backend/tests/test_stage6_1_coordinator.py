@@ -249,6 +249,39 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
 
 
 @pytest.mark.asyncio
+async def test_manual_addon_rejects_existing_unprotected_net_position_before_submission(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-addon-unprotected.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="manual-unprotected-existing",
+        client_order_id="manual_unprotected_existing",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+    )
+    ledger.mark_submitted("manual-unprotected-existing", "501", now_ms=1001)
+    ledger.record_fill(
+        "manual-unprotected-existing", fill_id="manual-unprotected-fill",
+        quantity=0.01, notional=1000, order_id="501", now_ms=1002,
+    )
+    client = FakeDemoClient()
+    client.position_amount = "0.01"
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    with pytest.raises(OrderRejected, match="exactly one confirmed aggregate"):
+        await service.execute_protected_demo_order(
+            idempotency_key="manual-addon-blocked",
+            client_order_id="manual_addon_blocked",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+            execution_mode="MANUAL_DEMO",
+        )
+    assert "place_market_order" not in client.events
+    assert ledger.get_reservation("manual-addon-blocked") is None
+    assert ledger.kill_switch_status()["active"] is False
+
+
+@pytest.mark.asyncio
 async def test_pretrade_slippage_guard_rejects_adverse_quote_before_reservation_or_order(tmp_path):
     service, ledger, client = _service(tmp_path)
     async def adverse_quote(symbol):
