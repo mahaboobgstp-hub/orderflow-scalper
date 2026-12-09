@@ -435,7 +435,7 @@ class DemoOrderService:
         """
         def activate_global_halt(reason: str):
             if execution_mode != "MANUAL_DEMO":
-                activate_global_halt(reason)
+                self.risk_ledger.set_kill_switch(True, reason)
 
         sym = str(symbol or "").strip().upper()
         direction = str(side or "").strip().upper()
