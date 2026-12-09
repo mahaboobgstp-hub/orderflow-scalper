@@ -234,7 +234,7 @@ class SQLiteRiskLedger:
                 )
             """)
             required_columns = {
-                "risk_reservations": {"idempotency_key","client_order_id","symbol","side","quantity","entry_price","stop_loss_price","fee_rate","equity","max_daily_loss_cash","max_total_exposure_cash","max_total_open_risk_cash","max_position_notional_cash","max_risk_per_trade_cash","max_consecutive_losses","risk_breach_reason","notional","risk_cash","filled_quantity","filled_notional","filled_risk_cash","leverage","status","exchange_order_id","created_ms","updated_ms"},
+                "risk_reservations": {"idempotency_key","client_order_id","symbol","side","quantity","entry_price","stop_loss_price","fee_rate","equity","max_daily_loss_cash","max_total_exposure_cash","max_total_open_risk_cash","max_position_notional_cash","max_risk_per_trade_cash","max_consecutive_losses","risk_breach_reason","notional","risk_cash","filled_quantity","filled_notional","filled_risk_cash","leverage","status","exchange_order_id","created_ms","updated_ms","execution_mode"},
                 "risk_closed_trades": {"idempotency_key","symbol","net_pnl","closed_ms"},
                 "risk_fill_events": {"fill_id","idempotency_key","quantity","notional","risk_cash","created_ms"},
                 "risk_reconciliation_events": {"reconciliation_id","idempotency_key","client_order_id","exchange_status","order_id","filled_quantity","filled_notional","filled_risk_cash","created_ms"},
@@ -249,12 +249,14 @@ class SQLiteRiskLedger:
                 if absent:
                     missing[table] = sorted(absent)
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if version > 6:
+            if version > 7:
                 raise RiskLedgerError(f"Risk ledger schema version {version} is newer than this code; fail closed.")
             if missing:
                 conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason='SCHEMA_MIGRATION_REQUIRED',updated_ms=? WHERE singleton_id=1",(self._now_ms(),))
                 conn.commit()
                 raise RiskLedgerError(f"Existing risk ledger schema is incompatible; manual migration and reconciliation required. Missing columns: {missing}")
+            if "execution_mode" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'AUTONOMOUS_DEMO' CHECK(execution_mode IN ('AUTONOMOUS_DEMO','MANUAL_DEMO')))
             protection_columns = {row["name"] for row in conn.execute("PRAGMA table_info(risk_protective_orders)").fetchall()}
             for name, sql_type in (("exchange_symbol","TEXT"),("exchange_side","TEXT"),("exchange_type","TEXT"),("exchange_trigger_price","REAL"),("exchange_status","TEXT"),("verified_at_ms","INTEGER"),("verified_position_quantity","REAL")):
                 if name not in protection_columns:
@@ -265,7 +267,7 @@ class SQLiteRiskLedger:
                 conn.execute("UPDATE risk_reservations SET submission_started=1 WHERE submission_started IS NULL")
             if "submission_started_ms" not in reservation_columns:
                 conn.execute("ALTER TABLE risk_reservations ADD COLUMN submission_started_ms INTEGER")
-            conn.execute("PRAGMA user_version=6")
+            conn.execute("PRAGMA user_version=7")
 
     @staticmethod
     def _utc_day_start_ms(now_ms: int) -> int:
@@ -310,11 +312,15 @@ class SQLiteRiskLedger:
         fee_rate: float = 0.0004,
         limits: RiskLimits = RiskLimits(),
         now_ms: int | None = None,
+        execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict[str, Any]:
         """Reserve risk using independently calculated notional and stop risk."""
         key = str(idempotency_key or "").strip()
         sym = str(symbol or "").strip().upper()
         direction = str(side or "").strip().upper()
+        mode = str(execution_mode or "AUTONOMOUS_DEMO").strip().upper()
+        if mode not in {"AUTONOMOUS_DEMO", "MANUAL_DEMO"}:
+            raise ReservationRejected("INVALID_EXECUTION_MODE")
         client_id = str(client_order_id or "").strip()
         if not key or len(key) > 128:
             raise ReservationRejected("A 1-128 character idempotency key is required.")
@@ -375,28 +381,46 @@ class SQLiteRiskLedger:
             active = conn.execute(
                 "SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
             ).fetchall()
-            if any(row["symbol"] == sym for row in active):
-                conn.rollback()
-                raise ReservationRejected("DUPLICATE_SYMBOL_ACTIVE_RESERVATION")
-            cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
-            if cooldown_ms > 0:
-                recent_entry = conn.execute(
-                    "SELECT MAX(created_ms) FROM risk_reservations WHERE symbol=? AND status!='RELEASED'",
-                    (sym,),
-                ).fetchone()[0]
-                recent_close = conn.execute(
-                    """SELECT MAX(c.closed_ms)
-                       FROM risk_closed_trades c
-                       JOIN risk_reservations r ON r.idempotency_key=c.idempotency_key
-                       WHERE r.symbol=?""",
-                    (sym,),
-                ).fetchone()[0]
-                recent_values = [int(value) for value in (recent_entry, recent_close) if value is not None]
-                recent = max(recent_values) if recent_values else None
-                if recent is not None and ts - recent < cooldown_ms:
+            same_symbol = [row for row in active if row["symbol"] == sym]
+            if same_symbol:
+                eligible_manual_add = (
+                    mode == "MANUAL_DEMO"
+                    and all(row["execution_mode"] == "MANUAL_DEMO"
+                            and row["status"] == "OPEN"
+                            and row["side"] == direction for row in same_symbol)
+                )
+                if not eligible_manual_add:
                     conn.rollback()
-                    remaining = max(0, cooldown_ms - (ts - recent))
-                    raise ReservationRejected(f"SAME_SYMBOL_ENTRY_COOLDOWN_ACTIVE:{remaining}")
+                    raise ReservationRejected("SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT")
+            if mode != "MANUAL_DEMO":
+                cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
+                if cooldown_ms > 0:
+                    recent_entry = conn.execute(
+                        "SELECT MAX(created_ms) FROM risk_reservations WHERE symbol=? AND status!='RELEASED'",
+                        (sym,),
+                    ).fetchone()[0]
+                    recent_close = conn.execute(
+                        """SELECT MAX(c.closed_ms)
+                           FROM risk_closed_trades c
+                           JOIN risk_reservations r ON r.idempotency_key=c.idempotency_key
+                           WHERE r.symbol=?""",
+                        (sym,),
+                    ).fetchone()[0]
+                    recent_values = [int(value) for value in (recent_entry, recent_close) if value is not None]
+                    recent = max(recent_values) if recent_values else None
+                    if recent is not None and ts - recent < cooldown_ms:
+                        conn.rollback()
+                        remaining = max(0, cooldown_ms - (ts - recent))
+                        raise ReservationRejected(f"SAME_SYMBOL_ENTRY_COOLDOWN_ACTIVE:{remaining}")
+            if mode == "MANUAL_DEMO":
+                same_symbol_notional = sum(
+                    float(row["filled_notional"]) if row["status"] == "OPEN"
+                    else self._active_totals(row)[0]
+                    for row in same_symbol
+                )
+                if same_symbol_notional + exposure > single_notional_limit:
+                    conn.rollback()
+                    raise ReservationRejected("AGGREGATE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
             active_notional = sum(self._active_totals(row)[0] for row in active)
             active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
@@ -445,15 +469,15 @@ class SQLiteRiskLedger:
             try:
                 conn.execute(
                     """INSERT INTO risk_reservations
-                    (idempotency_key,client_order_id,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,created_ms,updated_ms)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (key,client_id,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",ts,ts),
+                    (idempotency_key,client_order_id,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,created_ms,updated_ms,execution_mode)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (key,client_id,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",ts,ts,mode),
                 )
             except sqlite3.IntegrityError as exc:
                 conn.rollback()
                 raise ReservationRejected("CLIENT_ORDER_ID_ALREADY_USED_OR_RESERVATION_CONFLICT") from exc
             conn.commit()
-            return {"idempotency_key":key,"client_order_id":client_id,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
+            return {"idempotency_key":key,"client_order_id":client_id,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts,"execution_mode":mode}
 
     def _transition(self, key: str, allowed: tuple[str, ...], target: str, *, order_id: str | None = None, now_ms: int | None = None, quantity: float | None = None, notional: float | None = None, risk_cash: float | None = None) -> dict[str, Any]:
         ts = int(now_ms if now_ms is not None else self._now_ms())
