@@ -140,6 +140,25 @@ def test_aggregate_position_cap():
                  "AGGREGATE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
 
 
+def test_aggregate_position_risk_cap():
+    first = payload("risk_cap_a", symbol="RISKCAPUSDT", qty=10)
+    first.update({
+        "stop_loss_price": 90,
+        "max_total_open_risk_pct": 1.5,
+        "max_risk_per_trade_pct": 2.0,
+    })
+    reserve(first)
+    assert promote_to_open("risk_cap_a")["status"] == "OPEN"
+
+    second = payload("risk_cap_b", symbol="RISKCAPUSDT", qty=10)
+    second.update({
+        "stop_loss_price": 90,
+        "max_total_open_risk_pct": 1.5,
+        "max_risk_per_trade_pct": 2.0,
+    })
+    expect_error(second, "AGGREGATE_POSITION_RISK_LIMIT_EXCEEDED")
+
+
 def test_opposite_direction_is_rejected():
     reserve(payload("opposite_a", symbol="OPPUSDT"))
     assert promote_to_open("opposite_a")["status"] == "OPEN"
