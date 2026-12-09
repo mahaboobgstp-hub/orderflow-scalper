@@ -959,9 +959,15 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone()
-            if row is None or row["status"] != "OPEN":
+            if row is None or (
+                row["status"] != "OPEN"
+                and not (
+                    row["execution_mode"] == "MANUAL_DEMO"
+                    and row["status"] in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL"}
+                )
+            ):
                 conn.rollback()
-                raise ReservationRejected("PROTECTION_REQUIRES_CONFIRMED_OPEN_POSITION")
+                raise ReservationRejected("PROTECTION_REQUIRES_OPEN_OR_MANUAL_PENDING_POSITION")
             expected_side = "SELL" if row["side"]=="BUY" else "BUY"
             def fail_protection(reason):
                 if row["execution_mode"] != "MANUAL_DEMO":
