@@ -1012,7 +1012,13 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row=conn.execute("SELECT * FROM risk_protective_orders WHERE protection_id=?",(protection_id,)).fetchone()
-            if row is None or row["status"]!="PLANNED":
+            reservation=conn.execute("SELECT execution_mode FROM risk_reservations WHERE idempotency_key=?",(row["idempotency_key"],)).fetchone() if row else None
+            manual_unknown_recovery = bool(
+                row and reservation and reservation["execution_mode"] == "MANUAL_DEMO"
+                and row["status"] == "UNKNOWN"
+                and (not row["exchange_order_id"] or row["exchange_order_id"] == order_id)
+            )
+            if row is None or (row["status"] != "PLANNED" and not manual_unknown_recovery):
                 conn.rollback()
                 raise ReservationRejected("INVALID_PROTECTION_SUBMISSION_TRANSITION")
             try:
