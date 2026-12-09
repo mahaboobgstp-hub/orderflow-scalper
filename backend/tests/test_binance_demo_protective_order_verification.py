@@ -53,3 +53,43 @@ async def test_protective_algo_verification_rejects_fixed_quantity_exit(monkeypa
             expected_type="STOP_MARKET",
             expected_trigger=95000,
         )
+
+
+@pytest.mark.asyncio
+async def test_all_algo_order_history_normalizes_terminal_states(monkeypatch):
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+    calls = []
+
+    async def signed_request(method, path, params):
+        calls.append((method, path, params))
+        return [{
+            "algoId": 123,
+            "clientAlgoId": "manual_stop_v2",
+            "symbol": "BTCUSDT",
+            "side": "SELL",
+            "orderType": "STOP_MARKET",
+            "triggerPrice": "95000",
+            "algoStatus": "TRIGGERED",
+            "closePosition": True,
+        }]
+
+    monkeypatch.setattr(client, "_signed_request", signed_request)
+    rows = await client.get_all_algo_orders(
+        symbol="BTCUSDT", start_time_ms=1000, end_time_ms=2000, limit=50,
+    )
+    assert calls == [("GET", "/fapi/v1/allAlgoOrders", {
+        "symbol": "BTCUSDT", "startTime": 1000, "endTime": 2000, "limit": 50,
+    })]
+    assert rows[0]["orderId"] == 123
+    assert rows[0]["clientOrderId"] == "manual_stop_v2"
+    assert rows[0]["status"] == "TRIGGERED"
+    assert rows[0]["stopPrice"] == "95000"
+
+
+@pytest.mark.asyncio
+async def test_all_algo_order_history_rejects_invalid_window():
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+    with pytest.raises(BinanceDemoError, match="Invalid Algo-order history query window"):
+        await client.get_all_algo_orders(
+            symbol="BTCUSDT", start_time_ms=2000, end_time_ms=1000,
+        )
