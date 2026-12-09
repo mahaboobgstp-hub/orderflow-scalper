@@ -1089,17 +1089,19 @@ class DemoOrderService:
             raise OrderRejected("Manual protection recovery requires an OPEN Manual Demo reservation.")
         symbol = str(row["symbol"]).upper()
         side = str(row["side"]).upper()
-        active_rows = [
+        symbol_rows = [
             item for item in self.risk_ledger.get_open_positions()
             if str(item.get("symbol") or "").upper() == symbol
-            and str(item.get("status") or "").upper() == "OPEN"
+            and str(item.get("status") or "").upper() in {"RESERVED","SUBMITTED","UNKNOWN","PARTIAL","OPEN"}
         ]
         if any(
             str(item.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+            or str(item.get("status") or "").upper() != "OPEN"
             or str(item.get("side") or "").upper() != side
-            for item in active_rows
+            for item in symbol_rows
         ):
-            raise OrderRejected("Manual protection recovery found an autonomous or opposite-side reservation.")
+            raise OrderRejected("Manual protection recovery found an unresolved, autonomous, or opposite-side reservation.")
+        active_rows = symbol_rows
         owners = [
             item for item in active_rows
             if self.risk_ledger.protection_status(str(item["idempotency_key"])).get("protected") is True
