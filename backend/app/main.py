@@ -1432,7 +1432,10 @@ async def manual_demo_execution_batch(
                 item["error"] = "Both protective orders are not confirmed. Reconcile before submitting another order."
                 item["live_execution_enabled"] = False
                 results.append(item)
-                break
+                # A failed Manual Demo order is isolated to its symbol and
+                # idempotency key. Continue independent manual requests; the
+                # per-symbol reservation checks reject unsafe same-symbol adds.
+                continue
             results.append(item)
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
@@ -1446,11 +1449,12 @@ async def manual_demo_execution_batch(
                 "idempotency_key": detail.get("idempotency_key"),
                 "live_execution_enabled": False,
             })
-            break
+            continue
         except Exception:
-            logger.exception("ChatGPT batch manual Demo order %s failed closed", index)
-            # Stop immediately after any uncertain or unprotected outcome. Reconcile
-            # before another order is attempted; never continue into unknown exposure.
+            logger.exception("ChatGPT batch manual Demo order %s failed; isolating this order", index)
+            # Continue with unrelated manual symbols. An ambiguous order remains
+            # UNKNOWN under its own idempotency key and blocks only conflicting
+            # same-symbol reservations until its order-specific outcome is resolved.
             results.append({
                 "index": index,
                 "symbol": order.symbol,
@@ -1459,17 +1463,7 @@ async def manual_demo_execution_batch(
                 "error": "Execution/protection outcome is not confirmed. Stop and reconcile before submitting another order.",
                 "live_execution_enabled": False,
             })
-            break
-    for index in range(attempted, len(request.orders)):
-        order = request.orders[index]
-        results.append({
-            "index": index,
-            "symbol": order.symbol,
-            "side": order.side.upper(),
-            "status": "NOT_ATTEMPTED",
-            "error": "Earlier order did not complete with verified protection; reconcile before continuing.",
-            "live_execution_enabled": False,
-        })
+            continue
     protected = sum(1 for item in results if item.get("status") == "PROTECTED" and item.get("protection_verified") is True)
     failed = sum(1 for item in results if item.get("status") == "FAILED_OR_BLOCKED")
     not_attempted = sum(1 for item in results if item.get("status") == "NOT_ATTEMPTED")
