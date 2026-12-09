@@ -118,6 +118,7 @@ def test_same_direction_addon_and_idempotency():
     two = reserve(two_payload)
     assert two["status"] == "RESERVED"
     assert reserve(two_payload)["idempotency_key"] == "same_b"
+    assert promote_to_open("same_b")["status"] == "OPEN"
 
     with connect() as conn:
         totals = conn.execute("""
@@ -125,8 +126,8 @@ def test_same_direction_addon_and_idempotency():
           from public.execution_risk_reservations
           where symbol='BTCUSDT' and execution_mode='MANUAL_DEMO' and status='OPEN'
         """).fetchone()
-    assert totals["positions"] == 1, "Only the first entry has been filled"
-    assert totals["aggregate_notional"] == 1000.0
+    assert totals["positions"] == 2
+    assert totals["aggregate_notional"] == 2000.0
 
 
 def test_aggregate_position_cap():
@@ -168,7 +169,16 @@ def test_unresolved_same_symbol_reservation_is_rejected_and_isolated():
 
 def test_autonomous_same_symbol_reservation_is_rejected():
     transition({"action": "set_kill_switch", "active": False, "now_ms": NOW_MS})
-    reserve(payload("auto_a", symbol="AUTUSDT", mode="AUTONOMOUS_DEMO"))
+    autonomous = payload("auto_a", symbol="AUTUSDT", mode="AUTONOMOUS_DEMO")
+    # Other test cases leave independent Manual Demo positions open; give this
+    # autonomous isolation case ample aggregate headroom so it reaches the
+    # intended same-symbol conflict assertion.
+    autonomous.update({
+        "max_total_exposure_pct": 500,
+        "max_total_open_risk_pct": 100,
+        "max_daily_loss_pct": 100,
+    })
+    reserve(autonomous)
     assert promote_to_open("auto_a")["status"] == "OPEN"
     expect_error(payload("auto_b", symbol="AUTUSDT"),
                  "SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT")
