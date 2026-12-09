@@ -494,6 +494,99 @@ async def test_market_order_cancel_race_recovers_authoritative_filled_order(tmp_
     assert ledger.kill_switch_status()["active"] is False
 
 
+
+class ManualAddOnDemoClient(FakeDemoClient):
+    """Models one-way Binance netting and one Algo SL/TP pair across add-ons."""
+
+    def __init__(self):
+        super().__init__()
+        self.entry_count = 0
+        self.entry_orders = {}
+
+    async def place_market_order(self, **kwargs):
+        self.entry_count += 1
+        order_id = 100 + self.entry_count
+        quantity = str(kwargs["quantity"])
+        quote = str(float(quantity) * 100000)
+        current = Decimal(self.position_amount or "0")
+        delta = Decimal(quantity) if kwargs["side"] == "BUY" else -Decimal(quantity)
+        self.position_amount = str(current + delta)
+        order = {
+            "orderId": order_id, "status": "FILLED",
+            "executedQty": quantity, "cumQuote": quote,
+            "avgPrice": "100000",
+        }
+        self.entry_orders[order_id] = order
+        self.events.append("place_market_order")
+        return order
+
+    async def get_order(self, **kwargs):
+        return self.entry_orders[int(kwargs["order_id"])]
+
+    async def get_user_trades(self, **kwargs):
+        order_id = int(kwargs["order_id"])
+        order = self.entry_orders[order_id]
+        return [{
+            "id": 9000 + order_id, "orderId": order_id,
+            "qty": order["executedQty"], "price": "100000",
+            "quoteQty": order["cumQuote"], "realizedPnl": "0",
+            "commission": "0.04",
+        }]
+
+    async def place_stop_loss(self, **kwargs):
+        self.open_orders.append({
+            "algoId": "201", "clientOrderId": kwargs["client_order_id"],
+            "status": "NEW", "type": "STOP_MARKET",
+        })
+        return {"orderId": 201, "status": "NEW"}
+
+    async def place_take_profit(self, **kwargs):
+        self.open_orders.append({
+            "algoId": "202", "clientOrderId": kwargs["client_order_id"],
+            "status": "NEW", "type": "TAKE_PROFIT_MARKET",
+        })
+        return {"orderId": 202, "status": "NEW"}
+
+
+@pytest.mark.asyncio
+async def test_manual_same_direction_add_on_uses_one_verified_net_position_exit_pair(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-add-on.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    client = ManualAddOnDemoClient()
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+
+    first = await service.execute_protected_demo_order(
+        idempotency_key="manual-add-on-first",
+        client_order_id="manual_addon_first",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+        execution_mode="MANUAL_DEMO",
+    )
+    assert first["status"] == "PROTECTED"
+    assert first["aggregate_position_quantity"] == pytest.approx(0.01)
+    assert len(client.open_orders) == 2
+
+    second = await service.execute_protected_demo_order(
+        idempotency_key="manual-add-on-second",
+        client_order_id="manual_addon_second",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+        execution_mode="MANUAL_DEMO",
+    )
+    assert second["status"] == "PROTECTED"
+    assert second["aggregate_protection_inherited"] is True
+    assert second["aggregate_protection_owner_idempotency_key"] == "manual-add-on-first"
+    assert second["aggregate_position_quantity"] == pytest.approx(0.02)
+    assert ledger.get_reservation("manual-add-on-second")["status"] == "OPEN"
+    assert len(client.open_orders) == 2, "An add-on must not create a competing second SL/TP pair."
+
+    verified = await service.verify_manual_aggregate_protection("manual-add-on-second")
+    assert verified["status"] == "EXCHANGE_VERIFIED"
+    assert verified["aggregate_quantity"] == pytest.approx(0.02)
+    assert {item["role"] for item in verified["exits"]} == {"STOP_LOSS", "TAKE_PROFIT"}
+
 class FakeRecoveryClient:
     api_key = "demo-test-key"
     api_secret = "demo-test-secret"
