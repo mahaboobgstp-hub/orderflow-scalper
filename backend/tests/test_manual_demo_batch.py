@@ -51,7 +51,7 @@ async def test_manual_demo_batch_calls_existing_guarded_handler_sequentially(mon
 
 
 @pytest.mark.asyncio
-async def test_manual_demo_batch_reports_partial_failure_without_claiming_protection(monkeypatch):
+async def test_manual_demo_batch_continues_after_failure_for_independent_symbol(monkeypatch):
     from app import main
     from fastapi import HTTPException
 
@@ -76,9 +76,10 @@ async def test_manual_demo_batch_reports_partial_failure_without_claiming_protec
     assert result["failed_or_blocked_count"] == 1
     assert result["results"][1]["status"] == "FAILED_OR_BLOCKED"
     assert result["results"][1]["http_status"] == 423
-    assert result["results"][2]["status"] == "NOT_ATTEMPTED"
-    assert result["attempted_count"] == 2
-    assert result["not_attempted_count"] == 1
+    assert result["results"][2]["status"] == "PROTECTED"
+    assert result["attempted_count"] == 3
+    assert result["not_attempted_count"] == 0
+    assert calls == 3
     assert result["live_execution_enabled"] is False
 
 
