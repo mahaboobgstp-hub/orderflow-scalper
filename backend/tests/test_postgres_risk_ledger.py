@@ -271,3 +271,45 @@ def test_fill_risk_rebase_maps_database_risk_breach_to_reservation_rejected():
             "risk-rebase-1", entry_price=101000, stop_loss_price=90000,
         )
     client.close()
+
+
+
+def test_manual_demo_reservation_propagates_mode_and_position_cap_to_postgres_rpc():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "idempotency_key": "manual-multi-entry",
+            "client_order_id": "manual-multi-client",
+            "execution_mode": "MANUAL_DEMO",
+            "status": "RESERVED",
+            "notional": 1000.0,
+        })
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(
+        url="https://example.supabase.co",
+        key="sb_secret_test_secret",
+        client=client,
+    )
+    result = ledger.reserve_entry(
+        idempotency_key="manual-multi-entry",
+        client_order_id="manual-multi-client",
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        entry_price=100000,
+        stop_loss_price=95000,
+        leverage=1,
+        equity=10000,
+        execution_mode="MANUAL_DEMO",
+        limits=RiskLimits(max_position_notional_pct=50.0),
+    )
+    assert result["execution_mode"] == "MANUAL_DEMO"
+    assert seen["path"].endswith("/rpc/execution_risk_reserve_entry")
+    payload = seen["payload"]["p_payload"]
+    assert payload["execution_mode"] == "MANUAL_DEMO"
+    assert payload["max_position_notional_pct"] == 50.0
+    client.close()
