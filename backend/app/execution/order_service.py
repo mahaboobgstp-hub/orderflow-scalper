@@ -1235,7 +1235,7 @@ class DemoOrderService:
 
     async def reconcile_manual_demo_reservation(self, idempotency_key: str) -> dict:
         """Reconcile one Manual Demo order without touching autonomous engine state."""
-        async with self._exchange_state_lock:
+        async with self._manual_exchange_state_lock:
             row = self.risk_ledger.get_reservation(str(idempotency_key))
             if not row or str(row.get("execution_mode") or "").upper() != "MANUAL_DEMO":
                 raise OrderRejected("Manual reconciliation accepts only a persisted Manual Demo reservation.")
