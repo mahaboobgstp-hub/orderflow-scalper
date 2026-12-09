@@ -945,12 +945,15 @@ class DemoOrderService:
                 "exchange_position_flat": True,
             }
         except Exception as exc:
-            try:
-                self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
-            except Exception:
-                pass
+            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO":
+                try:
+                    self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
+                except Exception:
+                    pass
             if isinstance(exc, OrderRejected):
                 raise
+            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                raise OrderRejected("Manual Demo position close outcome is uncertain; reconcile this position only. No autonomous global kill switch was changed.") from exc
             raise OrderRejected("Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
 
     async def _resolve_unknown_if_exchange_confirms_absence(self, row: dict) -> bool:
