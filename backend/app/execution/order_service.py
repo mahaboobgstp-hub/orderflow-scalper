@@ -1273,9 +1273,11 @@ class DemoOrderService:
                 limit=1000,
             )
             history = history if isinstance(history, list) else []
+            known_exchange_order_id = str(row.get("exchange_order_id") or "")
             matches = [
                 item for item in history
                 if str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
+                or (known_exchange_order_id and str(item.get("orderId") or "") == known_exchange_order_id)
             ]
             if len(matches) > 1:
                 raise OrderRejected("Multiple Binance orders match this Manual Demo client ID; manual review is required.")
@@ -1283,6 +1285,7 @@ class DemoOrderService:
             open_matches = [
                 item for item in open_orders
                 if str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
+                or (known_exchange_order_id and str(item.get("orderId") or "") == known_exchange_order_id)
             ]
             if not matches and open_matches:
                 matches = open_matches
@@ -1302,6 +1305,32 @@ class DemoOrderService:
                     for item in other_rows
                 ):
                     raise OrderRejected("Manual order absence cannot be proven while another unresolved or autonomous reservation exists on the symbol.")
+                known_order_ids = {
+                    str(item.get("exchange_order_id"))
+                    for item in other_rows
+                    if item.get("exchange_order_id")
+                }
+                if row.get("exchange_order_id"):
+                    known_order_ids.add(str(row.get("exchange_order_id")))
+                unexpected_filled_orders = [
+                    item for item in history
+                    if self._decimal(item.get("executedQty", 0), "history executed quantity") > 0
+                    and str(item.get("orderId") or "") not in known_order_ids
+                ]
+                if unexpected_filled_orders:
+                    raise OrderRejected("Manual order absence cannot be proven because another unaccounted exchange fill exists for this symbol.")
+                known_protection_client_ids = set()
+                for known_row in [*other_rows, row]:
+                    for protection in self.risk_ledger.protection_status(str(known_row["idempotency_key"])).get("orders", []):
+                        if protection.get("client_order_id"):
+                            known_protection_client_ids.add(str(protection["client_order_id"]))
+                unexpected_open_orders = [
+                    item for item in open_orders
+                    if str(item.get("clientOrderId") or item.get("origClientOrderId") or "") not in known_protection_client_ids
+                    and str(item.get("clientOrderId") or item.get("origClientOrderId") or "") != client_id
+                ]
+                if unexpected_open_orders:
+                    raise OrderRejected("Manual order absence cannot be proven while an unaccounted open exchange order exists for this symbol.")
                 known_quantity = sum(
                     (self._decimal(item.get("filled_quantity", 0), "known manual filled quantity") for item in other_rows),
                     Decimal("0"),
