@@ -26,7 +26,7 @@ class DemoOrderService:
         # freshly filled position between its fill and durable SL/TP confirmation.
         self._exchange_state_lock = asyncio.Lock()
 
-    def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None) -> dict:
+    def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO") -> dict:
         """Atomic service-level reservation; this does not submit an exchange order."""
         try:
             return self.risk_ledger.reserve_entry(
@@ -42,6 +42,7 @@ class DemoOrderService:
                 fee_rate=fee_rate,
                 limits=limits,
                 now_ms=now_ms,
+                execution_mode=execution_mode,
             )
         except ReservationRejected as exc:
             raise OrderRejected(str(exc)) from exc
@@ -380,6 +381,7 @@ class DemoOrderService:
         max_slippage_pct: float = 0.2,
         preflight_timeout_seconds: float = 8.0,
         submission_deadline_ms: int | None = None,
+        execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict:
         """Run the full entry/fill/SL/TP lifecycle under the shared state lock."""
         async with self._exchange_state_lock:
@@ -400,6 +402,7 @@ class DemoOrderService:
                 max_slippage_pct=max_slippage_pct,
                 preflight_timeout_seconds=preflight_timeout_seconds,
                 submission_deadline_ms=submission_deadline_ms,
+                execution_mode=execution_mode,
             )
 
     async def _execute_protected_demo_order_locked(
@@ -421,6 +424,7 @@ class DemoOrderService:
         max_slippage_pct: float = 0.2,
         preflight_timeout_seconds: float = 8.0,
         submission_deadline_ms: int | None = None,
+        execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict:
         """Execute one fully guarded Binance Futures Demo order.
 
@@ -519,10 +523,11 @@ class DemoOrderService:
         ])
         if bool(mode.get("dualSidePosition")):
             raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
-        if abs(position_amount) > Decimal("1e-12"):
-            raise OrderRejected("A verified flat one-way Demo position is required before entry.")
-        if open_orders:
-            raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
+        if execution_mode != "MANUAL_DEMO":
+            if abs(position_amount) > Decimal("1e-12"):
+                raise OrderRejected("A verified flat one-way Demo position is required before entry.")
+            if open_orders:
+                raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
         slip_limit = self._decimal(max_slippage_pct, "maximum slippage percentage")
         if slip_limit <= 0 or slip_limit > Decimal("2"):
             raise OrderRejected("Maximum slippage must be greater than zero and no more than 2%.")
@@ -562,7 +567,7 @@ class DemoOrderService:
                     idempotency_key, reason="LEVERAGE_PREFLIGHT_FAILED_BEFORE_ORDER_SUBMISSION",
                 )
             except Exception:
-                self.risk_ledger.set_kill_switch(True, f"PRE_SUBMISSION_RELEASE_UNCONFIRMED:{idempotency_key}")
+                activate_global_halt(f"PRE_SUBMISSION_RELEASE_UNCONFIRMED:{idempotency_key}")
             raise OrderRejected("Leverage preflight failed before order submission; reservation safely released when ledger proof was available.") from exc
 
         # Enforce the 15-second execution lease at the last safe point
