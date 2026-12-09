@@ -1241,27 +1241,13 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         raise HTTPException(status_code=422, detail="Only MARKET entry is currently supported by the protected manual test route.")
     if not settings.execution_enabled:
         raise HTTPException(status_code=423, detail="Server Demo execution feature flag is disabled.")
-    try:
-        if app.state.risk_management_engine.kill_switch_status().get("active") is True:
-            raise HTTPException(status_code=423, detail="In-memory emergency risk kill switch is active.")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="In-memory risk state unavailable; execution fails closed.") from exc
+    # Manual Demo orders are operator-initiated and are deliberately independent
+    # of the autonomous engine's in-memory/persistent global kill switches and
+    # startup reconciliation gate. Keep the durable per-order reservation,
+    # authoritative exchange outcome checks, risk sizing, and SL/TP verification
+    # inside DemoOrderService; these protect this individual manual test.
     if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
-        raise HTTPException(status_code=423, detail="Verified Supabase PostgreSQL risk ledger is required.")
-    try:
-        kill = app.state.demo_risk_ledger.kill_switch_status()
-        if kill.get("active") is not False:
-            raise HTTPException(status_code=423, detail="Persistent risk kill switch is active; manual Demo execution is blocked.")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="Persistent risk ledger unavailable; execution fails closed.") from exc
-
-    reconciliation = getattr(app.state, "demo_risk_reconciliation", None)
-    if not isinstance(reconciliation, dict) or reconciliation.get("complete") is not True:
-        raise HTTPException(status_code=423, detail="Fresh complete Binance Demo reconciliation is required before manual execution.")
+        raise HTTPException(status_code=423, detail="Verified Supabase PostgreSQL per-order risk ledger is required.")
     config = operator_control_state.get("config", {})
     client = app.state.demo_order_service.client
     if client.base_url != "https://demo-fapi.binance.com":
@@ -1403,12 +1389,8 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
     except asyncio.TimeoutError as exc:
         raise HTTPException(status_code=504, detail="Binance Demo preflight timed out; no order should be assumed submitted.") from exc
     except Exception as exc:
-        logger.exception("Manual Binance Demo execution failed closed")
-        try:
-            app.state.demo_risk_ledger.set_kill_switch(True, "MANUAL_DEMO_EXECUTION_UNEXPECTED_FAILURE")
-        except Exception:
-            pass
-        raise HTTPException(status_code=503, detail="Manual Demo execution failed; persistent safety halt requested.") from exc
+        logger.exception("Manual Binance Demo execution failed; per-order outcome remains subject to reconciliation")
+        raise HTTPException(status_code=503, detail="Manual Demo execution failed; inspect this order's exchange outcome before retrying.") from exc
 
 @app.post("/api/demo/manual-execution/batch")
 async def manual_demo_execution_batch(
