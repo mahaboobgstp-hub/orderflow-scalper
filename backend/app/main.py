@@ -760,7 +760,7 @@ class ManualDemoExecutionRequest(BaseModel):
     take_profit_pct: float = Field(gt=0.01, le=100)
     # Manual research path permits requests up to 20x; effective leverage is still
     # clamped by the symbol/notional Binance bracket and independent risk sizing.
-    leverage: int = Field(default=1, ge=1, le=20)
+    leverage: int = Field(default=20, ge=1, le=20)
     confirm_demo_only: bool = False
 
 class ManualDemoExecutionBatchRequest(BaseModel):
@@ -1319,13 +1319,13 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         limits = RiskLimits(
             max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
             max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
-            max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+            max_position_notional_pct=50.0,
             max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
             max_trades_per_day=int(config.get("max_trades_per_day", 20)),
             max_open_positions=int(config.get("max_open_positions", 10)),
             same_symbol_cooldown_seconds=int(config.get("same_symbol_cooldown_seconds", 120)),
             max_consecutive_losses=int(config.get("max_consecutive_losses", 3)),
-            max_leverage=float(max_leverage),
+            max_leverage=20.0,
             max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
         )
         risk_engine = app.state.phase6_risk_engine
