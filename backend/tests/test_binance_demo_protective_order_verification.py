@@ -169,3 +169,48 @@ async def test_all_algo_order_history_accepts_empty_history(monkeypatch):
         symbol="BTCUSDT", start_time_ms=1000, end_time_ms=2000,
     )
     assert rows == []
+
+@pytest.mark.parametrize("terminal_status", ["TRIGGERED", "CANCELED", "EXPIRED"])
+@pytest.mark.asyncio
+async def test_historical_terminal_algo_orders_are_never_verified_as_active_protection(monkeypatch, terminal_status):
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+
+    async def historical_terminal_order(**kwargs):
+        return {
+            "symbol": "BTCUSDT",
+            "side": "SELL",
+            "type": "STOP_MARKET",
+            "stopPrice": "95000",
+            "status": terminal_status,
+            "closePosition": "true",
+        }
+
+    monkeypatch.setattr(client, "get_algo_order", historical_terminal_order)
+    with pytest.raises(BinanceDemoError, match="status"):
+        await client.verify_protective_algo_order(
+            symbol="BTCUSDT",
+            algo_id="terminal-1001",
+            expected_side="SELL",
+            expected_type="STOP_MARKET",
+            expected_trigger=95000,
+        )
+
+
+@pytest.mark.parametrize("terminal_status", ["TRIGGERED", "CANCELED", "EXPIRED"])
+def test_algo_history_normalizes_each_terminal_state(monkeypatch, terminal_status):
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+    row = {
+        "algoId": 2001,
+        "clientAlgoId": "history_terminal",
+        "symbol": "BTCUSDT",
+        "side": "SELL",
+        "orderType": "STOP_MARKET",
+        "triggerPrice": "95000",
+        "algoStatus": terminal_status,
+    }
+    normalized = client._normalize_algo_order(row)
+    assert normalized["status"] == terminal_status
+    assert normalized["orderId"] == 2001
+    assert normalized["clientOrderId"] == "history_terminal"
+    assert normalized["isAlgoOrder"] is True
+    assert "verified" not in normalized
