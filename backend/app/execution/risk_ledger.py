@@ -163,6 +163,14 @@ class SQLiteRiskLedger:
                     closed_ms INTEGER NOT NULL,
                     FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
                 );
+                CREATE TABLE IF NOT EXISTS risk_manual_close_events (
+                    close_client_order_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    side TEXT NOT NULL CHECK(side IN ('BUY','SELL')),
+                    close_order_id TEXT NOT NULL,
+                    net_pnl REAL NOT NULL,
+                    closed_ms INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS risk_fill_events (
                     fill_id TEXT PRIMARY KEY,
                     idempotency_key TEXT NOT NULL,
@@ -1140,6 +1148,93 @@ class SQLiteRiskLedger:
         by_role={item["role"]:item["status"] for item in items}
         protected=by_role.get("STOP_LOSS")=="CONFIRMED" and by_role.get("TAKE_PROFIT")=="CONFIRMED"
         return {"idempotency_key":key,"position_status":row["status"],"protected":protected,"orders":items,"missing_roles":[role for role in ("STOP_LOSS","TAKE_PROFIT") if role not in by_role]}
+
+    def record_close_manual_group(
+        self, symbol: str, side: str, *, close_client_order_id: str,
+        close_order_id: str, net_pnl: float, now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically close every OPEN Manual Demo reservation for one net position."""
+        sym = str(symbol or "").strip().upper()
+        direction = str(side or "").strip().upper()
+        client_id = str(close_client_order_id or "").strip()
+        exchange_id = str(close_order_id or "").strip()
+        try:
+            pnl = float(net_pnl)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ReservationRejected("net_pnl must be numeric and finite.") from exc
+        if not sym or direction not in {"BUY", "SELL"} or not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id) or not exchange_id or not math.isfinite(pnl):
+            raise ReservationRejected("INVALID_MANUAL_GROUP_CLOSE_INPUT")
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(
+                "SELECT * FROM risk_manual_close_events WHERE close_client_order_id=?",
+                (client_id,),
+            ).fetchone()
+            if prior:
+                closed = conn.execute(
+                    "SELECT * FROM risk_reservations WHERE symbol=? AND side=? AND execution_mode='MANUAL_DEMO' AND status='CLOSED' AND updated_ms=? ORDER BY created_ms",
+                    (sym, direction, int(prior["closed_ms"])),
+                ).fetchall()
+                conn.commit()
+                return {"status": "CLOSED", "idempotent_replay": True, "net_pnl": float(prior["net_pnl"]), "closed_reservations": [dict(item) for item in closed]}
+            rows = conn.execute(
+                "SELECT * FROM risk_reservations WHERE symbol=? AND side=? AND execution_mode='MANUAL_DEMO' AND status='OPEN' ORDER BY created_ms,idempotency_key",
+                (sym, direction),
+            ).fetchall()
+            if not rows:
+                conn.rollback()
+                raise ReservationRejected("NO_OPEN_MANUAL_POSITION_TO_CLOSE")
+            keys = [str(item["idempotency_key"]) for item in rows]
+            placeholders = ",".join("?" for _ in keys)
+            active = conn.execute(
+                f"SELECT protection_id FROM risk_protective_orders WHERE idempotency_key IN ({placeholders}) AND status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN')",
+                keys,
+            ).fetchall()
+            if active:
+                conn.rollback()
+                raise ReservationRejected("MANUAL_GROUP_PROTECTION_NOT_TERMINAL")
+            weights = [
+                float(item["filled_notional"] or (float(item["filled_quantity"]) * float(item["entry_price"])))
+                for item in rows
+            ]
+            total_weight = sum(weights)
+            if not math.isfinite(total_weight) or total_weight <= 0:
+                conn.rollback()
+                raise ReservationRejected("MANUAL_GROUP_CLOSE_HAS_NO_VERIFIED_NOTIONAL")
+            allocated = []
+            remaining = pnl
+            for index, (item, weight) in enumerate(zip(rows, weights)):
+                share = remaining if index == len(rows) - 1 else pnl * weight / total_weight
+                remaining -= share
+                conn.execute(
+                    "INSERT INTO risk_closed_trades(idempotency_key,symbol,net_pnl,closed_ms) VALUES(?,?,?,?)",
+                    (item["idempotency_key"], sym, share, ts),
+                )
+                conn.execute(
+                    "UPDATE risk_reservations SET status='CLOSED',updated_ms=? WHERE idempotency_key=? AND status='OPEN'",
+                    (ts, item["idempotency_key"]),
+                )
+                allocated.append({"idempotency_key": item["idempotency_key"], "net_pnl": share})
+            conn.execute(
+                "INSERT INTO risk_manual_close_events(close_client_order_id,symbol,side,close_order_id,net_pnl,closed_ms) VALUES(?,?,?,?,?,?)",
+                (client_id, sym, direction, exchange_id, pnl, ts),
+            )
+            closed_rows = conn.execute(
+                f"SELECT * FROM risk_reservations WHERE idempotency_key IN ({placeholders}) ORDER BY created_ms,idempotency_key",
+                keys,
+            ).fetchall()
+            conn.commit()
+            return {
+                "status": "CLOSED",
+                "idempotent_replay": False,
+                "symbol": sym,
+                "side": direction,
+                "close_order_id": exchange_id,
+                "net_pnl": pnl,
+                "allocations": allocated,
+                "closed_reservations": [dict(item) for item in closed_rows],
+            }
 
     def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None) -> dict[str, Any]:
         try:
