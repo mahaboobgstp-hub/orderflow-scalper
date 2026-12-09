@@ -529,11 +529,88 @@ class DemoOrderService:
         ])
         if bool(mode.get("dualSidePosition")):
             raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
+        manual_aggregate_protection = None
         if execution_mode != "MANUAL_DEMO":
             if abs(position_amount) > Decimal("1e-12"):
                 raise OrderRejected("A verified flat one-way Demo position is required before entry.")
             if open_orders:
                 raise OrderRejected("Existing Demo open orders must be reconciled before a new entry.")
+        elif abs(position_amount) > Decimal("1e-12"):
+            # An add-on inherits the first confirmed Manual Demo closePosition
+            # exit pair. Binance one-way mode has one net position per symbol;
+            # placing another independent closePosition pair can be rejected or
+            # create competing exits. Never add to an unprotected/ambiguous net.
+            active_rows = self.risk_ledger.get_open_positions()
+            symbol_active_rows = [
+                row for row in active_rows
+                if str(row.get("symbol") or "").upper() == sym
+                and str(row.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
+            ]
+            if any(
+                str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+                or str(row.get("status") or "").upper() != "OPEN"
+                or str(row.get("side") or "").upper() != direction
+                for row in symbol_active_rows
+            ):
+                raise OrderRejected("Manual add-on blocked: the existing symbol position has an autonomous, opposite-side, or unresolved reservation.")
+            manual_rows = [
+                row for row in symbol_active_rows
+                if str(row.get("execution_mode") or "").upper() == "MANUAL_DEMO"
+                and str(row.get("status") or "").upper() == "OPEN"
+            ]
+            aggregate_quantity = sum(
+                (self._decimal(row.get("filled_quantity", 0), "existing Manual Demo filled quantity") for row in manual_rows),
+                Decimal("0"),
+            )
+            signed_aggregate = aggregate_quantity if direction == "BUY" else -aggregate_quantity
+            aggregate_tolerance = max(Decimal("1e-10"), abs(signed_aggregate) * Decimal("1e-8"))
+            if aggregate_quantity <= 0 or abs(position_amount - signed_aggregate) > aggregate_tolerance:
+                raise OrderRejected("Manual add-on blocked: exchange net quantity does not match the existing confirmed Manual Demo reservations.")
+            owners = []
+            for row in manual_rows:
+                coverage = self.risk_ledger.protection_status(str(row["idempotency_key"]))
+                if coverage.get("protected") is True:
+                    owners.append((row, coverage))
+            if len(owners) != 1:
+                raise OrderRejected("Manual add-on blocked: exactly one confirmed aggregate SL/TP protection owner is required for the existing net position.")
+            owner_row, owner_coverage = owners[0]
+            owner_orders = owner_coverage.get("orders", [])
+            if len(owner_orders) != 2 or {item.get("role") for item in owner_orders} != {"STOP_LOSS", "TAKE_PROFIT"}:
+                raise OrderRejected("Manual add-on blocked: aggregate protection must contain one confirmed stop-loss and one confirmed take-profit.")
+            open_client_ids = {
+                str(item.get("clientOrderId") or item.get("origClientOrderId") or "")
+                for item in open_orders if isinstance(item, dict)
+            }
+            if any(item.get("status") != "CONFIRMED" or not item.get("exchange_order_id")
+                   or str(item.get("client_order_id") or "") not in open_client_ids for item in owner_orders):
+                raise OrderRejected("Manual add-on blocked: existing aggregate Algo exits are not both visible as active on Binance.")
+            verified_triggers = {}
+            for item in owner_orders:
+                expected_type = "STOP_MARKET" if item["role"] == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+                verified = await self.client.verify_protective_algo_order(
+                    symbol=sym,
+                    algo_id=str(item["exchange_order_id"]),
+                    client_algo_id=str(item["client_order_id"]),
+                    expected_side=str(item["side"]),
+                    expected_type=expected_type,
+                    expected_trigger=float(item["trigger_price"]),
+                )
+                if not verified.get("verified"):
+                    raise OrderRejected("Manual add-on blocked: existing aggregate protective exit could not be independently verified.")
+                verified_triggers[item["role"]] = self._decimal(
+                    verified["verified_values"]["trigger_price"], "existing aggregate protective trigger",
+                )
+            owner_stop = verified_triggers["STOP_LOSS"]
+            owner_take = verified_triggers["TAKE_PROFIT"]
+            if direction == "BUY" and not owner_stop < executable if False else False:
+                pass
+            manual_aggregate_protection = {
+                "owner_key": str(owner_row["idempotency_key"]),
+                "coverage": owner_coverage,
+                "stop": owner_stop,
+                "take": owner_take,
+                "quantity": aggregate_quantity,
+            }
         slip_limit = self._decimal(max_slippage_pct, "maximum slippage percentage")
         if slip_limit <= 0 or slip_limit > Decimal("2"):
             raise OrderRejected("Maximum slippage must be greater than zero and no more than 2%.")
@@ -543,6 +620,13 @@ class DemoOrderService:
         adverse = ((executable - entry) / entry * 100) if direction == "BUY" else ((entry - executable) / entry * 100)
         if adverse > slip_limit:
             raise OrderRejected("Pre-trade slippage guard rejected the executable price.")
+        if manual_aggregate_protection:
+            existing_stop = manual_aggregate_protection["stop"]
+            existing_take = manual_aggregate_protection["take"]
+            if direction == "BUY" and not existing_stop < executable < existing_take:
+                raise OrderRejected("Manual add-on blocked: executable price is outside the existing aggregate stop/target interval.")
+            if direction == "SELL" and not existing_take < executable < existing_stop:
+                raise OrderRejected("Manual add-on blocked: executable price is outside the existing aggregate target/stop interval.")
         reservation = self.reserve_entry_risk(
             idempotency_key=idempotency_key,
             client_order_id=client_order_id,
