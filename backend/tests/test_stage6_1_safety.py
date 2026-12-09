@@ -666,6 +666,32 @@ async def test_binance_algo_order_is_independently_verified(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_binance_algo_verification_falls_back_to_client_algo_id(monkeypatch):
+    client = BinanceDemoClient()
+    lookups = []
+
+    async def lookup(*, symbol, algo_id=None, client_algo_id=None):
+        lookups.append((algo_id, client_algo_id))
+        if algo_id is not None:
+            raise BinanceDemoError("Binance Demo API error for /fapi/v1/algoOrder (400)")
+        return {
+            "orderId": "987", "clientOrderId": "protect_take",
+            "symbol": "ETHUSDT", "side": "SELL",
+            "type": "TAKE_PROFIT_MARKET", "stopPrice": "1441.45",
+            "status": "NEW",
+        }
+
+    monkeypatch.setattr(client, "get_algo_order", lookup)
+    verified = await client.verify_protective_algo_order(
+        symbol="ETHUSDT", algo_id="987", client_algo_id="protect_take",
+        expected_side="SELL", expected_type="TAKE_PROFIT_MARKET",
+        expected_trigger=1441.45,
+    )
+    assert verified["verified"] is True
+    assert lookups == [("987", None), (None, "protect_take")]
+
+
+@pytest.mark.asyncio
 async def test_binance_algo_order_verification_rejects_exchange_mismatch(monkeypatch):
     client = BinanceDemoClient()
     async def lookup(**kwargs):
