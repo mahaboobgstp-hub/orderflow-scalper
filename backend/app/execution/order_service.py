@@ -433,6 +433,10 @@ class DemoOrderService:
         Any ambiguous exchange result or protection failure leaves the durable
         kill switch active. It never targets a live Binance host.
         """
+        def activate_global_halt(reason: str):
+            if execution_mode != "MANUAL_DEMO":
+                activate_global_halt(reason)
+
         sym = str(symbol or "").strip().upper()
         direction = str(side or "").strip().upper()
         qty = self._decimal(quantity, "quantity")
@@ -580,7 +584,7 @@ class DemoOrderService:
                     reason="EXECUTION_LEASE_EXPIRED_BEFORE_ORDER_SUBMISSION",
                 )
             except Exception:
-                self.risk_ledger.set_kill_switch(True, f"EXECUTION_LEASE_RELEASE_UNCONFIRMED:{idempotency_key}")
+                activate_global_halt(f"EXECUTION_LEASE_RELEASE_UNCONFIRMED:{idempotency_key}")
             raise OrderRejected("15-second execution lease expired before Binance Demo market-order submission.")
 
         # Persist the submission boundary before the network call. From this
@@ -681,14 +685,14 @@ class DemoOrderService:
         live_positions = await self.client.get_position_risk(symbol=sym)
         live_matches = [p for p in live_positions if str(p.get("symbol", "")).upper() == sym]
         if len(live_matches) != 1:
-            self.risk_ledger.set_kill_switch(True, f"PROTECTION_POSITION_SNAPSHOT_AMBIGUOUS:{idempotency_key}")
+            activate_global_halt(f"PROTECTION_POSITION_SNAPSHOT_AMBIGUOUS:{idempotency_key}")
             raise OrderRejected("Cannot attach protection without one authoritative Binance position row.")
         live_amount = self._decimal(live_matches[0].get("positionAmt", 0), "live position amount")
         expected_amount = self._decimal(position.get("filled_quantity", 0), "durable filled quantity")
         signed_expected = expected_amount if direction == "BUY" else -expected_amount
         position_tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
         if expected_amount <= 0 or abs(live_amount - signed_expected) > position_tolerance:
-            self.risk_ledger.set_kill_switch(True, f"PROTECTION_POSITION_COVERAGE_MISMATCH:{idempotency_key}")
+            activate_global_halt(f"PROTECTION_POSITION_COVERAGE_MISMATCH:{idempotency_key}")
             raise OrderRejected("Binance live position quantity does not match the filled quantity; protection coverage cannot be certified.")
         actual_entry = float(position["entry_price"])
         # Percentage exits are anchored to the authoritative weighted-average
@@ -698,7 +702,7 @@ class DemoOrderService:
             from decimal import ROUND_CEILING, ROUND_FLOOR
             tick = self._decimal(protection_filters.get("price_tick"), "Binance price tick")
             if tick <= 0:
-                self.risk_ledger.set_kill_switch(True, f"PROTECTION_TICK_UNAVAILABLE:{idempotency_key}")
+                activate_global_halt(f"PROTECTION_TICK_UNAVAILABLE:{idempotency_key}")
                 raise OrderRejected("Cannot calculate protective triggers without a valid Binance price tick.")
             actual = self._decimal(actual_entry, "authoritative average fill price")
             stop_raw = actual * (Decimal("1") - stop_pct / Decimal("100") if direction == "BUY" else Decimal("1") + stop_pct / Decimal("100"))
@@ -721,12 +725,12 @@ class DemoOrderService:
                 entry_price=actual_entry, stop_loss_price=float(stop),
             )
         except Exception:
-            self.risk_ledger.set_kill_switch(True, f"POST_FILL_STOP_REBASE_FAILED:{idempotency_key}")
+            activate_global_halt(f"POST_FILL_STOP_REBASE_FAILED:{idempotency_key}")
             raise
         if position.get("status") != "OPEN" or not math.isclose(
             float(position.get("stop_loss_price", 0)), float(stop), rel_tol=1e-9, abs_tol=1e-8
         ):
-            self.risk_ledger.set_kill_switch(True, f"POST_FILL_STOP_REBASE_UNVERIFIED:{idempotency_key}")
+            activate_global_halt(f"POST_FILL_STOP_REBASE_UNVERIFIED:{idempotency_key}")
             raise OrderRejected("Durable risk ledger did not confirm the final fill-based stop price.")
 
         protection_specs = (
@@ -779,7 +783,7 @@ class DemoOrderService:
                 finally:
                     # Fail closed, then attempt a verified reduce-only emergency close.
                     try:
-                        self.risk_ledger.set_kill_switch(True, f"PROTECTION_FAILURE:{idempotency_key}:{role}")
+                        activate_global_halt(f"PROTECTION_FAILURE:{idempotency_key}:{role}")
                         live = await self.client.get_position_risk(symbol=sym)
                         matches = [p for p in live if str(p.get("symbol", "")).upper() == sym]
                         if len(matches) != 1:
@@ -813,7 +817,7 @@ class DemoOrderService:
                                     pass
                     except Exception as close_exc:
                         try:
-                            self.risk_ledger.set_kill_switch(True, f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
+                            activate_global_halt(f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
                         except Exception:
                             pass
                         raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; persistent halt remains active: {close_exc}") from exc
