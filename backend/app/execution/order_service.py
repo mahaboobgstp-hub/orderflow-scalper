@@ -29,21 +29,23 @@ class DemoOrderService:
     def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO") -> dict:
         """Atomic service-level reservation; this does not submit an exchange order."""
         try:
-            return self.risk_ledger.reserve_entry(
-                idempotency_key=idempotency_key,
-                client_order_id=client_order_id,
-                symbol=symbol,
-                side=side,
-                quantity=quantity,
-                entry_price=entry_price,
-                stop_loss_price=stop_loss_price,
-                leverage=leverage,
-                equity=equity,
-                fee_rate=fee_rate,
-                limits=limits,
-                now_ms=now_ms,
-                execution_mode=execution_mode,
-            )
+            reservation_args = {
+                "idempotency_key": idempotency_key,
+                "client_order_id": client_order_id,
+                "symbol": symbol,
+                "side": side,
+                "quantity": quantity,
+                "entry_price": entry_price,
+                "stop_loss_price": stop_loss_price,
+                "leverage": leverage,
+                "equity": equity,
+                "fee_rate": fee_rate,
+                "limits": limits,
+                "now_ms": now_ms,
+            }
+            if execution_mode != "AUTONOMOUS_DEMO":
+                reservation_args["execution_mode"] = execution_mode
+            return self.risk_ledger.reserve_entry(**reservation_args)
         except ReservationRejected as exc:
             raise OrderRejected(str(exc)) from exc
         except sqlite3.Error as exc:
@@ -430,8 +432,8 @@ class DemoOrderService:
 
         This method is deliberately separate from place_market_order. Callers
         must feature-gate it and provide authenticated, verified account equity.
-        Any ambiguous exchange result or protection failure leaves the durable
-        kill switch active. It never targets a live Binance host.
+        Ambiguous outcomes and protection failures remain recorded per order.
+        Only autonomous execution may activate the global persistent halt. It never targets a live Binance host.
         """
         def activate_global_halt(reason: str):
             if execution_mode != "MANUAL_DEMO":
