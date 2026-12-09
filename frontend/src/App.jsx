@@ -283,7 +283,6 @@ export default function App() {
       });
       setNotice(error?.detail?.message||error?.message||"Manual Demo request failed");
       await refreshAll();
-      await refreshManualDemoStatus();
     } finally { setManualDemoBusy(false); }
   }
 
