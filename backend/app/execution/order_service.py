@@ -1226,10 +1226,13 @@ class DemoOrderService:
                     return {"status": "RELEASED", "idempotency_key": idempotency_key, "reconciled": True, "exchange_order_found": False}
                 except Exception:
                     self.mark_entry_unknown(idempotency_key)
+                row = self.risk_ledger.get_reservation(idempotency_key)
+                status = str(row.get("status") or "").upper()
 
             history = await self.client.get_all_orders(
                 symbol=symbol,
-                start_time=int(row.get("created_ms") or max(0, now_ms - 7 * 24 * 60 * 60 * 1000)),
+                start_time_ms=int(row.get("created_ms") or max(0, now_ms - 7 * 24 * 60 * 60 * 1000)),
+                end_time_ms=now_ms,
                 limit=1000,
             )
             history = history if isinstance(history, list) else []
@@ -1277,7 +1280,8 @@ class DemoOrderService:
                 tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
                 if abs(amount - signed_expected) > tolerance:
                     raise OrderRejected("Binance net position differs from known Manual Demo fills; unknown order cannot be released.")
-                if status != "UNKNOWN":
+                current_state = self.risk_ledger.get_reservation(idempotency_key)
+                if str(current_state.get("status") or "").upper() != "UNKNOWN":
                     self.mark_entry_unknown(idempotency_key)
                 self.reconcile_entry_unknown(
                     idempotency_key,
@@ -1343,7 +1347,8 @@ class DemoOrderService:
                         order_id=str(order_id),
                         now_ms=now_ms,
                     )
-            if status != "UNKNOWN":
+            current_state = self.risk_ledger.get_reservation(idempotency_key)
+            if str(current_state.get("status") or "").upper() != "UNKNOWN":
                 self.mark_entry_unknown(idempotency_key)
             self.reconcile_entry_unknown(
                 idempotency_key,
