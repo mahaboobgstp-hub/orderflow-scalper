@@ -376,6 +376,9 @@ class BinanceDemoClient:
             "type": str(row.get("type", "")).upper() == str(expected_type).upper(),
             "trigger_price": math.isfinite(actual_trigger) and math.isclose(actual_trigger, expected, rel_tol=1e-9, abs_tol=1e-10),
             "status": status in {"NEW", "ACTIVE", "WORKING"},
+            # A protective exit must close the entire one-way net position.
+            # A reduce-only order with a fixed quantity is not equivalent.
+            "close_position": str(row.get("closePosition", "")).lower() == "true",
         }
         if not all(checks.values()):
             raise BinanceDemoError("Binance protective Algo order verification failed: " + ",".join(k for k,v in checks.items() if not v))
