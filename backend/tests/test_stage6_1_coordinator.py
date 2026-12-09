@@ -1266,3 +1266,179 @@ def test_post_fill_stop_rebase_rechecks_risk_and_halts_on_breach(tmp_path):
     assert reservation["risk_cash"] > reservation["max_risk_per_trade_cash"]
     assert reservation["risk_breach_reason"]
     assert ledger.kill_switch_status()["active"] is True
+
+
+def _seed_manual_owner_with_protection(ledger, key="manual-recovery-owner", order_id="500"):
+    ledger.reserve_entry(
+        idempotency_key=key,
+        client_order_id="client_" + key,
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+    )
+    ledger.mark_submitted(key, order_id, now_ms=1001)
+    ledger.record_fill(
+        key, fill_id="fill_" + key, quantity=0.01,
+        notional=1000, order_id=order_id, now_ms=1002,
+    )
+    for role, trigger, client_id, algo_id, order_type in (
+        ("STOP_LOSS", 95000, "recovery_owner_stop", "algo-recovery-stop", "STOP_MARKET"),
+        ("TAKE_PROFIT", 105000, "recovery_owner_take", "algo-recovery-take", "TAKE_PROFIT_MARKET"),
+    ):
+        protection_id = f"{key}:{role}"
+        ledger.register_protection(
+            key, role=role, side="SELL", trigger_price=trigger,
+            client_order_id=client_id, now_ms=1003,
+        )
+        ledger.mark_protection_submitted(protection_id, algo_id, now_ms=1004)
+        ledger.confirm_protection(
+            protection_id, exchange_order_id=algo_id, exchange_status="NEW",
+            verified_values={
+                "symbol":"BTCUSDT","side":"SELL","type":order_type,
+                "trigger_price":trigger,"status":"NEW",
+            },
+            position_quantity=0.01, now_ms=1005,
+        )
+
+
+class ManualRecoveryClient(FakeDemoClient):
+    def __init__(self, *, position_amount="0", history=None, trades=None):
+        super().__init__()
+        self.position_amount = str(position_amount)
+        self.order_history = history or []
+        self.recovery_trades = trades or []
+        self.recovery_order_id = None
+
+    async def get_all_orders(self, **kwargs):
+        return self.order_history
+
+    async def get_user_trades(self, **kwargs):
+        if self.recovery_order_id is not None and str(kwargs.get("order_id")) == str(self.recovery_order_id):
+            return self.recovery_trades
+        return await super().get_user_trades(**kwargs)
+
+    async def place_stop_loss(self, **kwargs):
+        self.events.append("place_stop_loss")
+        self.open_orders.append({
+            "clientOrderId": kwargs["client_order_id"],
+            "algoId": "recovered-stop-901",
+            "status": "NEW",
+        })
+        return {"orderId":"recovered-stop-901","status":"NEW"}
+
+    async def place_take_profit(self, **kwargs):
+        self.events.append("place_take_profit")
+        self.open_orders.append({
+            "clientOrderId": kwargs["client_order_id"],
+            "algoId": "recovered-take-902",
+            "status": "NEW",
+        })
+        return {"orderId":"recovered-take-902","status":"NEW"}
+
+
+@pytest.mark.asyncio
+async def test_manual_unknown_order_absence_is_proven_without_global_halt(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-unknown-absent.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    _seed_manual_owner_with_protection(ledger)
+    ledger.reserve_entry(
+        idempotency_key="manual-unknown-absent",
+        client_order_id="manual_unknown_absent",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+    )
+    ledger.mark_entry_submission_started("manual-unknown-absent", now_ms=1006)
+    ledger.mark_entry_unknown("manual-unknown-absent", now_ms=1007)
+    client = ManualRecoveryClient(position_amount="0.01")
+    client.open_orders = [
+        {"clientOrderId":"recovery_owner_stop","algoId":"algo-recovery-stop","status":"NEW"},
+        {"clientOrderId":"recovery_owner_take","algoId":"algo-recovery-take","status":"NEW"},
+    ]
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    result = await service.reconcile_manual_demo_reservation("manual-unknown-absent")
+    assert result["status"] == "RELEASED"
+    assert result["exchange_order_found"] is False
+    assert ledger.get_reservation("manual-unknown-absent")["status"] == "RELEASED"
+    assert ledger.kill_switch_status()["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_manual_partial_addon_recovery_reuses_existing_aggregate_protection(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-partial-recovery.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    _seed_manual_owner_with_protection(ledger)
+    ledger.reserve_entry(
+        idempotency_key="manual-partial-addon",
+        client_order_id="manual_partial_addon",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+    )
+    ledger.mark_entry_submission_started("manual-partial-addon", now_ms=1006)
+    ledger.mark_entry_unknown("manual-partial-addon", now_ms=1007)
+    history = [{
+        "clientOrderId":"manual_partial_addon","orderId":601,"status":"CANCELED",
+        "executedQty":"0.005","cumQuote":"500","avgPrice":"100000",
+    }]
+    trades = [{
+        "id":9601,"orderId":601,"qty":"0.005","quoteQty":"500",
+        "price":"100000","realizedPnl":"0","commission":"0.02",
+    }]
+    client = ManualRecoveryClient(position_amount="0.015", history=history, trades=trades)
+    client.recovery_order_id = 601
+    client.open_orders = [
+        {"clientOrderId":"recovery_owner_stop","algoId":"algo-recovery-stop","status":"NEW"},
+        {"clientOrderId":"recovery_owner_take","algoId":"algo-recovery-take","status":"NEW"},
+    ]
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    result = await service.reconcile_manual_demo_reservation("manual-partial-addon")
+    assert result["status"] == "EXCHANGE_VERIFIED"
+    assert result["aggregate_quantity"] == pytest.approx(0.015)
+    assert result["protection_owner_idempotency_key"] == "manual-recovery-owner"
+    assert ledger.get_reservation("manual-partial-addon")["status"] == "OPEN"
+    assert ledger.kill_switch_status()["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_manual_first_entry_restart_recovery_restores_both_planned_exits(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-first-entry-recovery.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="manual-first-entry-recovery",
+        client_order_id="manual_first_recovery",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+    )
+    ledger.mark_entry_submission_started("manual-first-entry-recovery", now_ms=1001)
+    ledger.mark_entry_unknown("manual-first-entry-recovery", now_ms=1002)
+    for role, trigger, client_id in (
+        ("STOP_LOSS", 95000, "manual_first_recovery_stop"),
+        ("TAKE_PROFIT", 105000, "manual_first_recovery_take"),
+    ):
+        ledger.register_protection(
+            "manual-first-entry-recovery", role=role, side="SELL",
+            trigger_price=trigger, client_order_id=client_id, now_ms=1003,
+        )
+    history = [{
+        "clientOrderId":"manual_first_recovery","orderId":701,"status":"FILLED",
+        "executedQty":"0.01","cumQuote":"1000","avgPrice":"100000",
+    }]
+    trades = [{
+        "id":9701,"orderId":701,"qty":"0.01","quoteQty":"1000",
+        "price":"100000","realizedPnl":"0","commission":"0.04",
+    }]
+    client = ManualRecoveryClient(position_amount="0.01", history=history, trades=trades)
+    client.recovery_order_id = 701
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    result = await service.reconcile_manual_demo_reservation("manual-first-entry-recovery")
+    assert result["status"] == "EXCHANGE_VERIFIED"
+    assert result["aggregate_quantity"] == pytest.approx(0.01)
+    assert {item["role"] for item in result["exits"]} == {"STOP_LOSS","TAKE_PROFIT"}
+    assert all(item["close_position"] for item in result["exits"])
+    assert "place_stop_loss" in client.events
+    assert "place_take_profit" in client.events
+    assert ledger.kill_switch_status()["active"] is False
+
+
