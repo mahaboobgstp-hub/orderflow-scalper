@@ -92,9 +92,11 @@ class FakeDemoClient:
         }
 
     async def place_stop_loss(self, **kwargs):
+        self.events.append("place_stop_loss")
         return {"orderId": 201, "status": "NEW"}
 
     async def place_take_profit(self, **kwargs):
+        self.events.append("place_take_profit")
         return {"orderId": 202, "status": "NEW"}
 
     async def verify_protective_algo_order(self, **kwargs):
@@ -105,6 +107,7 @@ class FakeDemoClient:
                 "symbol": kwargs["symbol"], "side": kwargs["expected_side"],
                 "type": role_type, "trigger_price": float(kwargs["expected_trigger"]),
                 "status": "NEW", "algo_id": str(kwargs["algo_id"]),
+                "close_position": True,
             },
         }
 
@@ -165,6 +168,27 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
         "manual-existing", fill_id="manual-existing-fill",
         quantity=0.01, notional=1000, order_id="500", now_ms=1002,
     )
+    for role, trigger, client_id, algo_id, order_type in (
+        ("STOP_LOSS", 95000, "manual_existing_stop", "algo-stop-500", "STOP_MARKET"),
+        ("TAKE_PROFIT", 105000, "manual_existing_take", "algo-take-500", "TAKE_PROFIT_MARKET"),
+    ):
+        protection_id = f"manual-existing:{role}"
+        ledger.register_protection(
+            "manual-existing", role=role, side="SELL",
+            trigger_price=trigger, client_order_id=client_id, now_ms=1003,
+        )
+        ledger.mark_protection_submitted(protection_id, algo_id, now_ms=1004)
+        ledger.confirm_protection(
+            protection_id,
+            exchange_order_id=algo_id,
+            exchange_status="NEW",
+            verified_values={
+                "symbol": "BTCUSDT", "side": "SELL", "type": order_type,
+                "trigger_price": trigger, "status": "NEW",
+            },
+            position_quantity=0.01,
+            now_ms=1005,
+        )
 
     class AddOnClient(FakeDemoClient):
         async def place_market_order(self, **kwargs):
@@ -174,6 +198,10 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
 
     client = AddOnClient()
     client.position_amount = "0.01"
+    client.open_orders = [
+        {"clientOrderId": "manual_existing_stop", "algoId": "algo-stop-500", "status": "NEW"},
+        {"clientOrderId": "manual_existing_take", "algoId": "algo-take-500", "status": "NEW"},
+    ]
     service = DemoOrderService(client=client, risk_ledger=ledger)
     result = await service.execute_protected_demo_order(
         idempotency_key="manual-addon",
@@ -185,7 +213,12 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
     )
     assert result["status"] == "PROTECTED"
     assert result["protection"]["protected"] is True
+    assert result["aggregate_protection_inherited"] is True
+    assert result["aggregate_protection_owner_idempotency_key"] == "manual-existing"
+    assert result["aggregate_position_quantity"] == 0.02
     assert ledger.get_reservation("manual-addon")["status"] == "OPEN"
+    assert "place_stop_loss" not in client.events
+    assert "place_take_profit" not in client.events
     # The unrelated autonomous persistent halt is not modified by manual flow.
     assert ledger.kill_switch_status()["active"] is True
     assert "set_kill_switch" not in client.events
