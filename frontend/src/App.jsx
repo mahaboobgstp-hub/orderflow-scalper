@@ -76,6 +76,8 @@ export default function App() {
   const [manualProtectionVerification, setManualProtectionVerification] = useState(null);
   const [manualProtectionVerifyBusy, setManualProtectionVerifyBusy] = useState(false);
   const [manualReconcileBusy, setManualReconcileBusy] = useState(false);
+  const [manualDemoStatus, setManualDemoStatus] = useState(null);
+  const [manualStatusBusy, setManualStatusBusy] = useState(false);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
@@ -259,6 +261,19 @@ export default function App() {
     } finally { setBusy(false); }
   }
 
+  async function refreshManualDemoStatus() {
+    if (controlAuthStatus !== "VALID") return;
+    setManualStatusBusy(true);
+    try {
+      const result = await api("/api/demo/manual-execution/status");
+      setManualDemoStatus(result);
+    } catch {
+      // Status refresh is read-only and must not interrupt other Test Center actions.
+    } finally {
+      setManualStatusBusy(false);
+    }
+  }
+
   async function submitManualDemo() {
     setManualDemoBusy(true); setManualDemoResult(null); setManualProtectionVerification(null); setNotice("");
     try {
@@ -276,6 +291,7 @@ export default function App() {
       setManualDemoResult(result);
       setNotice(result.protection_verified ? "Manual Demo position opened and both Binance Algo protections independently verified." : "Execution response received, but protection verification is not confirmed.");
       await refreshAll();
+      await refreshManualDemoStatus();
     } catch (error) {
       setManualDemoResult({
         status:"FAILED_OR_BLOCKED",
@@ -284,11 +300,12 @@ export default function App() {
       });
       setNotice(error?.detail?.message||error?.message||"Manual Demo request failed");
       await refreshAll();
+      await refreshManualDemoStatus();
     } finally { setManualDemoBusy(false); }
   }
 
-  async function reconcileManualDemoOrder() {
-    const key = manualDemoResult?.idempotency_key || manualDemoResult?.execution?.reservation?.idempotency_key;
+  async function reconcileManualDemoOrder(keyOverride = null) {
+    const key = keyOverride || manualDemoResult?.idempotency_key || manualDemoResult?.execution?.reservation?.idempotency_key;
     if (!key) return;
     setManualReconcileBusy(true);
     setNotice("");
@@ -296,6 +313,7 @@ export default function App() {
       const result = await api(`/api/demo/manual-execution/reconcile/${encodeURIComponent(key)}`, {method:"POST"});
       setManualDemoResult(previous => ({
         ...previous,
+        idempotency_key:key,
         reconciliation:result,
         status:result.status||previous?.status,
         protection_verified:result.status==="EXCHANGE_VERIFIED",
@@ -308,12 +326,18 @@ export default function App() {
           : `Manual Demo reconciliation completed: ${result.status}.`);
       if (result.status === "EXCHANGE_VERIFIED") setManualProtectionVerification(result);
       await refreshAll();
+      await refreshManualDemoStatus();
     } catch (error) {
       setNotice(error?.detail?.message||error?.message||"Manual Demo reconciliation failed; the reservation remains isolated.");
     } finally {
       setManualReconcileBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (controlAuthStatus === "VALID") refreshManualDemoStatus();
+    else setManualDemoStatus(null);
+  }, [controlAuthStatus]);
 
   async function verifyManualDemoProtection() {
     const key = manualDemoResult?.execution?.reservation?.idempotency_key;
@@ -445,6 +469,10 @@ export default function App() {
           {manualDemoResult.idempotency_key&&!["RELEASED","CLOSED","EXCHANGE_VERIFIED"].includes(manualDemoResult.status)&&<button className="btn secondary wide" onClick={reconcileManualDemoOrder} disabled={manualReconcileBusy||busy}>{manualReconcileBusy?"Reconciling this order…":"Reconcile This Manual Demo Order"}</button>}
           {manualProtectionVerification&&<pre className="diagnostic">{JSON.stringify(manualProtectionVerification,null,2)}</pre>}
           <pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
+        <div className="panel-title"><h3>Pending Manual Demo Orders</h3><button className="btn secondary" onClick={refreshManualDemoStatus} disabled={manualStatusBusy||controlAuthStatus!=="VALID"}>{manualStatusBusy?"Refreshing…":"Refresh Status"}</button></div>
+        {manualDemoStatus?.manual_orders?.filter(order=>order.order_reconciliation_required).length
+          ? manualDemoStatus.manual_orders.filter(order=>order.order_reconciliation_required).map(order=><div className="list-row" key={order.idempotency_key}><div><b>{order.symbol} · {order.side}</b><div className="subtle">{order.status} · filled {order.filled_quantity||0}</div></div><button className="btn secondary" onClick={()=>reconcileManualDemoOrder(order.idempotency_key)} disabled={manualReconcileBusy||busy}>{manualReconcileBusy?"Reconciling…":"Reconcile"}</button></div>)
+          : <p className="subtle">{manualDemoStatus?"No pending Manual Demo orders require reconciliation.":"Connect the Control API token and refresh to inspect pending Manual Demo orders."}</p>}
       </div>
       <div className="panel"><div className="panel-title"><h2>Nine-Layer Decision Trace</h2><span className="subtle">Latest autonomous runtime decision</span></div>
         {!last?<div className="empty-state">No runtime decision trace is available yet.</div>:<>
