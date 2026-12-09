@@ -1254,6 +1254,7 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         raise HTTPException(status_code=423, detail="Manual execution is restricted to the exact Binance Futures Demo host.")
     symbol = request.symbol.upper()
     side = request.side.upper()
+    idempotency_key = None
     try:
         timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
         book, filters, account = await asyncio.wait_for(asyncio.gather(
@@ -1386,12 +1387,21 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
     except HTTPException:
         raise
     except (OrderRejected, BinanceDemoError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        detail = {"message": str(exc)}
+        if idempotency_key:
+            detail["idempotency_key"] = idempotency_key
+        raise HTTPException(status_code=409, detail=detail) from exc
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail="Binance Demo preflight timed out; no order should be assumed submitted.") from exc
+        detail = {"message": "Binance Demo preflight timed out; no order should be assumed submitted."}
+        if idempotency_key:
+            detail["idempotency_key"] = idempotency_key
+        raise HTTPException(status_code=504, detail=detail) from exc
     except Exception as exc:
         logger.exception("Manual Binance Demo execution failed; per-order outcome remains subject to reconciliation")
-        raise HTTPException(status_code=503, detail="Manual Demo execution failed; inspect this order's exchange outcome before retrying.") from exc
+        detail = {"message": "Manual Demo execution failed; inspect this order's exchange outcome before retrying."}
+        if idempotency_key:
+            detail["idempotency_key"] = idempotency_key
+        raise HTTPException(status_code=503, detail=detail) from exc
 
 @app.post("/api/demo/manual-execution/batch")
 async def manual_demo_execution_batch(
