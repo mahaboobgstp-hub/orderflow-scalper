@@ -1408,6 +1408,22 @@ class DemoOrderService:
         close_client_order_id: str,
         now_ms: int | None = None,
     ) -> dict:
+        row = self.risk_ledger.get_reservation(idempotency_key)
+        lock = self._manual_exchange_state_lock if row and str(row.get("execution_mode") or "").upper() == "MANUAL_DEMO" else self._exchange_state_lock
+        async with lock:
+            return await self._close_protected_demo_position_locked(
+                idempotency_key,
+                close_client_order_id=close_client_order_id,
+                now_ms=now_ms,
+            )
+
+    async def _close_protected_demo_position_locked(
+        self,
+        idempotency_key: str,
+        *,
+        close_client_order_id: str,
+        now_ms: int | None = None,
+    ) -> dict:
         """Close a verified protected Demo position, reconcile fills and persist net P&L."""
         row = self.risk_ledger.get_reservation(idempotency_key)
         if not row or row.get("status") != "OPEN":
