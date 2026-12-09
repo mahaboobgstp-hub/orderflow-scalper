@@ -422,6 +422,10 @@ class SQLiteRiskLedger:
                 if same_symbol_notional + exposure > single_notional_limit:
                     conn.rollback()
                     raise ReservationRejected("AGGREGATE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
+                same_symbol_risk = sum(self._active_totals(row)[1] for row in same_symbol)
+                if same_symbol_risk + risk > open_risk_limit:
+                    conn.rollback()
+                    raise ReservationRejected("AGGREGATE_POSITION_RISK_LIMIT_EXCEEDED")
             active_notional = sum(self._active_totals(row)[0] for row in active)
             active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
