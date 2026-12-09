@@ -554,6 +554,7 @@ class DemoOrderService:
             leverage=float(lev),
             equity=float(wallet),
             limits=limits,
+            execution_mode=execution_mode,
         )
         if reservation.get("status") != "RESERVED":
             raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
