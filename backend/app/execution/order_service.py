@@ -21,6 +21,10 @@ class DemoOrderService:
     def __init__(self, *, client=None, risk_ledger=None):
         self.client = client or BinanceDemoClient()
         self.risk_ledger = risk_ledger or SQLiteRiskLedger()
+        # Serialize account-wide reconciliation against the entry-to-protection
+        # critical section. A private-stream reconnect must never inspect a
+        # freshly filled position between its fill and durable SL/TP confirmation.
+        self._exchange_state_lock = asyncio.Lock()
 
     def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None) -> dict:
         """Atomic service-level reservation; this does not submit an exchange order."""
@@ -358,6 +362,47 @@ class DemoOrderService:
         return self._risk_action("protection_status", idempotency_key)
 
     async def execute_protected_demo_order(
+        self,
+        *,
+        idempotency_key: str,
+        client_order_id: str,
+        symbol: str,
+        side: str,
+        quantity: float,
+        entry_price: float,
+        stop_loss_price: float,
+        take_profit_price: float,
+        stop_loss_pct: float | None = None,
+        take_profit_pct: float | None = None,
+        leverage: float,
+        equity: float,
+        limits: RiskLimits = RiskLimits(),
+        max_slippage_pct: float = 0.2,
+        preflight_timeout_seconds: float = 8.0,
+        submission_deadline_ms: int | None = None,
+    ) -> dict:
+        """Run the full entry/fill/SL/TP lifecycle under the shared state lock."""
+        async with self._exchange_state_lock:
+            return await self._execute_protected_demo_order_locked(
+                idempotency_key=idempotency_key,
+                client_order_id=client_order_id,
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                entry_price=entry_price,
+                stop_loss_price=stop_loss_price,
+                take_profit_price=take_profit_price,
+                stop_loss_pct=stop_loss_pct,
+                take_profit_pct=take_profit_pct,
+                leverage=leverage,
+                equity=equity,
+                limits=limits,
+                max_slippage_pct=max_slippage_pct,
+                preflight_timeout_seconds=preflight_timeout_seconds,
+                submission_deadline_ms=submission_deadline_ms,
+            )
+
+    async def _execute_protected_demo_order_locked(
         self,
         *,
         idempotency_key: str,
@@ -1016,6 +1061,11 @@ class DemoOrderService:
         }
 
     async def reconcile_persisted_state(self) -> dict:
+        """Serialize REST reconciliation against in-flight protected entries."""
+        async with self._exchange_state_lock:
+            return await self._reconcile_persisted_state_locked()
+
+    async def _reconcile_persisted_state_locked(self) -> dict:
         """Reconcile durable reservations and protections against Binance Demo.
 
         This is read/limited-cancel reconciliation only. It never opens a new
