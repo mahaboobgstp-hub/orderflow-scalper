@@ -641,6 +641,37 @@ class DemoOrderService:
         if reservation.get("status") != "RESERVED":
             raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
 
+        manual_protection_plan_ids = {}
+        if execution_mode == "MANUAL_DEMO" and not manual_aggregate_protection:
+            planned_exit_side = "SELL" if direction == "BUY" else "BUY"
+            for role, trigger, suffix in (
+                ("STOP_LOSS", float(stop), "STOP"),
+                ("TAKE_PROFIT", float(take), "TAKE"),
+            ):
+                protection_id = f"{idempotency_key}:{role}"
+                protection_client_id = f"{client_order_id[:30]}_{suffix}"
+                try:
+                    self.register_protection(
+                        idempotency_key, role=role, side=planned_exit_side,
+                        trigger_price=trigger, client_order_id=protection_client_id,
+                    )
+                    manual_protection_plan_ids[role] = protection_id
+                except Exception as exc:
+                    for planned_id in manual_protection_plan_ids.values():
+                        try:
+                            self.mark_protection_failed(planned_id, reason="PRE_SUBMISSION_PROTECTION_PLAN_FAILED")
+                        except Exception:
+                            pass
+                    self.release_entry_pre_submission(idempotency_key, reason="PRE_SUBMISSION_PROTECTION_PLAN_FAILED")
+                    raise OrderRejected("Manual Demo protective exit plan could not be durably recorded before order submission.") from exc
+
+        def abandon_manual_protection_plans(reason):
+            for planned_id in manual_protection_plan_ids.values():
+                try:
+                    self.mark_protection_failed(planned_id, reason=reason)
+                except Exception:
+                    pass
+
         try:
             # Leverage configuration is not an order submission. A timeout here
             # is a safe pre-submission rejection and may release this reservation.
@@ -651,6 +682,7 @@ class DemoOrderService:
             if int(leverage_ack.get("leverage", 0)) != int(lev):
                 raise OrderRejected("Binance Demo leverage acknowledgement did not match the requested leverage.")
         except Exception as exc:
+            abandon_manual_protection_plans("LEVERAGE_PREFLIGHT_FAILED_BEFORE_ORDER_SUBMISSION")
             try:
                 self.release_entry_pre_submission(
                     idempotency_key, reason="LEVERAGE_PREFLIGHT_FAILED_BEFORE_ORDER_SUBMISSION",
@@ -663,6 +695,7 @@ class DemoOrderService:
         # before the exchange submission boundary. A timeout here is proven
         # pre-submission, so release only through the ledger's proof-gated path.
         if submission_deadline_ms is not None and int(time.time() * 1000) > int(submission_deadline_ms):
+            abandon_manual_protection_plans("EXECUTION_LEASE_EXPIRED_BEFORE_ORDER_SUBMISSION")
             try:
                 self.release_entry_pre_submission(
                     idempotency_key,
