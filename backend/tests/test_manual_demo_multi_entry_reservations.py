@@ -113,6 +113,8 @@ def test_manual_demo_rejects_add_on_while_same_symbol_order_is_unresolved(ledger
         ledger.mark_submitted(first["idempotency_key"], f"exchange-{state}", now_ms=NOW + 1)
     if state == "UNKNOWN":
         ledger.mark_unknown(first["idempotency_key"], now_ms=NOW + 2)
+        # Isolate the reservation-state assertion from the ledger-wide halt behavior.
+        ledger.set_kill_switch(False, "TEST_CONTINUES_TO_ASSERT_SYMBOL_LOCK", now_ms=NOW + 3)
     if state == "PARTIAL":
         ledger.record_fill(
             first["idempotency_key"],
