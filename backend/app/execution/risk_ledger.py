@@ -853,7 +853,8 @@ class SQLiteRiskLedger:
             if breaches:
                 reason=",".join(breaches)[:150]
                 conn.execute("UPDATE risk_reservations SET risk_breach_reason=? WHERE idempotency_key=?",(reason,key))
-                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",("RECONCILIATION_RISK_BREACH:"+reason,ts))
+                if row["execution_mode"] != "MANUAL_DEMO":
+                    conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",("RECONCILIATION_RISK_BREACH:"+reason,ts))
             conn.commit()
             result = dict(conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?",(key,)).fetchone())
             result["risk_breach"] = breaches
@@ -922,10 +923,11 @@ class SQLiteRiskLedger:
             if breaches:
                 reason = ",".join(breaches)[:150]
                 conn.execute("UPDATE risk_reservations SET risk_breach_reason=? WHERE idempotency_key=?", (reason, key))
-                conn.execute(
-                    "UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",
-                    ("POST_FILL_STOP_REBASE_RISK_BREACH:" + reason, ts),
-                )
+                if row["execution_mode"] != "MANUAL_DEMO":
+                    conn.execute(
+                        "UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",
+                        ("POST_FILL_STOP_REBASE_RISK_BREACH:" + reason, ts),
+                    )
                 conn.commit()
                 raise ReservationRejected("POST_FILL_STOP_REBASE_RISK_BREACH:" + reason)
             conn.commit()
@@ -952,7 +954,8 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("PROTECTION_REQUIRES_CONFIRMED_OPEN_POSITION")
             expected_side = "SELL" if row["side"]=="BUY" else "BUY"
             def fail_protection(reason):
-                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"INVALID_PROTECTION_PLAN:{key}:{reason}"[:160],ts))
+                if row["execution_mode"] != "MANUAL_DEMO":
+                    conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"INVALID_PROTECTION_PLAN:{key}:{reason}"[:160],ts))
                 conn.commit()
                 raise ReservationRejected(reason)
             if direction != expected_side:
@@ -978,7 +981,8 @@ class SQLiteRiskLedger:
             try:
                 conn.execute("INSERT INTO risk_protective_orders(protection_id,idempotency_key,role,side,trigger_price,client_order_id,status,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?)",(protection_id,key,protection_role,direction,trigger,client_id,"PLANNED",ts,ts))
             except sqlite3.IntegrityError as exc:
-                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTION_ID_CONFLICT:{protection_id}"[:160],ts))
+                if row["execution_mode"] != "MANUAL_DEMO":
+                    conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTION_ID_CONFLICT:{protection_id}"[:160],ts))
                 conn.commit()
                 raise ReservationRejected("PROTECTIVE_CLIENT_ORDER_ID_ALREADY_USED") from exc
             conn.commit()
@@ -998,7 +1002,9 @@ class SQLiteRiskLedger:
             try:
                 conn.execute("UPDATE risk_protective_orders SET status='SUBMITTED',exchange_order_id=?,updated_ms=? WHERE protection_id=?",(order_id,ts,protection_id))
             except sqlite3.IntegrityError as exc:
-                conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTION_EXCHANGE_ID_CONFLICT:{protection_id}"[:160],ts))
+                position=conn.execute("SELECT r.execution_mode FROM risk_reservations r JOIN risk_protective_orders p ON p.idempotency_key=r.idempotency_key WHERE p.protection_id=?",(protection_id,)).fetchone()
+                if position is None or position["execution_mode"] != "MANUAL_DEMO":
+                    conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",(f"PROTECTION_EXCHANGE_ID_CONFLICT:{protection_id}"[:160],ts))
                 conn.commit()
                 raise ReservationRejected("PROTECTIVE_EXCHANGE_ORDER_ID_ALREADY_USED") from exc
             conn.commit()
@@ -1174,7 +1180,7 @@ class SQLiteRiskLedger:
                 halt_reasons.append("DAILY_LOSS_PLUS_OPEN_RISK_LIMIT_REACHED")
             if consecutive >= int(row["max_consecutive_losses"]):
                 halt_reasons.append("MAX_CONSECUTIVE_LOSSES_REACHED")
-            if halt_reasons:
+            if halt_reasons and row["execution_mode"] != "MANUAL_DEMO":
                 conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason=?,updated_ms=? WHERE singleton_id=1",("CLOSED_TRADE_RISK_HALT:"+",".join(halt_reasons)[:150],ts))
             conn.commit()
         return {"idempotency_key":key,"symbol":row["symbol"],"net_pnl":pnl,"closed_ms":ts,"status":"CLOSED","risk_halt":bool(halt_reasons),"risk_halt_reasons":halt_reasons}
