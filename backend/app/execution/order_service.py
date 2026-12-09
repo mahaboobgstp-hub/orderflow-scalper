@@ -957,6 +957,11 @@ class DemoOrderService:
             "order": final_order,
             "reservation": self.risk_ledger.get_reservation(idempotency_key),
             "protection": coverage,
+            "aggregate_protection_inherited": bool(manual_aggregate_protection),
+            "aggregate_protection_owner_idempotency_key": (
+                manual_aggregate_protection["owner_key"] if manual_aggregate_protection else idempotency_key
+            ),
+            "aggregate_position_quantity": float(expected_position_amount),
         }
 
     async def close_protected_demo_position(
