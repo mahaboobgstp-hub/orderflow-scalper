@@ -219,6 +219,11 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
     assert ledger.get_reservation("manual-addon")["status"] == "OPEN"
     assert "place_stop_loss" not in client.events
     assert "place_take_profit" not in client.events
+    exchange_verification = await service.verify_manual_aggregate_protection("manual-addon")
+    assert exchange_verification["status"] == "EXCHANGE_VERIFIED"
+    assert exchange_verification["aggregate_quantity"] == 0.02
+    assert exchange_verification["protection_owner_idempotency_key"] == "manual-existing"
+    assert all(exit_order["close_position"] for exit_order in exchange_verification["exits"])
     # The unrelated autonomous persistent halt is not modified by manual flow.
     assert ledger.kill_switch_status()["active"] is True
     assert "set_kill_switch" not in client.events
