@@ -26,6 +26,13 @@ class BinanceDemoClient:
         self._server_time_offset_ms = 0
         self._server_time_synced_at = 0.0
         self._time_sync_lock = asyncio.Lock()
+        # Futures exchangeInfo is large and changes infrequently. Cache it so
+        # symbol validation and protection-filter lookup in one preflight do
+        # not issue duplicate full-market REST requests.
+        self._exchange_info_cache: dict | None = None
+        self._exchange_info_cached_at = 0.0
+        self._exchange_info_cache_ttl_seconds = 60.0
+        self._exchange_info_lock = asyncio.Lock()
 
     def _require_credentials(self):
         if not self.api_key or not self.api_secret:
@@ -184,7 +191,22 @@ class BinanceDemoClient:
         return response.json()
 
     async def get_exchange_info(self) -> dict:
-        return await self._public_get("/fapi/v1/exchangeInfo")
+        """Return validated Futures exchange metadata with a short TTL cache."""
+        now = time.monotonic()
+        cached = self._exchange_info_cache
+        if cached is not None and now - self._exchange_info_cached_at < self._exchange_info_cache_ttl_seconds:
+            return cached
+        async with self._exchange_info_lock:
+            now = time.monotonic()
+            cached = self._exchange_info_cache
+            if cached is not None and now - self._exchange_info_cached_at < self._exchange_info_cache_ttl_seconds:
+                return cached
+            payload = await self._public_get("/fapi/v1/exchangeInfo")
+            if not isinstance(payload, dict) or not isinstance(payload.get("symbols"), list):
+                raise BinanceDemoError("Binance Demo exchange-info response is invalid.")
+            self._exchange_info_cache = payload
+            self._exchange_info_cached_at = time.monotonic()
+            return payload
 
     async def get_symbol_price(self, symbol: str) -> dict:
         return await self._public_get(
