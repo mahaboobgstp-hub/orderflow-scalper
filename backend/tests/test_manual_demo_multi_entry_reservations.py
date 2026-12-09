@@ -197,6 +197,33 @@ def test_manual_demo_add_on_obeys_aggregate_symbol_notional_cap(ledger):
         )
 
 
+def test_manual_group_close_is_atomic_and_idempotent(ledger):
+    _open_manual(ledger, "manual-group-close-a", notional=1000)
+    _open_manual(ledger, "manual-group-close-b", notional=2000)
+    result = ledger.record_close_manual_group(
+        "BTCUSDT", "BUY",
+        close_client_order_id="manual_group_close_1",
+        close_order_id="exchange_close_1",
+        net_pnl=30,
+        now_ms=NOW + 20,
+    )
+    assert result["status"] == "CLOSED"
+    assert result["idempotent_replay"] is False
+    assert len(result["closed_reservations"]) == 2
+    assert {row["status"] for row in result["closed_reservations"]} == {"CLOSED"}
+    assert sum(item["net_pnl"] for item in result["allocations"]) == pytest.approx(30)
+
+    replay = ledger.record_close_manual_group(
+        "BTCUSDT", "BUY",
+        close_client_order_id="manual_group_close_1",
+        close_order_id="exchange_close_1",
+        net_pnl=30,
+        now_ms=NOW + 20,
+    )
+    assert replay["idempotent_replay"] is True
+    assert len(replay["closed_reservations"]) == 2
+
+
 def test_manual_demo_add_on_obeys_aggregate_symbol_risk_cap(ledger):
     limits = RiskLimits(
         max_position_notional_pct=50,
