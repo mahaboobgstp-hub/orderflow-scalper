@@ -11,6 +11,7 @@ from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoErro
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
+from app.execution.manual_demo_reconciliation_worker import ManualDemoReconciliationWorker
 from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
@@ -385,6 +386,13 @@ async def lifespan(app: FastAPI):
                 app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
+            # Manual Demo has its own order-scoped lifecycle reconciler. Its
+            # unresolved rows must not be folded into autonomous global halt logic.
+            try:
+                app.state.manual_demo_reconciliation = await app.state.demo_order_service.reconcile_all_manual_demo_reservations()
+            except Exception:
+                logger.exception("Manual Demo private-event reconciliation failed")
+                app.state.manual_demo_reconciliation = {"attempted": True, "complete": False}
             if result.get("complete") is not True:
                 app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
             return result
@@ -395,6 +403,12 @@ async def lifespan(app: FastAPI):
         client=app.state.demo_order_service.client,
         on_reconcile=reconcile_after_private_event,
     )
+    app.state.manual_demo_reconciliation_worker = ManualDemoReconciliationWorker(
+        order_service=app.state.demo_order_service,
+    )
+    app.state.manual_demo_reconciliation = {
+        "attempted": False, "complete": False, "reason": "WORKER_NOT_STARTED",
+    }
     app.state.phase6_risk_engine=Phase6RiskEngine(ledger=app.state.demo_risk_ledger)
     # Reconcile exchange-side state only through the strict Binance Demo client.
     # Any unavailable credentials or mismatch leaves the durable kill switch on.
@@ -576,6 +590,7 @@ async def lifespan(app: FastAPI):
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         if app.state.demo_risk_storage_ready and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
             await app.state.binance_user_data_monitor.start()
+            await app.state.manual_demo_reconciliation_worker.start()
 
         # Restore only an unexpired session that the operator explicitly
         # started. This runs after durable-ledger recovery and Binance Demo
@@ -626,6 +641,8 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        try: await app.state.manual_demo_reconciliation_worker.stop()
+        except Exception: logger.exception("Manual Demo reconciliation worker shutdown error")
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
         if absorption_probe_task is not None:
