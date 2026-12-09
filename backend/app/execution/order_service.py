@@ -692,11 +692,33 @@ class DemoOrderService:
             raise OrderRejected("Cannot attach protection without one authoritative Binance position row.")
         live_amount = self._decimal(live_matches[0].get("positionAmt", 0), "live position amount")
         expected_amount = self._decimal(position.get("filled_quantity", 0), "durable filled quantity")
+        if execution_mode == "MANUAL_DEMO":
+            # Binance one-way mode exposes the net symbol quantity, not the
+            # quantity of the latest reservation. Sum every confirmed manual
+            # reservation for this symbol and direction before certifying coverage.
+            active_rows = self.risk_ledger.get_open_positions()
+            symbol_rows = [
+                row for row in active_rows
+                if str(row.get("symbol") or "").upper() == sym
+                and str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
+                and str(row.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
+            ]
+            if any(
+                str(row.get("status") or "").upper() != "OPEN"
+                or str(row.get("side") or "").upper() != direction
+                for row in symbol_rows
+            ):
+                raise OrderRejected("Manual Demo symbol has an unresolved or opposite-direction reservation; aggregate protection is not certifiable.")
+            expected_amount = sum(
+                (self._decimal(row.get("filled_quantity", 0), "manual filled quantity") for row in symbol_rows),
+                Decimal("0"),
+            )
         signed_expected = expected_amount if direction == "BUY" else -expected_amount
         position_tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
         if expected_amount <= 0 or abs(live_amount - signed_expected) > position_tolerance:
             activate_global_halt(f"PROTECTION_POSITION_COVERAGE_MISMATCH:{idempotency_key}")
-            raise OrderRejected("Binance live position quantity does not match the filled quantity; protection coverage cannot be certified.")
+            raise OrderRejected("Binance live net position quantity does not match the aggregate durable filled quantity; protection coverage cannot be certified.")
+        expected_position_amount = expected_amount
         actual_entry = float(position["entry_price"])
         # Percentage exits are anchored to the authoritative weighted-average
         # trade fill, not the pre-entry quote. Both manual and autonomous paths
@@ -792,7 +814,7 @@ class DemoOrderService:
                         if len(matches) != 1:
                             raise OrderRejected("Emergency close could not establish a unique exchange position.")
                         amount = self._decimal(matches[0].get("positionAmt", 0), "emergency position amount")
-                        expected_amount = self._decimal(position.get("filled_quantity", 0), "filled quantity")
+                        expected_amount = expected_position_amount
                         signed_expected = expected_amount if direction == "BUY" else -expected_amount
                         tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
                         if abs(amount - signed_expected) > tolerance:
