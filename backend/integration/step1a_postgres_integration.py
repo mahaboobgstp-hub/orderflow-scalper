@@ -1,19 +1,26 @@
 """Real PostgreSQL integration tests for the Step 1A reservation migration.
 
 Runs only against the disposable PostgreSQL service started by GitHub Actions.
-It creates the prerequisite ledger schema from the repository migration, adds the
-execution_mode column introduced by the preceding migration, then applies Step 1A.
+Applies the repository's base ledger and lifecycle migrations before the Manual
+Demo isolation and Step 1A migrations. Position state is advanced through the
+same transactional RPC used by the backend, never by direct status updates.
 """
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
+
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = ROOT / "supabase/migrations/20261203043232_stage6_1_demo_risk_ledger.sql"
-STEP_1A = ROOT / "supabase/migrations/20261209150000_manual_demo_same_direction_reservations.sql"
+MIGRATIONS = ROOT / "supabase/migrations"
+BASE = MIGRATIONS / "20261203043232_stage6_1_demo_risk_ledger.sql"
+LIFECYCLE = MIGRATIONS / "20261203050000_stage6_1_lifecycle_transition_rpc.sql"
+MANUAL_ISOLATION = MIGRATIONS / "20261209120000_isolate_manual_demo_from_autonomous_kill_switch.sql"
+STEP_1A = MIGRATIONS / "20261209150000_manual_demo_same_direction_reservations.sql"
 DSN = os.environ["TEST_DATABASE_URL"]
+NOW_MS = 1796800000000
 
 
 def connect():
@@ -26,6 +33,8 @@ def run_sql_file(path):
 
 
 def setup():
+    # Supabase roles are represented locally so the migration's grants and
+    # privilege assertions are exercised against a real PostgreSQL catalog.
     with connect() as conn:
         conn.execute("""
         do $$ begin
@@ -35,12 +44,8 @@ def setup():
         end $$;
         """)
     run_sql_file(BASE)
-    with connect() as conn:
-        conn.execute("""
-          alter table public.execution_risk_reservations
-          add column if not exists execution_mode text not null default 'AUTONOMOUS_DEMO'
-          check (execution_mode in ('AUTONOMOUS_DEMO','MANUAL_DEMO'));
-        """)
+    run_sql_file(LIFECYCLE)
+    run_sql_file(MANUAL_ISOLATION)
     run_sql_file(STEP_1A)
 
 
@@ -53,7 +58,7 @@ def payload(key, symbol="BTCUSDT", side="BUY", qty=10, entry=100, mode="MANUAL_D
         "fee_rate": 0.0004, "equity": 10000, "leverage": 2,
         "execution_mode": mode, "max_position_notional_pct": 50,
         "max_risk_per_trade_pct": 0.5, "max_leverage": 20,
-        "now_ms": 1796800000000,
+        "now_ms": NOW_MS,
     }
 
 
@@ -62,18 +67,37 @@ def reserve(p):
         conn.execute("set role service_role")
         return conn.execute(
             "select public.execution_risk_reserve_entry(%s::jsonb) as result",
-            (psycopg.types.json.Jsonb(p),),
+            (Jsonb(p),),
+        ).fetchone()["result"]
+
+
+def transition(p):
+    with connect() as conn:
+        conn.execute("set role service_role")
+        return conn.execute(
+            "select public.execution_risk_transition(%s::jsonb) as result",
+            (Jsonb(p),),
         ).fetchone()["result"]
 
 
 def promote_to_open(key):
+    # Use the same fill transition the backend uses. This exercises the
+    # reservation -> fill -> OPEN path and its database-side risk checks.
     with connect() as conn:
-        conn.execute("""
-          update public.execution_risk_reservations
-          set status='OPEN', filled_quantity=quantity,
-              filled_notional=notional, filled_risk_cash=risk_cash
-          where idempotency_key=%s
-        """, (key,))
+        row = conn.execute(
+            "select quantity, notional from public.execution_risk_reservations where idempotency_key=%s",
+            (key,),
+        ).fetchone()
+    assert row is not None, f"Missing reservation {key}"
+    return transition({
+        "action": "record_fill",
+        "key": key,
+        "fill_id": "fill_" + key,
+        "quantity": row["quantity"],
+        "notional": row["notional"],
+        "order_id": "exchange_" + key,
+        "now_ms": NOW_MS + 1,
+    })
 
 
 def expect_error(p, expected):
@@ -86,20 +110,28 @@ def expect_error(p, expected):
 
 
 def test_same_direction_addon_and_idempotency():
-    first = payload("same_a")
-    one = reserve(first)
+    one = reserve(payload("same_a"))
     assert one["execution_mode"] == "MANUAL_DEMO"
-    promote_to_open("same_a")
+    assert promote_to_open("same_a")["status"] == "OPEN"
+
     two_payload = payload("same_b", qty=10)
     two = reserve(two_payload)
     assert two["status"] == "RESERVED"
     assert reserve(two_payload)["idempotency_key"] == "same_b"
 
+    with connect() as conn:
+        totals = conn.execute("""
+          select count(*) as positions, sum(filled_notional) as aggregate_notional
+          from public.execution_risk_reservations
+          where symbol='BTCUSDT' and execution_mode='MANUAL_DEMO' and status='OPEN'
+        """).fetchone()
+    assert totals["positions"] == 1, "Only the first entry has been filled"
+    assert totals["aggregate_notional"] == 1000.0
+
 
 def test_aggregate_position_cap():
-    first = payload("cap_a", symbol="CAPUSDT", qty=30)
-    reserve(first)
-    promote_to_open("cap_a")
+    reserve(payload("cap_a", symbol="CAPUSDT", qty=30))
+    assert promote_to_open("cap_a")["status"] == "OPEN"
     # Existing $3,000 + proposed $2,500 exceeds the $5,000 aggregate cap.
     expect_error(payload("cap_b", symbol="CAPUSDT", qty=25),
                  "AGGREGATE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
@@ -107,25 +139,37 @@ def test_aggregate_position_cap():
 
 def test_opposite_direction_is_rejected():
     reserve(payload("opposite_a", symbol="OPPUSDT"))
-    promote_to_open("opposite_a")
+    assert promote_to_open("opposite_a")["status"] == "OPEN"
     expect_error(payload("opposite_b", symbol="OPPUSDT", side="SELL"),
                  "SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT")
 
 
-def test_unresolved_same_symbol_reservation_is_rejected():
+def test_unresolved_same_symbol_reservation_is_rejected_and_isolated():
     reserve(payload("unknown_a", symbol="UNKUSDT"))
+    unknown = transition({
+        "action": "mark_unknown", "key": "unknown_a", "now_ms": NOW_MS + 2,
+    })
+    assert unknown["status"] == "UNKNOWN"
+
+    # A different symbol can still be reserved in Manual Demo; the unknown
+    # order must not flip the autonomous engine's persistent global switch.
+    unrelated = reserve(payload("unrelated_a", symbol="OTHERUSDT"))
+    assert unrelated["status"] == "RESERVED"
     with connect() as conn:
-        conn.execute("update public.execution_risk_reservations set status='UNKNOWN' where idempotency_key='unknown_a'")
+        control = conn.execute(
+            "select kill_switch_active, kill_switch_reason from public.execution_risk_control_state where singleton_id=1"
+        ).fetchone()
+    assert control["kill_switch_active"] is True
+    assert control["kill_switch_reason"] == "SAFE_DEFAULT_UNINITIALIZED"
+
     expect_error(payload("unknown_b", symbol="UNKUSDT"),
                  "SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT")
 
 
 def test_autonomous_same_symbol_reservation_is_rejected():
-    reserve(payload("auto_a", symbol="AUTUSDT", mode="MANUAL_DEMO"))
-    promote_to_open("auto_a")
-    # Change mode to autonomous to model a pre-existing autonomous reservation.
-    with connect() as conn:
-        conn.execute("update public.execution_risk_reservations set execution_mode='AUTONOMOUS_DEMO' where idempotency_key='auto_a'")
+    transition({"action": "set_kill_switch", "active": False, "now_ms": NOW_MS})
+    reserve(payload("auto_a", symbol="AUTUSDT", mode="AUTONOMOUS_DEMO"))
+    assert promote_to_open("auto_a")["status"] == "OPEN"
     expect_error(payload("auto_b", symbol="AUTUSDT"),
                  "SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT")
 
@@ -139,6 +183,7 @@ def test_concurrent_reservations_are_serialized():
             if "SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT" in str(exc):
                 return "blocked"
             raise
+
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(attempt, ["race_a", "race_b"]))
     assert sorted(results) == ["accepted", "blocked"], results
@@ -163,7 +208,7 @@ if __name__ == "__main__":
         test_same_direction_addon_and_idempotency,
         test_aggregate_position_cap,
         test_opposite_direction_is_rejected,
-        test_unresolved_same_symbol_reservation_is_rejected,
+        test_unresolved_same_symbol_reservation_is_rejected_and_isolated,
         test_autonomous_same_symbol_reservation_is_rejected,
         test_concurrent_reservations_are_serialized,
         test_service_role_only_execute_permission,
