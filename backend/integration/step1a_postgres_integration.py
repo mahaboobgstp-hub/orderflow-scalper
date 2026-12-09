@@ -273,9 +273,18 @@ def test_service_role_only_execute_permission():
                  has_function_privilege('anon',
                    'public.execution_risk_reserve_entry(jsonb)','EXECUTE') as anon_ok,
                  has_function_privilege('authenticated',
-                   'public.execution_risk_reserve_entry(jsonb)','EXECUTE') as auth_ok
+                   'public.execution_risk_reserve_entry(jsonb)','EXECUTE') as auth_ok,
+                 has_function_privilege('service_role',
+                   'public.execution_risk_close_manual_group(jsonb)','EXECUTE') as close_service_ok,
+                 has_function_privilege('anon',
+                   'public.execution_risk_close_manual_group(jsonb)','EXECUTE') as close_anon_ok,
+                 has_function_privilege('authenticated',
+                   'public.execution_risk_close_manual_group(jsonb)','EXECUTE') as close_auth_ok
         """).fetchone()
-    assert row == {"service_ok": True, "anon_ok": False, "auth_ok": False}, row
+    assert row == {
+        "service_ok": True, "anon_ok": False, "auth_ok": False,
+        "close_service_ok": True, "close_anon_ok": False, "close_auth_ok": False,
+    }, row
 
 
 if __name__ == "__main__":
