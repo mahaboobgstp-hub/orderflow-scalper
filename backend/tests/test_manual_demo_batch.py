@@ -62,7 +62,7 @@ async def test_manual_demo_batch_continues_after_failure_for_independent_symbol(
     async def fake_manual_execution(request, x_control_token=None):
         nonlocal calls
         calls += 1
-        if calls == 1:
+        if calls != 2:
             return {"status": "PROTECTED", "protection_verified": True}
         raise HTTPException(status_code=423, detail="Persistent kill switch is active.")
 
