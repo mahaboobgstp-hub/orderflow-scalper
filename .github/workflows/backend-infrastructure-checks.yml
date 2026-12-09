@@ -39,6 +39,6 @@ jobs:
           PYTHONPATH: backend
         run: pytest -q backend/tests
       - name: Apply prerequisite ledger schema and validate Step 1A on isolated PostgreSQL
-        run: python backend/tests/test_step1a_postgres_integration.py
+        run: python backend/integration/step1a_postgres_integration.py
       - name: Build Docker image
         run: docker build -t orderflow-scalper-backend:ci .
