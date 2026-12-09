@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
+from app.execution.risk_ledger import RiskLimits
 
 
 def service_role_jwt():
