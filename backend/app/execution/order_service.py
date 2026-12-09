@@ -1246,6 +1246,7 @@ class DemoOrderService:
                         expected_type = "STOP_MARKET" if item["role"] == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
                         verified = await self.client.verify_protective_algo_order(
                             symbol=symbol, algo_id=item["exchange_order_id"],
+                            client_algo_id=item["client_order_id"],
                             expected_side=item["side"], expected_type=expected_type,
                             expected_trigger=float(item["trigger_price"]),
                         )
