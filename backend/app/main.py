@@ -1474,15 +1474,40 @@ async def manual_demo_execution_batch(
 
 @app.get("/api/demo/manual-execution/status")
 async def manual_demo_execution_status(x_control_token: str | None = Header(default=None)):
+    """Read Manual Demo ledger state only; never invoke autonomous startup/account reconciliation."""
     control_auth(x_control_token)
     try:
-        return await app.state.demo_order_service.reconcile_persisted_state()
+        rows = app.state.demo_risk_ledger.get_open_positions()
+        manual_rows = [
+            row for row in rows
+            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
+        ]
+        orders = []
+        for row in manual_rows:
+            key = str(row.get("idempotency_key") or "")
+            protection = app.state.demo_order_service.protection_status(key) if key else {"protected": False}
+            orders.append({
+                "idempotency_key": key,
+                "symbol": row.get("symbol"),
+                "side": row.get("side"),
+                "status": row.get("status"),
+                "execution_mode": "MANUAL_DEMO",
+                "filled_quantity": row.get("filled_quantity"),
+                "exchange_order_id": row.get("exchange_order_id"),
+                "protection": protection,
+                "order_reconciliation_required": str(row.get("status") or "").upper() == "UNKNOWN",
+            })
+        return {
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "manual_orders": orders,
+            "manual_order_count": len(orders),
+            "autonomous_kill_switch_applied": False,
+            "account_flatness_required": False,
+            "note": "Unknown outcomes remain isolated to their own idempotency keys; resolve an unknown order before retrying that same order.",
+        }
     except Exception as exc:
-        try:
-            app.state.demo_risk_ledger.set_kill_switch(True, "MANUAL_DEMO_STATUS_RECONCILIATION_FAILED")
-        except Exception:
-            pass
-        raise HTTPException(status_code=503, detail="Manual Demo protection status could not be reconciled.") from exc
+        logger.exception("Manual Demo ledger status read failed")
+        raise HTTPException(status_code=503, detail="Manual Demo ledger status is temporarily unavailable; no global kill switch was changed.") from exc
 
 @app.get("/api/phase6-recovery/status")
 async def phase6_recovery_status():
