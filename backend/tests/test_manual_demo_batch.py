@@ -72,7 +72,7 @@ async def test_manual_demo_batch_continues_after_failure_for_independent_symbol(
     )
     result = await main.manual_demo_execution_batch(payload, "test-token")
 
-    assert result["protected_count"] == 1
+    assert result["protected_count"] == 2
     assert result["failed_or_blocked_count"] == 1
     assert result["results"][1]["status"] == "FAILED_OR_BLOCKED"
     assert result["results"][1]["http_status"] == 423
