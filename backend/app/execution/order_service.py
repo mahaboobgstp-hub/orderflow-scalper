@@ -643,6 +643,12 @@ class DemoOrderService:
         )
         if reservation.get("status") != "RESERVED":
             raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
+        if reservation.get("submission_started"):
+            try:
+                self.mark_entry_unknown(idempotency_key)
+            except Exception:
+                pass
+            raise OrderRejected("The submission boundary was already crossed for this idempotency key; reconcile the existing order instead of resubmitting.")
 
         manual_protection_plan_ids = {}
         if execution_mode == "MANUAL_DEMO" and not manual_aggregate_protection:
