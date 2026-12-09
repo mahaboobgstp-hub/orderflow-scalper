@@ -763,6 +763,10 @@ class ManualDemoExecutionRequest(BaseModel):
     leverage: int = Field(default=1, ge=1, le=20)
     confirm_demo_only: bool = False
 
+class ManualDemoExecutionBatchRequest(BaseModel):
+    # Orders are submitted sequentially through the same guarded route as the Test panel.
+    orders: list[ManualDemoExecutionRequest] = Field(min_length=1, max_length=10)
+
 class Phase6DemoCloseRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
     close_client_order_id: str | None = Field(default=None, min_length=1, max_length=36)
@@ -1405,6 +1409,85 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         except Exception:
             pass
         raise HTTPException(status_code=503, detail="Manual Demo execution failed; persistent safety halt requested.") from exc
+
+@app.post("/api/demo/manual-execution/batch")
+async def manual_demo_execution_batch(
+    request: ManualDemoExecutionBatchRequest,
+    x_orderflow_chatgpt_token: str | None = Header(default=None),
+):
+    """Execute up to ten manual Demo orders sequentially through the existing protected Test-panel path."""
+    # Give ChatGPT a dedicated, narrowly scoped secret instead of exposing the
+    # general operator control token to an external Action.
+    import secrets
+    expected_chatgpt_token = os.getenv("ORDERFLOW_CHATGPT_TOKEN", "")
+    if not expected_chatgpt_token:
+        raise HTTPException(status_code=503, detail="ORDERFLOW_CHATGPT_TOKEN is not configured; ChatGPT execution is disabled.")
+    if not x_orderflow_chatgpt_token or not secrets.compare_digest(x_orderflow_chatgpt_token, expected_chatgpt_token):
+        raise HTTPException(status_code=401, detail="Invalid or missing OrderFlow ChatGPT token.")
+    internal_control_token = os.getenv("CONTROL_API_TOKEN", "")
+    if not internal_control_token:
+        raise HTTPException(status_code=503, detail="CONTROL_API_TOKEN is not configured; manual Demo execution is disabled.")
+    results = []
+    attempted = 0
+    for index, order in enumerate(request.orders):
+        attempted += 1
+        try:
+            result = await manual_demo_execution(order, internal_control_token)
+            item = {"index": index, "symbol": order.symbol, "side": order.side.upper(), **result}
+            if item.get("status") != "PROTECTED" or item.get("protection_verified") is not True:
+                item["status"] = "FAILED_OR_BLOCKED"
+                item["error"] = "Both protective orders are not confirmed. Reconcile before submitting another order."
+                item["live_execution_enabled"] = False
+                results.append(item)
+                break
+            results.append(item)
+        except HTTPException as exc:
+            results.append({
+                "index": index,
+                "symbol": order.symbol,
+                "side": order.side.upper(),
+                "status": "FAILED_OR_BLOCKED",
+                "http_status": exc.status_code,
+                "error": exc.detail,
+                "live_execution_enabled": False,
+            })
+            break
+        except Exception:
+            logger.exception("ChatGPT batch manual Demo order %s failed closed", index)
+            # Stop immediately after any uncertain or unprotected outcome. Reconcile
+            # before another order is attempted; never continue into unknown exposure.
+            results.append({
+                "index": index,
+                "symbol": order.symbol,
+                "side": order.side.upper(),
+                "status": "FAILED_OR_BLOCKED",
+                "error": "Execution/protection outcome is not confirmed. Stop and reconcile before submitting another order.",
+                "live_execution_enabled": False,
+            })
+            break
+    for index in range(attempted, len(request.orders)):
+        order = request.orders[index]
+        results.append({
+            "index": index,
+            "symbol": order.symbol,
+            "side": order.side.upper(),
+            "status": "NOT_ATTEMPTED",
+            "error": "Earlier order did not complete with verified protection; reconcile before continuing.",
+            "live_execution_enabled": False,
+        })
+    protected = sum(1 for item in results if item.get("status") == "PROTECTED" and item.get("protection_verified") is True)
+    failed = sum(1 for item in results if item.get("status") == "FAILED_OR_BLOCKED")
+    not_attempted = sum(1 for item in results if item.get("status") == "NOT_ATTEMPTED")
+    return {
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        "requested_count": len(request.orders),
+        "attempted_count": attempted,
+        "protected_count": protected,
+        "failed_or_blocked_count": failed,
+        "not_attempted_count": not_attempted,
+        "results": results,
+        "live_execution_enabled": False,
+    }
 
 @app.get("/api/demo/manual-execution/status")
 async def manual_demo_execution_status(x_control_token: str | None = Header(default=None)):
