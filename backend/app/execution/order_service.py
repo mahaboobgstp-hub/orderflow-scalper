@@ -972,12 +972,14 @@ class DemoOrderService:
                 raise OrderRejected("Manual aggregate protection verification requires an OPEN Manual Demo reservation.")
             symbol = str(row["symbol"]).upper()
             side = str(row["side"]).upper()
-            active_rows = [
+            symbol_rows = [
                 item for item in self.risk_ledger.get_open_positions()
                 if str(item.get("symbol") or "").upper() == symbol
-                and str(item.get("execution_mode") or "").upper() == "MANUAL_DEMO"
                 and str(item.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
             ]
+            if any(str(item.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO" for item in symbol_rows):
+                raise OrderRejected("Manual net position cannot be verified while an autonomous reservation exists for the same symbol.")
+            active_rows = symbol_rows
             if not active_rows or any(
                 str(item.get("status") or "").upper() != "OPEN"
                 or str(item.get("side") or "").upper() != side
