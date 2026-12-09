@@ -361,7 +361,11 @@ begin
       select * into pr from public.execution_risk_protective_orders where protection_id=pid for update;
       if not found then raise exception 'UNKNOWN_PROTECTION_ID'; end if;
       if a='mark_protection_submitted' then
-        if pr.status<>'PLANNED' then raise exception 'INVALID_PROTECTION_SUBMIT_STATE'; end if;
+        if pr.status<>'PLANNED' and not (
+          pr.status='UNKNOWN'
+          and exists(select 1 from public.execution_risk_reservations r where r.idempotency_key=pr.idempotency_key and r.execution_mode='MANUAL_DEMO')
+          and (pr.exchange_order_id is null or pr.exchange_order_id=p_payload->>'exchange_order_id')
+        ) then raise exception 'INVALID_PROTECTION_SUBMIT_STATE'; end if;
         update public.execution_risk_protective_orders set status='SUBMITTED',exchange_order_id=p_payload->>'exchange_order_id',updated_ms=ts where protection_id=pid returning * into pr;
       elsif a='confirm_protection' then
         stat:=upper(p_payload->>'exchange_status');
