@@ -191,13 +191,37 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
         )
 
     class AddOnClient(FakeDemoClient):
+        def __init__(self):
+            super().__init__()
+            self.addon_number = 0
+            self.current_order_id = None
+
         async def place_market_order(self, **kwargs):
             prior_amount = float(self.position_amount or 0)
+            self.addon_number += 1
+            self.current_order_id = str(600 + self.addon_number)
             result = await super().place_market_order(**kwargs)
             filled_amount = float(result.get("executedQty") or 0)
             net_amount = prior_amount + filled_amount if kwargs["side"] == "BUY" else prior_amount - filled_amount
             self.position_amount = str(net_amount)
+            result["orderId"] = int(self.current_order_id)
             return result
+
+        async def get_order(self, **kwargs):
+            result = await super().get_order(**kwargs)
+            if kwargs.get("order_id") is not None and self.current_order_id:
+                result["orderId"] = int(self.current_order_id)
+            return result
+
+        async def get_user_trades(self, **kwargs):
+            if str(kwargs.get("order_id")) == str(self.current_order_id):
+                return [{
+                    "id": 9100 + self.addon_number,
+                    "orderId": int(self.current_order_id),
+                    "qty": "0.01", "price": "100000", "quoteQty": "1000",
+                    "realizedPnl": "0", "commission": "0.04",
+                }]
+            return await super().get_user_trades(**kwargs)
 
     client = AddOnClient()
     client.position_amount = "0.01"
