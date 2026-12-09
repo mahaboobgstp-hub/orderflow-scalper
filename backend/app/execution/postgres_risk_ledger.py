@@ -108,9 +108,10 @@ class PostgresRiskLedger:
     def reserve_entry(self, *, idempotency_key: str, client_order_id: str, symbol: str,
                       side: str, quantity: float, entry_price: float, stop_loss_price: float,
                       leverage: float, equity: float, fee_rate: float = 0.0004,
-                      limits: RiskLimits = RiskLimits(), now_ms: int | None = None):
+                      limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO"):
         payload = {
             "idempotency_key": idempotency_key, "client_order_id": client_order_id,
+            "execution_mode": execution_mode,
             "symbol": symbol, "side": side, "quantity": quantity, "entry_price": entry_price,
             "stop_loss_price": stop_loss_price, "leverage": leverage, "equity": equity,
             "fee_rate": fee_rate, "now_ms": now_ms,
