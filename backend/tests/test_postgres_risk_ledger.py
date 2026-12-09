@@ -314,3 +314,19 @@ def test_manual_demo_reservation_propagates_mode_and_position_cap_to_postgres_rp
     assert payload["execution_mode"] == "MANUAL_DEMO"
     assert payload["max_position_notional_pct"] == 50.0
     client.close()
+
+
+def test_manual_demo_addon_sql_migration_allows_only_open_same_direction_manual_rows():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "supabase/migrations/20261209160000_manual_demo_same_direction_addons.sql"
+    )
+    sql = migration.read_text(encoding="utf-8")
+    assert "v_mode='MANUAL_DEMO'" in sql
+    assert "execution_mode='MANUAL_DEMO'" in sql
+    assert "status='OPEN'" in sql
+    assert "side=v_side" in sql
+    assert "DUPLICATE_SYMBOL_ACTIVE_RESERVATION" in sql
+    assert "v_mode <> 'MANUAL_DEMO' and (v_kill is null or v_kill)" in sql
