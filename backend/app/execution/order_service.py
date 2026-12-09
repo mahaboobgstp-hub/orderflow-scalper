@@ -846,7 +846,7 @@ class DemoOrderService:
                 raise OrderRejected("Manual add-on fill moved outside the existing aggregate stop/target interval; the original closePosition exits remain the only accepted protection.")
             if direction == "SELL" and not take < actual < stop:
                 raise OrderRejected("Manual add-on fill moved outside the existing aggregate target/stop interval; the original closePosition exits remain the only accepted protection.")
-        elif stop_pct is not None:
+        elif stop_pct is not None and execution_mode != "MANUAL_DEMO":
             from decimal import ROUND_CEILING, ROUND_FLOOR
             tick = self._decimal(protection_filters.get("price_tick"), "Binance price tick")
             if tick <= 0:
