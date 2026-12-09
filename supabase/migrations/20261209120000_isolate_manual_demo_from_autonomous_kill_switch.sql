@@ -338,7 +338,10 @@ begin
   if a in ('register_protection','mark_protection_submitted','confirm_protection','mark_protection_unknown','mark_protection_failed','cancel_protection_confirmed','reconcile_protection') then
     if a='register_protection' then
       select * into r from public.execution_risk_reservations where idempotency_key=k for update;
-      if not found or r.status<>'OPEN' then raise exception 'PROTECTION_REQUIRES_OPEN_POSITION'; end if;
+      if not found or (
+        r.status<>'OPEN'
+        and not (r.execution_mode='MANUAL_DEMO' and r.status in ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL'))
+      ) then raise exception 'PROTECTION_REQUIRES_OPEN_OR_MANUAL_PENDING_POSITION'; end if;
       stat:=upper(p_payload->>'role'); cid:=p_payload->>'client_order_id'; oid:=upper(p_payload->>'side');
       fp:=(p_payload->>'trigger_price')::double precision;
       if stat not in ('STOP_LOSS','TAKE_PROFIT') or oid not in ('BUY','SELL') or fp<=0 or
