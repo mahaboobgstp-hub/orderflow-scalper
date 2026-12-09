@@ -181,7 +181,7 @@ def test_manual_demo_add_on_obeys_aggregate_symbol_risk_cap(ledger):
             symbol="BTCUSDT",
             side="BUY",
             notional=1000,
-            risk_cash=10,
+            risk_cash=25,
             execution_mode="MANUAL_DEMO",
             limits=limits,
             now_ms=NOW + 10,
