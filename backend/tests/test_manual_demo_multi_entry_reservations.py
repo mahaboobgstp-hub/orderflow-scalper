@@ -64,6 +64,19 @@ def _open_manual(ledger, key="manual-open", side="BUY", notional=1000, limits=No
     return result
 
 
+def test_manual_unknown_order_does_not_activate_or_change_autonomous_kill_switch(ledger):
+    ledger.set_kill_switch(True, "AUTONOMOUS_RECONCILIATION_INCOMPLETE", now_ms=NOW)
+    row = reserve(
+        ledger, key="manual-unknown-isolated", symbol="SOLUSDT",
+        side="BUY", notional=1000, execution_mode="MANUAL_DEMO",
+    )
+    ledger.mark_submitted(row["idempotency_key"], "manual-exchange-unknown", now_ms=NOW + 1)
+    ledger.mark_unknown(row["idempotency_key"], now_ms=NOW + 2)
+    state = ledger.kill_switch_status()
+    assert state["active"] is True
+    assert state["reason"] == "AUTONOMOUS_RECONCILIATION_INCOMPLETE"
+
+
 def test_manual_demo_allows_additional_confirmed_same_direction_entry(ledger):
     _open_manual(ledger, "manual-first")
     second = reserve(
