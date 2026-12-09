@@ -230,14 +230,21 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
         {"clientOrderId": "manual_existing_take", "algoId": "algo-take-500", "status": "NEW"},
     ]
     service = DemoOrderService(client=client, risk_ledger=ledger)
-    result = await service.execute_protected_demo_order(
-        idempotency_key="manual-addon",
-        client_order_id="manual_addon",
-        symbol="BTCUSDT", side="BUY", quantity=0.01,
-        entry_price=100000, stop_loss_price=94500,
-        take_profit_price=106000, leverage=1, equity=12000,
-        execution_mode="MANUAL_DEMO",
-    )
+    await service._exchange_state_lock.acquire()
+    try:
+        result = await asyncio.wait_for(
+            service.execute_protected_demo_order(
+                idempotency_key="manual-addon",
+                client_order_id="manual_addon",
+                symbol="BTCUSDT", side="BUY", quantity=0.01,
+                entry_price=100000, stop_loss_price=94500,
+                take_profit_price=106000, leverage=1, equity=12000,
+                execution_mode="MANUAL_DEMO",
+            ),
+            timeout=1,
+        )
+    finally:
+        service._exchange_state_lock.release()
     assert result["status"] == "PROTECTED"
     assert result["protection"]["protected"] is True
     assert result["aggregate_protection_inherited"] is True
