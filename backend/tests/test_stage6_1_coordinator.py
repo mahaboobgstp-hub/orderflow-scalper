@@ -1492,4 +1492,64 @@ async def test_manual_first_entry_restart_recovery_restores_both_planned_exits(t
     assert "place_take_profit" in client.events
     assert ledger.kill_switch_status()["active"] is False
 
+@pytest.mark.parametrize("algo_status", ["NEW", "TRIGGERED", "CANCELED", "EXPIRED"])
+@pytest.mark.asyncio
+async def test_historical_algo_candidates_never_count_as_verified_protection(tmp_path, algo_status):
+    ledger = SQLiteRiskLedger(str(tmp_path / f"historical-algo-{algo_status}.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    now_ms = int(time.time() * 1000)
+    ledger.reserve_entry(
+        idempotency_key="historical-algo-breach",
+        client_order_id="historical_algo_entry",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, now_ms=now_ms,
+    )
+    with ledger._connection() as conn:
+        conn.execute(
+            "UPDATE risk_reservations SET status='CLOSED', filled_quantity=0.01, "
+            "filled_notional=1000, risk_breach_reason='TEST_PROTECTIVE_GAP', "
+            "exchange_order_id='7001' WHERE idempotency_key='historical-algo-breach'"
+        )
+        conn.commit()
 
+    class HistoricalAlgoClient(FakeRecoveryClient):
+        async def get_order(self, **kwargs):
+            return {
+                "orderId": 7001, "status": "FILLED",
+                "executedQty": "0.01", "cumQuote": "1000",
+            }
+
+        async def get_user_trades(self, **kwargs):
+            return [{
+                "id": 7002, "orderId": 7001, "qty": "0.01",
+                "price": "100000", "quoteQty": "1000",
+            }]
+
+        async def get_all_algo_orders(self, **kwargs):
+            return [
+                {
+                    "algoId": 7101, "clientAlgoId": "historical_stop",
+                    "symbol": "BTCUSDT", "side": "SELL",
+                    "orderType": "STOP_MARKET", "triggerPrice": "95000",
+                    "algoStatus": algo_status, "closePosition": True,
+                },
+                {
+                    "algoId": 7102, "clientAlgoId": "historical_take",
+                    "symbol": "BTCUSDT", "side": "SELL",
+                    "orderType": "TAKE_PROFIT_MARKET", "triggerPrice": "105000",
+                    "algoStatus": algo_status, "closePosition": True,
+                },
+            ]
+
+    service = DemoOrderService(
+        client=HistoricalAlgoClient(positions=[], open_orders=[]),
+        risk_ledger=ledger,
+    )
+    result = await service.reconcile_persisted_state()
+    breach = result["historical_breaches"][0]
+    assert breach["protection_candidate_count"] == 2
+    assert breach["protective_order_audit"] == "MISSING_OR_UNVERIFIED"
+    assert "verified" not in breach
+    assert result["historical_breach_audit_complete"] is False
+    assert result["complete"] is False
