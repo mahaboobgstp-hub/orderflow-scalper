@@ -1064,23 +1064,57 @@ class DemoOrderService:
         side = str(row["side"]).upper()
         position_side = "LONG" if side == "BUY" else "SHORT"
         exit_side = "SELL" if side == "BUY" else "BUY"
-        protection = self.protection_status(idempotency_key)
+        is_manual_group = str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
+        manual_group_rows = None
+        protection_owner_key = idempotency_key
+        if is_manual_group:
+            symbol_rows = [
+                item for item in self.risk_ledger.get_open_positions()
+                if str(item.get("symbol") or "").upper() == symbol
+                and str(item.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
+            ]
+            if any(
+                str(item.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+                or str(item.get("status") or "").upper() != "OPEN"
+                or str(item.get("side") or "").upper() != side
+                for item in symbol_rows
+            ):
+                raise OrderRejected("Manual aggregate close blocked by an unresolved or autonomous reservation on this symbol.")
+            manual_group_rows = [
+                item for item in symbol_rows
+                if str(item.get("execution_mode") or "").upper() == "MANUAL_DEMO"
+                and str(item.get("status") or "").upper() == "OPEN"
+            ]
+            owners = [
+                item for item in manual_group_rows
+                if self.risk_ledger.protection_status(str(item["idempotency_key"])).get("protected") is True
+            ]
+            if len(owners) != 1:
+                raise OrderRejected("Manual aggregate close requires exactly one confirmed aggregate SL/TP owner.")
+            protection_owner_key = str(owners[0]["idempotency_key"])
+            expected = sum(
+                (self._decimal(item.get("filled_quantity", 0), "manual aggregate filled quantity") for item in manual_group_rows),
+                Decimal("0"),
+            )
+            protection = self.protection_status(protection_owner_key)
+        else:
+            expected = self._decimal(row.get("filled_quantity", 0), "durable filled quantity")
+            protection = self.protection_status(idempotency_key)
         if not protection.get("protected") or protection.get("missing_roles"):
-            raise OrderRejected("Both confirmed protective orders are required before closing a Demo position.")
+            raise OrderRejected("Both confirmed aggregate protective orders are required before closing a Demo position.")
         try:
             positions = await self.client.get_position_risk(symbol=symbol)
             matching = [p for p in positions if str(p.get("symbol", "")).upper() == symbol]
             if len(matching) != 1:
                 raise OrderRejected("Exchange position snapshot is missing or ambiguous.")
             amount = self._decimal(matching[0].get("positionAmt", 0), "position amount")
-            expected = self._decimal(row.get("filled_quantity", 0), "durable filled quantity")
             signed_expected = expected if side == "BUY" else -expected
             tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
             if expected <= 0 or abs(amount - signed_expected) > tolerance:
-                raise OrderRejected("Exchange position side/quantity does not match the durable risk ledger.")
+                raise OrderRejected("Exchange net position side/quantity does not match the durable risk ledger.")
 
-            # Remove both protective orders with exchange-confirmed terminal state
-            # before sending the reduce-only market close.
+            # Remove the single aggregate owner pair with exchange-confirmed
+            # terminal state before sending the reduce-only net-position close.
             for item in protection.get("orders", []):
                 if item.get("status") != "CONFIRMED":
                     raise OrderRejected("Protective order is not confirmed; close is halted for reconciliation.")
@@ -1108,19 +1142,34 @@ class DemoOrderService:
             if len(after_rows) != 1 or abs(self._decimal(after_rows[0].get("positionAmt", 0), "post-close position amount")) > tolerance:
                 raise OrderRejected("Exchange has not confirmed a flat position after close.")
 
-            entry_order_id = row.get("exchange_order_id")
-            if not entry_order_id:
-                raise OrderRejected("Durable entry order ID is missing; realized P&L cannot be reconciled.")
-            entry_trades = await self.client.get_user_trades(symbol=symbol, order_id=entry_order_id)
+            entry_rows = manual_group_rows if is_manual_group else [row]
+            entry_trades = []
+            for entry_row in entry_rows:
+                entry_order_id = entry_row.get("exchange_order_id")
+                if not entry_order_id:
+                    raise OrderRejected("A durable entry order ID is missing; aggregate realized P&L cannot be reconciled.")
+                fills = await self.client.get_user_trades(symbol=symbol, order_id=entry_order_id)
+                if not fills:
+                    raise OrderRejected("Exchange entry trade history is incomplete; aggregate realized P&L cannot be finalized.")
+                entry_trades.extend(fills)
             close_trades = await self.client.get_user_trades(symbol=symbol, order_id=close_order_id)
-            if not entry_trades or not close_trades:
-                raise OrderRejected("Exchange trade history is incomplete; realized P&L cannot be finalized.")
+            if not close_trades:
+                raise OrderRejected("Exchange close trade history is incomplete; realized P&L cannot be finalized.")
             net_pnl = Decimal("0")
             for trade in [*entry_trades, *close_trades]:
                 realized = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
                 commission = self._decimal(trade.get("commission", 0), "trade commission")
                 net_pnl += realized - commission
-            result = self.close_position_confirmed(idempotency_key, net_pnl=float(net_pnl), now_ms=now_ms)
+            if is_manual_group:
+                result = self.risk_ledger.record_close_manual_group(
+                    symbol, side,
+                    close_client_order_id=close_client_order_id,
+                    close_order_id=str(close_order_id),
+                    net_pnl=float(net_pnl),
+                    now_ms=now_ms,
+                )
+            else:
+                result = self.close_position_confirmed(idempotency_key, net_pnl=float(net_pnl), now_ms=now_ms)
             return {
                 "status": "CLOSED",
                 "mode": "BINANCE_FUTURES_DEMO_ONLY",
