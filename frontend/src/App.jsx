@@ -40,6 +40,13 @@ const money = (v) => Number.isFinite(Number(v)) ? Number(v).toLocaleString(undef
 
 export default function App() {
   const [page, setPage] = useState("dashboard");
+  const [hiddenClosedTradeIds, setHiddenClosedTradeIds] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ofs_hidden_closed_trades") || "[]");
+      return Array.isArray(saved) ? saved.filter(id => typeof id === "string") : [];
+    } catch { return []; }
+  });
+  const [showHiddenClosedTrades, setShowHiddenClosedTrades] = useState(false);
   const [apiBase, setApiBase] = useState(localStorage.getItem("ofs_api") || "");
   const [token, setToken] = useState(localStorage.getItem("ofs_token") || "");
   const [connected, setConnected] = useState(false);
@@ -326,6 +333,16 @@ export default function App() {
 
   const openPositions = demoAccount?.positions || [];
   const closed = history?.closed_trades || [];
+  const closedTradeId = (trade) => String(trade?.idempotency_key || [trade?.symbol, trade?.side, trade?.closed_ms].join(":"));
+  const visibleClosedTrades = closed.filter(trade => showHiddenClosedTrades || !hiddenClosedTradeIds.includes(closedTradeId(trade)));
+  function setClosedTradeHidden(trade, hidden) {
+    const id = closedTradeId(trade);
+    setHiddenClosedTradeIds(previous => {
+      const next = hidden ? [...new Set([...previous, id])] : previous.filter(item => item !== id);
+      localStorage.setItem("ofs_hidden_closed_trades", JSON.stringify(next));
+      return next;
+    });
+  }
   const totalPnl = Number(demoAccount?.realized_pnl || 0) + Number(demoAccount?.unrealized_pnl || 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
   const demoStreamRows = Object.values(marketObs?.primary_binance_demo_stream?.symbol_status || {});
@@ -632,7 +649,8 @@ export default function App() {
     </>;
   }
   function renderPositions() {
-    return <>{header("Positions & Trades","Binance Futures Demo account positions and trade history")}<div className="panel"><div className="panel-title"><h2>Open Binance Demo Positions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open Binance Demo positions.</div>:openPositions.map(p=><div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="position-grid"><span>Entry<b>{value(p.entryPrice)}</b></span><span>Mark<b>{value(p.markPrice)}</b></span><span>Quantity<b>{value(p.positionAmt)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div>)}</div><div className="panel"><h2>Closed Trade History</h2>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="list-row" key={t.idempotency_key||i}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Demo trade · {timeText(t.closed_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small></div></div>)}</div></>;
+    const hiddenCount = closed.filter(trade => hiddenClosedTradeIds.includes(closedTradeId(trade))).length;
+    return <>{header("Positions & Trades","Binance Futures Demo account positions and trade history")}<div className="panel"><div className="panel-title"><h2>Open Binance Demo Positions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open Binance Demo positions.</div>:openPositions.map(p=><div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="position-grid"><span>Entry<b>{value(p.entryPrice)}</b></span><span>Mark<b>{value(p.markPrice)}</b></span><span>Quantity<b>{value(p.positionAmt)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div>)}</div><div className="panel"><div className="panel-title"><h2>Closed Trade History</h2><div className="control-buttons"><span className="subtle">{hiddenCount} hidden · {closed.length} total</span><button className="btn small secondary" onClick={()=>setShowHiddenClosedTrades(value=>!value)}>{showHiddenClosedTrades?"Hide archived":"Show hidden"}</button></div></div><p className="subtle">Hide removes a trade from this list on this browser only. The original backend record and P&L remain unchanged.</p>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:visibleClosedTrades.length===0?<div className="empty-state">All closed trades are hidden. Use “Show hidden” to restore them to this list.</div>:visibleClosedTrades.slice().reverse().map((t,i)=>{const isHidden=hiddenClosedTradeIds.includes(closedTradeId(t));return <div className="list-row" key={closedTradeId(t)}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Demo trade · {timeText(t.closed_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small><button className="btn small danger-outline" onClick={()=>setClosedTradeHidden(t,!isHidden)}>{isHidden?"Restore":"Hide"}</button></div></div>})}</div></>;
   }
   function renderWatchlist() {
     const list=control?.watchlist||[];
