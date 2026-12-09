@@ -192,8 +192,11 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
 
     class AddOnClient(FakeDemoClient):
         async def place_market_order(self, **kwargs):
+            prior_amount = float(self.position_amount or 0)
             result = await super().place_market_order(**kwargs)
-            self.position_amount = "0.02"
+            filled_amount = float(result.get("executedQty") or 0)
+            net_amount = prior_amount + filled_amount if kwargs["side"] == "BUY" else prior_amount - filled_amount
+            self.position_amount = str(net_amount)
             return result
 
     client = AddOnClient()
@@ -224,6 +227,22 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
     assert exchange_verification["aggregate_quantity"] == 0.02
     assert exchange_verification["protection_owner_idempotency_key"] == "manual-existing"
     assert all(exit_order["close_position"] for exit_order in exchange_verification["exits"])
+
+    second_addon = await service.execute_protected_demo_order(
+        idempotency_key="manual-addon-second",
+        client_order_id="manual_addon_second",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        take_profit_price=105000, leverage=1, equity=12000,
+        execution_mode="MANUAL_DEMO",
+    )
+    assert second_addon["status"] == "PROTECTED"
+    assert second_addon["aggregate_protection_owner_idempotency_key"] == "manual-existing"
+    assert second_addon["aggregate_position_quantity"] == 0.03
+    assert "place_stop_loss" not in client.events
+    assert "place_take_profit" not in client.events
+    second_verification = await service.verify_manual_aggregate_protection("manual-addon-second")
+    assert second_verification["aggregate_quantity"] == 0.03
     # The unrelated autonomous persistent halt is not modified by manual flow.
     assert ledger.kill_switch_status()["active"] is True
     assert "set_kill_switch" not in client.events
