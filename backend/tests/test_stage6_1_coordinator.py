@@ -337,11 +337,18 @@ async def test_manual_multi_entry_close_flattens_net_and_closes_all_reservations
 
     client = AggregateCloseClient()
     service = DemoOrderService(client=client, risk_ledger=ledger)
-    result = await service.close_protected_demo_position(
-        "manual-close-b",
-        close_client_order_id="manual_group_close",
-        now_ms=1010,
-    )
+    await service._exchange_state_lock.acquire()
+    try:
+        result = await asyncio.wait_for(
+            service.close_protected_demo_position(
+                "manual-close-b",
+                close_client_order_id="manual_group_close",
+                now_ms=1010,
+            ),
+            timeout=1,
+        )
+    finally:
+        service._exchange_state_lock.release()
     assert result["status"] == "CLOSED"
     assert result["risk_ledger"]["status"] == "CLOSED"
     assert len(result["risk_ledger"]["closed_reservations"]) == 2
@@ -1356,7 +1363,14 @@ async def test_manual_unknown_order_absence_is_proven_without_global_halt(tmp_pa
         {"clientOrderId":"recovery_owner_take","algoId":"algo-recovery-take","status":"NEW"},
     ]
     service = DemoOrderService(client=client, risk_ledger=ledger)
-    result = await service.reconcile_manual_demo_reservation("manual-unknown-absent")
+    await service._exchange_state_lock.acquire()
+    try:
+        result = await asyncio.wait_for(
+            service.reconcile_manual_demo_reservation("manual-unknown-absent"),
+            timeout=1,
+        )
+    finally:
+        service._exchange_state_lock.release()
     assert result["status"] == "RELEASED"
     assert result["exchange_order_found"] is False
     assert ledger.get_reservation("manual-unknown-absent")["status"] == "RELEASED"
