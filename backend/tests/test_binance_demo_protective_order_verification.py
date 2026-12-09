@@ -89,7 +89,7 @@ async def test_all_algo_order_history_normalizes_terminal_states(monkeypatch):
 @pytest.mark.asyncio
 async def test_all_algo_order_history_rejects_invalid_window():
     client = BinanceDemoClient("https://demo-fapi.binance.com")
-    with pytest.raises(BinanceDemoError, match="Invalid Algo-order history query window"):
+    with pytest.raises(BinanceDemoError, match="Invalid algo-order history query window"):
         await client.get_all_algo_orders(
             symbol="BTCUSDT", start_time_ms=2000, end_time_ms=1000,
         )
