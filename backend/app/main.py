@@ -782,7 +782,7 @@ class DemoRiskBreachResolutionRequest(BaseModel):
 
 @app.get("/")
 async def root():
-    return {"application":"OrderFlow Scalper","status":"running","mode":"BINANCE_FUTURES_DEMO","demo_execution_enabled":settings.execution_enabled}
+    return {"application":"OrderFlow Scalper","status":"running","mode":"BINANCE_FUTURES_DEMO","demo_execution_enabled":settings.execution_enabled,"manual_demo_execution_enabled":settings.manual_demo_execution_enabled}
 @app.get("/health")
 async def health():
     payload=app.state.monitoring_service.health()
@@ -1239,8 +1239,8 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         raise HTTPException(status_code=422, detail="side must be BUY (LONG) or SELL (SHORT).")
     if request.order_type.upper() != "MARKET":
         raise HTTPException(status_code=422, detail="Only MARKET entry is currently supported by the protected manual test route.")
-    if not settings.execution_enabled:
-        raise HTTPException(status_code=423, detail="Server Demo execution feature flag is disabled.")
+    if not settings.manual_demo_execution_enabled:
+        raise HTTPException(status_code=423, detail="Manual Demo execution feature flag is disabled; autonomous execution remains separately controlled.")
     # Manual Demo orders are operator-initiated and are deliberately independent
     # of the autonomous engine's in-memory/persistent global kill switches and
     # startup reconciliation gate. Keep the durable per-order reservation,
