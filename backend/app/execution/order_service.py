@@ -1358,22 +1358,21 @@ class DemoOrderService:
                 trades = await self.client.get_user_trades(symbol=symbol, order_id=order_id)
                 if not trades:
                     raise OrderRejected("Manual recovery cannot verify the exchange trade fills for this order.")
-                for index, trade in enumerate(trades):
+                trade_quantity_total = Decimal("0")
+                trade_notional_total = Decimal("0")
+                for trade in trades:
                     trade_quantity = self._decimal(trade.get("qty", 0), "recovered trade quantity")
                     trade_notional = self._decimal(trade.get("quoteQty", 0), "recovered trade notional")
                     if trade_notional <= 0:
                         trade_notional = trade_quantity * self._decimal(trade.get("price", 0), "recovered trade price")
                     if trade_quantity <= 0 or trade_notional <= 0:
                         raise OrderRejected("Manual recovery found an invalid trade fill.")
-                    trade_id = trade.get("id") or trade.get("tradeId") or f"{order_id}:{index}"
-                    self.record_entry_fill(
-                        idempotency_key,
-                        fill_id=str(trade_id),
-                        quantity=float(trade_quantity),
-                        notional=float(trade_notional),
-                        order_id=str(order_id),
-                        now_ms=now_ms,
-                    )
+                    trade_quantity_total += trade_quantity
+                    trade_notional_total += trade_notional
+                fill_tolerance = max(Decimal("1e-10"), filled_quantity * Decimal("1e-8"))
+                notional_tolerance = max(Decimal("1e-8"), filled_notional * Decimal("1e-8"))
+                if abs(trade_quantity_total - filled_quantity) > fill_tolerance or abs(trade_notional_total - filled_notional) > notional_tolerance:
+                    raise OrderRejected("Manual recovery trade history does not reconcile to the authoritative order totals.")
             current_state = self.risk_ledger.get_reservation(idempotency_key)
             if str(current_state.get("status") or "").upper() != "UNKNOWN":
                 self.mark_entry_unknown(idempotency_key)
