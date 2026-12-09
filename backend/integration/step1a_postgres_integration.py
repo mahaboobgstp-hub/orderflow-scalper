@@ -20,6 +20,7 @@ LIFECYCLE = MIGRATIONS / "20261203050000_stage6_1_lifecycle_transition_rpc.sql"
 CLEAR_KILL_SWITCH = MIGRATIONS / "20261203051000_stage6_1_allow_cleared_kill_switch_reason.sql"
 MANUAL_ISOLATION = MIGRATIONS / "20261209120000_isolate_manual_demo_from_autonomous_kill_switch.sql"
 STEP_1A = MIGRATIONS / "20261209150000_manual_demo_same_direction_reservations.sql"
+MANUAL_GROUP_CLOSE = MIGRATIONS / "20261209180000_manual_demo_atomic_group_close.sql"
 DSN = os.environ["TEST_DATABASE_URL"]
 NOW_MS = 1796800000000
 
@@ -49,6 +50,7 @@ def setup():
     run_sql_file(CLEAR_KILL_SWITCH)
     run_sql_file(MANUAL_ISOLATION)
     run_sql_file(STEP_1A)
+    run_sql_file(MANUAL_GROUP_CLOSE)
 
 
 def payload(key, symbol="BTCUSDT", side="BUY", qty=10, entry=100, mode="MANUAL_DEMO"):
@@ -159,6 +161,49 @@ def test_aggregate_position_risk_cap():
     expect_error(second, "AGGREGATE_POSITION_RISK_LIMIT_EXCEEDED")
 
 
+def close_manual_group(p):
+    with connect() as conn:
+        conn.execute("set role service_role")
+        return conn.execute(
+            "select public.execution_risk_close_manual_group(%s::jsonb) as result",
+            (Jsonb(p),),
+        ).fetchone()["result"]
+
+
+def test_manual_group_close_is_atomic_and_idempotent():
+    for key in ("group_close_a", "group_close_b"):
+        reserve(payload(key, symbol="GROUPCLOSEUSDT", qty=10))
+        assert promote_to_open(key)["status"] == "OPEN"
+
+    request = {
+        "symbol": "GROUPCLOSEUSDT",
+        "side": "BUY",
+        "close_client_order_id": "manual_group_close_1",
+        "close_order_id": "exchange_close_1",
+        "net_pnl": 12.5,
+        "now_ms": NOW_MS + 20,
+    }
+    result = close_manual_group(request)
+    assert result["status"] == "CLOSED"
+    assert result["idempotent_replay"] is False
+    assert len(result["closed_reservations"]) == 2
+    assert {row["status"] for row in result["closed_reservations"]} == {"CLOSED"}
+
+    with connect() as conn:
+        rows = conn.execute("""
+          select count(*) as closed_count, sum(net_pnl) as total_pnl
+          from public.execution_risk_closed_trades
+          where idempotency_key in ('group_close_a','group_close_b')
+        """).fetchone()
+    assert rows["closed_count"] == 2
+    assert abs(rows["total_pnl"] - 12.5) < 1e-9
+
+    replay = close_manual_group(request)
+    assert replay["status"] == "CLOSED"
+    assert replay["idempotent_replay"] is True
+    assert len(replay["closed_reservations"]) == 2
+
+
 def test_opposite_direction_is_rejected():
     reserve(payload("opposite_a", symbol="OPPUSDT"))
     assert promote_to_open("opposite_a")["status"] == "OPEN"
@@ -238,6 +283,8 @@ if __name__ == "__main__":
     tests = [
         test_same_direction_addon_and_idempotency,
         test_aggregate_position_cap,
+        test_aggregate_position_risk_cap,
+        test_manual_group_close_is_atomic_and_idempotent,
         test_opposite_direction_is_rejected,
         test_unresolved_same_symbol_reservation_is_rejected_and_isolated,
         test_autonomous_same_symbol_reservation_is_rejected,
