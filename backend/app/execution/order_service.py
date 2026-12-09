@@ -25,6 +25,8 @@ class DemoOrderService:
         # critical section. A private-stream reconnect must never inspect a
         # freshly filled position between its fill and durable SL/TP confirmation.
         self._exchange_state_lock = asyncio.Lock()
+        # Manual operator orders are isolated from autonomous account-wide reconciliation.
+        self._manual_exchange_state_lock = asyncio.Lock()
 
     def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO") -> dict:
         """Atomic service-level reservation; this does not submit an exchange order."""
@@ -385,8 +387,9 @@ class DemoOrderService:
         submission_deadline_ms: int | None = None,
         execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict:
-        """Run the full entry/fill/SL/TP lifecycle under the shared state lock."""
-        async with self._exchange_state_lock:
+        """Run the full entry/fill/SL/TP lifecycle under its execution-mode lock."""
+        execution_lock = self._manual_exchange_state_lock if str(execution_mode).upper() == "MANUAL_DEMO" else self._exchange_state_lock
+        async with execution_lock:
             return await self._execute_protected_demo_order_locked(
                 idempotency_key=idempotency_key,
                 client_order_id=client_order_id,
@@ -1000,7 +1003,7 @@ class DemoOrderService:
 
     async def verify_manual_aggregate_protection(self, idempotency_key: str) -> dict:
         """Read-only exchange verification for one Manual Demo net position."""
-        async with self._exchange_state_lock:
+        async with self._manual_exchange_state_lock:
             row = self.risk_ledger.get_reservation(str(idempotency_key))
             if not row or row.get("execution_mode") != "MANUAL_DEMO" or row.get("status") != "OPEN":
                 raise OrderRejected("Manual aggregate protection verification requires an OPEN Manual Demo reservation.")
