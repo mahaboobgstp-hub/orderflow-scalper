@@ -83,7 +83,7 @@ begin
 
   select * into v_existing from public.execution_risk_reservations where idempotency_key=v_key;
   if found then
-    if v_existing.client_order_id=v_client and v_existing.symbol=v_symbol and v_existing.side=v_side
+    if v_existing.execution_mode=v_mode and v_existing.client_order_id=v_client and v_existing.symbol=v_symbol and v_existing.side=v_side
        and v_existing.quantity=v_qty and v_existing.entry_price=v_entry
        and v_existing.stop_loss_price=v_stop and v_existing.fee_rate=v_fee
        and v_existing.notional=v_notional and v_existing.risk_cash=v_risk
