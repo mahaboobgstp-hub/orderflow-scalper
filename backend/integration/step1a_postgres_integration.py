@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "supabase/migrations"
 BASE = MIGRATIONS / "20261203043232_stage6_1_demo_risk_ledger.sql"
 LIFECYCLE = MIGRATIONS / "20261203050000_stage6_1_lifecycle_transition_rpc.sql"
+CLEAR_KILL_SWITCH = MIGRATIONS / "20261203051000_stage6_1_allow_cleared_kill_switch_reason.sql"
 MANUAL_ISOLATION = MIGRATIONS / "20261209120000_isolate_manual_demo_from_autonomous_kill_switch.sql"
 STEP_1A = MIGRATIONS / "20261209150000_manual_demo_same_direction_reservations.sql"
 DSN = os.environ["TEST_DATABASE_URL"]
@@ -45,6 +46,7 @@ def setup():
         """)
     run_sql_file(BASE)
     run_sql_file(LIFECYCLE)
+    run_sql_file(CLEAR_KILL_SWITCH)
     run_sql_file(MANUAL_ISOLATION)
     run_sql_file(STEP_1A)
 
