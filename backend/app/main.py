@@ -1435,13 +1435,15 @@ async def manual_demo_execution_batch(
                 break
             results.append(item)
         except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
             results.append({
                 "index": index,
                 "symbol": order.symbol,
                 "side": order.side.upper(),
                 "status": "FAILED_OR_BLOCKED",
                 "http_status": exc.status_code,
-                "error": exc.detail,
+                "error": detail.get("message", str(exc.detail)),
+                "idempotency_key": detail.get("idempotency_key"),
                 "live_execution_enabled": False,
             })
             break
