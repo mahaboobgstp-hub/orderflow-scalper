@@ -198,8 +198,14 @@ def test_manual_demo_add_on_obeys_aggregate_symbol_notional_cap(ledger):
 
 
 def test_manual_group_close_is_atomic_and_idempotent(ledger):
-    _open_manual(ledger, "manual-group-close-a", notional=1000)
-    _open_manual(ledger, "manual-group-close-b", notional=2000)
+    limits = RiskLimits(
+        max_total_exposure_pct=50,
+        max_position_notional_pct=50,
+        max_total_open_risk_pct=5,
+        max_risk_per_trade_pct=1,
+    )
+    _open_manual(ledger, "manual-group-close-a", notional=1000, limits=limits)
+    _open_manual(ledger, "manual-group-close-b", notional=2000, limits=limits)
     result = ledger.record_close_manual_group(
         "BTCUSDT", "BUY",
         close_client_order_id="manual_group_close_1",
