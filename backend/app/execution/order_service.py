@@ -1142,7 +1142,8 @@ class DemoOrderService:
             order_type = "STOP_MARKET" if role == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
             exchange_order_id = item.get("exchange_order_id")
             try:
-                if item.get("status") == "CONFIRMED":
+                protection_status = str(item.get("status") or "").upper()
+                if protection_status == "CONFIRMED":
                     if not exchange_order_id:
                         raise OrderRejected("Confirmed protective record has no exchange order ID.")
                 elif client_id in open_by_client_id:
@@ -1150,8 +1151,11 @@ class DemoOrderService:
                     exchange_order_id = existing.get("algoId") or existing.get("orderId")
                     if not exchange_order_id:
                         raise OrderRejected("Existing Binance protective order has no verifiable order ID.")
-                    self.mark_protection_submitted(protection_id, str(exchange_order_id))
-                elif item.get("status") == "PLANNED":
+                    if protection_status == "PLANNED":
+                        self.mark_protection_submitted(protection_id, str(exchange_order_id))
+                    elif protection_status not in {"SUBMITTED", "UNKNOWN"}:
+                        raise OrderRejected("Persisted protective order state is not recoverable.")
+                elif protection_status == "PLANNED":
                     if role == "STOP_LOSS":
                         placed = await self.client.place_stop_loss(
                             symbol=symbol, side=exit_side, position_side=position_side,
@@ -1168,6 +1172,22 @@ class DemoOrderService:
                     if not exchange_order_id or str(placed.get("status") or "").upper() not in {"NEW","ACTIVE","WORKING"}:
                         raise OrderRejected("Recovered protective order was not acknowledged as active.")
                     self.mark_protection_submitted(protection_id, str(exchange_order_id))
+                elif protection_status in {"SUBMITTED", "UNKNOWN"}:
+                    algo_history = await self.client.get_all_algo_orders(
+                        symbol=symbol,
+                        start_time_ms=int(row.get("created_ms") or max(0, self._now_ms() - 7 * 24 * 60 * 60 * 1000)),
+                        end_time_ms=self._now_ms(),
+                        limit=1000,
+                    )
+                    matches = [
+                        candidate for candidate in algo_history
+                        if str(candidate.get("clientAlgoId") or candidate.get("clientOrderId") or "") == client_id
+                    ]
+                    if len(matches) != 1 or str(matches[0].get("algoStatus") or matches[0].get("status") or "").upper() not in {"NEW","ACTIVE","WORKING"}:
+                        raise OrderRejected("Submitted protective order cannot be proven active or absent; manual recovery remains isolated.")
+                    exchange_order_id = matches[0].get("algoId") or matches[0].get("orderId")
+                    if not exchange_order_id:
+                        raise OrderRejected("Protective order history has no verifiable Algo ID.")
                 else:
                     raise OrderRejected("Protective order state is ambiguous; manual recovery cannot safely replace it.")
 
