@@ -122,3 +122,50 @@ async def test_all_algo_order_history_rejects_invalid_window():
         await client.get_all_algo_orders(
             symbol="BTCUSDT", start_time_ms=2000, end_time_ms=1000,
         )
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"start_time_ms": True, "end_time_ms": 2000, "limit": 50},
+        {"start_time_ms": 1000, "end_time_ms": False, "limit": 50},
+        {"start_time_ms": 1000, "end_time_ms": 2000, "limit": 1.5},
+        {"start_time_ms": -1, "end_time_ms": 2000, "limit": 50},
+        {"start_time_ms": 2001, "end_time_ms": 2000, "limit": 50},
+        {"start_time_ms": 1000, "end_time_ms": 2000, "limit": 0},
+        {"start_time_ms": 1000, "end_time_ms": 2000, "limit": 1001},
+    ],
+)
+@pytest.mark.asyncio
+async def test_all_algo_order_history_rejects_invalid_query_boundaries(query):
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+    with pytest.raises(BinanceDemoError):
+        await client.get_all_algo_orders(symbol="BTCUSDT", **query)
+
+
+@pytest.mark.parametrize("response", [None, {}, "not-a-list", {"orders": []}])
+@pytest.mark.asyncio
+async def test_all_algo_order_history_rejects_non_list_response(monkeypatch, response):
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+
+    async def signed_request(method, path, params):
+        return response
+
+    monkeypatch.setattr(client, "_signed_request", signed_request)
+    with pytest.raises(BinanceDemoError, match="response shape"):
+        await client.get_all_algo_orders(
+            symbol="BTCUSDT", start_time_ms=1000, end_time_ms=2000,
+        )
+
+
+@pytest.mark.asyncio
+async def test_all_algo_order_history_accepts_empty_history(monkeypatch):
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+
+    async def signed_request(method, path, params):
+        return []
+
+    monkeypatch.setattr(client, "_signed_request", signed_request)
+    rows = await client.get_all_algo_orders(
+        symbol="BTCUSDT", start_time_ms=1000, end_time_ms=2000,
+    )
+    assert rows == []
