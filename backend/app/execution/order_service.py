@@ -1151,7 +1151,10 @@ class DemoOrderService:
                     exchange_order_id = existing.get("algoId") or existing.get("orderId")
                     if not exchange_order_id:
                         raise OrderRejected("Existing Binance protective order has no verifiable order ID.")
-                    if protection_status == "PLANNED":
+                    if protection_status == "PLANNED" or (
+                        protection_status == "UNKNOWN"
+                        and (not item.get("exchange_order_id") or str(item.get("exchange_order_id")) == str(exchange_order_id))
+                    ):
                         self.mark_protection_submitted(protection_id, str(exchange_order_id))
                     elif protection_status not in {"SUBMITTED", "UNKNOWN"}:
                         raise OrderRejected("Persisted protective order state is not recoverable.")
@@ -1188,6 +1191,10 @@ class DemoOrderService:
                     exchange_order_id = matches[0].get("algoId") or matches[0].get("orderId")
                     if not exchange_order_id:
                         raise OrderRejected("Protective order history has no verifiable Algo ID.")
+                    if protection_status == "UNKNOWN" and (
+                        not item.get("exchange_order_id") or str(item.get("exchange_order_id")) == str(exchange_order_id)
+                    ):
+                        self.mark_protection_submitted(protection_id, str(exchange_order_id))
                 else:
                     raise OrderRejected("Protective order state is ambiguous; manual recovery cannot safely replace it.")
 
