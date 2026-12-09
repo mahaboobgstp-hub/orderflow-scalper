@@ -170,6 +170,29 @@ def close_manual_group(p):
         ).fetchone()["result"]
 
 
+def test_manual_protection_plans_can_be_persisted_before_submission():
+    reserve(payload("manual_plan_pre_fill", symbol="PLANUSDT"))
+    transition({
+        "action":"register_protection","key":"manual_plan_pre_fill",
+        "role":"STOP_LOSS","side":"SELL","trigger_price":99,
+        "client_order_id":"manual_plan_stop","now_ms":NOW_MS + 2,
+    })
+    transition({
+        "action":"register_protection","key":"manual_plan_pre_fill",
+        "role":"TAKE_PROFIT","side":"SELL","trigger_price":101,
+        "client_order_id":"manual_plan_take","now_ms":NOW_MS + 3,
+    })
+    with connect() as conn:
+        rows = conn.execute("""
+          select role,status from public.execution_risk_protective_orders
+          where idempotency_key='manual_plan_pre_fill' order by role
+        """).fetchall()
+    assert rows == [
+        {"role":"STOP_LOSS","status":"PLANNED"},
+        {"role":"TAKE_PROFIT","status":"PLANNED"},
+    ]
+
+
 def test_manual_group_close_is_atomic_and_idempotent():
     for key in ("group_close_a", "group_close_b"):
         reserve(payload(key, symbol="GROUPCLOSEUSDT", qty=10))
@@ -293,6 +316,7 @@ if __name__ == "__main__":
         test_same_direction_addon_and_idempotency,
         test_aggregate_position_cap,
         test_aggregate_position_risk_cap,
+        test_manual_protection_plans_can_be_persisted_before_submission,
         test_manual_group_close_is_atomic_and_idempotent,
         test_opposite_direction_is_rejected,
         test_unresolved_same_symbol_reservation_is_rejected_and_isolated,
