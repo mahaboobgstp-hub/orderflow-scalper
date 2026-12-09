@@ -99,6 +99,7 @@ def test_manual_demo_route_rejects_limit_until_protected_limit_lifecycle_exists(
 
 @pytest.mark.asyncio
 async def test_manual_demo_execution_ignores_autonomous_kill_switch_and_account_reconciliation(monkeypatch):
+    from dataclasses import replace
     from types import SimpleNamespace
     import app.main as main_module
 
