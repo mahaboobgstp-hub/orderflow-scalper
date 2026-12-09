@@ -75,6 +75,7 @@ export default function App() {
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
   const [manualProtectionVerification, setManualProtectionVerification] = useState(null);
   const [manualProtectionVerifyBusy, setManualProtectionVerifyBusy] = useState(false);
+  const [manualReconcileBusy, setManualReconcileBusy] = useState(false);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
@@ -94,7 +95,9 @@ export default function App() {
     if (!response.ok) {
       const detail = data.detail ?? data.message;
       const readable = typeof detail === "string" ? detail : detail != null ? JSON.stringify(detail) : "API request failed (" + response.status + ")";
-      throw new Error(readable);
+      const error = new Error(readable);
+      error.detail = detail;
+      throw error;
     }
     return data;
   }
@@ -274,10 +277,36 @@ export default function App() {
       setNotice(result.protection_verified ? "Manual Demo position opened and both Binance Algo protections independently verified." : "Execution response received, but protection verification is not confirmed.");
       await refreshAll();
     } catch (error) {
-      setManualDemoResult({status:"FAILED_OR_BLOCKED",error:error?.message||"Manual Demo request failed"});
-      setNotice(error?.message||"Manual Demo request failed");
+      setManualDemoResult({
+        status:"FAILED_OR_BLOCKED",
+        error:error?.detail?.message||error?.message||"Manual Demo request failed",
+        idempotency_key:error?.detail?.idempotency_key||null,
+      });
+      setNotice(error?.detail?.message||error?.message||"Manual Demo request failed");
       await refreshAll();
     } finally { setManualDemoBusy(false); }
+  }
+
+  async function reconcileManualDemoOrder() {
+    const key = manualDemoResult?.idempotency_key || manualDemoResult?.execution?.reservation?.idempotency_key;
+    if (!key) return;
+    setManualReconcileBusy(true);
+    setNotice("");
+    try {
+      const result = await api(`/api/demo/manual-execution/reconcile/${encodeURIComponent(key)}`, {method:"POST"});
+      setManualDemoResult(previous => ({...previous, reconciliation:result, status:result.status||previous?.status}));
+      setNotice(result.status === "EXCHANGE_VERIFIED"
+        ? `Manual Demo order reconciled; aggregate SL/TP verified on Binance Demo for ${result.symbol}.`
+        : result.status === "RELEASED"
+          ? "Binance confirmed no fill; the unresolved Manual Demo reservation was safely released."
+          : `Manual Demo reconciliation completed: ${result.status}.`);
+      if (result.status === "EXCHANGE_VERIFIED") setManualProtectionVerification(result);
+      await refreshAll();
+    } catch (error) {
+      setNotice(error?.detail?.message||error?.message||"Manual Demo reconciliation failed; the reservation remains isolated.");
+    } finally {
+      setManualReconcileBusy(false);
+    }
   }
 
   async function verifyManualDemoProtection() {
@@ -407,6 +436,7 @@ export default function App() {
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
         {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?(manualDemoResult.execution?.aggregate_protection_inherited?"The existing aggregate Binance Demo SL/TP pair protects this net position.":"Both protective orders are confirmed by Binance Demo."):manualDemoResult.error||"Review the execution result; protection is not certified."}</div>
           {manualDemoResult.protection_verified&&manualDemoResult.execution?.reservation?.idempotency_key&&<button className="btn secondary wide" onClick={verifyManualDemoProtection} disabled={manualProtectionVerifyBusy||busy}>{manualProtectionVerifyBusy?"Checking Binance Demo exits…":"Verify Aggregate SL/TP on Binance Demo"}</button>}
+          {manualDemoResult.idempotency_key&&<button className="btn secondary wide" onClick={reconcileManualDemoOrder} disabled={manualReconcileBusy||busy}>{manualReconcileBusy?"Reconciling this order…":"Reconcile This Manual Demo Order"}</button>}
           {manualProtectionVerification&&<pre className="diagnostic">{JSON.stringify(manualProtectionVerification,null,2)}</pre>}
           <pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
       </div>
