@@ -56,6 +56,21 @@ begin
     );
   end if;
 
+  if exists (
+    select 1 from public.execution_risk_reservations r
+    where r.symbol=v_symbol and r.execution_mode='MANUAL_DEMO'
+      and r.status in ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL')
+  ) then
+    raise exception 'MANUAL_GROUP_CLOSE_HAS_UNRESOLVED_RESERVATION';
+  end if;
+  if exists (
+    select 1 from public.execution_risk_reservations r
+    where r.symbol=v_symbol and r.execution_mode='MANUAL_DEMO'
+      and r.side<>v_side and r.status='OPEN'
+  ) then
+    raise exception 'MANUAL_GROUP_CLOSE_HAS_OPPOSITE_RESERVATION';
+  end if;
+
   select coalesce(jsonb_agg(to_jsonb(x.idempotency_key) order by x.created_ms, x.idempotency_key),'[]'::jsonb),
          count(*),
          coalesce(sum(coalesce(nullif(x.filled_notional,0),x.filled_quantity*x.entry_price)),0)
