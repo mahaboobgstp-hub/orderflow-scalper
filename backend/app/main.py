@@ -1429,7 +1429,7 @@ async def manual_demo_execution_batch(
             item = {"index": index, "symbol": order.symbol, "side": order.side.upper(), **result}
             if item.get("status") != "PROTECTED" or item.get("protection_verified") is not True:
                 item["status"] = "FAILED_OR_BLOCKED"
-                item["error"] = "Both protective orders are not confirmed. Reconcile before submitting another order."
+                item["error"] = "This order's protection is not confirmed; its symbol remains isolated pending order-specific resolution. Other symbols may proceed."
                 item["live_execution_enabled"] = False
                 results.append(item)
                 # A failed Manual Demo order is isolated to its symbol and
@@ -1460,7 +1460,7 @@ async def manual_demo_execution_batch(
                 "symbol": order.symbol,
                 "side": order.side.upper(),
                 "status": "FAILED_OR_BLOCKED",
-                "error": "Execution/protection outcome is not confirmed. Stop and reconcile before submitting another order.",
+                "error": "This order's execution/protection outcome is uncertain; only conflicting orders for this symbol remain blocked pending order-specific resolution.",
                 "live_execution_enabled": False,
             })
             continue
