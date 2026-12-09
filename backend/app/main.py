@@ -1502,9 +1502,10 @@ async def manual_demo_execution_status(x_control_token: str | None = Header(defa
                 if protection_by_key.get(str(item.get("idempotency_key") or ""), {}).get("protected") is True
             ]
             owner = owners[0] if len(owners) == 1 else None
-            owner_key = str(owner.get("idempotency_key") or "") if owner else key
-            protection = protection_by_key.get(owner_key, {"protected": False}) if owner else protection_by_key.get(key, {"protected": False})
-            inherited = bool(owner and owner_key != key and str(row.get("status") or "").upper() == "OPEN")
+            use_aggregate_owner = bool(owner and str(row.get("status") or "").upper() == "OPEN")
+            owner_key = str(owner.get("idempotency_key") or "") if use_aggregate_owner else key
+            protection = protection_by_key.get(owner_key, {"protected": False})
+            inherited = bool(use_aggregate_owner and owner_key != key)
             if inherited:
                 protection = dict(protection)
                 protection["aggregate_protection_inherited"] = True
