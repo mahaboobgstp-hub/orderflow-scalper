@@ -15,3 +15,5 @@ services:
         value: "false"
       - key: DEMO_EXECUTION_ENABLED
         value: "false"
+      - key: MANUAL_DEMO_EXECUTION_ENABLED
+        value: "false"

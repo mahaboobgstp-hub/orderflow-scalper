@@ -628,7 +628,7 @@ def test_fresh_schema_version_includes_protection_tables(tmp_path):
     with sqlite3.connect(path) as conn:
         version=conn.execute("PRAGMA user_version").fetchone()[0]
         tables={row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    assert version == 6
+    assert version == 7
     assert "risk_protective_orders" in tables
     assert "risk_protection_reconciliation_events" in tables
 

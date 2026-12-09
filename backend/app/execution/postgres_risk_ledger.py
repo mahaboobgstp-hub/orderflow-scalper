@@ -228,6 +228,22 @@ class PostgresRiskLedger:
     def record_close(self, key, *, net_pnl, now_ms=None):
         return self._transition("record_close", key=key, net_pnl=net_pnl, now_ms=now_ms)
 
+    def record_close_manual_group(self, symbol, side, *, close_client_order_id, close_order_id, net_pnl, now_ms=None):
+        payload = {
+            "symbol": str(symbol).upper(),
+            "side": str(side).upper(),
+            "close_client_order_id": str(close_client_order_id),
+            "close_order_id": str(close_order_id),
+            "net_pnl": net_pnl,
+            "now_ms": now_ms,
+        }
+        try:
+            return self._rpc("execution_risk_close_manual_group", payload)
+        except PostgresRiskLedgerError as exc:
+            if any(token in str(exc) for token in ("INVALID_", "MISMATCH", "REQUIRES_", "EXCEEDS_", "ALREADY_", "ONLY_", "UNKNOWN_", "MANUAL_")):
+                raise ReservationRejected(str(exc)) from exc
+            raise
+
     def recover_after_restart(self, now_ms=None):
         return self._transition("recover_after_restart", now_ms=now_ms)
 

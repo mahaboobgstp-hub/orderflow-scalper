@@ -11,6 +11,7 @@ from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoErro
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
+from app.execution.manual_demo_reconciliation_worker import ManualDemoReconciliationWorker
 from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
@@ -385,6 +386,13 @@ async def lifespan(app: FastAPI):
                 app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
+            # Manual Demo has its own order-scoped lifecycle reconciler. Its
+            # unresolved rows must not be folded into autonomous global halt logic.
+            try:
+                app.state.manual_demo_reconciliation = await app.state.demo_order_service.reconcile_all_manual_demo_reservations()
+            except Exception:
+                logger.exception("Manual Demo private-event reconciliation failed")
+                app.state.manual_demo_reconciliation = {"attempted": True, "complete": False}
             if result.get("complete") is not True:
                 app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
             return result
@@ -395,6 +403,12 @@ async def lifespan(app: FastAPI):
         client=app.state.demo_order_service.client,
         on_reconcile=reconcile_after_private_event,
     )
+    app.state.manual_demo_reconciliation_worker = ManualDemoReconciliationWorker(
+        order_service=app.state.demo_order_service,
+    )
+    app.state.manual_demo_reconciliation = {
+        "attempted": False, "complete": False, "reason": "WORKER_NOT_STARTED",
+    }
     app.state.phase6_risk_engine=Phase6RiskEngine(ledger=app.state.demo_risk_ledger)
     # Reconcile exchange-side state only through the strict Binance Demo client.
     # Any unavailable credentials or mismatch leaves the durable kill switch on.
@@ -576,6 +590,7 @@ async def lifespan(app: FastAPI):
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         if app.state.demo_risk_storage_ready and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
             await app.state.binance_user_data_monitor.start()
+            await app.state.manual_demo_reconciliation_worker.start()
 
         # Restore only an unexpired session that the operator explicitly
         # started. This runs after durable-ledger recovery and Binance Demo
@@ -626,6 +641,8 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        try: await app.state.manual_demo_reconciliation_worker.stop()
+        except Exception: logger.exception("Manual Demo reconciliation worker shutdown error")
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
         if absorption_probe_task is not None:
@@ -760,7 +777,7 @@ class ManualDemoExecutionRequest(BaseModel):
     take_profit_pct: float = Field(gt=0.01, le=100)
     # Manual research path permits requests up to 20x; effective leverage is still
     # clamped by the symbol/notional Binance bracket and independent risk sizing.
-    leverage: int = Field(default=1, ge=1, le=20)
+    leverage: int = Field(default=20, ge=1, le=20)
     confirm_demo_only: bool = False
 
 class ManualDemoExecutionBatchRequest(BaseModel):
@@ -782,7 +799,7 @@ class DemoRiskBreachResolutionRequest(BaseModel):
 
 @app.get("/")
 async def root():
-    return {"application":"OrderFlow Scalper","status":"running","mode":"BINANCE_FUTURES_DEMO","demo_execution_enabled":settings.execution_enabled}
+    return {"application":"OrderFlow Scalper","status":"running","mode":"BINANCE_FUTURES_DEMO","demo_execution_enabled":settings.execution_enabled,"manual_demo_execution_enabled":settings.manual_demo_execution_enabled}
 @app.get("/health")
 async def health():
     payload=app.state.monitoring_service.health()
@@ -1239,8 +1256,8 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         raise HTTPException(status_code=422, detail="side must be BUY (LONG) or SELL (SHORT).")
     if request.order_type.upper() != "MARKET":
         raise HTTPException(status_code=422, detail="Only MARKET entry is currently supported by the protected manual test route.")
-    if not settings.execution_enabled:
-        raise HTTPException(status_code=423, detail="Server Demo execution feature flag is disabled.")
+    if not settings.manual_demo_execution_enabled:
+        raise HTTPException(status_code=423, detail="Manual Demo execution feature flag is disabled; autonomous execution remains separately controlled.")
     # Manual Demo orders are operator-initiated and are deliberately independent
     # of the autonomous engine's in-memory/persistent global kill switches and
     # startup reconciliation gate. Keep the durable per-order reservation,
@@ -1254,6 +1271,7 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         raise HTTPException(status_code=423, detail="Manual execution is restricted to the exact Binance Futures Demo host.")
     symbol = request.symbol.upper()
     side = request.side.upper()
+    idempotency_key = None
     try:
         timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
         book, filters, account = await asyncio.wait_for(asyncio.gather(
@@ -1319,13 +1337,13 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         limits = RiskLimits(
             max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
             max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
-            max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+            max_position_notional_pct=50.0,
             max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
             max_trades_per_day=int(config.get("max_trades_per_day", 20)),
             max_open_positions=int(config.get("max_open_positions", 10)),
             same_symbol_cooldown_seconds=int(config.get("same_symbol_cooldown_seconds", 120)),
             max_consecutive_losses=int(config.get("max_consecutive_losses", 3)),
-            max_leverage=float(max_leverage),
+            max_leverage=20.0,
             max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
         )
         risk_engine = app.state.phase6_risk_engine
@@ -1386,12 +1404,21 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
     except HTTPException:
         raise
     except (OrderRejected, BinanceDemoError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        detail = {"message": str(exc)}
+        if idempotency_key:
+            detail["idempotency_key"] = idempotency_key
+        raise HTTPException(status_code=409, detail=detail) from exc
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail="Binance Demo preflight timed out; no order should be assumed submitted.") from exc
+        detail = {"message": "Binance Demo preflight timed out; no order should be assumed submitted."}
+        if idempotency_key:
+            detail["idempotency_key"] = idempotency_key
+        raise HTTPException(status_code=504, detail=detail) from exc
     except Exception as exc:
         logger.exception("Manual Binance Demo execution failed; per-order outcome remains subject to reconciliation")
-        raise HTTPException(status_code=503, detail="Manual Demo execution failed; inspect this order's exchange outcome before retrying.") from exc
+        detail = {"message": "Manual Demo execution failed; inspect this order's exchange outcome before retrying."}
+        if idempotency_key:
+            detail["idempotency_key"] = idempotency_key
+        raise HTTPException(status_code=503, detail=detail) from exc
 
 @app.post("/api/demo/manual-execution/batch")
 async def manual_demo_execution_batch(
@@ -1419,45 +1446,41 @@ async def manual_demo_execution_batch(
             item = {"index": index, "symbol": order.symbol, "side": order.side.upper(), **result}
             if item.get("status") != "PROTECTED" or item.get("protection_verified") is not True:
                 item["status"] = "FAILED_OR_BLOCKED"
-                item["error"] = "Both protective orders are not confirmed. Reconcile before submitting another order."
+                item["error"] = "This order's protection is not confirmed; its symbol remains isolated pending order-specific resolution. Other symbols may proceed."
                 item["live_execution_enabled"] = False
                 results.append(item)
-                break
+                # A failed Manual Demo order is isolated to its symbol and
+                # idempotency key. Continue independent manual requests; the
+                # per-symbol reservation checks reject unsafe same-symbol adds.
+                continue
             results.append(item)
         except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
             results.append({
                 "index": index,
                 "symbol": order.symbol,
                 "side": order.side.upper(),
                 "status": "FAILED_OR_BLOCKED",
                 "http_status": exc.status_code,
-                "error": exc.detail,
+                "error": detail.get("message", str(exc.detail)),
+                "idempotency_key": detail.get("idempotency_key"),
                 "live_execution_enabled": False,
             })
-            break
+            continue
         except Exception:
-            logger.exception("ChatGPT batch manual Demo order %s failed closed", index)
-            # Stop immediately after any uncertain or unprotected outcome. Reconcile
-            # before another order is attempted; never continue into unknown exposure.
+            logger.exception("ChatGPT batch manual Demo order %s failed; isolating this order", index)
+            # Continue with unrelated manual symbols. An ambiguous order remains
+            # UNKNOWN under its own idempotency key and blocks only conflicting
+            # same-symbol reservations until its order-specific outcome is resolved.
             results.append({
                 "index": index,
                 "symbol": order.symbol,
                 "side": order.side.upper(),
                 "status": "FAILED_OR_BLOCKED",
-                "error": "Execution/protection outcome is not confirmed. Stop and reconcile before submitting another order.",
+                "error": "This order's execution/protection outcome is uncertain; only conflicting orders for this symbol remain blocked pending order-specific resolution.",
                 "live_execution_enabled": False,
             })
-            break
-    for index in range(attempted, len(request.orders)):
-        order = request.orders[index]
-        results.append({
-            "index": index,
-            "symbol": order.symbol,
-            "side": order.side.upper(),
-            "status": "NOT_ATTEMPTED",
-            "error": "Earlier order did not complete with verified protection; reconcile before continuing.",
-            "live_execution_enabled": False,
-        })
+            continue
     protected = sum(1 for item in results if item.get("status") == "PROTECTED" and item.get("protection_verified") is True)
     failed = sum(1 for item in results if item.get("status") == "FAILED_OR_BLOCKED")
     not_attempted = sum(1 for item in results if item.get("status") == "NOT_ATTEMPTED")
@@ -1472,6 +1495,40 @@ async def manual_demo_execution_batch(
         "live_execution_enabled": False,
     }
 
+@app.post("/api/demo/manual-execution/reconcile/{idempotency_key}")
+async def reconcile_manual_demo_reservation(
+    idempotency_key: str,
+    x_control_token: str | None = Header(default=None),
+):
+    """Reconcile one Manual Demo order and restore its aggregate protection without autonomous global state."""
+    control_auth(x_control_token)
+    try:
+        return await app.state.demo_order_service.reconcile_manual_demo_reservation(idempotency_key)
+    except OrderRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Manual Demo order-specific reconciliation failed")
+        raise HTTPException(status_code=503, detail="Manual Demo reconciliation is temporarily unavailable; no autonomous global kill switch was changed.") from exc
+
+@app.get("/api/demo/manual-execution/protection/{idempotency_key}")
+async def verify_manual_demo_aggregate_protection(
+    idempotency_key: str,
+    x_control_token: str | None = Header(default=None),
+):
+    """Verify one Manual Demo net position and its inherited closePosition exits; read-only."""
+    control_auth(x_control_token)
+    try:
+        return await app.state.demo_order_service.verify_manual_aggregate_protection(idempotency_key)
+    except OrderRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Manual Demo aggregate protection verification failed")
+        raise HTTPException(status_code=503, detail="Manual Demo exchange verification is temporarily unavailable; no global kill switch was changed.") from exc
+
 @app.get("/api/demo/manual-execution/status")
 async def manual_demo_execution_status(x_control_token: str | None = Header(default=None)):
     """Read Manual Demo ledger state only; never invoke autonomous startup/account reconciliation."""
@@ -1482,10 +1539,35 @@ async def manual_demo_execution_status(x_control_token: str | None = Header(defa
             row for row in rows
             if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
         ]
+        protection_by_key = {
+            str(row.get("idempotency_key") or ""): app.state.demo_order_service.protection_status(str(row.get("idempotency_key") or ""))
+            for row in manual_rows if row.get("idempotency_key")
+        }
         orders = []
         for row in manual_rows:
             key = str(row.get("idempotency_key") or "")
-            protection = app.state.demo_order_service.protection_status(key) if key else {"protected": False}
+            symbol = str(row.get("symbol") or "").upper()
+            side = str(row.get("side") or "").upper()
+            same_net_rows = [
+                item for item in manual_rows
+                if str(item.get("symbol") or "").upper() == symbol
+                and str(item.get("side") or "").upper() == side
+                and str(item.get("status") or "").upper() == "OPEN"
+            ]
+            owners = [
+                item for item in same_net_rows
+                if protection_by_key.get(str(item.get("idempotency_key") or ""), {}).get("protected") is True
+            ]
+            owner = owners[0] if len(owners) == 1 else None
+            use_aggregate_owner = bool(owner and str(row.get("status") or "").upper() == "OPEN")
+            owner_key = str(owner.get("idempotency_key") or "") if use_aggregate_owner else key
+            protection = protection_by_key.get(owner_key, {"protected": False})
+            inherited = bool(use_aggregate_owner and owner_key != key)
+            if inherited:
+                protection = dict(protection)
+                protection["aggregate_protection_inherited"] = True
+                protection["aggregate_protection_owner_idempotency_key"] = owner_key
+            aggregate_quantity = sum(float(item.get("filled_quantity") or 0) for item in same_net_rows)
             orders.append({
                 "idempotency_key": key,
                 "symbol": row.get("symbol"),
@@ -1493,9 +1575,12 @@ async def manual_demo_execution_status(x_control_token: str | None = Header(defa
                 "status": row.get("status"),
                 "execution_mode": "MANUAL_DEMO",
                 "filled_quantity": row.get("filled_quantity"),
+                "aggregate_position_quantity": aggregate_quantity if same_net_rows else row.get("filled_quantity"),
                 "exchange_order_id": row.get("exchange_order_id"),
                 "protection": protection,
-                "order_reconciliation_required": str(row.get("status") or "").upper() == "UNKNOWN",
+                "aggregate_protection_inherited": inherited,
+                "aggregate_protection_owner_idempotency_key": owner_key if owner else None,
+                "order_reconciliation_required": str(row.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL"},
             })
         return {
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
@@ -1503,7 +1588,7 @@ async def manual_demo_execution_status(x_control_token: str | None = Header(defa
             "manual_order_count": len(orders),
             "autonomous_kill_switch_applied": False,
             "account_flatness_required": False,
-            "note": "Unknown outcomes remain isolated to their own idempotency keys; resolve an unknown order before retrying that same order.",
+            "note": "Unknown outcomes remain isolated to their own idempotency keys. Same-direction add-ons inherit the single confirmed closePosition SL/TP pair owned by the first entry; those triggers govern the entire net position.",
         }
     except Exception as exc:
         logger.exception("Manual Demo ledger status read failed")
@@ -1771,12 +1856,10 @@ async def close_phase6_demo_position(request: Phase6DemoCloseRequest, x_control_
     except BinanceDemoError as exc:
         raise HTTPException(status_code=502,detail=str(exc))
     except Exception as exc:
-        logger.exception("Phase 6.7 protected Demo position closure failed")
-        try:
-            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE67_POSITION_CLOSE_FAILURE")
-        except Exception:
-            pass
-        raise HTTPException(status_code=503,detail="Protected Demo close failed; durable safety halt requested.") from exc
+        logger.exception("Protected Demo position closure failed")
+        # The service applies mode-specific failure handling. Do not reintroduce
+        # an API-layer global halt for a Manual Demo group-close failure.
+        raise HTTPException(status_code=503,detail="Protected Demo close outcome is uncertain; reconcile the affected reservation before retrying.") from exc
 
 @app.get("/api/demo/risk-ledger/status")
 async def demo_risk_ledger_status(x_control_token: str | None = Header(default=None)):

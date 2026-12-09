@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
+from app.execution.risk_ledger import RiskLimits
 
 
 def service_role_jwt():
@@ -271,3 +272,63 @@ def test_fill_risk_rebase_maps_database_risk_breach_to_reservation_rejected():
             "risk-rebase-1", entry_price=101000, stop_loss_price=90000,
         )
     client.close()
+
+
+
+def test_manual_demo_reservation_propagates_mode_and_position_cap_to_postgres_rpc():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "idempotency_key": "manual-multi-entry",
+            "client_order_id": "manual-multi-client",
+            "execution_mode": "MANUAL_DEMO",
+            "status": "RESERVED",
+            "notional": 1000.0,
+        })
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(
+        url="https://example.supabase.co",
+        key="sb_secret_test_secret",
+        client=client,
+    )
+    result = ledger.reserve_entry(
+        idempotency_key="manual-multi-entry",
+        client_order_id="manual-multi-client",
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        entry_price=100000,
+        stop_loss_price=95000,
+        leverage=1,
+        equity=10000,
+        execution_mode="MANUAL_DEMO",
+        limits=RiskLimits(max_position_notional_pct=50.0),
+    )
+    assert result["execution_mode"] == "MANUAL_DEMO"
+    assert seen["path"].endswith("/rpc/execution_risk_reserve_entry")
+    payload = seen["payload"]["p_payload"]
+    assert payload["execution_mode"] == "MANUAL_DEMO"
+    assert payload["max_position_notional_pct"] == 50.0
+    client.close()
+
+
+def test_manual_demo_addon_sql_migration_preserves_symbol_and_aggregate_risk_guards():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "supabase/migrations/20261209150000_manual_demo_same_direction_reservations.sql"
+    )
+    sql = migration.read_text(encoding="utf-8")
+    assert "v_mode = 'MANUAL_DEMO'" in sql
+    assert "execution_mode <> 'MANUAL_DEMO'" in sql
+    assert "status <> 'OPEN'" in sql
+    assert "side <> v_side" in sql
+    assert "SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT" in sql
+    assert "AGGREGATE_POSITION_NOTIONAL_LIMIT_EXCEEDED" in sql
+    assert "AGGREGATE_POSITION_RISK_LIMIT_EXCEEDED" in sql
+    assert "v_mode <> 'MANUAL_DEMO' and (v_kill is null or v_kill)" in sql

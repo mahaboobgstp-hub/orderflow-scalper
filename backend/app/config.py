@@ -20,6 +20,12 @@ class Settings:
         os.getenv("DEMO_EXECUTION_ENABLED"),
         False,
     )
+    # Manual operator-initiated Demo execution is independently gated so
+    # enabling it never requires enabling autonomous/Phase 6 execution.
+    manual_demo_execution_enabled: bool = _as_bool(
+        os.getenv("MANUAL_DEMO_EXECUTION_ENABLED"),
+        False,
+    )
     max_order_quantity: float = float(
         os.getenv("MAX_DEMO_ORDER_QUANTITY", "0.001")
     )

@@ -9,18 +9,36 @@ on:
 jobs:
   backend-checks:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: orderflow_step1a_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d orderflow_step1a_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/orderflow_step1a_test
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt pytest
+        run: pip install -r backend/requirements.txt pytest "psycopg[binary]"
       - name: Compile backend Python files
         run: python -m compileall -q backend/app backend/tests
       - name: Run repository contract tests
         env:
           PYTHONPATH: backend
         run: pytest -q backend/tests
+      - name: Apply prerequisite ledger schema and validate Step 1A on isolated PostgreSQL
+        run: python backend/integration/step1a_postgres_integration.py
       - name: Build Docker image
         run: docker build -t orderflow-scalper-backend:ci .

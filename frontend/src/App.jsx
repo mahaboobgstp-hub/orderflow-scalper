@@ -73,6 +73,8 @@ export default function App() {
   const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
+  const [manualProtectionVerification, setManualProtectionVerification] = useState(null);
+  const [manualProtectionVerifyBusy, setManualProtectionVerifyBusy] = useState(false);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
@@ -92,7 +94,9 @@ export default function App() {
     if (!response.ok) {
       const detail = data.detail ?? data.message;
       const readable = typeof detail === "string" ? detail : detail != null ? JSON.stringify(detail) : "API request failed (" + response.status + ")";
-      throw new Error(readable);
+      const error = new Error(readable);
+      error.detail = detail;
+      throw error;
     }
     return data;
   }
@@ -255,7 +259,7 @@ export default function App() {
   }
 
   async function submitManualDemo() {
-    setManualDemoBusy(true); setManualDemoResult(null); setNotice("");
+    setManualDemoBusy(true); setManualDemoResult(null); setManualProtectionVerification(null); setNotice("");
     try {
       const payload = {
         symbol:String(manualDemo.symbol||"").trim().toUpperCase(),
@@ -272,10 +276,34 @@ export default function App() {
       setNotice(result.protection_verified ? "Manual Demo position opened and both Binance Algo protections independently verified." : "Execution response received, but protection verification is not confirmed.");
       await refreshAll();
     } catch (error) {
-      setManualDemoResult({status:"FAILED_OR_BLOCKED",error:error?.message||"Manual Demo request failed"});
-      setNotice(error?.message||"Manual Demo request failed");
+      setManualDemoResult({
+        status:"FAILED_OR_BLOCKED",
+        error:error?.detail?.message||error?.message||"Manual Demo request failed",
+        idempotency_key:error?.detail?.idempotency_key||null,
+      });
+      setNotice(error?.detail?.message||error?.message||"Manual Demo request failed");
       await refreshAll();
     } finally { setManualDemoBusy(false); }
+  }
+
+  async function verifyManualDemoProtection() {
+    const key = manualDemoResult?.execution?.reservation?.idempotency_key;
+    if (!key) return;
+    setManualProtectionVerifyBusy(true);
+    setManualProtectionVerification(null);
+    setNotice("");
+    try {
+      const result = await api(`/api/demo/manual-execution/protection/${encodeURIComponent(key)}`);
+      setManualProtectionVerification(result);
+      setNotice(result.status === "EXCHANGE_VERIFIED"
+        ? `Binance Demo independently verified the aggregate SL/TP exits for ${result.symbol}.`
+        : "Aggregate exchange protection is not verified.");
+    } catch (error) {
+      setManualProtectionVerification({status:"FAILED_OR_UNVERIFIED",error:error?.message||"Exchange verification failed"});
+      setNotice(error?.message||"Manual Demo exchange verification failed.");
+    } finally {
+      setManualProtectionVerifyBusy(false);
+    }
   }
 
   async function resetEmergencyRiskHalt() {
@@ -361,19 +389,18 @@ export default function App() {
         <div className="list-row"><b>Demo API endpoint</b><span>{demoStatus?.demo_base_url||"--"}</span></div>
         <div className="list-row"><b>Demo execution feature flag</b><span>{demoStatus?.demo_execution_feature_flag?"ENABLED":"DISABLED"}</span></div>
         <div className="list-row"><b>Persistent risk ledger</b><span>{ledger.status||"UNAVAILABLE"}</span></div>
-        <div className="list-row"><b>Persistent kill switch</b><span>{ledger.kill_switch_active===false?"CLEAR":"ACTIVE / UNVERIFIED"}</span></div>
         <div className="list-row"><b>Protected execution route</b><span>{demoStatus?.execution_route_enabled?"READY":"BLOCKED"}</span></div>
         <div className="notice warning">This connection monitor is read-only. Use the separate Manual Binance Demo Protection Test panel below to submit a guarded Demo test order.</div>
         <pre className="diagnostic">{JSON.stringify(demoStatus||{},null,2)}</pre>
       </div>
       <div className="panel manual-demo-panel">
         <div className="panel-title"><h2>Manual Binance Demo Protection Test</h2><span className="status-chip">DEMO ONLY</span></div>
-        <p className="subtle">This independent test path bypasses the scanner and nine-layer signal engine. It still requires authenticated operator access, verified PostgreSQL risk storage, a clear persistent kill switch, Binance account checks, exchange filters, risk sizing, flat-position checks and independently verified stop-loss / take-profit Algo orders.</p>
+        <p className="subtle">Manual execution is independent of the autonomous kill switch and account-wide reconciliation, and it does not require the account to be flat. It still applies symbol-specific position checks, authenticated Demo access, PostgreSQL risk reservations, exchange filters, risk limits and verified Binance stop-loss / take-profit protection. Same-direction add-ons are supported within aggregate risk limits.</p>
         <div className="notice info">Binance Demo balance: Wallet {demoAccount?.account?.total_wallet_balance != null ? Number(demoAccount.account.total_wallet_balance).toFixed(2) + " USDT" : "unavailable"} · Available {demoAccount?.account?.available_balance != null ? Number(demoAccount.account.available_balance).toFixed(2) + " USDT" : "unavailable"}. Amount is your margin budget; leverage determines approximate position notional. The server checks current available balance and may reduce size through the risk engine.</div>
         <div className="settings-grid">
           <label>Binance Futures symbol<input value={manualDemo.symbol} onChange={e=>setManualDemo(p=>({...p,symbol:e.target.value.toUpperCase()}))} placeholder="ETHUSDT"/></label>
           <label>Direction<select value={manualDemo.side} onChange={e=>setManualDemo(p=>({...p,side:e.target.value}))}><option value="BUY">LONG / BUY</option><option value="SELL">SHORT / SELL</option></select></label>
-          <label>Amount to spend (USDT margin)<input type="number" min="0.01" step="0.01" value={manualDemo.amount_usdt} onChange={e=>setManualDemo(p=>({...p,amount_usdt:e.target.value}))} placeholder="e.g. 10.00"/></label>
+          <label>Amount to spend (USDT margin)<small className="subtle" style={{display:"block",margin:"4px 0"}}>Maximum allowed now: {demoAccount?.account?.total_wallet_balance != null && Number(manualDemo.leverage)>0 ? money(Math.min(Number(demoAccount?.account?.available_balance||0),Number(demoAccount.account.total_wallet_balance)*0.5/Number(manualDemo.leverage))) : "Waiting for Demo account balance"} USDT margin · 50% single-position notional cap at {Number(manualDemo.leverage)||20}x</small><input type="number" min="0.01" step="0.01" value={manualDemo.amount_usdt} onChange={e=>setManualDemo(p=>({...p,amount_usdt:e.target.value}))} placeholder="e.g. 10.00"/></label>
           <label>Entry type<input value="MARKET" readOnly/></label>
           <label>Stop-loss (%)<input type="number" min="0.01" max="50" step="0.01" value={manualDemo.stop_loss_pct} onChange={e=>setManualDemo(p=>({...p,stop_loss_pct:e.target.value}))} placeholder="e.g. 1.00"/></label>
           <label>Take-profit (%)<input type="number" min="0.01" max="100" step="0.01" value={manualDemo.take_profit_pct} onChange={e=>setManualDemo(p=>({...p,take_profit_pct:e.target.value}))} placeholder="e.g. 2.00"/></label>
@@ -383,7 +410,10 @@ export default function App() {
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
         <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
-        {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?"Both protective orders are confirmed by Binance Demo.":manualDemoResult.error||"Review the execution result; protection is not certified."}</div><pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
+        {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?((manualDemoResult.aggregate_protection_inherited||manualDemoResult.execution?.aggregate_protection_inherited)?"The existing aggregate Binance Demo SL/TP pair protects this net position.":"Both protective orders are confirmed by Binance Demo."):manualDemoResult.error||"Review the execution result; protection is not certified."}</div>
+          {manualDemoResult.protection_verified&&manualDemoResult.execution?.reservation?.idempotency_key&&<button className="btn secondary wide" onClick={verifyManualDemoProtection} disabled={manualProtectionVerifyBusy||busy}>{manualProtectionVerifyBusy?"Checking Binance Demo exits…":"Verify Aggregate SL/TP on Binance Demo"}</button>}
+          {manualProtectionVerification&&<pre className="diagnostic">{JSON.stringify(manualProtectionVerification,null,2)}</pre>}
+          <pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
       </div>
       <div className="panel"><div className="panel-title"><h2>Nine-Layer Decision Trace</h2><span className="subtle">Latest autonomous runtime decision</span></div>
         {!last?<div className="empty-state">No runtime decision trace is available yet.</div>:<>
