@@ -1348,8 +1348,8 @@ async def test_manual_unknown_order_absence_is_proven_without_global_halt(tmp_pa
         entry_price=100000, stop_loss_price=95000,
         leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
     )
-    ledger.mark_entry_submission_started("manual-unknown-absent", now_ms=1006)
-    ledger.mark_entry_unknown("manual-unknown-absent", now_ms=1007)
+    ledger.mark_submission_started("manual-unknown-absent", now_ms=1006)
+    ledger.mark_unknown("manual-unknown-absent", now_ms=1007)
     client = ManualRecoveryClient(position_amount="0.01")
     client.open_orders = [
         {"clientOrderId":"recovery_owner_stop","algoId":"algo-recovery-stop","status":"NEW"},
@@ -1375,8 +1375,8 @@ async def test_manual_partial_addon_recovery_reuses_existing_aggregate_protectio
         entry_price=100000, stop_loss_price=95000,
         leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
     )
-    ledger.mark_entry_submission_started("manual-partial-addon", now_ms=1006)
-    ledger.mark_entry_unknown("manual-partial-addon", now_ms=1007)
+    ledger.mark_submission_started("manual-partial-addon", now_ms=1006)
+    ledger.mark_unknown("manual-partial-addon", now_ms=1007)
     history = [{
         "clientOrderId":"manual_partial_addon","orderId":601,"status":"CANCELED",
         "executedQty":"0.005","cumQuote":"500","avgPrice":"100000",
@@ -1411,8 +1411,8 @@ async def test_manual_first_entry_restart_recovery_restores_both_planned_exits(t
         entry_price=100000, stop_loss_price=95000,
         leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
     )
-    ledger.mark_entry_submission_started("manual-first-entry-recovery", now_ms=1001)
-    ledger.mark_entry_unknown("manual-first-entry-recovery", now_ms=1002)
+    ledger.mark_submission_started("manual-first-entry-recovery", now_ms=1001)
+    ledger.mark_unknown("manual-first-entry-recovery", now_ms=1002)
     for role, trigger, client_id in (
         ("STOP_LOSS", 95000, "manual_first_recovery_stop"),
         ("TAKE_PROFIT", 105000, "manual_first_recovery_take"),
