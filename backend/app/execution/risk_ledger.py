@@ -234,7 +234,7 @@ class SQLiteRiskLedger:
                 )
             """)
             required_columns = {
-                "risk_reservations": {"idempotency_key","client_order_id","symbol","side","quantity","entry_price","stop_loss_price","fee_rate","equity","max_daily_loss_cash","max_total_exposure_cash","max_total_open_risk_cash","max_position_notional_cash","max_risk_per_trade_cash","max_consecutive_losses","risk_breach_reason","notional","risk_cash","filled_quantity","filled_notional","filled_risk_cash","leverage","status","exchange_order_id","created_ms","updated_ms","execution_mode"},
+                "risk_reservations": {"idempotency_key","client_order_id","symbol","side","quantity","entry_price","stop_loss_price","fee_rate","equity","max_daily_loss_cash","max_total_exposure_cash","max_total_open_risk_cash","max_position_notional_cash","max_risk_per_trade_cash","max_consecutive_losses","risk_breach_reason","notional","risk_cash","filled_quantity","filled_notional","filled_risk_cash","leverage","status","exchange_order_id","created_ms","updated_ms"},
                 "risk_closed_trades": {"idempotency_key","symbol","net_pnl","closed_ms"},
                 "risk_fill_events": {"fill_id","idempotency_key","quantity","notional","risk_cash","created_ms"},
                 "risk_reconciliation_events": {"reconciliation_id","idempotency_key","client_order_id","exchange_status","order_id","filled_quantity","filled_notional","filled_risk_cash","created_ms"},
@@ -255,8 +255,9 @@ class SQLiteRiskLedger:
                 conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason='SCHEMA_MIGRATION_REQUIRED',updated_ms=? WHERE singleton_id=1",(self._now_ms(),))
                 conn.commit()
                 raise RiskLedgerError(f"Existing risk ledger schema is incompatible; manual migration and reconciliation required. Missing columns: {missing}")
+            reservation_columns = {row["name"] for row in conn.execute("PRAGMA table_info(risk_reservations)").fetchall()}
             if "execution_mode" not in reservation_columns:
-                conn.execute("ALTER TABLE risk_reservations ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'AUTONOMOUS_DEMO' CHECK(execution_mode IN ('AUTONOMOUS_DEMO','MANUAL_DEMO')))
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'AUTONOMOUS_DEMO' CHECK(execution_mode IN ('AUTONOMOUS_DEMO','MANUAL_DEMO'))")
             protection_columns = {row["name"] for row in conn.execute("PRAGMA table_info(risk_protective_orders)").fetchall()}
             for name, sql_type in (("exchange_symbol","TEXT"),("exchange_side","TEXT"),("exchange_type","TEXT"),("exchange_trigger_price","REAL"),("exchange_status","TEXT"),("verified_at_ms","INTEGER"),("verified_position_quantity","REAL")):
                 if name not in protection_columns:
