@@ -299,6 +299,7 @@ export default function App() {
         reconciliation:result,
         status:result.status||previous?.status,
         protection_verified:result.status==="EXCHANGE_VERIFIED",
+        aggregate_protection_inherited:result.status==="EXCHANGE_VERIFIED" && result.protection_owner_idempotency_key !== key,
       }));
       setNotice(result.status === "EXCHANGE_VERIFIED"
         ? `Manual Demo order reconciled; aggregate SL/TP verified on Binance Demo for ${result.symbol}.`
@@ -439,7 +440,7 @@ export default function App() {
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
         <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
-        {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?(manualDemoResult.execution?.aggregate_protection_inherited?"The existing aggregate Binance Demo SL/TP pair protects this net position.":"Both protective orders are confirmed by Binance Demo."):manualDemoResult.error||"Review the execution result; protection is not certified."}</div>
+        {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?((manualDemoResult.aggregate_protection_inherited||manualDemoResult.execution?.aggregate_protection_inherited)?"The existing aggregate Binance Demo SL/TP pair protects this net position.":"Both protective orders are confirmed by Binance Demo."):manualDemoResult.error||"Review the execution result; protection is not certified."}</div>
           {manualDemoResult.protection_verified&&manualDemoResult.execution?.reservation?.idempotency_key&&<button className="btn secondary wide" onClick={verifyManualDemoProtection} disabled={manualProtectionVerifyBusy||busy}>{manualProtectionVerifyBusy?"Checking Binance Demo exits…":"Verify Aggregate SL/TP on Binance Demo"}</button>}
           {manualDemoResult.idempotency_key&&!["RELEASED","CLOSED","EXCHANGE_VERIFIED"].includes(manualDemoResult.status)&&<button className="btn secondary wide" onClick={reconcileManualDemoOrder} disabled={manualReconcileBusy||busy}>{manualReconcileBusy?"Reconciling this order…":"Reconcile This Manual Demo Order"}</button>}
           {manualProtectionVerification&&<pre className="diagnostic">{JSON.stringify(manualProtectionVerification,null,2)}</pre>}
