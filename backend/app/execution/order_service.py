@@ -1083,6 +1083,288 @@ class DemoOrderService:
                 "read_only": True,
             }
 
+    async def _ensure_manual_protection_after_recovery(self, idempotency_key: str) -> dict:
+        row = self.risk_ledger.get_reservation(idempotency_key)
+        if not row or row.get("execution_mode") != "MANUAL_DEMO" or row.get("status") != "OPEN":
+            raise OrderRejected("Manual protection recovery requires an OPEN Manual Demo reservation.")
+        symbol = str(row["symbol"]).upper()
+        side = str(row["side"]).upper()
+        active_rows = [
+            item for item in self.risk_ledger.get_open_positions()
+            if str(item.get("symbol") or "").upper() == symbol
+            and str(item.get("status") or "").upper() == "OPEN"
+        ]
+        if any(
+            str(item.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+            or str(item.get("side") or "").upper() != side
+            for item in active_rows
+        ):
+            raise OrderRejected("Manual protection recovery found an autonomous or opposite-side reservation.")
+        owners = [
+            item for item in active_rows
+            if self.risk_ledger.protection_status(str(item["idempotency_key"])).get("protected") is True
+        ]
+        if owners:
+            if len(owners) != 1:
+                raise OrderRejected("Manual recovery found multiple aggregate protection owners; manual review is required.")
+            return await self.verify_manual_aggregate_protection(idempotency_key)
+
+        coverage = self.risk_ledger.protection_status(idempotency_key)
+        planned = coverage.get("orders", [])
+        if len(planned) != 2 or {item.get("role") for item in planned} != {"STOP_LOSS", "TAKE_PROFIT"}:
+            raise OrderRejected("Persisted Manual Demo stop-loss and take-profit plans are missing; refusing to leave the recovered position unprotected.")
+        aggregate_quantity = sum(
+            (self._decimal(item.get("filled_quantity", 0), "manual aggregate filled quantity") for item in active_rows),
+            Decimal("0"),
+        )
+        positions = await self.client.get_position_risk(symbol=symbol)
+        matches = [item for item in positions if str(item.get("symbol") or "").upper() == symbol]
+        if len(matches) != 1:
+            raise OrderRejected("Manual recovery cannot establish one authoritative Binance position.")
+        amount = self._decimal(matches[0].get("positionAmt", 0), "manual recovery position amount")
+        signed_expected = aggregate_quantity if side == "BUY" else -aggregate_quantity
+        tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
+        if aggregate_quantity <= 0 or abs(amount - signed_expected) > tolerance:
+            raise OrderRejected("Manual recovery exchange quantity does not match the aggregate reservation quantity.")
+
+        open_orders = await self.client.get_open_orders(symbol=symbol)
+        open_by_client_id = {
+            str(item.get("clientOrderId") or item.get("origClientOrderId") or ""): item
+            for item in open_orders if isinstance(item, dict)
+        }
+        exit_side = "SELL" if side == "BUY" else "BUY"
+        position_side = "LONG" if side == "BUY" else "SHORT"
+        for item in planned:
+            role = str(item["role"]).upper()
+            protection_id = str(item["protection_id"])
+            client_id = str(item["client_order_id"])
+            trigger = self._decimal(item["trigger_price"], "persisted protective trigger")
+            order_type = "STOP_MARKET" if role == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+            exchange_order_id = item.get("exchange_order_id")
+            try:
+                if item.get("status") == "CONFIRMED":
+                    if not exchange_order_id:
+                        raise OrderRejected("Confirmed protective record has no exchange order ID.")
+                elif client_id in open_by_client_id:
+                    existing = open_by_client_id[client_id]
+                    exchange_order_id = existing.get("algoId") or existing.get("orderId")
+                    if not exchange_order_id:
+                        raise OrderRejected("Existing Binance protective order has no verifiable order ID.")
+                    self.mark_protection_submitted(protection_id, str(exchange_order_id))
+                elif item.get("status") == "PLANNED":
+                    if role == "STOP_LOSS":
+                        placed = await self.client.place_stop_loss(
+                            symbol=symbol, side=exit_side, position_side=position_side,
+                            entry_price=float(row.get("entry_price") or 0),
+                            stop_price=float(trigger), client_order_id=client_id,
+                        )
+                    else:
+                        placed = await self.client.place_take_profit(
+                            symbol=symbol, side=exit_side, position_side=position_side,
+                            entry_price=float(row.get("entry_price") or 0),
+                            stop_price=float(trigger), client_order_id=client_id,
+                        )
+                    exchange_order_id = placed.get("orderId") or placed.get("algoId")
+                    if not exchange_order_id or str(placed.get("status") or "").upper() not in {"NEW","ACTIVE","WORKING"}:
+                        raise OrderRejected("Recovered protective order was not acknowledged as active.")
+                    self.mark_protection_submitted(protection_id, str(exchange_order_id))
+                else:
+                    raise OrderRejected("Protective order state is ambiguous; manual recovery cannot safely replace it.")
+
+                evidence = await self.client.verify_protective_algo_order(
+                    symbol=symbol, algo_id=str(exchange_order_id),
+                    client_algo_id=client_id, expected_side=exit_side,
+                    expected_type=order_type, expected_trigger=float(trigger),
+                )
+                if not evidence.get("verified"):
+                    raise OrderRejected("Recovered Binance protective order failed independent verification.")
+                if item.get("status") != "CONFIRMED":
+                    self.confirm_protection(
+                        protection_id,
+                        exchange_order_id=str(exchange_order_id),
+                        exchange_status=str(evidence["status"]),
+                        verified_values=evidence["verified_values"],
+                        position_quantity=float(aggregate_quantity),
+                    )
+            except Exception as exc:
+                try:
+                    self.mark_protection_unknown(protection_id)
+                except Exception:
+                    pass
+                raise OrderRejected(f"Manual recovery could not confirm {role}; the affected symbol remains unresolved.") from exc
+
+        return await self.verify_manual_aggregate_protection(idempotency_key)
+
+    async def reconcile_manual_demo_reservation(self, idempotency_key: str) -> dict:
+        """Reconcile one Manual Demo order without touching autonomous engine state."""
+        async with self._exchange_state_lock:
+            row = self.risk_ledger.get_reservation(str(idempotency_key))
+            if not row or str(row.get("execution_mode") or "").upper() != "MANUAL_DEMO":
+                raise OrderRejected("Manual reconciliation accepts only a persisted Manual Demo reservation.")
+            status = str(row.get("status") or "").upper()
+            if status == "OPEN":
+                return await self._ensure_manual_protection_after_recovery(idempotency_key)
+            if status in {"RELEASED", "CLOSED"}:
+                return {"status": status, "idempotency_key": idempotency_key, "reconciled": True}
+            if status not in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL"}:
+                raise OrderRejected("Manual reservation is not in a reconcilable state.")
+
+            symbol = str(row["symbol"]).upper()
+            side = str(row["side"]).upper()
+            client_id = str(row.get("client_order_id") or "")
+            if not client_id:
+                raise OrderRejected("Manual reservation has no client order ID; order-specific reconciliation is impossible.")
+            now_ms = self._now_ms()
+            if status == "RESERVED":
+                try:
+                    self.release_entry_pre_submission(idempotency_key, reason="MANUAL_RECOVERY_PROVED_NOT_SUBMITTED")
+                    for item in self.risk_ledger.protection_status(idempotency_key).get("orders", []):
+                        try:
+                            self.mark_protection_failed(item["protection_id"], reason="MANUAL_RECOVERY_PROVED_NOT_SUBMITTED")
+                        except Exception:
+                            pass
+                    return {"status": "RELEASED", "idempotency_key": idempotency_key, "reconciled": True, "exchange_order_found": False}
+                except Exception:
+                    self.mark_entry_unknown(idempotency_key)
+
+            history = await self.client.get_all_orders(
+                symbol=symbol,
+                start_time=int(row.get("created_ms") or max(0, now_ms - 7 * 24 * 60 * 60 * 1000)),
+                limit=1000,
+            )
+            history = history if isinstance(history, list) else []
+            matches = [
+                item for item in history
+                if str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
+            ]
+            if len(matches) > 1:
+                raise OrderRejected("Multiple Binance orders match this Manual Demo client ID; manual review is required.")
+            open_orders = await self.client.get_open_orders(symbol=symbol)
+            open_matches = [
+                item for item in open_orders
+                if str(item.get("clientOrderId") or item.get("origClientOrderId") or "") == client_id
+            ]
+            if not matches and open_matches:
+                matches = open_matches
+            if not matches:
+                if len(history) >= 1000:
+                    raise OrderRejected("Binance order history is truncated; absence cannot be proven safely.")
+                other_rows = [
+                    item for item in self.risk_ledger.get_open_positions()
+                    if str(item.get("symbol") or "").upper() == symbol
+                    and str(item.get("idempotency_key") or "") != str(idempotency_key)
+                    and str(item.get("status") or "").upper() in {"RESERVED","SUBMITTED","UNKNOWN","PARTIAL","OPEN"}
+                ]
+                if any(
+                    str(item.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+                    or str(item.get("status") or "").upper() != "OPEN"
+                    or str(item.get("side") or "").upper() != side
+                    for item in other_rows
+                ):
+                    raise OrderRejected("Manual order absence cannot be proven while another unresolved or autonomous reservation exists on the symbol.")
+                known_quantity = sum(
+                    (self._decimal(item.get("filled_quantity", 0), "known manual filled quantity") for item in other_rows),
+                    Decimal("0"),
+                )
+                current_filled = self._decimal(row.get("filled_quantity", 0), "durable manual filled quantity")
+                expected_quantity = known_quantity + current_filled
+                positions = await self.client.get_position_risk(symbol=symbol)
+                position_rows = [item for item in positions if str(item.get("symbol") or "").upper() == symbol]
+                if len(position_rows) != 1:
+                    raise OrderRejected("Manual order absence cannot be proven without one authoritative Binance position row.")
+                amount = self._decimal(position_rows[0].get("positionAmt", 0), "manual absence position amount")
+                signed_expected = expected_quantity if side == "BUY" else -expected_quantity
+                tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
+                if abs(amount - signed_expected) > tolerance:
+                    raise OrderRejected("Binance net position differs from known Manual Demo fills; unknown order cannot be released.")
+                if status != "UNKNOWN":
+                    self.mark_entry_unknown(idempotency_key)
+                self.reconcile_entry_unknown(
+                    idempotency_key,
+                    reconciliation_id=f"MANUAL_ABSENCE:{client_id}:{now_ms}",
+                    exchange_status="CANCELED",
+                    client_order_id=client_id,
+                    order_id=row.get("exchange_order_id"),
+                    filled_quantity=float(current_filled),
+                    filled_notional=float(row.get("filled_notional") or 0),
+                    now_ms=now_ms,
+                )
+                resolved = self.risk_ledger.get_reservation(idempotency_key)
+                if str(resolved.get("status") or "").upper() == "RELEASED":
+                    for item in self.risk_ledger.protection_status(idempotency_key).get("orders", []):
+                        try:
+                            self.mark_protection_failed(item["protection_id"], reason="MANUAL_ORDER_CONFIRMED_ABSENT")
+                        except Exception:
+                            pass
+                    return {"status":"RELEASED","idempotency_key":idempotency_key,"reconciled":True,"exchange_order_found":False}
+                return await self._ensure_manual_protection_after_recovery(idempotency_key)
+
+            order = matches[0]
+            order_id = order.get("orderId")
+            if order_id is None:
+                raise OrderRejected("Matched Binance order history row has no order ID.")
+            final_order = order
+            order_status = str(order.get("status") or "").upper()
+            terminal = {"FILLED","CANCELED","REJECTED","EXPIRED"}
+            if order_status not in terminal:
+                try:
+                    await self.client.cancel_order(symbol=symbol, order_id=order_id)
+                except Exception:
+                    pass
+                final_order = await self.client.get_order(symbol=symbol, order_id=order_id)
+                order_status = str(final_order.get("status") or "").upper()
+            if order_status not in terminal:
+                raise OrderRejected("Matched Manual Demo order remains non-terminal after cancellation attempt.")
+
+            filled_quantity = self._decimal(final_order.get("executedQty", 0), "reconciled executed quantity")
+            filled_notional = self._decimal(final_order.get("cumQuote", 0), "reconciled cumulative quote")
+            if filled_quantity > 0:
+                if filled_notional <= 0:
+                    avg = self._decimal(final_order.get("avgPrice", 0), "reconciled average fill price")
+                    if avg <= 0:
+                        raise OrderRejected("Matched Manual Demo order has fills without a verifiable average price.")
+                    filled_notional = filled_quantity * avg
+                trades = await self.client.get_user_trades(symbol=symbol, order_id=order_id)
+                if not trades:
+                    raise OrderRejected("Manual recovery cannot verify the exchange trade fills for this order.")
+                for index, trade in enumerate(trades):
+                    trade_quantity = self._decimal(trade.get("qty", 0), "recovered trade quantity")
+                    trade_notional = self._decimal(trade.get("quoteQty", 0), "recovered trade notional")
+                    if trade_notional <= 0:
+                        trade_notional = trade_quantity * self._decimal(trade.get("price", 0), "recovered trade price")
+                    if trade_quantity <= 0 or trade_notional <= 0:
+                        raise OrderRejected("Manual recovery found an invalid trade fill.")
+                    trade_id = trade.get("id") or trade.get("tradeId") or f"{order_id}:{index}"
+                    self.record_entry_fill(
+                        idempotency_key,
+                        fill_id=str(trade_id),
+                        quantity=float(trade_quantity),
+                        notional=float(trade_notional),
+                        order_id=str(order_id),
+                        now_ms=now_ms,
+                    )
+            if status != "UNKNOWN":
+                self.mark_entry_unknown(idempotency_key)
+            self.reconcile_entry_unknown(
+                idempotency_key,
+                reconciliation_id=f"MANUAL_ORDER:{order_id}:{order_status}:{now_ms}",
+                exchange_status=order_status,
+                client_order_id=client_id,
+                order_id=str(order_id),
+                filled_quantity=float(filled_quantity),
+                filled_notional=float(filled_notional),
+                now_ms=now_ms,
+            )
+            resolved = self.risk_ledger.get_reservation(idempotency_key)
+            if str(resolved.get("status") or "").upper() == "RELEASED":
+                for item in self.risk_ledger.protection_status(idempotency_key).get("orders", []):
+                    try:
+                        self.mark_protection_failed(item["protection_id"], reason="MANUAL_ORDER_FINAL_WITHOUT_FILL")
+                    except Exception:
+                        pass
+                return {"status":"RELEASED","idempotency_key":idempotency_key,"reconciled":True,"exchange_order_found":True}
+            return await self._ensure_manual_protection_after_recovery(idempotency_key)
+
     async def close_protected_demo_position(
         self,
         idempotency_key: str,
