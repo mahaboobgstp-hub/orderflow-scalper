@@ -1232,6 +1232,42 @@ class DemoOrderService:
 
         return await self.verify_manual_aggregate_protection(idempotency_key)
 
+    async def reconcile_all_manual_demo_reservations(self) -> dict:
+        """Reconcile every active Manual Demo reservation independently of autonomous state."""
+        rows = [
+            row for row in self.risk_ledger.get_open_positions()
+            if str(row.get("execution_mode") or "").upper() == "MANUAL_DEMO"
+            and str(row.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
+        ]
+        results = []
+        failures = []
+        # Sequential processing is intentional: Binance one-way positions and
+        # aggregate closePosition exits are symbol-scoped, so concurrent repair
+        # could race an add-on or a protection replacement.
+        for row in rows:
+            key = str(row.get("idempotency_key") or "")
+            if not key:
+                failures.append({"symbol": row.get("symbol"), "reason": "MISSING_IDEMPOTENCY_KEY"})
+                continue
+            try:
+                results.append(await self.reconcile_manual_demo_reservation(key))
+            except Exception as exc:
+                failures.append({
+                    "idempotency_key": key,
+                    "symbol": str(row.get("symbol") or ""),
+                    "status": str(row.get("status") or ""),
+                    "reason": str(exc)[:240],
+                })
+        return {
+            "attempted": True,
+            "mode": "MANUAL_DEMO_ONLY",
+            "scanned": len(rows),
+            "reconciled": len(results),
+            "failures": failures,
+            "complete": not failures,
+            "results": results,
+        }
+
     async def reconcile_manual_demo_reservation(self, idempotency_key: str) -> dict:
         """Reconcile one Manual Demo order without touching autonomous engine state."""
         async with self._manual_exchange_state_lock:
