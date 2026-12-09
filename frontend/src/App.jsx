@@ -257,7 +257,7 @@ export default function App() {
   }
 
   async function submitManualDemo() {
-    setManualDemoBusy(true); setManualDemoResult(null); setNotice("");
+    setManualDemoBusy(true); setManualDemoResult(null); setManualProtectionVerification(null); setNotice("");
     try {
       const payload = {
         symbol:String(manualDemo.symbol||"").trim().toUpperCase(),
