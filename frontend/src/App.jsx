@@ -73,6 +73,8 @@ export default function App() {
   const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
+  const [manualProtectionVerification, setManualProtectionVerification] = useState(null);
+  const [manualProtectionVerifyBusy, setManualProtectionVerifyBusy] = useState(false);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
@@ -278,6 +280,26 @@ export default function App() {
     } finally { setManualDemoBusy(false); }
   }
 
+  async function verifyManualDemoProtection() {
+    const key = manualDemoResult?.execution?.reservation?.idempotency_key;
+    if (!key) return;
+    setManualProtectionVerifyBusy(true);
+    setManualProtectionVerification(null);
+    setNotice("");
+    try {
+      const result = await api(`/api/demo/manual-execution/protection/${encodeURIComponent(key)}`);
+      setManualProtectionVerification(result);
+      setNotice(result.status === "EXCHANGE_VERIFIED"
+        ? `Binance Demo independently verified the aggregate SL/TP exits for ${result.symbol}.`
+        : "Aggregate exchange protection is not verified.");
+    } catch (error) {
+      setManualProtectionVerification({status:"FAILED_OR_UNVERIFIED",error:error?.message||"Exchange verification failed"});
+      setNotice(error?.message||"Manual Demo exchange verification failed.");
+    } finally {
+      setManualProtectionVerifyBusy(false);
+    }
+  }
+
   async function resetEmergencyRiskHalt() {
     setBusy(true); setNotice("");
     try {
@@ -383,7 +405,10 @@ export default function App() {
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
         <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
-        {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?"Both protective orders are confirmed by Binance Demo.":manualDemoResult.error||"Review the execution result; protection is not certified."}</div><pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
+        {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?(manualDemoResult.execution?.aggregate_protection_inherited?"The existing aggregate Binance Demo SL/TP pair protects this net position.":"Both protective orders are confirmed by Binance Demo."):manualDemoResult.error||"Review the execution result; protection is not certified."}</div>
+          {manualDemoResult.protection_verified&&manualDemoResult.execution?.reservation?.idempotency_key&&<button className="btn secondary wide" onClick={verifyManualDemoProtection} disabled={manualProtectionVerifyBusy||busy}>{manualProtectionVerifyBusy?"Checking Binance Demo exits…":"Verify Aggregate SL/TP on Binance Demo"}</button>}
+          {manualProtectionVerification&&<pre className="diagnostic">{JSON.stringify(manualProtectionVerification,null,2)}</pre>}
+          <pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
       </div>
       <div className="panel"><div className="panel-title"><h2>Nine-Layer Decision Trace</h2><span className="subtle">Latest autonomous runtime decision</span></div>
         {!last?<div className="empty-state">No runtime decision trace is available yet.</div>:<>
