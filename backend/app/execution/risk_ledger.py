@@ -1174,6 +1174,9 @@ class SQLiteRiskLedger:
                 (client_id,),
             ).fetchone()
             if prior:
+                if prior["symbol"] != sym or prior["side"] != direction or prior["close_order_id"] != exchange_id:
+                    conn.rollback()
+                    raise ReservationRejected("MANUAL_GROUP_CLOSE_IDEMPOTENCY_CONFLICT")
                 prior_keys = json.loads(prior["reservation_keys"])
                 placeholders = ",".join("?" for _ in prior_keys)
                 closed = conn.execute(
@@ -1182,6 +1185,17 @@ class SQLiteRiskLedger:
                 ).fetchall()
                 conn.commit()
                 return {"status": "CLOSED", "idempotent_replay": True, "net_pnl": float(prior["net_pnl"]), "closed_reservations": [dict(item) for item in closed]}
+            unresolved = conn.execute(
+                "SELECT idempotency_key FROM risk_reservations WHERE symbol=? AND execution_mode='MANUAL_DEMO' AND status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL')",
+                (sym,),
+            ).fetchall()
+            opposite = conn.execute(
+                "SELECT idempotency_key FROM risk_reservations WHERE symbol=? AND execution_mode='MANUAL_DEMO' AND side<>? AND status='OPEN'",
+                (sym, direction),
+            ).fetchall()
+            if unresolved or opposite:
+                conn.rollback()
+                raise ReservationRejected("MANUAL_GROUP_CLOSE_HAS_UNRESOLVED_OR_OPPOSITE_RESERVATION")
             rows = conn.execute(
                 "SELECT * FROM risk_reservations WHERE symbol=? AND side=? AND execution_mode='MANUAL_DEMO' AND status='OPEN' ORDER BY created_ms,idempotency_key",
                 (sym, direction),
