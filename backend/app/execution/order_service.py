@@ -554,6 +554,7 @@ class DemoOrderService:
             leverage=float(lev),
             equity=float(wallet),
             limits=limits,
+            execution_mode=execution_mode,
         )
         if reservation.get("status") != "RESERVED":
             raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
@@ -1091,6 +1092,17 @@ class DemoOrderService:
         reservations = snapshot.get("active_reservations")
         if reservations is None:
             reservations = snapshot.get("reservations", [])
+        # Manual Demo orders are protected and audited per order at submission.
+        # They must not enter the autonomous startup-recovery loop or cause
+        # account-wide orphan checks to halt the autonomous engine.
+        manual_open = [
+            row for row in self.risk_ledger.get_open_positions()
+            if row.get("status") == "OPEN" and row.get("execution_mode") == "MANUAL_DEMO"
+        ]
+        reservations = [
+            row for row in reservations
+            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO") != "MANUAL_DEMO"
+        ]
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
@@ -1107,7 +1119,7 @@ class DemoOrderService:
                 pass
             return {"attempted": True, "complete": False, "reconciled": 0, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "kill_switch_cleared": False}
 
-        if not reservations:
+        if not reservations and not manual_open:
             orphan_positions = []
             invalid_position_rows = []
             for row in account_positions:
@@ -1284,6 +1296,17 @@ class DemoOrderService:
         # Account-wide reconciliation detects orphaned positions and open
         # orders that have no durable reservation/protection record.
         try:
+            if manual_open:
+                # Binance account-wide snapshots contain the operator's manual
+                # positions and Algo exits too. Do not misclassify them as
+                # autonomous orphan exposure or activate the autonomous halt.
+                return {
+                    "attempted": True, "complete": not failures,
+                    "reconciled": reconciled, "failures": failures,
+                    "manual_open_positions_excluded": len(manual_open),
+                    "kill_switch_cleared": False,
+                    "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                }
             ledger_active = self.risk_ledger.get_open_positions()
             expected_open_symbols = {
                 str(row.get("symbol", "")).upper()
