@@ -1472,6 +1472,23 @@ async def manual_demo_execution_batch(
         "live_execution_enabled": False,
     }
 
+@app.get("/api/demo/manual-execution/protection/{idempotency_key}")
+async def verify_manual_demo_aggregate_protection(
+    idempotency_key: str,
+    x_control_token: str | None = Header(default=None),
+):
+    """Verify one Manual Demo net position and its inherited closePosition exits; read-only."""
+    control_auth(x_control_token)
+    try:
+        return await app.state.demo_order_service.verify_manual_aggregate_protection(idempotency_key)
+    except OrderRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Manual Demo aggregate protection verification failed")
+        raise HTTPException(status_code=503, detail="Manual Demo exchange verification is temporarily unavailable; no global kill switch was changed.") from exc
+
 @app.get("/api/demo/manual-execution/status")
 async def manual_demo_execution_status(x_control_token: str | None = Header(default=None)):
     """Read Manual Demo ledger state only; never invoke autonomous startup/account reconciliation."""
