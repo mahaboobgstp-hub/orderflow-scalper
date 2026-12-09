@@ -86,6 +86,35 @@ async def test_all_algo_order_history_normalizes_terminal_states(monkeypatch):
     assert rows[0]["stopPrice"] == "95000"
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"start_time_ms": 1.5, "end_time_ms": 2000, "limit": 50},
+        {"start_time_ms": 1000, "end_time_ms": "2000", "limit": 50},
+        {"start_time_ms": 1000, "end_time_ms": 2000, "limit": True},
+    ],
+)
+@pytest.mark.asyncio
+async def test_all_algo_order_history_rejects_non_integer_query_values(query):
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+    with pytest.raises(BinanceDemoError, match="must be integers"):
+        await client.get_all_algo_orders(symbol="BTCUSDT", **query)
+
+
+@pytest.mark.asyncio
+async def test_all_algo_order_history_rejects_malformed_rows(monkeypatch):
+    client = BinanceDemoClient("https://demo-fapi.binance.com")
+
+    async def signed_request(method, path, params):
+        return [{"algoId": 1}, None]
+
+    monkeypatch.setattr(client, "_signed_request", signed_request)
+    with pytest.raises(BinanceDemoError, match="response shape"):
+        await client.get_all_algo_orders(
+            symbol="BTCUSDT", start_time_ms=1000, end_time_ms=2000,
+        )
+
+
 @pytest.mark.asyncio
 async def test_all_algo_order_history_rejects_invalid_window():
     client = BinanceDemoClient("https://demo-fapi.binance.com")
