@@ -210,8 +210,8 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
         idempotency_key="manual-addon",
         client_order_id="manual_addon",
         symbol="BTCUSDT", side="BUY", quantity=0.01,
-        entry_price=100000, stop_loss_price=95000,
-        take_profit_price=105000, leverage=1, equity=12000,
+        entry_price=100000, stop_loss_price=94000,
+        take_profit_price=106000, leverage=1, equity=12000,
         execution_mode="MANUAL_DEMO",
     )
     assert result["status"] == "PROTECTED"
@@ -219,6 +219,8 @@ async def test_manual_same_direction_addon_verifies_aggregate_exchange_position(
     assert result["aggregate_protection_inherited"] is True
     assert result["aggregate_protection_owner_idempotency_key"] == "manual-existing"
     assert result["aggregate_position_quantity"] == 0.02
+    inherited_triggers = {item["role"]: item["trigger_price"] for item in result["protection"]["orders"]}
+    assert inherited_triggers == {"STOP_LOSS": 95000, "TAKE_PROFIT": 105000}
     assert ledger.get_reservation("manual-addon")["status"] == "OPEN"
     assert "place_stop_loss" not in client.events
     assert "place_take_profit" not in client.events
