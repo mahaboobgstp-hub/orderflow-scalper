@@ -369,7 +369,7 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("RISK_KILL_SWITCH_ACTIVE_OR_UNINITIALIZED")
             existing = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
             if existing is not None:
-                same = (existing["client_order_id"] == client_id and existing["symbol"] == sym and existing["side"] == direction and
+                same = (existing["execution_mode"] == mode and existing["client_order_id"] == client_id and existing["symbol"] == sym and existing["side"] == direction and
                          math.isclose(existing["quantity"], qty) and math.isclose(existing["entry_price"], entry) and
                          math.isclose(existing["stop_loss_price"], stop) and math.isclose(existing["fee_rate"], fees) and
                          math.isclose(existing["notional"], exposure) and math.isclose(existing["risk_cash"], risk) and
