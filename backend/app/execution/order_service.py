@@ -964,6 +964,89 @@ class DemoOrderService:
             "aggregate_position_quantity": float(expected_position_amount),
         }
 
+    async def verify_manual_aggregate_protection(self, idempotency_key: str) -> dict:
+        """Read-only exchange verification for one Manual Demo net position."""
+        async with self._exchange_state_lock:
+            row = self.risk_ledger.get_reservation(str(idempotency_key))
+            if not row or row.get("execution_mode") != "MANUAL_DEMO" or row.get("status") != "OPEN":
+                raise OrderRejected("Manual aggregate protection verification requires an OPEN Manual Demo reservation.")
+            symbol = str(row["symbol"]).upper()
+            side = str(row["side"]).upper()
+            active_rows = [
+                item for item in self.risk_ledger.get_open_positions()
+                if str(item.get("symbol") or "").upper() == symbol
+                and str(item.get("execution_mode") or "").upper() == "MANUAL_DEMO"
+                and str(item.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
+            ]
+            if not active_rows or any(
+                str(item.get("status") or "").upper() != "OPEN"
+                or str(item.get("side") or "").upper() != side
+                for item in active_rows
+            ):
+                raise OrderRejected("Manual net position contains unresolved or opposite-direction reservations.")
+            expected = sum(
+                (self._decimal(item.get("filled_quantity", 0), "manual aggregate filled quantity") for item in active_rows),
+                Decimal("0"),
+            )
+            positions = await self.client.get_position_risk(symbol=symbol)
+            matches = [item for item in positions if str(item.get("symbol") or "").upper() == symbol]
+            if len(matches) != 1:
+                raise OrderRejected("Binance Demo did not return one authoritative position row.")
+            amount = self._decimal(matches[0].get("positionAmt", 0), "Binance Demo net position amount")
+            signed_expected = expected if side == "BUY" else -expected
+            tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
+            if expected <= 0 or abs(amount - signed_expected) > tolerance:
+                raise OrderRejected("Binance Demo net quantity does not match the durable Manual Demo aggregate.")
+            owners = []
+            for item in active_rows:
+                coverage = self.risk_ledger.protection_status(str(item["idempotency_key"]))
+                if coverage.get("protected") is True:
+                    owners.append((item, coverage))
+            if len(owners) != 1:
+                raise OrderRejected("Exactly one confirmed aggregate Manual Demo SL/TP owner is required.")
+            owner, coverage = owners[0]
+            orders = coverage.get("orders", [])
+            if len(orders) != 2 or {item.get("role") for item in orders} != {"STOP_LOSS", "TAKE_PROFIT"}:
+                raise OrderRejected("Aggregate protection must contain one stop-loss and one take-profit.")
+            open_orders = await self.client.get_open_orders(symbol=symbol)
+            open_client_ids = {
+                str(item.get("clientOrderId") or item.get("origClientOrderId") or "")
+                for item in open_orders if isinstance(item, dict)
+            }
+            verified_exits = []
+            for item in orders:
+                if item.get("status") != "CONFIRMED" or not item.get("exchange_order_id") or str(item.get("client_order_id") or "") not in open_client_ids:
+                    raise OrderRejected("A persisted aggregate exit is not visible as active on Binance Demo.")
+                order_type = "STOP_MARKET" if item["role"] == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+                evidence = await self.client.verify_protective_algo_order(
+                    symbol=symbol,
+                    algo_id=str(item["exchange_order_id"]),
+                    client_algo_id=str(item["client_order_id"]),
+                    expected_side=str(item["side"]),
+                    expected_type=order_type,
+                    expected_trigger=float(item["trigger_price"]),
+                )
+                if not evidence.get("verified"):
+                    raise OrderRejected("Binance Demo did not independently verify an aggregate protective exit.")
+                verified_exits.append({
+                    "role": item["role"],
+                    "client_order_id": item["client_order_id"],
+                    "exchange_order_id": item["exchange_order_id"],
+                    "trigger_price": float(evidence["verified_values"]["trigger_price"]),
+                    "close_position": True,
+                })
+            return {
+                "status": "EXCHANGE_VERIFIED",
+                "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                "symbol": symbol,
+                "side": side,
+                "aggregate_quantity": float(expected),
+                "exchange_position_amount": float(amount),
+                "protection_owner_idempotency_key": str(owner["idempotency_key"]),
+                "exits": verified_exits,
+                "read_only": True,
+            }
+
     async def close_protected_demo_position(
         self,
         idempotency_key: str,
