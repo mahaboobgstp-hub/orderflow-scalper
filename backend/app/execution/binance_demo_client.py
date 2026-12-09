@@ -62,6 +62,23 @@ class BinanceDemoClient:
                     response.raise_for_status()
                     payload = response.json()
                     finished_ms = time.time() * 1000
+            except httpx.HTTPStatusError as exc:
+                # Public time endpoint failures are safe to diagnose: this
+                # response contains no signed query or API credentials.
+                response = exc.response
+                try:
+                    detail = response.json()
+                except ValueError:
+                    detail = " ".join((response.text or "").split())[:240]
+                if isinstance(detail, dict):
+                    detail = {
+                        key: value for key, value in detail.items()
+                        if key in {"code", "msg", "message"}
+                    }
+                raise BinanceDemoError(
+                    "Binance Demo server-time synchronization failed: "
+                    f"HTTP {response.status_code}; response={detail!r}."
+                ) from exc
             except (httpx.HTTPError, httpx.TimeoutException, httpx.RequestError, ValueError) as exc:
                 raise BinanceDemoError(
                     f"Binance Demo server-time synchronization failed: {type(exc).__name__}."
