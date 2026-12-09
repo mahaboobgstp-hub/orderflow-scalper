@@ -294,7 +294,12 @@ export default function App() {
     setNotice("");
     try {
       const result = await api(`/api/demo/manual-execution/reconcile/${encodeURIComponent(key)}`, {method:"POST"});
-      setManualDemoResult(previous => ({...previous, reconciliation:result, status:result.status||previous?.status}));
+      setManualDemoResult(previous => ({
+        ...previous,
+        reconciliation:result,
+        status:result.status||previous?.status,
+        protection_verified:result.status==="EXCHANGE_VERIFIED",
+      }));
       setNotice(result.status === "EXCHANGE_VERIFIED"
         ? `Manual Demo order reconciled; aggregate SL/TP verified on Binance Demo for ${result.symbol}.`
         : result.status === "RELEASED"
