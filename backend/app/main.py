@@ -1482,10 +1482,34 @@ async def manual_demo_execution_status(x_control_token: str | None = Header(defa
             row for row in rows
             if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
         ]
+        protection_by_key = {
+            str(row.get("idempotency_key") or ""): app.state.demo_order_service.protection_status(str(row.get("idempotency_key") or ""))
+            for row in manual_rows if row.get("idempotency_key")
+        }
         orders = []
         for row in manual_rows:
             key = str(row.get("idempotency_key") or "")
-            protection = app.state.demo_order_service.protection_status(key) if key else {"protected": False}
+            symbol = str(row.get("symbol") or "").upper()
+            side = str(row.get("side") or "").upper()
+            same_net_rows = [
+                item for item in manual_rows
+                if str(item.get("symbol") or "").upper() == symbol
+                and str(item.get("side") or "").upper() == side
+                and str(item.get("status") or "").upper() == "OPEN"
+            ]
+            owners = [
+                item for item in same_net_rows
+                if protection_by_key.get(str(item.get("idempotency_key") or ""), {}).get("protected") is True
+            ]
+            owner = owners[0] if len(owners) == 1 else None
+            owner_key = str(owner.get("idempotency_key") or "") if owner else key
+            protection = protection_by_key.get(owner_key, {"protected": False}) if owner else protection_by_key.get(key, {"protected": False})
+            inherited = bool(owner and owner_key != key and str(row.get("status") or "").upper() == "OPEN")
+            if inherited:
+                protection = dict(protection)
+                protection["aggregate_protection_inherited"] = True
+                protection["aggregate_protection_owner_idempotency_key"] = owner_key
+            aggregate_quantity = sum(float(item.get("filled_quantity") or 0) for item in same_net_rows)
             orders.append({
                 "idempotency_key": key,
                 "symbol": row.get("symbol"),
@@ -1493,8 +1517,11 @@ async def manual_demo_execution_status(x_control_token: str | None = Header(defa
                 "status": row.get("status"),
                 "execution_mode": "MANUAL_DEMO",
                 "filled_quantity": row.get("filled_quantity"),
+                "aggregate_position_quantity": aggregate_quantity if same_net_rows else row.get("filled_quantity"),
                 "exchange_order_id": row.get("exchange_order_id"),
                 "protection": protection,
+                "aggregate_protection_inherited": inherited,
+                "aggregate_protection_owner_idempotency_key": owner_key if owner else None,
                 "order_reconciliation_required": str(row.get("status") or "").upper() == "UNKNOWN",
             })
         return {
@@ -1503,7 +1530,7 @@ async def manual_demo_execution_status(x_control_token: str | None = Header(defa
             "manual_order_count": len(orders),
             "autonomous_kill_switch_applied": False,
             "account_flatness_required": False,
-            "note": "Unknown outcomes remain isolated to their own idempotency keys; resolve an unknown order before retrying that same order.",
+            "note": "Unknown outcomes remain isolated to their own idempotency keys. Same-direction add-ons inherit the single confirmed closePosition SL/TP pair owned by the first entry; those triggers govern the entire net position.",
         }
     except Exception as exc:
         logger.exception("Manual Demo ledger status read failed")
