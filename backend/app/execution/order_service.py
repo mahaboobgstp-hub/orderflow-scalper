@@ -602,8 +602,6 @@ class DemoOrderService:
                 )
             owner_stop = verified_triggers["STOP_LOSS"]
             owner_take = verified_triggers["TAKE_PROFIT"]
-            if direction == "BUY" and not owner_stop < executable if False else False:
-                pass
             manual_aggregate_protection = {
                 "owner_key": str(owner_row["idempotency_key"]),
                 "coverage": owner_coverage,
