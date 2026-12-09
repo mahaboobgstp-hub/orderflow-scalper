@@ -1178,10 +1178,9 @@ class SQLiteRiskLedger:
                     conn.rollback()
                     raise ReservationRejected("MANUAL_GROUP_CLOSE_IDEMPOTENCY_CONFLICT")
                 prior_keys = json.loads(prior["reservation_keys"])
-                placeholders = ",".join("?" for _ in prior_keys)
                 closed = conn.execute(
-                    f"SELECT * FROM risk_reservations WHERE idempotency_key IN ({placeholders}) ORDER BY created_ms,idempotency_key",
-                    prior_keys,
+                    "SELECT * FROM risk_reservations WHERE idempotency_key IN (SELECT value FROM json_each(?)) ORDER BY created_ms,idempotency_key",
+                    (json.dumps(prior_keys),),
                 ).fetchall()
                 conn.commit()
                 return {"status": "CLOSED", "idempotent_replay": True, "net_pnl": float(prior["net_pnl"]), "closed_reservations": [dict(item) for item in closed]}
@@ -1204,10 +1203,9 @@ class SQLiteRiskLedger:
                 conn.rollback()
                 raise ReservationRejected("NO_OPEN_MANUAL_POSITION_TO_CLOSE")
             keys = [str(item["idempotency_key"]) for item in rows]
-            placeholders = ",".join("?" for _ in keys)
             active = conn.execute(
-                f"SELECT protection_id FROM risk_protective_orders WHERE idempotency_key IN ({placeholders}) AND status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN')",
-                keys,
+                "SELECT protection_id FROM risk_protective_orders WHERE idempotency_key IN (SELECT value FROM json_each(?)) AND status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN')",
+                (json.dumps(keys),),
             ).fetchall()
             if active:
                 conn.rollback()
@@ -1239,8 +1237,8 @@ class SQLiteRiskLedger:
                 (client_id, sym, direction, exchange_id, json.dumps(keys), pnl, ts),
             )
             closed_rows = conn.execute(
-                f"SELECT * FROM risk_reservations WHERE idempotency_key IN ({placeholders}) ORDER BY created_ms,idempotency_key",
-                keys,
+                "SELECT * FROM risk_reservations WHERE idempotency_key IN (SELECT value FROM json_each(?)) ORDER BY created_ms,idempotency_key",
+                (json.dumps(keys),),
             ).fetchall()
             conn.commit()
             return {
