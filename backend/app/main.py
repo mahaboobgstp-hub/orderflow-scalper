@@ -1472,6 +1472,23 @@ async def manual_demo_execution_batch(
         "live_execution_enabled": False,
     }
 
+@app.post("/api/demo/manual-execution/reconcile/{idempotency_key}")
+async def reconcile_manual_demo_reservation(
+    idempotency_key: str,
+    x_control_token: str | None = Header(default=None),
+):
+    """Reconcile one Manual Demo order and restore its aggregate protection without autonomous global state."""
+    control_auth(x_control_token)
+    try:
+        return await app.state.demo_order_service.reconcile_manual_demo_reservation(idempotency_key)
+    except OrderRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Manual Demo order-specific reconciliation failed")
+        raise HTTPException(status_code=503, detail="Manual Demo reconciliation is temporarily unavailable; no autonomous global kill switch was changed.") from exc
+
 @app.get("/api/demo/manual-execution/protection/{idempotency_key}")
 async def verify_manual_demo_aggregate_protection(
     idempotency_key: str,
