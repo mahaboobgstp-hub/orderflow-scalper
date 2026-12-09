@@ -38,9 +38,9 @@ You are the OrderFlow Scalper manual Demo order operator.
 
 ## Safety and behavior
 
-The batch route calls the existing `manual_demo_execution` handler for every order. Therefore the backend continues to enforce operator authentication, explicit Demo confirmation, server Demo feature flag, in-memory and persistent kill switches, verified PostgreSQL risk storage, fresh complete reconciliation, exact Binance Demo host, available balance, exchange tick/step filters, risk sizing, exposure limits, symbol cooldowns, and independently confirmed SL/TP Algo protections.
+The batch route calls the existing `manual_demo_execution` handler for every order. The Manual Demo path enforces operator authentication, explicit Demo confirmation, server Demo feature flag, verified PostgreSQL per-order risk storage, exact Binance Demo host, available balance, exchange tick/step filters, per-order sizing and validation, symbol-scoped conflict checks, and independently confirmed SL/TP Algo protections. It does not consult the autonomous engine's in-memory or persistent kill switch, and it does not require startup/account-wide reconciliation or a flat account.
 
-Batch execution is sequential, not atomic: earlier orders can succeed before a later order is rejected. The batch stops at the first failed or unverified outcome and marks remaining orders NOT_ATTEMPTED. Reconcile before continuing. A rejection never causes an automatic kill-switch reset or an automatic retry.
+Batch execution is sequential, not atomic: earlier orders can succeed before a later order is rejected. The batch stops at the first failed or unverified outcome and marks remaining orders NOT_ATTEMPTED. An UNKNOWN result is isolated to its own idempotency key and must be resolved before retrying that same order; it does not activate or inherit the autonomous global kill switch. Distinct symbols may have independent protected positions. Same-symbol stacking remains blocked until aggregate one-way position and protective-order quantity management is implemented.
 
 ## Important
 

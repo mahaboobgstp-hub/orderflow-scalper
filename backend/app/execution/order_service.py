@@ -600,12 +600,12 @@ class DemoOrderService:
             )
         except Exception as exc:
             self.mark_entry_unknown(idempotency_key)
-            raise OrderRejected("Entry submission outcome is unknown; durable kill switch activated and exchange reconciliation is required.") from exc
+            raise OrderRejected("Entry submission outcome is unknown; this order is isolated for order-specific reconciliation. No autonomous global kill switch is activated for Manual Demo." if execution_mode == "MANUAL_DEMO" else "Entry submission outcome is unknown; durable autonomous kill switch activated and exchange reconciliation is required.") from exc
 
         order_id = submitted.get("orderId")
         if order_id is None:
             self.mark_entry_unknown(idempotency_key)
-            raise OrderRejected("Exchange acknowledgement omitted orderId; reservation halted for reconciliation.")
+            raise OrderRejected("Exchange acknowledgement omitted orderId; this Manual Demo order is isolated pending order-specific reconciliation." if execution_mode == "MANUAL_DEMO" else "Exchange acknowledgement omitted orderId; autonomous reservation halted for reconciliation.")
         self.mark_entry_submitted(idempotency_key, str(order_id))
 
         status = str(submitted.get("status") or "").upper()
@@ -634,12 +634,12 @@ class DemoOrderService:
             self.mark_entry_unknown(idempotency_key)
             raise OrderRejected(
                 "Could not retrieve authoritative Binance order details after entry acknowledgement; "
-                "durable kill switch activated."
+                ("Manual Demo order remains isolated; reconcile this order only." if execution_mode == "MANUAL_DEMO" else "Durable autonomous kill switch activated.")
             ) from lookup_exc
         if status not in terminal_statuses:
             self.mark_entry_unknown(idempotency_key)
             raise OrderRejected(
-                "Entry remains non-terminal after authoritative order lookup; durable kill switch activated."
+                ("Manual Demo entry remains non-terminal; reconcile this order only." if execution_mode == "MANUAL_DEMO" else "Entry remains non-terminal after authoritative order lookup; durable autonomous kill switch activated.")
             )
 
         try:
@@ -666,12 +666,12 @@ class DemoOrderService:
                 )
             elif status != "FILLED" or filled_qty + max(1e-12, qty * Decimal("1e-9")) < qty:
                 self.mark_entry_unknown(idempotency_key)
-                raise OrderRejected("Entry fill quantity/status mismatch; durable kill switch activated.")
+                raise OrderRejected("Manual Demo fill quantity/status mismatch; reconcile this order only." if execution_mode == "MANUAL_DEMO" else "Entry fill quantity/status mismatch; durable autonomous kill switch activated.")
         except OrderRejected:
             raise
         except Exception as exc:
             self.mark_entry_unknown(idempotency_key)
-            raise OrderRejected("Entry fill accounting failed; durable kill switch activated.") from exc
+            raise OrderRejected("Manual Demo fill accounting failed; reconcile this order only." if execution_mode == "MANUAL_DEMO" else "Entry fill accounting failed; durable autonomous kill switch activated.") from exc
 
         if filled_qty <= 0:
             return {"status": status, "filled_quantity": 0, "reservation": self.risk_ledger.get_reservation(idempotency_key)}
