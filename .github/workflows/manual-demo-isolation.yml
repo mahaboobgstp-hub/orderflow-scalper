@@ -1,0 +1,36 @@
+name: Manual Demo Isolation Validation
+on:
+  pull_request:
+    paths:
+      - "backend/app/main.py"
+      - "backend/app/execution/order_service.py"
+      - "backend/app/execution/postgres_risk_ledger.py"
+      - "backend/tests/test_manual_demo_batch.py"
+      - ".github/workflows/manual-demo-isolation.yml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/app/main.py"
+      - "backend/app/execution/order_service.py"
+      - "backend/app/execution/postgres_risk_ledger.py"
+      - "backend/tests/test_manual_demo_batch.py"
+      - ".github/workflows/manual-demo-isolation.yml"
+jobs:
+  manual-demo-isolation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+      - name: Compile changed backend and tests
+        run: python -m compileall -q backend/app/main.py backend/app/execution/order_service.py backend/app/execution/postgres_risk_ledger.py backend/tests/test_manual_demo_batch.py
+      - name: Run Manual Demo isolation regression tests
+        working-directory: backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend
+        run: pytest -q tests/test_manual_demo_batch.py tests/test_stage6_1_coordinator.py tests/test_postgres_risk_ledger.py
