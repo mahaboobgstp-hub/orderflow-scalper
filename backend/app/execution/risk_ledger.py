@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+import json
 import math
 import os
 import re
@@ -168,6 +169,7 @@ class SQLiteRiskLedger:
                     symbol TEXT NOT NULL,
                     side TEXT NOT NULL CHECK(side IN ('BUY','SELL')),
                     close_order_id TEXT NOT NULL,
+                    reservation_keys TEXT NOT NULL,
                     net_pnl REAL NOT NULL,
                     closed_ms INTEGER NOT NULL
                 );
@@ -1172,9 +1174,11 @@ class SQLiteRiskLedger:
                 (client_id,),
             ).fetchone()
             if prior:
+                prior_keys = json.loads(prior["reservation_keys"])
+                placeholders = ",".join("?" for _ in prior_keys)
                 closed = conn.execute(
-                    "SELECT * FROM risk_reservations WHERE symbol=? AND side=? AND execution_mode='MANUAL_DEMO' AND status='CLOSED' AND updated_ms=? ORDER BY created_ms",
-                    (sym, direction, int(prior["closed_ms"])),
+                    f"SELECT * FROM risk_reservations WHERE idempotency_key IN ({placeholders}) ORDER BY created_ms,idempotency_key",
+                    prior_keys,
                 ).fetchall()
                 conn.commit()
                 return {"status": "CLOSED", "idempotent_replay": True, "net_pnl": float(prior["net_pnl"]), "closed_reservations": [dict(item) for item in closed]}
@@ -1217,8 +1221,8 @@ class SQLiteRiskLedger:
                 )
                 allocated.append({"idempotency_key": item["idempotency_key"], "net_pnl": share})
             conn.execute(
-                "INSERT INTO risk_manual_close_events(close_client_order_id,symbol,side,close_order_id,net_pnl,closed_ms) VALUES(?,?,?,?,?,?)",
-                (client_id, sym, direction, exchange_id, pnl, ts),
+                "INSERT INTO risk_manual_close_events(close_client_order_id,symbol,side,close_order_id,reservation_keys,net_pnl,closed_ms) VALUES(?,?,?,?,?,?,?)",
+                (client_id, sym, direction, exchange_id, json.dumps(keys), pnl, ts),
             )
             closed_rows = conn.execute(
                 f"SELECT * FROM risk_reservations WHERE idempotency_key IN ({placeholders}) ORDER BY created_ms,idempotency_key",
