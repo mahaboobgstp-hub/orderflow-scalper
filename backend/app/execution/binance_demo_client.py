@@ -317,12 +317,31 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unexpected Binance Demo open Algo-order response shape.")
         return [self._normalize_algo_order(row) for row in result if isinstance(row, dict)]
 
-    async def verify_protective_algo_order(self, *, symbol: str, algo_id: str | int,
+    async def verify_protective_algo_order(self, *, symbol: str, algo_id: str | int | None = None,
+                                           client_algo_id: str | None = None,
                                            expected_side: str, expected_type: str,
                                            expected_trigger: float) -> dict:
-        """Independently read an acknowledged Algo order and verify its exchange values."""
+        """Independently verify an Algo order, falling back to its clientAlgoId.
+
+        Binance Demo may reject an algoId lookup even when the acknowledged
+        conditional order is retrievable by clientAlgoId. A failed lookup by
+        exchange ID must not be treated as proof that the protection is absent.
+        """
         sym = self._validate_symbol(symbol)
-        row = await self.get_algo_order(symbol=sym, algo_id=algo_id)
+        if algo_id is None and client_algo_id is None:
+            raise BinanceDemoError("Protective verification requires an algo_id or client_algo_id.")
+        try:
+            row = await self.get_algo_order(symbol=sym, algo_id=algo_id) if algo_id is not None else await self.get_algo_order(symbol=sym, client_algo_id=client_algo_id)
+        except BinanceDemoError as algo_lookup_error:
+            if client_algo_id is None or algo_id is None:
+                raise
+            try:
+                row = await self.get_algo_order(symbol=sym, client_algo_id=client_algo_id)
+            except BinanceDemoError as client_lookup_error:
+                raise BinanceDemoError(
+                    "Binance protective Algo order lookup failed by algoId and clientAlgoId: "
+                    f"{client_lookup_error}"
+                ) from algo_lookup_error
         status = str(row.get("status", "")).upper()
         try:
             actual_trigger = float(row.get("stopPrice"))
