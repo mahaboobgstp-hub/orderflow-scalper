@@ -654,7 +654,7 @@ async def test_binance_algo_order_is_independently_verified(monkeypatch):
         return {
             "orderId": "777", "symbol": "BTCUSDT", "side": "SELL",
             "type": "STOP_MARKET", "stopPrice": "95000",
-            "status": "NEW",
+            "status": "NEW", "closePosition": "true",
         }
     monkeypatch.setattr(client, "get_algo_order", lookup)
     verified = await client.verify_protective_algo_order(
@@ -678,7 +678,7 @@ async def test_binance_algo_verification_falls_back_to_client_algo_id(monkeypatc
             "orderId": "987", "clientOrderId": "protect_take",
             "symbol": "ETHUSDT", "side": "SELL",
             "type": "TAKE_PROFIT_MARKET", "stopPrice": "1441.45",
-            "status": "NEW",
+            "status": "NEW", "closePosition": "true",
         }
 
     monkeypatch.setattr(client, "get_algo_order", lookup)
