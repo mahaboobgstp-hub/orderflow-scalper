@@ -1816,12 +1816,10 @@ async def close_phase6_demo_position(request: Phase6DemoCloseRequest, x_control_
     except BinanceDemoError as exc:
         raise HTTPException(status_code=502,detail=str(exc))
     except Exception as exc:
-        logger.exception("Phase 6.7 protected Demo position closure failed")
-        try:
-            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE67_POSITION_CLOSE_FAILURE")
-        except Exception:
-            pass
-        raise HTTPException(status_code=503,detail="Protected Demo close failed; durable safety halt requested.") from exc
+        logger.exception("Protected Demo position closure failed")
+        # The service applies mode-specific failure handling. Do not reintroduce
+        # an API-layer global halt for a Manual Demo group-close failure.
+        raise HTTPException(status_code=503,detail="Protected Demo close outcome is uncertain; reconcile the affected reservation before retrying.") from exc
 
 @app.get("/api/demo/risk-ledger/status")
 async def demo_risk_ledger_status(x_control_token: str | None = Header(default=None)):
