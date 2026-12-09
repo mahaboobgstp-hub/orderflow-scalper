@@ -170,8 +170,8 @@ def test_manual_demo_add_on_obeys_aggregate_symbol_notional_cap(ledger):
 def test_manual_demo_add_on_obeys_aggregate_symbol_risk_cap(ledger):
     limits = RiskLimits(
         max_position_notional_pct=50,
-        max_total_open_risk_pct=0.25,
-        max_risk_per_trade_pct=0.2,
+        max_total_open_risk_pct=0.4,
+        max_risk_per_trade_pct=0.3,
     )
     _open_manual(ledger, "manual-risk-first", notional=1000, limits=limits)
     with pytest.raises(ReservationRejected, match="AGGREGATE_POSITION_RISK_LIMIT_EXCEEDED"):
