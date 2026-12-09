@@ -1557,7 +1557,7 @@ async def manual_demo_execution_status(x_control_token: str | None = Header(defa
                 "protection": protection,
                 "aggregate_protection_inherited": inherited,
                 "aggregate_protection_owner_idempotency_key": owner_key if owner else None,
-                "order_reconciliation_required": str(row.get("status") or "").upper() == "UNKNOWN",
+                "order_reconciliation_required": str(row.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL"},
             })
         return {
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
