@@ -1354,6 +1354,7 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         client_order_id = "mtest_" + digest[:24]
         result = await app.state.demo_order_service.execute_protected_demo_order(
             idempotency_key=idempotency_key, client_order_id=client_order_id,
+            execution_mode="MANUAL_DEMO",
             symbol=symbol, side=side, quantity=float(sizing["sizing"]["quantity"]),
             entry_price=entry, stop_loss_price=stop, take_profit_price=take,
             stop_loss_pct=request.stop_loss_pct, take_profit_pct=request.take_profit_pct,
