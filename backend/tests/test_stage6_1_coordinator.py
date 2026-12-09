@@ -367,6 +367,34 @@ async def test_manual_multi_entry_close_flattens_net_and_closes_all_reservations
 
 
 @pytest.mark.asyncio
+async def test_manual_idempotency_key_cannot_resubmit_after_submission_boundary(tmp_path):
+    ledger = SQLiteRiskLedger(str(tmp_path / "manual-idempotent-submit.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="manual-duplicate-submit",
+        client_order_id="manual_duplicate_submit",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+    )
+    ledger.mark_submission_started("manual-duplicate-submit", now_ms=1001)
+    client = FakeDemoClient()
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    with pytest.raises(OrderRejected, match="submission boundary was already crossed"):
+        await service.execute_protected_demo_order(
+            idempotency_key="manual-duplicate-submit",
+            client_order_id="manual_duplicate_submit",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+            execution_mode="MANUAL_DEMO",
+        )
+    assert "place_market_order" not in client.events
+    assert ledger.get_reservation("manual-duplicate-submit")["status"] == "UNKNOWN"
+    assert ledger.kill_switch_status()["active"] is False
+
+
+@pytest.mark.asyncio
 async def test_manual_addon_rejects_existing_unprotected_net_position_before_submission(tmp_path):
     ledger = SQLiteRiskLedger(str(tmp_path / "manual-addon-unprotected.sqlite3"))
     ledger.set_kill_switch(False, "TEST_SETUP")
