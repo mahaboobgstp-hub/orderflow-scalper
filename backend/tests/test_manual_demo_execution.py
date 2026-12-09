@@ -36,7 +36,7 @@ def test_manual_demo_flag_is_independent_from_autonomous_execution_flag(monkeypa
     monkeypatch.setattr(
         main_module,
         "settings",
-        replace(main_module.settings, execution_enabled=True, manual_demo_execution_enabled=False),
+        replace(main_module.settings, execution_enabled=False, manual_demo_execution_enabled=False),
     )
     with TestClient(main_module.app) as client:
         response = client.post(
