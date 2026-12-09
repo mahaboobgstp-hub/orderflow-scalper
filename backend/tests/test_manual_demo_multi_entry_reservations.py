@@ -1,7 +1,45 @@
 import pytest
 
 from app.execution.risk_ledger import ReservationRejected, RiskLimits
-from test_risk_ledger import NOW, reserve
+from datetime import datetime, timezone
+
+from app.execution.risk_ledger import SQLiteRiskLedger
+
+NOW = int(datetime(2026, 11, 30, 12, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def reserve(ledger, key, symbol, **kwargs):
+    notional = kwargs.pop("notional", 1000)
+    quantity = kwargs.pop("quantity", 0.01)
+    side = kwargs.pop("side", "BUY")
+    risk_cash = kwargs.pop("risk_cash", 25)
+    entry_price = kwargs.pop("entry_price", notional / quantity)
+    stop_loss_price = kwargs.pop(
+        "stop_loss_price",
+        entry_price - risk_cash / quantity if side == "BUY" else entry_price + risk_cash / quantity,
+    )
+    return ledger.reserve_entry(
+        idempotency_key=key,
+        client_order_id=f"client-{key}",
+        symbol=symbol,
+        side=side,
+        quantity=quantity,
+        entry_price=entry_price,
+        stop_loss_price=stop_loss_price,
+        leverage=1,
+        equity=10000,
+        fee_rate=0,
+        limits=kwargs.pop("limits", RiskLimits(max_position_notional_pct=50)),
+        now_ms=kwargs.pop("now_ms", NOW),
+        execution_mode=kwargs.pop("execution_mode", "AUTONOMOUS_DEMO"),
+    )
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    item = SQLiteRiskLedger(tmp_path / "manual-multi-entry.sqlite3")
+    item.set_kill_switch(False, "TEST_SETUP", now_ms=NOW)
+    return item
 
 
 def _open_manual(ledger, key="manual-open", side="BUY", notional=1000, limits=None):
@@ -73,12 +111,16 @@ def test_manual_demo_rejects_add_on_while_same_symbol_order_is_unresolved(ledger
     )
     if state in {"SUBMITTED", "UNKNOWN", "PARTIAL"}:
         ledger.mark_submitted(first["idempotency_key"], f"exchange-{state}", now_ms=NOW + 1)
-    if state in {"UNKNOWN", "PARTIAL"}:
+    if state == "UNKNOWN":
         ledger.mark_unknown(first["idempotency_key"], now_ms=NOW + 2)
     if state == "PARTIAL":
-        # Re-open as a partial fill with a known remainder still reserved.
-        # mark_unknown keeps the reservation ambiguous and therefore locked.
-        pass
+        ledger.record_fill(
+            first["idempotency_key"],
+            fill_id="partial-fill",
+            quantity=0.004,
+            notional=400,
+            now_ms=NOW + 2,
+        )
     with pytest.raises(ReservationRejected, match="SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT"):
         reserve(
             ledger,
