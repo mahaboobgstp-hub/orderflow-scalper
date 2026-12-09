@@ -42,6 +42,7 @@ declare
   v_active_risk double precision;
   v_active_positions integer;
   v_symbol_active_notional double precision;
+  v_symbol_active_risk double precision;
   v_daily_net double precision;
   v_daily_entries integer;
   v_consecutive integer;
@@ -108,12 +109,15 @@ begin
       ) then
         raise exception 'SAME_SYMBOL_POSITION_DIRECTION_OR_STATE_CONFLICT';
       end if;
-      select coalesce(sum(filled_notional),0)
-        into v_symbol_active_notional
+      select coalesce(sum(filled_notional),0), coalesce(sum(filled_risk_cash),0)
+        into v_symbol_active_notional, v_symbol_active_risk
       from public.execution_risk_reservations
       where symbol=v_symbol and execution_mode='MANUAL_DEMO' and side=v_side and status='OPEN';
       if v_symbol_active_notional + v_notional > v_single_limit then
         raise exception 'AGGREGATE_POSITION_NOTIONAL_LIMIT_EXCEEDED';
+      end if;
+      if v_symbol_active_risk + v_risk > v_open_limit then
+        raise exception 'AGGREGATE_POSITION_RISK_LIMIT_EXCEEDED';
       end if;
     end if;
   else
