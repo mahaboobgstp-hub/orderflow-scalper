@@ -1180,8 +1180,8 @@ class DemoOrderService:
                 elif protection_status in {"SUBMITTED", "UNKNOWN"}:
                     algo_history = await self.client.get_all_algo_orders(
                         symbol=symbol,
-                        start_time_ms=int(row.get("created_ms") or max(0, self._now_ms() - 7 * 24 * 60 * 60 * 1000)),
-                        end_time_ms=self._now_ms(),
+                        start_time_ms=int(row.get("created_ms") or max(0, int(time.time() * 1000) - 7 * 24 * 60 * 60 * 1000)),
+                        end_time_ms=int(time.time() * 1000),
                         limit=1000,
                     )
                     matches = [
@@ -1243,7 +1243,7 @@ class DemoOrderService:
             client_id = str(row.get("client_order_id") or "")
             if not client_id:
                 raise OrderRejected("Manual reservation has no client order ID; order-specific reconciliation is impossible.")
-            now_ms = self._now_ms()
+            now_ms = int(time.time() * 1000)
             if status == "RESERVED":
                 try:
                     self.release_entry_pre_submission(idempotency_key, reason="MANUAL_RECOVERY_PROVED_NOT_SUBMITTED")
