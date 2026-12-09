@@ -77,6 +77,36 @@ def test_manual_unknown_order_does_not_activate_or_change_autonomous_kill_switch
     assert state["reason"] == "AUTONOMOUS_RECONCILIATION_INCOMPLETE"
 
 
+def test_manual_unknown_protective_order_does_not_change_autonomous_kill_switch(ledger):
+    ledger.set_kill_switch(True, "AUTONOMOUS_RECONCILIATION_INCOMPLETE", now_ms=NOW)
+    position = _open_manual(ledger, "manual-protection-unknown")
+    ledger.register_protection(
+        "manual-protection-unknown",
+        role="STOP_LOSS",
+        side="SELL",
+        trigger_price=position["stop_loss_price"],
+        client_order_id="manual_protection_stop",
+        now_ms=NOW + 3,
+    )
+    ledger.mark_protection_submitted(
+        "manual-protection-unknown:STOP_LOSS", "manual-algo-1", now_ms=NOW + 4,
+    )
+    ledger.mark_protection_unknown(
+        "manual-protection-unknown:STOP_LOSS", now_ms=NOW + 5,
+    )
+    state = ledger.kill_switch_status()
+    assert state["active"] is True
+    assert state["reason"] == "AUTONOMOUS_RECONCILIATION_INCOMPLETE"
+
+
+def test_manual_only_restart_recovery_does_not_activate_autonomous_halt(ledger):
+    _open_manual(ledger, "manual-restart-only")
+    snapshot = ledger.recover_after_restart(now_ms=NOW + 10)
+    assert snapshot["requires_reconciliation"] is True
+    assert snapshot["kill_switch_active"] is False
+    assert ledger.kill_switch_status()["active"] is False
+
+
 def test_manual_demo_allows_additional_confirmed_same_direction_entry(ledger):
     _open_manual(ledger, "manual-first")
     second = reserve(
