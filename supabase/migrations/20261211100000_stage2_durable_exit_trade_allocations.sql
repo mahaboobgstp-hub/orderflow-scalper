@@ -87,12 +87,12 @@ begin
   end if;
 
   perform pg_advisory_xact_lock(7319061201);
-  v_hash := encode(digest(convert_to(jsonb_build_object(
+  v_hash := pg_catalog.md5(convert_to(jsonb_build_object(
     'trade_id',v_trade_id,'symbol',v_symbol,'closing_side',v_closing_side,
     'position_side',v_position_side,'quantity',v_qty,'price',v_price,
     'realized_pnl',v_pnl,'commission',v_fee,'trade_time_ms',v_time,
     'order_id',p_payload->>'order_id','client_order_id',p_payload->>'client_order_id'
-  )::text,'UTF8'),'sha256'),'hex');
+  )::text,'UTF8'));
 
   select payload_hash into v_existing
     from public.execution_risk_exit_fill_events where trade_id=v_trade_id for update;
