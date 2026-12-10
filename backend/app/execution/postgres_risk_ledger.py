@@ -29,10 +29,14 @@ class PostgresRiskLedger:
         self.key = key if key is not None else (
             os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
         )
+        self.schema = os.getenv("SUPABASE_DB_SCHEMA", "public").strip()
+        if not self.schema or not self.schema.replace("_", "").isalnum() or self.schema[0].isdigit():
+            raise PostgresRiskLedgerError("SUPABASE_DB_SCHEMA must be a simple PostgreSQL schema identifier.")
         self.timeout = timeout
         if not self.url or not self._is_server_credential(self.key):
             raise PostgresRiskLedgerError("A verified server-side Supabase service-role credential is required.")
-        self._headers = {"apikey": self.key, "Content-Type": "application/json"}
+        self._headers = {"apikey": self.key, "Content-Type": "application/json",
+                         "Accept-Profile": self.schema, "Content-Profile": self.schema}
         if not self.key.startswith("sb_secret_"):
             self._headers["Authorization"] = f"Bearer {self.key}"
         self._client = client or httpx.Client(timeout=timeout, headers=self._headers)
