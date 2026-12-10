@@ -53,6 +53,19 @@ class BinanceDemoUserDataMonitor:
             finally:
                 raise
 
+    async def _handle_event(self, event: dict):
+        if not isinstance(event, dict):
+            return
+        event_type = str(event.get("e") or "")
+        self.last_event = {"event": event_type, "event_time": event.get("E")}
+        if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
+            # Process the entry event first. The callback must fetch authoritative
+            # REST order/trade data; the WebSocket message itself is never booked.
+            await self.on_event(event)
+        if event_type in {"ORDER_TRADE_UPDATE", "ALGO_UPDATE", "ACCOUNT_UPDATE",
+                          "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"}:
+            await self._reconcile("USER_STREAM_" + event_type)
+
     async def run(self):
         while not self._stop.is_set():
             try:
@@ -72,15 +85,8 @@ class BinanceDemoUserDataMonitor:
                             event = json.loads(raw)
                             if not isinstance(event, dict):
                                 continue
+                            await self._handle_event(event)
                             event_type = str(event.get("e") or "")
-                            self.last_event = {"event": event_type, "event_time": event.get("E")}
-                            if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
-                                # Process the entry event first. The callback must
-                                # fetch authoritative REST order/trade data; the
-                                # WebSocket message itself is never booked as a fill.
-                                await self.on_event(event)
-                            if event_type in {"ORDER_TRADE_UPDATE", "ALGO_UPDATE", "ACCOUNT_UPDATE", "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"}:
-                                await self._reconcile("USER_STREAM_" + event_type)
                             if event_type == "listenKeyExpired":
                                 break
                         if not self._stop.is_set():
