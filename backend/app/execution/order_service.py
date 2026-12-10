@@ -93,6 +93,7 @@ class DemoOrderService:
             "max_quantity": float(self._decimal(lot.get("maxQty", 0), "maximum quantity")),
             "price_tick": float(self._decimal(price.get("tickSize", 0), "price tick")),
             "min_notional": min_notional,
+            "max_notional": float(self._decimal(notional_filter.get("maxNotional", 0), "maximum notional")) if notional_filter and notional_filter.get("filterType") == "NOTIONAL" and notional_filter.get("applyMaxToMarket", False) else 0.0,
             "symbol_status": symbol_info.get("status"),
         }
 
