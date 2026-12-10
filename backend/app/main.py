@@ -391,9 +391,16 @@ async def lifespan(app: FastAPI):
         except Exception:
             app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_FAILED")
             raise
+    async def process_private_entry_event(event: dict):
+        # Only Manual Demo entry reservations are eligible. The service resolves
+        # the event against Binance REST order/trade history and persists each
+        # unique exchange trade ID before the broader account reconciliation.
+        return await app.state.demo_order_service.process_entry_fill_event(event)
+
     app.state.binance_user_data_monitor = BinanceDemoUserDataMonitor(
         client=app.state.demo_order_service.client,
         on_reconcile=reconcile_after_private_event,
+        on_event=process_private_entry_event,
     )
     app.state.phase6_risk_engine=Phase6RiskEngine(ledger=app.state.demo_risk_ledger)
     # Reconcile exchange-side state only through the strict Binance Demo client.
