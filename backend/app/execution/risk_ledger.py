@@ -1219,28 +1219,51 @@ class SQLiteRiskLedger:
                 (trade_id,symbol,closing_side,position_side,q,px,pnl,fee,int(trade_time_ms),
                  order_id,client_order_id,payload_hash,ts),
             )
-            remaining = q
-            allocated = []
-            for lot in lots:
-                lot_remaining = max(0.0, float(lot["remaining_quantity"]))
-                if lot_remaining <= tol or remaining <= tol:
-                    continue
-                take = min(lot_remaining, remaining)
-                ratio = take / q
-                allocation_pnl = pnl * ratio
-                allocation_fee = fee * ratio
-                conn.execute(
-                    """INSERT INTO risk_exit_allocations
-                       (trade_id,idempotency_key,allocation_sequence,quantity,realized_pnl,commission,created_ms)
-                       VALUES (?,?,?,?,?,?,?)""",
-                    (trade_id,lot["idempotency_key"],len(allocated),take,allocation_pnl,allocation_fee,ts),
-                )
-                allocated.append({"trade_id":trade_id,"idempotency_key":lot["idempotency_key"],
-                                  "allocation_sequence":len(allocated),"quantity":take,
-                                  "realized_pnl":allocation_pnl,"commission":allocation_fee})
-                remaining -= take
-            if remaining > tol:
-                raise ReservationRejected("EXIT_ALLOCATION_INCOMPLETE")
+            # Rebuild the symbol's allocation ledger in exchange trade-time order.
+            # This makes delayed/reordered event delivery converge to one FIFO result.
+            conn.execute(
+                "DELETE FROM risk_exit_allocations WHERE trade_id IN (SELECT trade_id FROM risk_exit_fill_events WHERE symbol=?)",
+                (symbol,),
+            )
+            all_lots = conn.execute(
+                "SELECT * FROM risk_reservations WHERE symbol=? AND side=? AND status IN ('OPEN','PARTIAL') ORDER BY created_ms ASC,idempotency_key ASC",
+                (symbol, expected_entry_side),
+            ).fetchall()
+            remaining_by_key = {lot["idempotency_key"]: float(lot["filled_quantity"]) for lot in all_lots}
+            all_events = conn.execute(
+                "SELECT * FROM risk_exit_fill_events WHERE symbol=? ORDER BY trade_time_ms ASC,trade_id ASC",
+                (symbol,),
+            ).fetchall()
+            for event in all_events:
+                event_remaining = float(event["quantity"])
+                event_allocations = []
+                for lot in all_lots:
+                    key = lot["idempotency_key"]
+                    available = remaining_by_key[key]
+                    if available <= tol or event_remaining <= tol:
+                        continue
+                    take = min(available, event_remaining)
+                    ratio = take / float(event["quantity"])
+                    allocation_pnl = float(event["realized_pnl"]) * ratio
+                    allocation_fee = float(event["commission"]) * ratio
+                    conn.execute(
+                        """INSERT INTO risk_exit_allocations
+                           (trade_id,idempotency_key,allocation_sequence,quantity,realized_pnl,commission,created_ms)
+                           VALUES (?,?,?,?,?,?,?)""",
+                        (event["trade_id"],key,len(event_allocations),take,allocation_pnl,allocation_fee,ts),
+                    )
+                    event_allocations.append({"trade_id":event["trade_id"],"idempotency_key":key,
+                                              "allocation_sequence":len(event_allocations),"quantity":take,
+                                              "realized_pnl":allocation_pnl,"commission":allocation_fee})
+                    remaining_by_key[key] -= take
+                    event_remaining -= take
+                if event_remaining > tol:
+                    raise ReservationRejected("EXIT_ALLOCATION_INCOMPLETE")
+            allocated = conn.execute(
+                "SELECT * FROM risk_exit_allocations WHERE trade_id=? ORDER BY allocation_sequence",
+                (trade_id,),
+            ).fetchall()
+            allocated = [dict(x) for x in allocated]
             conn.commit()
             return {"trade_id":trade_id,"allocations":allocated,"idempotent_replay":False,
                     "allocated_quantity":sum(x["quantity"] for x in allocated)}
