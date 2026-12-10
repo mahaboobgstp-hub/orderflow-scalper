@@ -1,0 +1,49 @@
+name: Stage 2 Certification Gate
+on:
+  pull_request:
+    paths:
+      - "backend/app/database/supabase_client.py"
+      - "backend/app/execution/order_service.py"
+      - "backend/app/execution/binance_user_data_monitor.py"
+      - "backend/app/execution/postgres_risk_ledger.py"
+      - "backend/tests/test_stage2_*.py"
+      - "supabase/migrations/*stage2*"
+      - ".github/workflows/stage2-certification.yml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/app/database/supabase_client.py"
+      - "backend/app/execution/order_service.py"
+      - "backend/app/execution/binance_user_data_monitor.py"
+      - "backend/app/execution/postgres_risk_ledger.py"
+      - "backend/tests/test_stage2_*.py"
+      - "supabase/migrations/*stage2*"
+      - ".github/workflows/stage2-certification.yml"
+permissions:
+  contents: read
+jobs:
+  stage2-regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-asyncio
+      - name: Compile Stage 2 implementation and tests
+        run: python -m compileall -q app tests
+      - name: Run Stage 2 entry-fill lifecycle tests
+        run: python -m pytest -q tests/test_stage2_entry_fill_lifecycle.py
+      - name: Run Stage 2 private-stream dispatch tests
+        run: python -m pytest -q tests/test_stage2_private_event_dispatch.py
+      - name: Run Stage 2 schema-routing tests
+        run: python -m pytest -q tests/test_stage2_schema_routing.py
