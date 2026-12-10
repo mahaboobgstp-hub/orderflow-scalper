@@ -106,3 +106,64 @@ def test_simulated_position_rest_operations_use_stage2_schema(monkeypatch):
         assert captured[1].method == "POST"
     finally:
         client.close()
+
+
+def test_postgres_ledger_all_core_reads_and_rpc_use_configured_schema(monkeypatch):
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "sb_secret_test_only")
+    monkeypatch.setenv("SUPABASE_DB_SCHEMA", "stage2_test")
+    captured = []
+
+    def handler(request):
+        captured.append(request)
+        if request.url.path.endswith("/rpc/execution_risk_transition"):
+            return httpx.Response(200, json={"ok": True})
+        if request.method == "GET":
+            return httpx.Response(200, json=[{
+                "singleton_id": 1, "kill_switch_active": True,
+                "kill_switch_reason": "STAGE2_TEST_SAFE_DEFAULT", "updated_ms": 1,
+            }])
+        return httpx.Response(200, json=[])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(client=client)
+    try:
+        assert ledger.kill_switch_status()["active"] is True
+        assert ledger.get_open_positions() == []
+        assert ledger.list_historical_risk_breaches() == []
+        assert ledger.list_historical_breach_resolutions() == []
+        assert ledger.protection_status("stage2-probe")["ok"] is True
+        assert len(captured) == 5
+        assert all(r.headers["accept-profile"] == "stage2_test" for r in captured)
+        assert all(r.headers["content-profile"] == "stage2_test" for r in captured)
+        assert all("/rest/v1/" in r.url.path for r in captured)
+        assert captured[-1].url.path.endswith("/rpc/execution_risk_transition")
+    finally:
+        client.close()
+
+
+def test_simulated_position_compare_and_swap_update_is_schema_scoped(monkeypatch):
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "sb_secret_test_only")
+    monkeypatch.setenv("SUPABASE_DB_SCHEMA", "stage2_test")
+    captured = []
+
+    def handler(request):
+        captured.append(request)
+        return httpx.Response(200, json=[{"position_id": "p1"}])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(client=client)
+    try:
+        assert ledger.save_simulated_position({
+            "position_id": "p1", "symbol": "BTCUSDT",
+            "status": "OPEN_SIMULATED", "updated_at_ms": 20,
+        }, expected_updated_ms=10) is True
+        request = captured[0]
+        assert request.method == "PATCH"
+        assert request.url.path.endswith("/phase6_simulated_positions")
+        assert request.url.params["updated_ms"] == "eq.10"
+        assert request.headers["accept-profile"] == "stage2_test"
+        assert request.headers["content-profile"] == "stage2_test"
+    finally:
+        client.close()
