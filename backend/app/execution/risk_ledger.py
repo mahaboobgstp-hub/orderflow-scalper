@@ -415,7 +415,7 @@ class SQLiteRiskLedger:
             if active_risk + risk > open_risk_limit:
                 conn.rollback()
                 raise ReservationRejected("TOTAL_OPEN_RISK_LIMIT_EXCEEDED")
-            if len(active_symbols) + 1 > limits.max_open_positions:
+            if len(active_symbols | {sym}) > limits.max_open_positions:
                 conn.rollback()
                 raise ReservationRejected("MAX_OPEN_POSITIONS_REACHED")
 
