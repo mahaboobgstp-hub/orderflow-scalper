@@ -735,7 +735,7 @@ class DemoOrderService:
             self.mark_entry_unknown(idempotency_key)
             raise OrderRejected(
                 "Could not retrieve authoritative Binance order details after entry acknowledgement; "
-                ("Manual Demo order remains isolated; reconcile this order only." if execution_mode == "MANUAL_DEMO" else "Durable autonomous kill switch activated.")
+                + ("Manual Demo order remains isolated; reconcile this order only." if execution_mode == "MANUAL_DEMO" else "Durable autonomous kill switch activated.")
             ) from lookup_exc
         if status not in terminal_statuses:
             self.mark_entry_unknown(idempotency_key)
