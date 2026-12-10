@@ -123,6 +123,7 @@ def test_duplicate_fill_event_is_idempotent_and_conflicting_replay_is_rejected(t
 def test_duplicate_confirmed_close_is_idempotent_and_does_not_duplicate_pnl(tmp_path):
     now = int(time.time() * 1000)
     ledger = SQLiteRiskLedger(str(tmp_path / "duplicate-close.sqlite3"))
+    _initialize_test_ledger(ledger, now)
     service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
     _open_entry(service, ledger, "entry-close", "client-close", 0.01, now)
 
@@ -142,6 +143,7 @@ def test_duplicate_confirmed_close_is_idempotent_and_does_not_duplicate_pnl(tmp_
 def test_delayed_close_replay_with_different_pnl_is_rejected(tmp_path):
     now = int(time.time() * 1000)
     ledger = SQLiteRiskLedger(str(tmp_path / "delayed-close.sqlite3"))
+    _initialize_test_ledger(ledger, now)
     service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
     _open_entry(service, ledger, "entry-delayed", "client-delayed", 0.01, now)
     ledger.record_close("entry-delayed", net_pnl=8.0, now_ms=now + 10)
