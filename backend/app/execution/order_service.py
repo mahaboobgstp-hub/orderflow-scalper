@@ -314,6 +314,106 @@ class DemoOrderService:
         return {"fill_count": len(results), "filled_quantity": float(total_qty),
                 "filled_notional": float(total_quote), "events": results}
 
+    async def process_entry_fill_event(self, event: dict) -> dict:
+        """Apply a Binance Demo entry event using authoritative order and trade REST data.
+
+        WebSocket payloads are treated as wake-up signals only. Trade IDs from
+        Binance are the durable idempotency keys; cumulative order totals are
+        independently reconciled before the method returns.
+        """
+        if not isinstance(event, dict) or str(event.get("e") or "") != "ORDER_TRADE_UPDATE":
+            return {"status": "IGNORED", "reason": "NOT_AN_ENTRY_ORDER_EVENT"}
+        order_event = event.get("o")
+        if not isinstance(order_event, dict):
+            raise OrderRejected("Binance order event is missing its order payload.")
+        symbol = str(order_event.get("s") or "").strip().upper()
+        order_id = order_event.get("i")
+        client_order_id = str(order_event.get("c") or "").strip()
+        if not symbol or order_id is None:
+            raise OrderRejected("Binance order event omitted symbol or exchange order ID.")
+
+        rows = self.risk_ledger.get_open_positions()
+        matches = [
+            row for row in rows
+            if str(row.get("symbol") or "").upper() == symbol
+            and (
+                str(row.get("exchange_order_id") or "") == str(order_id)
+                or (client_order_id and str(row.get("client_order_id") or "") == client_order_id)
+            )
+            and str(row.get("execution_mode") or "").upper() == "MANUAL_DEMO"
+        ]
+        if not matches:
+            return {"status": "IGNORED", "reason": "NO_MATCHING_MANUAL_DEMO_ENTRY"}
+        if len(matches) != 1:
+            raise OrderRejected("Binance entry event matches multiple Manual Demo reservations.")
+
+        row = matches[0]
+        key = str(row["idempotency_key"])
+        # Fetch the order by the durable exchange order ID; never book event
+        # last-fill fields directly because events can be duplicated or reordered.
+        authoritative = await self.client.get_order(symbol=symbol, order_id=order_id)
+        status = str(authoritative.get("status") or "").upper()
+        filled_qty = self._decimal(authoritative.get("executedQty", "0"), "cumulative executed quantity")
+        filled_quote = self._decimal(authoritative.get("cumQuote", "0"), "cumulative filled notional")
+
+        fill_audit = None
+        if filled_qty > 0:
+            if filled_quote <= 0:
+                average = self._decimal(authoritative.get("avgPrice", "0"), "authoritative average fill price")
+                if average <= 0:
+                    self.mark_entry_unknown(key)
+                    raise OrderRejected("Binance reports a partial fill without a verifiable cumulative notional.")
+                filled_quote = filled_qty * average
+            fill_audit = await self._persist_authoritative_order_fills(
+                symbol=symbol,
+                order_id=str(order_id),
+                expected_quantity=filled_qty,
+                expected_notional=filled_quote,
+                idempotency_key=key,
+            )
+
+        if status in {"CANCELED", "REJECTED", "EXPIRED"}:
+            result = self.release_entry_confirmed(
+                key,
+                reason="Terminal Binance Demo entry event reconciled against authoritative order and trade history.",
+                exchange_status=status,
+                client_order_id=str(row.get("client_order_id") or client_order_id),
+                reconciliation_id=f"WS-ENTRY:{order_id}:{status}:{filled_qty}:{filled_quote}",
+            )
+            return {"status": result.get("status"), "order_status": status,
+                    "fill_audit": fill_audit, "reservation": result}
+
+        if status == "FILLED":
+            current = self.risk_ledger.get_reservation(key)
+            if not current or current.get("status") != "OPEN":
+                self.mark_entry_unknown(key)
+                raise OrderRejected("Fully filled Binance order is not reflected as OPEN in the durable risk ledger.")
+        elif status == "PARTIALLY_FILLED":
+            current = self.risk_ledger.get_reservation(key)
+            if not current or current.get("status") not in {"PARTIAL", "OPEN"}:
+                self.mark_entry_unknown(key)
+                raise OrderRejected("Partial Binance fill is not reflected in the durable risk ledger.")
+        elif status not in {"NEW", "PENDING_NEW"}:
+            self.mark_entry_unknown(key)
+            raise OrderRejected("Binance entry event has an unsupported or ambiguous order state.")
+
+        current = self.risk_ledger.get_reservation(key)
+        if filled_qty > 0:
+            actual_qty = self._decimal(current.get("filled_quantity", 0), "ledger cumulative filled quantity")
+            actual_quote = self._decimal(current.get("filled_notional", 0), "ledger cumulative filled notional")
+            tolerance_qty = max(Decimal("1e-12"), filled_qty * Decimal("1e-9"))
+            tolerance_quote = max(Decimal("1e-8"), filled_quote * Decimal("1e-9"))
+            if abs(actual_qty - filled_qty) > tolerance_qty or abs(actual_quote - filled_quote) > tolerance_quote:
+                self.mark_entry_unknown(key)
+                raise OrderRejected("Post-fill ledger totals do not match Binance cumulative order totals.")
+            average = self._decimal(current.get("entry_price"), "ledger weighted-average entry price")
+            expected_average = filled_quote / filled_qty
+            if abs(average - expected_average) > max(Decimal("1e-8"), abs(expected_average) * Decimal("1e-9")):
+                self.mark_entry_unknown(key)
+                raise OrderRejected("Post-fill ledger average entry price does not match Binance trade history.")
+        return {"status": current.get("status"), "order_status": status,
+                "fill_audit": fill_audit, "reservation": current}
+
     def release_entry_confirmed(
         self,
         idempotency_key: str,
