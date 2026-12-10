@@ -185,7 +185,7 @@ begin
   end loop;
 
   return jsonb_build_object('trade_id',v_trade_id,'allocations',v_alloc,
-    'allocated_quantity',v_qty-v_remaining,'idempotent_replay',false);
+    'allocated_quantity',v_qty,'idempotent_replay',false);
 end;
 $$;
 
