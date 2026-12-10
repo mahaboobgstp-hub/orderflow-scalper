@@ -229,6 +229,36 @@ class PostgresRiskLedger:
     def protection_status(self, key):
         return self._transition("protection_status", key=key)
 
+    def record_exit_trade(self, *, trade_id, symbol, closing_side, quantity, price,
+                          realized_pnl, commission, trade_time_ms, history_complete,
+                          position_side="BOTH", order_id=None, client_order_id=None, now_ms=None):
+        """Atomically persist and FIFO-allocate one authoritative Binance exit trade."""
+        payload = {
+            "action": "record_exit_trade", "trade_id": str(trade_id),
+            "symbol": str(symbol).upper(), "closing_side": str(closing_side).upper(),
+            "quantity": quantity, "price": price, "realized_pnl": realized_pnl,
+            "commission": commission, "trade_time_ms": trade_time_ms,
+            "history_complete": history_complete, "position_side": position_side,
+            "order_id": order_id, "client_order_id": client_order_id, "now_ms": now_ms,
+        }
+        try:
+            return self._rpc("execution_risk_allocate_exit", payload)
+        except PostgresRiskLedgerError as exc:
+            if any(token in str(exc) for token in (
+                "EXIT_", "AMBIGUOUS_", "MIXED_", "INVALID_", "MISMATCH",
+            )):
+                raise ReservationRejected(str(exc)) from exc
+            raise
+
+    def get_exit_allocations(self, trade_id=None):
+        params = {"select": "*", "order": "created_ms.asc,trade_id.asc,allocation_sequence.asc"}
+        if trade_id is not None:
+            params["trade_id"] = f"eq.{trade_id}"
+        rows = self._request("GET", "execution_risk_exit_allocations", params=params)
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Could not read durable exit allocations.")
+        return rows
+
     def record_close(self, key, *, net_pnl, now_ms=None):
         return self._transition("record_close", key=key, net_pnl=net_pnl, now_ms=now_ms)
 
