@@ -27,8 +27,8 @@ class NetPositionClient:
 
 
 def _initialize_test_ledger(ledger, now_ms):
-    # A new risk ledger intentionally starts halted. These tests use isolated
-    # temporary databases, so explicitly initialize the fixture control state.
+    # SQLiteRiskLedger starts fail-closed by design. Initialize only this isolated
+    # temporary test database before exercising reservation lifecycle behavior.
     ledger.set_kill_switch(False, reason="TEST_FIXTURE_INITIALIZED", now_ms=now_ms)
 
 
