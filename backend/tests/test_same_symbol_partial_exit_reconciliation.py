@@ -200,3 +200,27 @@ def test_same_symbol_aggregate_notional_cap_is_enforced(tmp_path):
             entry_price=100000, stop_loss_price=99000, leverage=2,
             equity=20000, fee_rate=0, now_ms=now + 10,
         )
+
+
+def test_partial_fill_overfill_is_recorded_as_breach_and_halts(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "partial-overfill.sqlite3"))
+    _initialize_test_ledger(ledger, now)
+    service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="entry-overfill", client_order_id="client-overfill",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=99000, leverage=2,
+        equity=20000, fee_rate=0, now_ms=now,
+    )
+    service.mark_entry_submitted("entry-overfill", "entry-overfill-order", now_ms=now + 1)
+    ledger.record_fill(
+        "entry-overfill", fill_id="trade-a", quantity=0.006,
+        notional=600, order_id="entry-overfill-order", now_ms=now + 2,
+    )
+    breached = ledger.record_fill(
+        "entry-overfill", fill_id="trade-b", quantity=0.005,
+        notional=500, order_id="entry-overfill-order", now_ms=now + 3,
+    )
+    assert "OVERFILL_EXCEEDS_RESERVED_QUANTITY" in breached["risk_breach"]
+    assert ledger.kill_switch_status()["active"] is True
