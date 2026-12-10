@@ -117,3 +117,29 @@ def test_mixed_direction_active_lots_are_rejected(tmp_path):
 
     with pytest.raises(ReservationRejected, match="MIXED_DIRECTION_EXIT_LOTS"):
         _exit(ledger, "exit-mixed", quantity=0.1, closing_side="SELL", position_side="BOTH")
+
+
+def test_allocation_failure_rolls_back_exit_event_and_allocation_rows(tmp_path):
+    import sqlite3
+
+    ledger = _ledger(tmp_path / "atomic-rollback.sqlite3")
+    _open_lot(ledger, "lot-a", "BUY", 1.0, 10)
+    with ledger._connection() as conn:
+        conn.execute("""
+            CREATE TRIGGER reject_exit_allocation
+            BEFORE INSERT ON risk_exit_allocations
+            BEGIN
+              SELECT RAISE(ABORT, 'forced allocation failure');
+            END
+        """)
+
+    with pytest.raises(sqlite3.IntegrityError, match="forced allocation failure"):
+        _exit(ledger, "exit-atomic", quantity=0.2)
+
+    with ledger._connection() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM risk_exit_fill_events WHERE trade_id='exit-atomic'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM risk_exit_allocations WHERE trade_id='exit-atomic'"
+        ).fetchone()[0] == 0
