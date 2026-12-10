@@ -26,6 +26,12 @@ class NetPositionClient:
         raise AssertionError("OPEN reservations must not be re-resolved as entry orders")
 
 
+def _initialize_test_ledger(ledger, now_ms):
+    # A new risk ledger intentionally starts halted. These tests use isolated
+    # temporary databases, so explicitly initialize the fixture control state.
+    ledger.set_kill_switch(False, reason="TEST_FIXTURE_INITIALIZED", now_ms=now_ms)
+
+
 def _open_entry(service, ledger, key, client_id, quantity, now_ms):
     service.reserve_entry_risk(
         idempotency_key=key,
@@ -56,6 +62,7 @@ def _open_entry(service, ledger, key, client_id, quantity, now_ms):
 async def test_same_symbol_same_direction_entries_are_compared_as_aggregate_net_position(tmp_path):
     now = int(time.time() * 1000)
     ledger = SQLiteRiskLedger(str(tmp_path / "same-symbol-entries.sqlite3"))
+    _initialize_test_ledger(ledger, now)
     service = DemoOrderService(client=NetPositionClient(0.03), risk_ledger=ledger)
     _open_entry(service, ledger, "entry-a", "client-a", 0.01, now)
     _open_entry(service, ledger, "entry-b", "client-b", 0.02, now + 10)
@@ -73,6 +80,7 @@ async def test_same_symbol_same_direction_entries_are_compared_as_aggregate_net_
 async def test_partial_net_exit_is_detected_without_closing_or_releasing_reservations(tmp_path):
     now = int(time.time() * 1000)
     ledger = SQLiteRiskLedger(str(tmp_path / "partial-net-exit.sqlite3"))
+    _initialize_test_ledger(ledger, now)
     service = DemoOrderService(client=NetPositionClient(0.02), risk_ledger=ledger)
     _open_entry(service, ledger, "entry-a", "client-a", 0.01, now)
     _open_entry(service, ledger, "entry-b", "client-b", 0.02, now + 10)
@@ -91,6 +99,7 @@ async def test_partial_net_exit_is_detected_without_closing_or_releasing_reserva
 def test_duplicate_fill_event_is_idempotent_and_conflicting_replay_is_rejected(tmp_path):
     now = int(time.time() * 1000)
     ledger = SQLiteRiskLedger(str(tmp_path / "duplicate-fill.sqlite3"))
+    _initialize_test_ledger(ledger, now)
     service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
     _open_entry(service, ledger, "entry-dup", "client-dup", 0.01, now)
 
