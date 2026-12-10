@@ -385,7 +385,11 @@ async def lifespan(app: FastAPI):
                 app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
-            if result.get("complete") is not True:
+            # Manual Demo reservations are reconciled per order. A manual-only
+            # discrepancy keeps that reservation unresolved and the overall
+            # result incomplete, but must not halt autonomous execution globally.
+            if (result.get("autonomous_state_complete") is False
+                    or result.get("historical_breach_audit_complete") is False):
                 app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
             return result
         except Exception:
