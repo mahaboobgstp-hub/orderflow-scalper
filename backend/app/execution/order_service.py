@@ -1193,16 +1193,13 @@ class DemoOrderService:
         reservations = snapshot.get("active_reservations")
         if reservations is None:
             reservations = snapshot.get("reservations", [])
-        # Manual Demo orders are protected and audited per order at submission.
-        # They must not enter the autonomous startup-recovery loop or cause
-        # account-wide orphan checks to halt the autonomous engine.
-        manual_open = [
-            row for row in self.risk_ledger.get_open_positions()
-            if row.get("status") == "OPEN" and row.get("execution_mode") == "MANUAL_DEMO"
-        ]
-        reservations = [
+        # Manual Demo reservations are part of the same durable exchange
+        # lifecycle: reconcile them on startup and on every private-stream
+        # wake-up. Keep their failures separately classified so a manual-only
+        # discrepancy does not trip the autonomous engine's global halt.
+        manual_active = [
             row for row in reservations
-            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO") != "MANUAL_DEMO"
+            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
         ]
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
             try:
@@ -1252,7 +1249,11 @@ class DemoOrderService:
             # markers must still be audited when there are no active reservations.
 
         failures = []
+        manual_failures = []
+        autonomous_failures = []
         reconciled = 0
+        manual_reconciled = 0
+        autonomous_reconciled = 0
         for original in reservations:
             key = original["idempotency_key"]
             symbol = original["symbol"]
@@ -1279,6 +1280,10 @@ class DemoOrderService:
                         absent = await self._resolve_unknown_if_exchange_confirms_absence(row)
                         if absent:
                             reconciled += 1
+                            if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                                manual_reconciled += 1
+                            else:
+                                autonomous_reconciled += 1
                             continue
                         # An order was found in the authoritative history; use
                         # that record rather than retrying the failing single-order lookup.
@@ -1387,27 +1392,38 @@ class DemoOrderService:
                     if not self.protection_status(key).get("protected"):
                         raise OrderRejected("Exchange does not confirm both active protective orders.")
                 reconciled += 1
+                if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                    manual_reconciled += 1
+                else:
+                    autonomous_reconciled += 1
             except Exception as exc:
-                failures.append({"idempotency_key": key, "symbol": symbol, "reason": str(exc)[:240]})
-                try:
-                    self.risk_ledger.set_kill_switch(True, f"RESTART_RECONCILIATION_FAILED:{key}")
-                except Exception:
-                    pass
+                failure = {
+                    "idempotency_key": key, "symbol": symbol,
+                    "execution_mode": str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper(),
+                    "reason": str(exc)[:240],
+                }
+                failures.append(failure)
+                if failure["execution_mode"] == "MANUAL_DEMO":
+                    manual_failures.append(failure)
+                else:
+                    autonomous_failures.append(failure)
+                    try:
+                        self.risk_ledger.set_kill_switch(True, f"RESTART_RECONCILIATION_FAILED:{key}")
+                    except Exception:
+                        pass
 
         # Account-wide reconciliation detects orphaned positions and open
         # orders that have no durable reservation/protection record.
         try:
-            if manual_open:
-                # Binance account-wide snapshots contain the operator's manual
-                # positions and Algo exits too. Do not misclassify them as
-                # autonomous orphan exposure or activate the autonomous halt.
-                return {
-                    "attempted": True, "complete": not failures,
-                    "reconciled": reconciled, "failures": failures,
-                    "manual_open_positions_excluded": len(manual_open),
-                    "kill_switch_cleared": False,
-                    "mode": "BINANCE_FUTURES_DEMO_ONLY",
-                }
+            if manual_active:
+                # Each Manual Demo reservation has already been checked against
+                # its own authoritative order, position and protection records.
+                # Account-wide open-order aggregation is not reservation-scoped
+                # and can contain operator-managed orders; do not misclassify
+                # those as autonomous orphans.
+                account_wide_audit_skipped_for_manual_scope = True
+            else:
+                account_wide_audit_skipped_for_manual_scope = False
             ledger_active = self.risk_ledger.get_open_positions()
             expected_open_symbols = {
                 str(row.get("symbol", "")).upper()
@@ -1472,6 +1488,15 @@ class DemoOrderService:
             failures.append({"reason": "ACCOUNT_WIDE_RECONCILIATION_FAILED", "detail": type(exc).__name__})
 
         active_state_complete = not failures and reconciled == len(reservations)
+        autonomous_reservations = len(reservations) - len(manual_active)
+        autonomous_state_complete = (
+            not autonomous_failures
+            and autonomous_reconciled == autonomous_reservations
+        )
+        manual_state_complete = (
+            not manual_failures
+            and manual_reconciled == len(manual_active)
+        )
         historical_breaches = []
         historical_breach_read_error = None
         historical_resolution_read_error = None
@@ -1649,7 +1674,11 @@ class DemoOrderService:
             and len(unresolved_historical_breaches) == 0
         )
         complete = active_state_complete and historical_breach_audit_complete
-        if not complete:
+        # Manual-only recovery failures remain fail-closed for that reservation
+        # and keep the overall certification incomplete, but do not activate the
+        # autonomous engine's global kill switch. Autonomous or historical
+        # incident failures continue to assert the durable global halt.
+        if autonomous_failures or not historical_breach_audit_complete:
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
             except Exception:
@@ -1658,9 +1687,18 @@ class DemoOrderService:
             "attempted": True,
             "complete": complete,
             "active_state_complete": active_state_complete,
+            "autonomous_state_complete": autonomous_state_complete,
+            "manual_state_complete": manual_state_complete,
             "active_positions_or_reservations": len(reservations),
             "reconciled": reconciled,
             "reservation_count": len(reservations),
+            "manual_reservation_count": len(manual_active),
+            "manual_reconciled": manual_reconciled,
+            "autonomous_reservation_count": autonomous_reservations,
+            "autonomous_reconciled": autonomous_reconciled,
+            "manual_failures": manual_failures,
+            "autonomous_failures": autonomous_failures,
+            "account_wide_audit_skipped_for_manual_scope": bool(manual_active),
             "historical_breach_audit_complete": historical_breach_audit_complete,
             "historical_breach_count": len(historical_breaches),
             "unresolved_historical_breach_count": len(unresolved_historical_breaches),
