@@ -1217,7 +1217,7 @@ class DemoOrderService:
                 pass
             return {"attempted": True, "complete": False, "reconciled": 0, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "kill_switch_cleared": False}
 
-        if not reservations and not manual_open:
+        if not reservations:
             orphan_positions = []
             invalid_position_rows = []
             for row in account_positions:
