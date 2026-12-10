@@ -58,6 +58,11 @@ declare
   v_existing text;
   v_remaining double precision;
   v_lot record;
+  v_event record;
+  v_lot_remaining double precision;
+  v_event_remaining double precision;
+  v_event_alloc jsonb;
+  v_ratio double precision;
   v_take double precision;
   v_seq integer := 0;
   v_alloc jsonb := '[]'::jsonb;
@@ -121,33 +126,47 @@ begin
   values (v_trade_id,v_symbol,v_closing_side,v_position_side,v_qty,v_price,v_pnl,v_fee,
     v_time,nullif(p_payload->>'order_id',''),nullif(p_payload->>'client_order_id',''),v_hash,v_now);
 
-  v_remaining := v_qty;
-  for v_lot in
-    select r.idempotency_key,r.filled_quantity,
-      greatest(0,r.filled_quantity-coalesce(x.exited,0)) remaining_qty
-    from public.execution_risk_reservations r
-    left join lateral (select sum(a.quantity) exited from public.execution_risk_exit_allocations a
-      where a.idempotency_key=r.idempotency_key) x on true
-    where r.symbol=v_symbol and r.side=v_entry_side and r.status in ('OPEN','PARTIAL')
-    order by r.created_ms asc,r.idempotency_key asc
-    for update of r
+  -- Rebuild all allocations for this symbol in exchange execution-time order.
+  -- This makes delayed/reordered private-stream delivery converge deterministically.
+  delete from public.execution_risk_exit_allocations a
+    where a.trade_id in (select e.trade_id from public.execution_risk_exit_fill_events e where e.symbol=v_symbol);
+
+  v_alloc := '[]'::jsonb;
+  for v_event in
+    select * from public.execution_risk_exit_fill_events
+    where symbol=v_symbol order by trade_time_ms asc,trade_id asc
   loop
-    exit when v_remaining<=v_tol;
-    if v_lot.remaining_qty>v_tol then
-      v_take := least(v_lot.remaining_qty,v_remaining);
-      insert into public.execution_risk_exit_allocations
-        (trade_id,idempotency_key,allocation_sequence,quantity,realized_pnl,commission,created_ms)
-      values (v_trade_id,v_lot.idempotency_key,v_seq,v_take,
-        v_pnl*(v_take/v_qty),v_fee*(v_take/v_qty),v_now);
-      v_alloc := v_alloc || jsonb_build_array(jsonb_build_object(
-        'trade_id',v_trade_id,'idempotency_key',v_lot.idempotency_key,
-        'allocation_sequence',v_seq,'quantity',v_take,
-        'realized_pnl',v_pnl*(v_take/v_qty),'commission',v_fee*(v_take/v_qty)));
-      v_remaining := v_remaining-v_take;
-      v_seq := v_seq+1;
-    end if;
+    v_event_remaining := v_event.quantity;
+    v_event_alloc := '[]'::jsonb;
+    for v_lot in
+      select r.idempotency_key,r.filled_quantity,
+        greatest(0,r.filled_quantity-coalesce(x.exited,0)) remaining_qty
+      from public.execution_risk_reservations r
+      left join lateral (select sum(a.quantity) exited from public.execution_risk_exit_allocations a
+        where a.idempotency_key=r.idempotency_key) x on true
+      where r.symbol=v_symbol and r.side=v_entry_side and r.status in ('OPEN','PARTIAL')
+      order by r.created_ms asc,r.idempotency_key asc
+      for update of r
+    loop
+      exit when v_event_remaining<=v_tol;
+      v_lot_remaining := v_lot.remaining_qty;
+      if v_lot_remaining>v_tol then
+        v_take := least(v_lot_remaining,v_event_remaining);
+        v_ratio := v_take/v_event.quantity;
+        insert into public.execution_risk_exit_allocations
+          (trade_id,idempotency_key,allocation_sequence,quantity,realized_pnl,commission,created_ms)
+        values (v_event.trade_id,v_lot.idempotency_key,jsonb_array_length(v_event_alloc),v_take,
+          v_event.realized_pnl*v_ratio,v_event.commission*v_ratio,v_now);
+        v_event_alloc := v_event_alloc || jsonb_build_array(jsonb_build_object(
+          'trade_id',v_event.trade_id,'idempotency_key',v_lot.idempotency_key,
+          'allocation_sequence',jsonb_array_length(v_event_alloc),'quantity',v_take,
+          'realized_pnl',v_event.realized_pnl*v_ratio,'commission',v_event.commission*v_ratio));
+        v_event_remaining := v_event_remaining-v_take;
+      end if;
+    end loop;
+    if v_event_remaining>v_tol then raise exception 'EXIT_ALLOCATION_INCOMPLETE'; end if;
+    if v_event.trade_id=v_trade_id then v_alloc:=v_event_alloc; end if;
   end loop;
-  if v_remaining>v_tol then raise exception 'EXIT_ALLOCATION_INCOMPLETE'; end if;
   return jsonb_build_object('trade_id',v_trade_id,'allocations',v_alloc,
     'allocated_quantity',v_qty-v_remaining,'idempotent_replay',false);
 end;
