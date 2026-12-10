@@ -11,9 +11,10 @@ logger = logging.getLogger("orderflow-scalper.binance-user-stream")
 class BinanceDemoUserDataMonitor:
     """Demo-only private order event stream; every reconnect forces REST reconciliation."""
 
-    def __init__(self, *, client, on_reconcile, reconnect_delay: float = 3.0):
+    def __init__(self, *, client, on_reconcile, on_event=None, reconnect_delay: float = 3.0):
         self.client = client
         self.on_reconcile = on_reconcile
+        self.on_event = on_event
         self.reconnect_delay = max(1.0, min(30.0, float(reconnect_delay)))
         self._stop = asyncio.Event()
         self._task = None
@@ -73,6 +74,11 @@ class BinanceDemoUserDataMonitor:
                                 continue
                             event_type = str(event.get("e") or "")
                             self.last_event = {"event": event_type, "event_time": event.get("E")}
+                            if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
+                                # Process the entry event first. The callback must
+                                # fetch authoritative REST order/trade data; the
+                                # WebSocket message itself is never booked as a fill.
+                                await self.on_event(event)
                             if event_type in {"ORDER_TRADE_UPDATE", "ALGO_UPDATE", "ACCOUNT_UPDATE", "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"}:
                                 await self._reconcile("USER_STREAM_" + event_type)
                             if event_type == "listenKeyExpired":
@@ -112,4 +118,5 @@ class BinanceDemoUserDataMonitor:
             "last_event": self.last_event,
             "last_error": self.last_error,
             "reconciliation_on_connect_and_events": True,
+            "entry_fill_event_processor": self.on_event is not None,
         }
