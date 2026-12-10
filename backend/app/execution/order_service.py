@@ -1248,6 +1248,28 @@ class DemoOrderService:
             # Do not return early: historical CLOSED reservations with breach
             # markers must still be audited when there are no active reservations.
 
+        # Binance one-way mode exposes one net position per symbol, while the
+        # durable ledger can contain several independent same-direction entries.
+        # Build the expected net exposure once so each reservation is not compared
+        # incorrectly with the entire account position in isolation.
+        open_rows_by_symbol = {}
+        for candidate in reservations:
+            if str(candidate.get("status") or "").upper() == "OPEN":
+                open_rows_by_symbol.setdefault(str(candidate.get("symbol") or "").upper(), []).append(candidate)
+        expected_net_by_symbol = {}
+        for sym, symbol_rows in open_rows_by_symbol.items():
+            sides = {str(item.get("side") or "").upper() for item in symbol_rows}
+            if len(sides) != 1 or not sides.issubset({"BUY", "SELL"}):
+                expected_net_by_symbol[sym] = None
+                continue
+            signed_qty = sum(
+                (self._decimal(item.get("filled_quantity", 0), "durable same-symbol filled quantity")
+                 * (Decimal("1") if str(item.get("side")).upper() == "BUY" else Decimal("-1"))
+                 for item in symbol_rows),
+                Decimal("0"),
+            )
+            expected_net_by_symbol[sym] = signed_qty
+
         failures = []
         manual_failures = []
         autonomous_failures = []
@@ -1353,18 +1375,28 @@ class DemoOrderService:
                     row = self.risk_ledger.get_reservation(key)
 
                 if row and row["status"] == "OPEN":
-                    amount = float(await self._symbol_position_amount_or_flat(symbol))
-                    expected = float(row["filled_quantity"]) * (1 if row["side"] == "BUY" else -1)
-                    tolerance = max(1e-10, abs(expected) * 1e-8)
+                    amount = self._decimal(await self._symbol_position_amount_or_flat(symbol), "Binance net position amount")
+                    expected = expected_net_by_symbol.get(str(symbol).upper())
+                    if expected is None:
+                        raise OrderRejected("MULTIPLE_OPEN_RESERVATIONS_HAVE_CONFLICTING_DIRECTIONS_ON_ONE_WAY_SYMBOL.")
+                    tolerance = max(Decimal("1e-10"), abs(expected) * Decimal("1e-8"))
                     if abs(amount - expected) > tolerance:
                         if abs(amount) <= tolerance:
+                            same_symbol_rows = open_rows_by_symbol.get(str(symbol).upper(), [])
+                            if len(same_symbol_rows) != 1:
+                                raise OrderRejected("NET_POSITION_FLAT_BUT_MULTIPLE_RESERVATIONS_SHARE_SYMBOL; exact exit-to-reservation attribution is required before any reservation can close.")
                             external_close = await self._reconcile_external_flattened_position(row)
                             row = self.risk_ledger.get_reservation(key)
                             if not row or row.get("status") != "CLOSED":
                                 raise OrderRejected("External-close evidence was processed but durable closure was not confirmed.")
                             reconciled += 1
                             continue
-                        raise OrderRejected("Exchange position quantity/side does not match the durable ledger.")
+                        if (amount * expected > 0 and abs(amount) < abs(expected) - tolerance):
+                            raise OrderRejected(
+                                "PARTIAL_EXIT_DETECTED; Binance net quantity is below the aggregate durable same-direction quantity. "
+                                "Keep every affected reservation OPEN until exit fills can be attributed by exact exchange order/Algo IDs."
+                            )
+                        raise OrderRejected("AGGREGATE_SYMBOL_POSITION_DOES_NOT_MATCH_DURABLE_RESERVATIONS.")
 
                     protection = self.risk_ledger.protection_status(key)
                     if protection.get("missing_roles"):
