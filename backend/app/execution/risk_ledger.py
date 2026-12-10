@@ -1188,6 +1188,18 @@ class SQLiteRiskLedger:
             if position_side == "LONG" and expected_entry_side != "BUY" or position_side == "SHORT" and expected_entry_side != "SELL":
                 conn.rollback()
                 raise ReservationRejected("EXIT_SIDE_POSITION_SIDE_MISMATCH")
+            mixed = conn.execute(
+                """SELECT 1 FROM risk_reservations r
+                   WHERE r.symbol=? AND r.status IN ('OPEN','PARTIAL')
+                     AND r.side<>? AND r.filled_quantity-
+                       COALESCE((SELECT SUM(a.quantity) FROM risk_exit_allocations a
+                         WHERE a.idempotency_key=r.idempotency_key),0)>1e-12
+                   LIMIT 1""",
+                (symbol, expected_entry_side),
+            ).fetchone()
+            if mixed:
+                conn.rollback()
+                raise ReservationRejected("MIXED_DIRECTION_EXIT_LOTS")
             lots = conn.execute(
                 """SELECT r.*,
                    r.filled_quantity-COALESCE((SELECT SUM(a.quantity) FROM risk_exit_allocations a
