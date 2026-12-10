@@ -89,18 +89,21 @@ def test_wrong_position_side_is_rejected_and_transaction_rolls_back(tmp_path):
 def test_delayed_exit_trades_allocate_against_remaining_fifo_lots(tmp_path):
     path = tmp_path / "reordered.sqlite3"
     ledger = _ledger(path)
-    _open_lot(ledger, "lot-a", "BUY", 0.5, 10)
-    _open_lot(ledger, "lot-b", "BUY", 0.5, 20)
+    _open_lot(ledger, "lot-a", "BUY", 0.4, 10)
+    _open_lot(ledger, "lot-b", "BUY", 0.6, 20)
 
-    later = _exit(ledger, "exchange-trade-20", quantity=0.2, trade_time_ms=2000)
+    later = _exit(ledger, "exchange-trade-20", quantity=0.3, trade_time_ms=2000)
     earlier_arriving_late = _exit(ledger, "exchange-trade-10", quantity=0.3, trade_time_ms=1000)
     assert later["allocations"][0]["idempotency_key"] == "lot-a"
     assert earlier_arriving_late["allocations"][0]["idempotency_key"] == "lot-a"
-    assert sum(x["quantity"] for x in ledger.get_exit_allocations()) == pytest.approx(0.5)
+    persisted_later = ledger.get_exit_allocations("exchange-trade-20")
+    assert [x["idempotency_key"] for x in persisted_later] == ["lot-a", "lot-b"]
+    assert [x["quantity"] for x in persisted_later] == pytest.approx([0.1, 0.2])
+    assert sum(x["quantity"] for x in ledger.get_exit_allocations()) == pytest.approx(0.6)
 
     reopened = SQLiteRiskLedger(str(path))
-    assert len(reopened.get_exit_allocations()) == 2
-    replay = _exit(reopened, "exchange-trade-20", quantity=0.2, trade_time_ms=2000)
+    assert len(reopened.get_exit_allocations()) == 3
+    replay = _exit(reopened, "exchange-trade-20", quantity=0.3, trade_time_ms=2000)
     assert replay["idempotent_replay"] is True
 
 
