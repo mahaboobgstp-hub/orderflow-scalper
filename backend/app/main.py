@@ -1340,6 +1340,7 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         requested_quantity = (request.amount_usdt * requested_leverage) / entry
         sizing = risk_engine.calculate(
             candidate, account_equity=equity, stop_loss_pct=stop_pct,
+            stop_loss_price=stop,
             leverage=requested_leverage, requested_quantity=requested_quantity,
             filters=filters, now_ms=now_ms,
             max_adverse_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
