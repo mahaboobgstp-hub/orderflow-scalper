@@ -18,6 +18,9 @@ class SupabaseDatabase:
     def __init__(self) -> None:
         self.url = os.getenv("SUPABASE_URL", "").rstrip("/")
         self.key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
+        self.schema = os.getenv("SUPABASE_DB_SCHEMA", "public").strip()
+        if not self.schema or not self.schema.replace("_", "").isalnum() or self.schema[0].isdigit():
+            raise ValueError("SUPABASE_DB_SCHEMA must be a simple PostgreSQL schema identifier.")
         self.configured = bool(self.url and self._is_server_credential(self.key))
         self.client: httpx.AsyncClient | None = None
         self.connected = False
@@ -50,6 +53,8 @@ class SupabaseDatabase:
             "apikey": self.key,
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "Accept-Profile": self.schema,
+            "Content-Profile": self.schema,
         }
         # Supabase's new sb_secret keys are opaque API keys, not JWTs.
         # Send them only as apikey; Bearer is retained for legacy JWT keys.
