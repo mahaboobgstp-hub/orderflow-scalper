@@ -1111,7 +1111,26 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
-            if row is None or row["status"] != "OPEN":
+            if row is None:
+                conn.rollback()
+                raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
+            # Delayed/duplicate exit notifications may replay after the first
+            # confirmed close. Treat an identical close as an idempotent replay;
+            # never insert a second closed-trade row or apply P&L twice.
+            if row["status"] == "CLOSED":
+                previous = conn.execute(
+                    "SELECT net_pnl,closed_ms FROM risk_closed_trades WHERE idempotency_key=?",
+                    (key,),
+                ).fetchone()
+                if previous is not None and math.isclose(float(previous["net_pnl"]), pnl, rel_tol=1e-12, abs_tol=1e-10):
+                    conn.rollback()
+                    return {"idempotency_key": key, "symbol": row["symbol"],
+                            "net_pnl": float(previous["net_pnl"]), "closed_ms": int(previous["closed_ms"]),
+                            "status": "CLOSED", "idempotent_replay": True,
+                            "risk_halt": False, "risk_halt_reasons": []}
+                conn.rollback()
+                raise ReservationRejected("CLOSED_RESERVATION_REPLAY_HAS_DIFFERENT_PNL")
+            if row["status"] != "OPEN":
                 conn.rollback()
                 raise ReservationRejected("ONLY_CONFIRMED_OPEN_RESERVATIONS_CAN_CLOSE")
             active_protection=conn.execute("SELECT role,status FROM risk_protective_orders WHERE idempotency_key=? AND status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN')",(key,)).fetchall()
