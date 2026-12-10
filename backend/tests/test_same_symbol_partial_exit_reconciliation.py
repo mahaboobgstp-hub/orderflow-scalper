@@ -13,7 +13,7 @@ class NetPositionClient:
     def __init__(self, amount):
         self.amount = amount
 
-    async def get_position_risk(self):
+    async def get_position_risk(self, *, symbol=None):
         return [{"symbol": "BTCUSDT", "positionAmt": str(self.amount)}]
 
     async def get_all_open_orders(self):
