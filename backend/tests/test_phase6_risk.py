@@ -52,6 +52,32 @@ def test_risk_sizing_caps_by_risk_budget_and_position_notional():
     assert result["exchange_order_submission"] is False
 
 
+def test_manual_short_risk_sizing_uses_exact_exchange_rounded_stop_without_reconstruction():
+    data = candidate()
+    data.update({"side": "SELL", "reference_price": 0.8068})
+    result = Phase6RiskEngine().calculate(
+        data, account_equity=10000, stop_loss_pct=0.2602875563,
+        stop_loss_price="0.8089", leverage=5,
+        filters={"price_tick":"0.0001","quantity_step":"0.1","min_quantity":"0.1","min_notional":"5"},
+        now_ms=1000,
+    )
+    assert result["status"] == "SIZED"
+    assert result["sizing"]["stop_loss_price"] == pytest.approx(0.8089)
+
+
+def test_manual_short_risk_sizing_rejects_stop_not_aligned_to_exchange_tick():
+    data = candidate()
+    data.update({"side": "SELL", "reference_price": 0.8068})
+    result = Phase6RiskEngine().calculate(
+        data, account_equity=10000, stop_loss_pct=0.25,
+        stop_loss_price="0.80887", leverage=5,
+        filters={"price_tick":"0.0001","quantity_step":"0.1","min_quantity":"0.1","min_notional":"5"},
+        now_ms=1000,
+    )
+    assert result["status"] == "BLOCKED"
+    assert "STOP_LOSS_PRICE_NOT_ALIGNED_TO_TICK" in result["blockers"]
+
+
 def test_adverse_slippage_buffer_caps_quantity_below_exposure_ceiling():
     result = Phase6RiskEngine(limits=RiskLimits(max_position_notional_pct=10)).calculate(
         candidate(), account_equity=10000, stop_loss_pct=1,

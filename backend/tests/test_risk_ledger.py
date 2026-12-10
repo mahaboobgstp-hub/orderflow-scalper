@@ -820,3 +820,22 @@ def test_same_symbol_cooldown_persists_after_position_is_closed(ledger):
         limits=limits, now_ms=NOW + 420_000,
     )
     assert allowed["status"] == "RESERVED"
+
+def test_expired_protection_is_not_counted_as_coverage_and_halts_open_position(ledger):
+    open_position(ledger, key="protect-expired")
+    ledger.register_protection(
+        "protect-expired", role="STOP_LOSS", side="SELL",
+        trigger_price=95000, client_order_id="expired-stop",
+    )
+    expired = ledger.reconcile_protection(
+        "protect-expired:STOP_LOSS",
+        reconciliation_id="protect-expired-event",
+        client_order_id="expired-stop",
+        exchange_status="EXPIRED",
+        exchange_order_id="expired-stop-id",
+        now_ms=NOW + 3,
+    )
+    assert expired["status"] == "CANCELED"
+    assert ledger.protection_status("protect-expired")["protected"] is False
+    assert ledger.status(NOW + 4)["unprotected_open_positions"]
+    assert ledger.kill_switch_status()["active"] is True

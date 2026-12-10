@@ -62,6 +62,23 @@ class BinanceDemoClient:
                     response.raise_for_status()
                     payload = response.json()
                     finished_ms = time.time() * 1000
+            except httpx.HTTPStatusError as exc:
+                # Public time endpoint failures are safe to diagnose: this
+                # response contains no signed query or API credentials.
+                response = exc.response
+                try:
+                    detail = response.json()
+                except ValueError:
+                    detail = " ".join((response.text or "").split())[:240]
+                if isinstance(detail, dict):
+                    detail = {
+                        key: value for key, value in detail.items()
+                        if key in {"code", "msg", "message"}
+                    }
+                raise BinanceDemoError(
+                    "Binance Demo server-time synchronization failed: "
+                    f"HTTP {response.status_code}; response={detail!r}."
+                ) from exc
             except (httpx.HTTPError, httpx.TimeoutException, httpx.RequestError, ValueError) as exc:
                 raise BinanceDemoError(
                     f"Binance Demo server-time synchronization failed: {type(exc).__name__}."
@@ -389,22 +406,26 @@ class BinanceDemoClient:
         }}
 
     async def get_all_algo_orders(self, *, symbol: str, start_time_ms: int, end_time_ms: int, limit: int = 1000) -> list:
-        """Read historical Binance Algo Service orders for a bounded audit window."""
+        """Read authoritative Algo-order history for restart/terminal-state reconciliation."""
         sym = self._validate_symbol(symbol)
-        if isinstance(start_time_ms, bool) or isinstance(end_time_ms, bool):
-            raise BinanceDemoError("Algo-order history timestamps must be integers.")
-        start = int(start_time_ms)
-        end = int(end_time_ms)
-        size = int(limit)
-        if start < 0 or end < start or not 1 <= size <= 1000:
+        if (
+            isinstance(start_time_ms, bool)
+            or not isinstance(start_time_ms, int)
+            or isinstance(end_time_ms, bool)
+            or not isinstance(end_time_ms, int)
+            or isinstance(limit, bool)
+            or not isinstance(limit, int)
+        ):
+            raise BinanceDemoError("Algo-order history timestamps and limit must be integers.")
+        if start_time_ms < 0 or end_time_ms < start_time_ms or not 1 <= limit <= 1000:
             raise BinanceDemoError("Invalid algo-order history query window.")
         result = await self._signed_request(
             "GET", "/fapi/v1/allAlgoOrders",
-            {"symbol": sym, "startTime": start, "endTime": end, "limit": size},
+            {"symbol": sym, "startTime": start_time_ms, "endTime": end_time_ms, "limit": limit},
         )
-        if not isinstance(result, list):
+        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
             raise BinanceDemoError("Unexpected Binance Demo algo-order history response shape.")
-        return [self._normalize_algo_order(row) for row in result if isinstance(row, dict)]
+        return [self._normalize_algo_order(row) for row in result]
 
     async def get_open_orders(self, *, symbol: str) -> list:
         """Fetch standard and conditional open orders concurrently for one symbol."""

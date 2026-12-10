@@ -1492,4 +1492,135 @@ async def test_manual_first_entry_restart_recovery_restores_both_planned_exits(t
     assert "place_take_profit" in client.events
     assert ledger.kill_switch_status()["active"] is False
 
+@pytest.mark.parametrize("algo_status", ["NEW", "TRIGGERED", "CANCELED", "EXPIRED"])
+@pytest.mark.asyncio
+async def test_historical_algo_candidates_never_count_as_verified_protection(tmp_path, algo_status):
+    ledger = SQLiteRiskLedger(str(tmp_path / f"historical-algo-{algo_status}.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    now_ms = int(time.time() * 1000)
+    ledger.reserve_entry(
+        idempotency_key="historical-algo-breach",
+        client_order_id="historical_algo_entry",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, now_ms=now_ms,
+    )
+    with ledger._connection() as conn:
+        conn.execute(
+            "UPDATE risk_reservations SET status='CLOSED', filled_quantity=0.01, "
+            "filled_notional=1000, risk_breach_reason='TEST_PROTECTIVE_GAP', "
+            "exchange_order_id='7001' WHERE idempotency_key='historical-algo-breach'"
+        )
+        conn.commit()
 
+    class HistoricalAlgoClient(FakeRecoveryClient):
+        async def get_order(self, **kwargs):
+            return {
+                "orderId": 7001, "status": "FILLED",
+                "executedQty": "0.01", "cumQuote": "1000",
+            }
+
+        async def get_user_trades(self, **kwargs):
+            return [{
+                "id": 7002, "orderId": 7001, "qty": "0.01",
+                "price": "100000", "quoteQty": "1000",
+            }]
+
+        async def get_all_algo_orders(self, **kwargs):
+            return [
+                {
+                    "algoId": 7101, "clientAlgoId": "historical_stop",
+                    "symbol": "BTCUSDT", "side": "SELL",
+                    "orderType": "STOP_MARKET", "triggerPrice": "95000",
+                    "algoStatus": algo_status, "closePosition": True,
+                },
+                {
+                    "algoId": 7102, "clientAlgoId": "historical_take",
+                    "symbol": "BTCUSDT", "side": "SELL",
+                    "orderType": "TAKE_PROFIT_MARKET", "triggerPrice": "105000",
+                    "algoStatus": algo_status, "closePosition": True,
+                },
+            ]
+
+    service = DemoOrderService(
+        client=HistoricalAlgoClient(positions=[], open_orders=[]),
+        risk_ledger=ledger,
+    )
+    result = await service.reconcile_persisted_state()
+    breach = result["historical_breaches"][0]
+    assert breach["protection_candidate_count"] == 2
+    assert breach["protective_order_audit"] == "MISSING_OR_UNVERIFIED"
+    assert "verified" not in breach
+    assert result["historical_breach_audit_complete"] is False
+    assert result["complete"] is False
+
+@pytest.mark.parametrize("terminal_status", ["TRIGGERED", "CANCELED", "EXPIRED"])
+@pytest.mark.asyncio
+async def test_restart_recovery_rejects_terminal_algo_history_as_protection(tmp_path, terminal_status):
+    db_path = str(tmp_path / f"restart-terminal-{terminal_status}.sqlite3")
+    ledger = SQLiteRiskLedger(db_path)
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="restart-terminal-protection",
+        client_order_id="restart_terminal_entry",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=95000,
+        leverage=1, equity=12000, execution_mode="MANUAL_DEMO",
+        now_ms=1000,
+    )
+    ledger.mark_submitted("restart-terminal-protection", "8001", now_ms=1001)
+    ledger.record_fill(
+        "restart-terminal-protection", fill_id="restart-terminal-fill",
+        quantity=0.01, notional=1000, order_id="8001", now_ms=1002,
+    )
+    for role, trigger, client_id, algo_id in (
+        ("STOP_LOSS", 95000, "restart_terminal_stop", "8101"),
+        ("TAKE_PROFIT", 105000, "restart_terminal_take", "8102"),
+    ):
+        protection_id = f"restart-terminal-protection:{role}"
+        ledger.register_protection(
+            "restart-terminal-protection", role=role, side="SELL",
+            trigger_price=trigger, client_order_id=client_id, now_ms=1003,
+        )
+        ledger.mark_protection_submitted(protection_id, algo_id, now_ms=1004)
+
+    # Re-open the same durable ledger to simulate a backend process restart.
+    restarted = SQLiteRiskLedger(db_path)
+
+    class TerminalHistoryClient(FakeRecoveryClient):
+        def __init__(self):
+            super().__init__(positions=[{"symbol": "BTCUSDT", "positionAmt": "0.01"}], open_orders=[])
+            self.placed = []
+
+        async def get_all_algo_orders(self, **kwargs):
+            return [
+                {
+                    "algoId": "8101", "clientAlgoId": "restart_terminal_stop",
+                    "symbol": "BTCUSDT", "side": "SELL",
+                    "orderType": "STOP_MARKET", "triggerPrice": "95000",
+                    "algoStatus": terminal_status, "closePosition": True,
+                },
+                {
+                    "algoId": "8102", "clientAlgoId": "restart_terminal_take",
+                    "symbol": "BTCUSDT", "side": "SELL",
+                    "orderType": "TAKE_PROFIT_MARKET", "triggerPrice": "105000",
+                    "algoStatus": terminal_status, "closePosition": True,
+                },
+            ]
+
+        async def place_stop_loss(self, **kwargs):
+            self.placed.append("STOP_LOSS")
+            return {"algoId": "9991", "status": "NEW"}
+
+        async def place_take_profit(self, **kwargs):
+            self.placed.append("TAKE_PROFIT")
+            return {"algoId": "9992", "status": "NEW"}
+
+    client = TerminalHistoryClient()
+    service = DemoOrderService(client=client, risk_ledger=restarted)
+    with pytest.raises(OrderRejected, match="could not confirm STOP_LOSS"):
+        await service.reconcile_manual_demo_reservation("restart-terminal-protection")
+
+    assert client.placed == []
+    assert restarted.protection_status("restart-terminal-protection")["protected"] is False
+    assert restarted.protection_status("restart-terminal-protection")["orders"][0]["status"] == "UNKNOWN"

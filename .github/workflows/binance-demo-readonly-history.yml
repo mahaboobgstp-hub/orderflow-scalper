@@ -1,0 +1,38 @@
+name: Binance Demo Read-only Algo History Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binance-demo-readonly-history
+  cancel-in-progress: false
+
+jobs:
+  read-only-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      BINANCE_DEMO_API_KEY: ${{ secrets.BINANCE_DEMO_API_KEY }}
+      BINANCE_DEMO_API_SECRET: ${{ secrets.BINANCE_DEMO_API_SECRET }}
+      BINANCE_DEMO_BASE_URL: https://demo-fapi.binance.com
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/manual-demo-aggregate-protection-continuation
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Verify Demo Algo-order history (GET only)
+        run: python scripts/binance_demo_readonly_history_check.py

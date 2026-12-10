@@ -2227,7 +2227,18 @@ class DemoOrderService:
                         item["protection_candidates"] = candidates
                         stop_candidates = [x for x in candidates if x["protection_kind"] == "STOP_LOSS"]
                         take_candidates = [x for x in candidates if x["protection_kind"] == "TAKE_PROFIT"]
-                        item["protective_order_audit"] = "CANDIDATES_FOUND" if stop_candidates and take_candidates else "MISSING_OR_UNVERIFIED"
+                        # Historical presence is discovery evidence only. Even a
+                        # matching STOP + TAKE_PROFIT pair may be terminal,
+                        # stale, wrong-quantity, or unrelated to this position.
+                        # Never translate history candidates into protection
+                        # coverage; only the independent active-order verifier
+                        # may confirm current protection.
+                        item["protection_candidate_count"] = len(candidates)
+                        item["active_protection_candidate_count"] = sum(
+                            1 for x in candidates
+                            if x["status"] in {"NEW", "ACTIVE", "WORKING", "PENDING", "TRIGGERING"}
+                        )
+                        item["protective_order_audit"] = "MISSING_OR_UNVERIFIED"
                         item["historical_average_fill_price"] = str(entry_avg)
                         if item["exchange_order_audit"] == "MATCHED" and item["trade_history_audit"] == "MATCHED" and len(stop_candidates) == 1 and len(take_candidates) == 1:
                             item["audit_status"] = "EXCHANGE_EVIDENCE_COLLECTED_PROTECTION_MAPPING_REQUIRES_REVIEW"
