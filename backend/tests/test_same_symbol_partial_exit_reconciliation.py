@@ -168,3 +168,35 @@ def test_delayed_close_replay_with_different_pnl_is_rejected(tmp_path):
 
     with pytest.raises(Exception, match="CLOSED_RESERVATION_REPLAY_HAS_DIFFERENT_PNL"):
         ledger.record_close("entry-delayed", net_pnl=-8.0, now_ms=now + 20)
+
+
+def test_same_symbol_opposing_direction_is_rejected(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "opposing-direction.sqlite3"))
+    _initialize_test_ledger(ledger, now)
+    service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
+    _open_entry(service, ledger, "long-a", "client-long-a", 0.01, now)
+
+    with pytest.raises(Exception, match="CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL"):
+        service.reserve_entry_risk(
+            idempotency_key="short-b", client_order_id="client-short-b",
+            symbol="BTCUSDT", side="SELL", quantity=0.01,
+            entry_price=100000, stop_loss_price=101000, leverage=2,
+            equity=20000, fee_rate=0, now_ms=now + 10,
+        )
+
+
+def test_same_symbol_aggregate_notional_cap_is_enforced(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "aggregate-symbol-cap.sqlite3"))
+    _initialize_test_ledger(ledger, now)
+    service = DemoOrderService(client=NetPositionClient(0.03), risk_ledger=ledger)
+    _open_entry(service, ledger, "entry-a", "client-a", 0.02, now)
+
+    with pytest.raises(Exception, match="AGGREGATE_SYMBOL_NOTIONAL_LIMIT_EXCEEDED"):
+        service.reserve_entry_risk(
+            idempotency_key="entry-b", client_order_id="client-b",
+            symbol="BTCUSDT", side="BUY", quantity=0.04,
+            entry_price=100000, stop_loss_price=99000, leverage=2,
+            equity=20000, fee_rate=0, now_ms=now + 10,
+        )
