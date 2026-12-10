@@ -64,6 +64,21 @@ begin
     end loop;
   end loop;
 
+  -- LIKE INCLUDING ALL may carry foreign-key constraints with their
+  -- original public targets on supported PostgreSQL versions. Remove every
+  -- copied FK first, then rebuild only local-to-local references below.
+  for v_constraint in
+    select c.conname, src.relname as source_table
+    from pg_constraint c
+    join pg_class src on src.oid=c.conrelid
+    join pg_namespace sn on sn.oid=src.relnamespace
+    where sn.nspname='stage2_test' and c.contype='f'
+      and src.relname = any(v_tables)
+  loop
+    execute format('alter table stage2_test.%I drop constraint %I',
+      v_constraint.source_table, v_constraint.conname);
+  end loop;
+
   -- Recreate only foreign keys whose source and target are both in this
   -- explicit isolated table set. Never permit an FK back into public.
   for v_constraint in
