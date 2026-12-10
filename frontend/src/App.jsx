@@ -73,6 +73,8 @@ export default function App() {
   const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
+  const [manualContractRules, setManualContractRules] = useState(null);
+  const [manualContractLoading, setManualContractLoading] = useState(false);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
@@ -254,6 +256,23 @@ export default function App() {
     } finally { setBusy(false); }
   }
 
+  useEffect(() => {
+    const symbol=String(manualDemo.symbol||"").trim().toUpperCase();
+    const amount=Number(manualDemo.amount_usdt), leverage=Number(manualDemo.leverage);
+    if (!base || !token || controlAuthStatus!=="VALID" || !symbol || !Number.isFinite(amount) || amount<0 || !Number.isInteger(leverage) || leverage<1 || leverage>20) { setManualContractRules(null); return; }
+    let cancelled=false;
+    const timer=setTimeout(async()=>{
+      setManualContractLoading(true);
+      try {
+        const result=await api("/api/demo/contract-rules?symbol="+encodeURIComponent(symbol)+"&amount_usdt="+encodeURIComponent(amount)+"&leverage="+encodeURIComponent(leverage));
+        if(!cancelled) setManualContractRules(result);
+      } catch(error) {
+        if(!cancelled) setManualContractRules({symbol,valid:false,issues:[{code:"RULES_UNAVAILABLE",message:error.message||"Binance contract rules unavailable."}]});
+      } finally { if(!cancelled) setManualContractLoading(false); }
+    },400);
+    return ()=>{cancelled=true;clearTimeout(timer);};
+  },[manualDemo.symbol,manualDemo.amount_usdt,manualDemo.leverage,base,token,controlAuthStatus]);
+
   async function submitManualDemo() {
     setManualDemoBusy(true); setManualDemoResult(null); setNotice("");
     try {
@@ -379,9 +398,20 @@ export default function App() {
           <label>Take-profit (%)<input type="number" min="0.01" max="100" step="0.01" value={manualDemo.take_profit_pct} onChange={e=>setManualDemo(p=>({...p,take_profit_pct:e.target.value}))} placeholder="e.g. 2.00"/></label>
           <label>Requested leverage<input type="number" min="1" max="20" step="1" value={manualDemo.leverage} onChange={e=>setManualDemo(p=>({...p,leverage:e.target.value}))}/></label>
         </div>
+        <div className="notice info">
+          <b>Live Binance contract checks</b>
+          {manualContractLoading?<p>Checking symbol, minimum/maximum filters and leverage tier…</p>:!manualContractRules?<p>Enter a symbol and authenticate Control API to load Binance Demo rules.</p>:<>
+            <p><b>{manualContractRules.symbol}</b> · {manualContractRules.tradable===true?"TRADABLE":manualContractRules.tradable===false?"NOT TRADABLE":"UNAVAILABLE"}</p>
+            {manualContractRules.reference_price&&<p>Reference price {manualContractRules.reference_price} · rounded estimated notional {Number(manualContractRules.estimated_notional||0).toFixed(4)} USDT</p>}
+            {manualContractRules.min_notional>0&&<p>Minimum notional {manualContractRules.min_notional} USDT {manualContractRules.max_notional>0?"· maximum "+manualContractRules.max_notional+" USDT":""}</p>}
+            {manualContractRules.maximum_leverage&&<p>Maximum leverage for this tier: {manualContractRules.maximum_leverage}x</p>}
+            {(manualContractRules.issues||[]).map((issue,index)=><p className="negative" key={issue.code||index}>{issue.message}{issue.suggested_margin_usdt?" Suggested minimum margin: "+Number(issue.suggested_margin_usdt).toFixed(4)+" USDT":""}</p>)}
+            {manualContractRules.valid&&<p className="positive">Contract filters currently satisfied. Final server-side risk and protection checks still apply.</p>}
+          </>}
+        </div>
         <label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a real Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
-        <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
+        <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0||manualContractLoading||manualContractRules?.valid!==true}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
         {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?"Both protective orders are confirmed by Binance Demo.":manualDemoResult.error||"Review the execution result; protection is not certified."}</div><pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
       </div>
