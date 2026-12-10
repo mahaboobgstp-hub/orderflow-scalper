@@ -118,11 +118,14 @@ def test_postgres_ledger_all_core_reads_and_rpc_use_configured_schema(monkeypatc
         captured.append(request)
         if request.url.path.endswith("/rpc/execution_risk_transition"):
             return httpx.Response(200, json={"ok": True})
-        if request.method == "GET":
+        if request.url.path.endswith("/execution_risk_control_state"):
             return httpx.Response(200, json=[{
                 "singleton_id": 1, "kill_switch_active": True,
                 "kill_switch_reason": "STAGE2_TEST_SAFE_DEFAULT", "updated_ms": 1,
             }])
+        # All other GET endpoints in this test represent empty isolated datasets.
+        if request.method == "GET":
+            return httpx.Response(200, json=[])
         return httpx.Response(200, json=[])
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
