@@ -106,7 +106,7 @@ begin
       execute format(
         'alter table stage2_test.%I add constraint %I %s',
         v_constraint.source_table, v_constraint.conname,
-        replace(v_constraint.definition, 'public.', 'stage2_test.')
+        regexp_replace(v_constraint.definition, 'REFERENCES (public\\.)?', 'REFERENCES stage2_test.', 'g')
       );
     end if;
   end loop;
