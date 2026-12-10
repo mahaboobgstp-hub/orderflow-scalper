@@ -1424,66 +1424,67 @@ class DemoOrderService:
                 account_wide_audit_skipped_for_manual_scope = True
             else:
                 account_wide_audit_skipped_for_manual_scope = False
-            ledger_active = self.risk_ledger.get_open_positions()
-            expected_open_symbols = {
-                str(row.get("symbol", "")).upper()
-                for row in ledger_active if row.get("status") == "OPEN"
-            }
-            actual_open_positions = set()
-            invalid_position_symbols = []
-            for row in account_positions:
-                try:
-                    amount = self._decimal(row.get("positionAmt", 0), "account position amount")
-                    if abs(amount) > Decimal("1e-12"):
-                        actual_open_positions.add(str(row.get("symbol", "")).upper())
-                except OrderRejected:
-                    invalid_position_symbols.append(str(row.get("symbol", "")))
-            if invalid_position_symbols:
-                failures.append({"reason":"INVALID_ACCOUNT_POSITION_AMOUNT","symbols":invalid_position_symbols})
-            if actual_open_positions != expected_open_symbols:
-                failures.append({
-                    "reason": "ACCOUNT_POSITION_SET_MISMATCH",
-                    "expected": sorted(expected_open_symbols),
-                    "actual": sorted(actual_open_positions),
-                })
-            expected_protection_ids = set()
-            for row in ledger_active:
-                if row.get("status") != "OPEN":
-                    continue
-                protection = self.risk_ledger.protection_status(row["idempotency_key"])
-                if not protection.get("protected"):
-                    failures.append({"idempotency_key": row["idempotency_key"], "reason": "PROTECTIVE_COVERAGE_NOT_CONFIRMED"})
-                for item in protection.get("orders", []):
-                    if item.get("status") == "CONFIRMED":
-                        expected_protection_ids.add(str(item.get("client_order_id")))
-            actual_open_order_ids = {
-                str(row.get("clientOrderId") or row.get("origClientOrderId") or "")
-                for row in account_open_orders
-            }
-            if actual_open_order_ids != expected_protection_ids:
-                # Keep a non-secret, bounded evidence summary so an operator can
-                # distinguish missing Algo exits from valid-but-unrecorded exits.
-                # Never treat these rows as protection until they are matched to
-                # the durable plan and independently verified by algo ID.
-                actual_algo_summary = [{
-                    "symbol": str(item.get("symbol") or "").upper(),
-                    "algo_id": str(item.get("orderId") or ""),
-                    "client_algo_id": str(item.get("clientOrderId") or ""),
-                    "type": str(item.get("type") or "").upper(),
-                    "side": str(item.get("side") or "").upper(),
-                    "status": str(item.get("status") or "").upper(),
-                    "trigger_price": str(item.get("stopPrice") or ""),
-                    "close_position": bool(item.get("closePosition", False)),
-                    "reduce_only": bool(item.get("reduceOnly", False)),
-                    "position_side": str(item.get("positionSide") or "").upper(),
-                    "working_type": str(item.get("workingType") or "").upper(),
-                } for item in account_open_orders if item.get("isAlgoOrder")][:20]
-                failures.append({
-                    "reason": "ACCOUNT_OPEN_ORDER_SET_MISMATCH",
-                    "expected": sorted(expected_protection_ids),
-                    "actual": sorted(actual_open_order_ids),
-                    "actual_algo_order_evidence": actual_algo_summary,
-                })
+            if not manual_active:
+                ledger_active = self.risk_ledger.get_open_positions()
+                expected_open_symbols = {
+                    str(row.get("symbol", "")).upper()
+                    for row in ledger_active if row.get("status") == "OPEN"
+                }
+                actual_open_positions = set()
+                invalid_position_symbols = []
+                for row in account_positions:
+                    try:
+                        amount = self._decimal(row.get("positionAmt", 0), "account position amount")
+                        if abs(amount) > Decimal("1e-12"):
+                            actual_open_positions.add(str(row.get("symbol", "")).upper())
+                    except OrderRejected:
+                        invalid_position_symbols.append(str(row.get("symbol", "")))
+                if invalid_position_symbols:
+                    failures.append({"reason":"INVALID_ACCOUNT_POSITION_AMOUNT","symbols":invalid_position_symbols})
+                if actual_open_positions != expected_open_symbols:
+                    failures.append({
+                        "reason": "ACCOUNT_POSITION_SET_MISMATCH",
+                        "expected": sorted(expected_open_symbols),
+                        "actual": sorted(actual_open_positions),
+                    })
+                expected_protection_ids = set()
+                for row in ledger_active:
+                    if row.get("status") != "OPEN":
+                        continue
+                    protection = self.risk_ledger.protection_status(row["idempotency_key"])
+                    if not protection.get("protected"):
+                        failures.append({"idempotency_key": row["idempotency_key"], "reason": "PROTECTIVE_COVERAGE_NOT_CONFIRMED"})
+                    for item in protection.get("orders", []):
+                        if item.get("status") == "CONFIRMED":
+                            expected_protection_ids.add(str(item.get("client_order_id")))
+                actual_open_order_ids = {
+                    str(row.get("clientOrderId") or row.get("origClientOrderId") or "")
+                    for row in account_open_orders
+                }
+                if actual_open_order_ids != expected_protection_ids:
+                    # Keep a non-secret, bounded evidence summary so an operator can
+                    # distinguish missing Algo exits from valid-but-unrecorded exits.
+                    # Never treat these rows as protection until they are matched to
+                    # the durable plan and independently verified by algo ID.
+                    actual_algo_summary = [{
+                        "symbol": str(item.get("symbol") or "").upper(),
+                        "algo_id": str(item.get("orderId") or ""),
+                        "client_algo_id": str(item.get("clientOrderId") or ""),
+                        "type": str(item.get("type") or "").upper(),
+                        "side": str(item.get("side") or "").upper(),
+                        "status": str(item.get("status") or "").upper(),
+                        "trigger_price": str(item.get("stopPrice") or ""),
+                        "close_position": bool(item.get("closePosition", False)),
+                        "reduce_only": bool(item.get("reduceOnly", False)),
+                        "position_side": str(item.get("positionSide") or "").upper(),
+                        "working_type": str(item.get("workingType") or "").upper(),
+                    } for item in account_open_orders if item.get("isAlgoOrder")][:20]
+                    failures.append({
+                        "reason": "ACCOUNT_OPEN_ORDER_SET_MISMATCH",
+                        "expected": sorted(expected_protection_ids),
+                        "actual": sorted(actual_open_order_ids),
+                        "actual_algo_order_evidence": actual_algo_summary,
+                    })
         except Exception as exc:
             failures.append({"reason": "ACCOUNT_WIDE_RECONCILIATION_FAILED", "detail": type(exc).__name__})
 
