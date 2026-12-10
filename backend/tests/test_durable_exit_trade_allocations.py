@@ -107,7 +107,10 @@ def test_delayed_exit_trades_allocate_against_remaining_fifo_lots(tmp_path):
 def test_mixed_direction_active_lots_are_rejected(tmp_path):
     ledger = _ledger(tmp_path / "mixed.sqlite3")
     _open_lot(ledger, "long-lot", "BUY", 0.5, 10)
-    _open_lot(ledger, "short-lot", "SELL", 0.5, 20)
+    # Inject an inconsistent opposite-side active lot to exercise the ledger's
+    # defensive check (the public reservation API correctly prevents creating it).
+    with ledger._connection() as conn:
+        conn.execute("UPDATE risk_reservations SET side='SELL' WHERE idempotency_key='long-lot'")
 
     with pytest.raises(ReservationRejected, match="MIXED_DIRECTION_EXIT_LOTS"):
         _exit(ledger, "exit-mixed", quantity=0.1, closing_side="SELL", position_side="BOTH")
