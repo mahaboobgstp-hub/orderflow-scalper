@@ -42,7 +42,7 @@ def _open_entry(service, ledger, key, client_id, quantity, now_ms):
         entry_price=100000,
         stop_loss_price=99000,
         leverage=2,
-        equity=10000,
+        equity=20000,
         fee_rate=0,
         now_ms=now_ms,
     )
@@ -101,22 +101,40 @@ def test_duplicate_fill_event_is_idempotent_and_conflicting_replay_is_rejected(t
     ledger = SQLiteRiskLedger(str(tmp_path / "duplicate-fill.sqlite3"))
     _initialize_test_ledger(ledger, now)
     service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
-    _open_entry(service, ledger, "entry-dup", "client-dup", 0.01, now)
+    service.reserve_entry_risk(
+        idempotency_key="entry-dup", client_order_id="client-dup",
+        symbol="BTCUSDT", side="BUY", quantity=0.01,
+        entry_price=100000, stop_loss_price=99000, leverage=2,
+        equity=20000, fee_rate=0, now_ms=now,
+    )
+    service.mark_entry_submitted("entry-dup", "entry-entry-dup", now_ms=now + 1)
 
     first = ledger.record_fill(
         "entry-dup", fill_id="BINANCE:entry-entry-dup:trade-1",
-        quantity=0.01, notional=1000, order_id="entry-entry-dup",
+        quantity=0.005, notional=500, order_id="entry-entry-dup", now_ms=now + 2,
     )
     replay = ledger.record_fill(
         "entry-dup", fill_id="BINANCE:entry-entry-dup:trade-1",
-        quantity=0.01, notional=1000, order_id="entry-entry-dup",
+        quantity=0.005, notional=500, order_id="entry-entry-dup", now_ms=now + 3,
     )
-    assert first["filled_quantity"] == replay["filled_quantity"] == 0.01
+    assert first["filled_quantity"] == replay["filled_quantity"] == 0.005
+    assert ledger.get_reservation("entry-dup")["status"] == "PARTIAL"
+
+    second = ledger.record_fill(
+        "entry-dup", fill_id="BINANCE:entry-entry-dup:trade-2",
+        quantity=0.005, notional=500, order_id="entry-entry-dup", now_ms=now + 4,
+    )
+    delayed_replay = ledger.record_fill(
+        "entry-dup", fill_id="BINANCE:entry-entry-dup:trade-1",
+        quantity=0.005, notional=500, order_id="entry-entry-dup", now_ms=now + 5,
+    )
+    assert second["filled_quantity"] == delayed_replay["filled_quantity"] == 0.01
+    assert ledger.get_reservation("entry-dup")["status"] == "OPEN"
 
     with pytest.raises(Exception, match="FILL_ID_REUSED_WITH_DIFFERENT_PAYLOAD"):
         ledger.record_fill(
             "entry-dup", fill_id="BINANCE:entry-entry-dup:trade-1",
-            quantity=0.02, notional=2000, order_id="entry-entry-dup",
+            quantity=0.006, notional=600, order_id="entry-entry-dup",
         )
 
 
