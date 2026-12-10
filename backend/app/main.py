@@ -1249,6 +1249,12 @@ async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_
         rounded_qty = math.floor(qty / step) * step if step > 0 else 0.0
         rounded_notional = rounded_qty * price
         issues = []
+        min_qty = float(filters.get("min_quantity") or 0)
+        max_qty = float(filters.get("max_quantity") or 0)
+        if rounded_qty > 0 and min_qty and rounded_qty < min_qty:
+            issues.append({"code":"BELOW_MIN_QUANTITY","message":f"Rounded quantity {rounded_qty:.12g} is below Binance minimum quantity {min_qty:.12g}."})
+        if max_qty and rounded_qty > max_qty:
+            issues.append({"code":"ABOVE_MAX_QUANTITY","message":f"Rounded quantity {rounded_qty:.12g} exceeds Binance maximum quantity {max_qty:.12g}."})
         minimum = float(filters.get("min_notional") or 0)
         maximum = float(filters.get("max_notional") or 0)
         if notional > 0 and minimum and rounded_notional < minimum:
