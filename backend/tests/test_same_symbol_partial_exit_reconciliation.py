@@ -86,3 +86,56 @@ async def test_partial_net_exit_is_detected_without_closing_or_releasing_reserva
     assert len(partial_failures) == 2
     assert ledger.get_reservation("entry-a")["status"] == "OPEN"
     assert ledger.get_reservation("entry-b")["status"] == "OPEN"
+
+
+def test_duplicate_fill_event_is_idempotent_and_conflicting_replay_is_rejected(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "duplicate-fill.sqlite3"))
+    service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
+    _open_entry(service, ledger, "entry-dup", "client-dup", 0.01, now)
+
+    first = ledger.record_fill(
+        "entry-dup", fill_id="BINANCE:entry-entry-dup:trade-1",
+        quantity=0.01, notional=1000, order_id="entry-entry-dup",
+    )
+    replay = ledger.record_fill(
+        "entry-dup", fill_id="BINANCE:entry-entry-dup:trade-1",
+        quantity=0.01, notional=1000, order_id="entry-entry-dup",
+    )
+    assert first["filled_quantity"] == replay["filled_quantity"] == 0.01
+
+    with pytest.raises(Exception, match="FILL_ID_REUSED_WITH_DIFFERENT_PAYLOAD"):
+        ledger.record_fill(
+            "entry-dup", fill_id="BINANCE:entry-entry-dup:trade-1",
+            quantity=0.02, notional=2000, order_id="entry-entry-dup",
+        )
+
+
+def test_duplicate_confirmed_close_is_idempotent_and_does_not_duplicate_pnl(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "duplicate-close.sqlite3"))
+    service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
+    _open_entry(service, ledger, "entry-close", "client-close", 0.01, now)
+
+    first = ledger.record_close("entry-close", net_pnl=12.5, now_ms=now + 10)
+    replay = ledger.record_close("entry-close", net_pnl=12.5, now_ms=now + 20)
+
+    assert first["status"] == replay["status"] == "CLOSED"
+    assert replay["idempotent_replay"] is True
+    with ledger._connection() as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM risk_closed_trades WHERE idempotency_key=?",
+            ("entry-close",),
+        ).fetchone()[0]
+    assert count == 1
+
+
+def test_delayed_close_replay_with_different_pnl_is_rejected(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "delayed-close.sqlite3"))
+    service = DemoOrderService(client=NetPositionClient(0.01), risk_ledger=ledger)
+    _open_entry(service, ledger, "entry-delayed", "client-delayed", 0.01, now)
+    ledger.record_close("entry-delayed", net_pnl=8.0, now_ms=now + 10)
+
+    with pytest.raises(Exception, match="CLOSED_RESERVATION_REPLAY_HAS_DIFFERENT_PNL"):
+        ledger.record_close("entry-delayed", net_pnl=-8.0, now_ms=now + 20)
