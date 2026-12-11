@@ -1237,7 +1237,11 @@ class DemoOrderService:
         return True
 
     async def _reconcile_external_flattened_position(self, row: dict, *, now_ms: int | None = None) -> dict:
-        """Close a durable OPEN reservation only when Binance Demo proves a full external close."""
+        """Persist Binance's authoritative exit trades before finalizing a flat reservation.
+
+        Binance private events are wake-up signals only. The complete user-trade
+        history is the source of truth for entry/exit IDs, quantities and economics.
+        """
         symbol = str(row.get("symbol", "")).upper()
         key = str(row["idempotency_key"])
         entry_order_id = str(row.get("exchange_order_id") or "")
@@ -1261,8 +1265,8 @@ class DemoOrderService:
         trades = await self.client.get_user_trades(
             symbol=symbol, start_time_ms=max(0, created_ms - 1000), end_time_ms=ts, limit=1000
         )
-        if len(trades) >= 1000:
-            raise OrderRejected("Trade-history window is truncated; external close cannot be proven.")
+        if not isinstance(trades, list) or len(trades) >= 1000:
+            raise OrderRejected("Trade-history window is missing, malformed, or truncated; external close cannot be proven.")
         if not trades:
             raise OrderRejected("Binance returned no trade evidence for the persisted position.")
 
@@ -1278,7 +1282,7 @@ class DemoOrderService:
         if not entry_trades:
             raise OrderRejected("Original entry fills are missing from Binance trade history.")
         expected_entry_side = str(row["side"]).upper()
-        if any(trade_side(t) != expected_entry_side for t in entry_trades):
+        if expected_entry_side not in {"BUY", "SELL"} or any(trade_side(t) != expected_entry_side for t in entry_trades):
             raise OrderRejected("Original entry trade direction does not match the durable reservation.")
         entry_qty = sum((self._decimal(t.get("qty"), "entry trade quantity") for t in entry_trades), Decimal("0"))
         if abs(entry_qty - expected_qty) > tolerance:
@@ -1291,14 +1295,43 @@ class DemoOrderService:
         if abs(exit_qty - expected_qty) > tolerance:
             raise OrderRejected("Closing trade quantity does not exactly offset the durable position.")
 
+        expected_position_side = "LONG" if expected_entry_side == "BUY" else "SHORT"
         net_pnl = Decimal("0")
         for trade in trades:
             realized = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
             commission = self._decimal(trade.get("commission", 0), "trade commission")
             net_pnl += realized - commission
 
+        # Critical ordering: write each authoritative exit trade and FIFO allocation
+        # while its reservation is still OPEN/PARTIAL. Only then may record_close run.
+        # Replays are safe because Binance trade IDs are the idempotency keys.
+        persisted_exits = []
+        for trade in sorted(exit_trades, key=lambda item: (int(item.get("time") or 0), str(item.get("id") or ""))):
+            if trade.get("id") is None or trade.get("orderId") is None:
+                raise OrderRejected("Binance closing trade omitted its stable trade/order ID.")
+            position_side = str(trade.get("positionSide") or "BOTH").upper()
+            if position_side not in {"BOTH", expected_position_side}:
+                raise OrderRejected("Closing trade positionSide does not match the durable entry direction.")
+            quantity = self._decimal(trade.get("qty"), "closing trade quantity")
+            price = self._decimal(trade.get("price"), "closing trade price")
+            trade_time = self._decimal(trade.get("time"), "closing trade timestamp")
+            realized = self._decimal(trade.get("realizedPnl", 0), "closing realized P&L")
+            commission = self._decimal(trade.get("commission", 0), "closing trade commission")
+            if quantity <= 0 or price <= 0 or trade_time <= 0 or commission < 0:
+                raise OrderRejected("Binance closing trade contains invalid economics.")
+            persisted_exits.append(self.risk_ledger.record_exit_trade(
+                trade_id=str(trade["id"]), symbol=symbol,
+                closing_side=trade_side(trade), quantity=float(quantity), price=float(price),
+                realized_pnl=float(realized), commission=float(commission),
+                trade_time_ms=int(trade_time), history_complete=True,
+                position_side=position_side, order_id=str(trade["orderId"]),
+                client_order_id=trade.get("clientOrderId"), now_ms=ts,
+            ))
+
         protection = self.risk_ledger.protection_status(key)
         for item in protection.get("orders", []):
+            # STOP/TAKE are Binance Algo orders. get_order first checks the
+            # standard endpoint and then falls back to /fapi/v1/algoOrder.
             exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
             status = str(exchange_order.get("status") or "").upper()
             exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
@@ -1319,6 +1352,8 @@ class DemoOrderService:
             "symbol": symbol,
             "net_realized_pnl": float(net_pnl),
             "exchange_position_flat": True,
+            "exit_trade_count": len(persisted_exits),
+            "exit_allocations": persisted_exits,
             "reconciliation": closed,
             "source": "BINANCE_DEMO_TRADE_HISTORY",
         }
