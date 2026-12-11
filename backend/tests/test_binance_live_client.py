@@ -81,3 +81,15 @@ def test_live_adapter_requires_live_credentials():
     )
     with pytest.raises(Exception, match="credentials are not configured"):
         BinanceLiveClient(config=incomplete, client_factory=FakeSharedClient)
+
+
+def test_live_adapter_rejects_untrusted_injected_endpoint():
+    unsafe = BinanceEnvironmentConfig(
+        environment=BinanceExecutionEnvironment.LIVE,
+        base_url="https://attacker.example",
+        api_key="live-key",
+        api_secret="live-secret",
+        execution_enabled=False,
+    )
+    with pytest.raises(Exception, match="Unsafe Binance Live endpoint"):
+        BinanceLiveClient(config=unsafe, client_factory=FakeSharedClient)
