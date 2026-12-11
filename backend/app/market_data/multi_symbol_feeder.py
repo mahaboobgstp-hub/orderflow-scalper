@@ -158,9 +158,14 @@ class MultiSymbolOrderBookFeeder:
                         stream._record_connection_success()
 
                     def start_consumer(symbol: str):
-                        consumers[symbol] = asyncio.create_task(
+                        task = asyncio.create_task(
                             streams[symbol].consume_external_events(queues[symbol], self.snapshot_semaphore)
                         )
+                        consumers[symbol] = task
+                        def notice_unexpected_exit(done_task):
+                            if not done_task.cancelled() and done_task.exception() is not None:
+                                consumer_failure.set()
+                        task.add_done_callback(notice_unexpected_exit)
 
                     for symbol in symbols:
                         start_consumer(symbol)
@@ -255,17 +260,25 @@ class MultiSymbolOrderBookFeeder:
 
                     reader_task = asyncio.create_task(dispatch_events())
                     update_task = asyncio.create_task(apply_membership_updates())
-                    monitored = [reader_task, update_task, *consumers.values()]
-                    done, _ = await asyncio.wait(monitored, return_when=asyncio.FIRST_COMPLETED)
-                    if stop_event.is_set():
-                        break
-                    for task in done:
-                        if task is reader_task or task is update_task:
-                            task.result()
-                        elif task in consumers.values():
-                            # A consumer only exits normally when its stop event is
-                            # set; otherwise its failure means sequence sync failed.
-                            task.result()
+                    failure_waiter = asyncio.create_task(consumer_failure.wait())
+                    try:
+                        done, _ = await asyncio.wait(
+                            [reader_task, update_task, failure_waiter],
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if stop_event.is_set():
+                            break
+                        for task in done:
+                            if task is reader_task or task is update_task:
+                                task.result()
+                        if failure_waiter in done and consumer_failure.is_set():
+                            failed = next((task for task in consumers.values() if task.done() and not task.cancelled() and task.exception() is not None), None)
+                            if failed:
+                                failed.result()
+                    finally:
+                        if not failure_waiter.done():
+                            failure_waiter.cancel()
+                        await asyncio.gather(failure_waiter, return_exceptions=True)
                     raise RuntimeError("Binance multiplexed socket or symbol consumer ended; reconnecting for safe resynchronization")
             except asyncio.CancelledError:
                 raise
