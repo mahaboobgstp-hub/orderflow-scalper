@@ -146,6 +146,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
                 max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
                 max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+                enforce_single_position_notional=config.get("enforce_single_position_notional", False) is True,
+                enforce_total_exposure=config.get("enforce_total_exposure", False) is True,
                 max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
                 max_trades_per_day=int(config.get("max_trades_per_day", 20)),
                 max_open_positions=int(config.get("max_open_positions", 10)),
