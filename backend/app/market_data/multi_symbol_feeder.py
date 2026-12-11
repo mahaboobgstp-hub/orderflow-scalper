@@ -300,6 +300,7 @@ class MultiSymbolOrderBookFeeder:
             streams = list(self.streams.values())
             self.streams.clear()
             self._group_symbols.clear()
+            self._group_update_queues.clear()
             for stream in streams:
                 await stream.stop()
 
