@@ -1203,12 +1203,16 @@ class SQLiteRiskLedger:
                 keys = [item["idempotency_key"] for item in allocations]
                 rebased = []
                 if keys:
-                    placeholders = ",".join("?" for _ in keys)
-                    rows = conn.execute(
-                        f"SELECT idempotency_key,filled_quantity,remaining_quantity,remaining_notional,remaining_risk_cash FROM risk_reservations WHERE idempotency_key IN ({placeholders})",
-                        keys,
-                    ).fetchall()
-                    rebased = [dict(item) for item in rows]
+                    # Fetch each allocation target with a bound parameter.
+                    # This avoids constructing SQL from even internally generated
+                    # placeholder text and keeps every key parameterized.
+                    for key in keys:
+                        item = conn.execute(
+                            "SELECT idempotency_key,filled_quantity,remaining_quantity,remaining_notional,remaining_risk_cash FROM risk_reservations WHERE idempotency_key=?",
+                            (key,),
+                        ).fetchone()
+                        if item is not None:
+                            rebased.append(dict(item))
                 conn.rollback()
                 return {"trade_id": trade_id, "allocations": [dict(x) for x in allocations],
                         "rebased_reservations": rebased, "idempotent_replay": True}
