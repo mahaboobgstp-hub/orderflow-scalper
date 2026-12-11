@@ -357,11 +357,9 @@ class MultiSymbolOrderBookFeeder:
                                     stream = self.streams.get(symbol)
                                     if stream is None:
                                         continue
-                                    # The shared socket is already established. Mark
-                                    # this symbol connected before its consumer starts;
-                                    # it remains unsynchronized until its own REST/depth
-                                    # bridge succeeds and publishes a fresh book.
-                                    stream._record_subscription_success()
+                                    # Buffer events and prepare the per-symbol snapshot
+                                    # consumer first. Connection readiness is recorded only
+                                    # after Binance acknowledges SUBSCRIBE below.
                                     streams[symbol] = stream
                                     queues[symbol] = asyncio.Queue(maxsize=1024)
                                     start_consumer(symbol)
@@ -373,6 +371,8 @@ class MultiSymbolOrderBookFeeder:
                                 if params:
                                     await send_control("SUBSCRIBE", params, request_id)
                                     request_id += 1
+                                    for symbol in subscribed:
+                                        streams[symbol]._record_subscription_success()
                                 members.update(symbol for symbol in additions if symbol in streams)
 
                     reader_task = asyncio.create_task(dispatch_events())
