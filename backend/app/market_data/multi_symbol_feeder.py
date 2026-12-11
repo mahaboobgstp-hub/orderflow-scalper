@@ -309,8 +309,11 @@ class MultiSymbolOrderBookFeeder:
                                     stream = self.streams.get(symbol)
                                     if stream is None:
                                         continue
-                                    # Start buffering before SUBSCRIBE so the first
-                                    # depth update cannot race the REST snapshot request.
+                                    # The shared socket is already established. Mark
+                                    # this symbol connected before its consumer starts;
+                                    # it remains unsynchronized until its own REST/depth
+                                    # bridge succeeds and publishes a fresh book.
+                                    stream._record_subscription_success()
                                     streams[symbol] = stream
                                     queues[symbol] = asyncio.Queue(maxsize=1024)
                                     start_consumer(symbol)
