@@ -182,6 +182,63 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(task, return_exceptions=True)
             await feeder.stop()
 
+    async def test_stage3_coalesces_busy_symbol_to_latest_book_event(self):
+        class EmptyScanner:
+            min_quote_volume_usdt = 0
+        class EmptyPaperEngine:
+            positions = []
+            closed_trades = []
+            orders = []
+            fee_rate = 0.0004
+        class FakeMarketData:
+            sequence = 1
+            def get_book(self, exchange, symbol):
+                return {"synchronized": True, "stale": False, "integrity_error": None,
+                        "received_timestamp_ms": 1000 + self.sequence, "sequence": self.sequence}
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        market_data = FakeMarketData()
+        provider_started = asyncio.Event()
+        release_provider = asyncio.Event()
+        async def account_snapshot():
+            provider_started.set()
+            await release_provider.wait()
+            return {"available_balance": 1000}
+        runtime = AutonomousPaperRuntime(
+            EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600},
+            [], feeder=feeder, market_data=market_data, demo_account_provider=account_snapshot,
+        )
+        runtime._running = True
+        runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT"}], "market_breadth": None}
+        runtime._capture_cycle_evidence = lambda symbols, scan_id, started: {
+            "snapshots": {"BTCUSDT": {"provenance": {"book_update_id": market_data.sequence}}}
+        }
+        evaluated = []
+        runtime._evaluate_symbol = lambda market, broader, evidence, demo_risk_snapshot=None: (
+            evaluated.append(evidence["provenance"]["book_update_id"])
+            or {"symbol": market["symbol"], "signal_to_trade": {}}
+        )
+        task = asyncio.create_task(runtime._stage3_event_loop())
+        try:
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 1, "received_at_ms": 1001})
+            await asyncio.wait_for(provider_started.wait(), timeout=1)
+            market_data.sequence = 3
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 2, "received_at_ms": 1002})
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 3, "received_at_ms": 1003})
+            await asyncio.sleep(0.05)
+            release_provider.set()
+            for _ in range(100):
+                if evaluated:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(evaluated, [3])
+            self.assertEqual(runtime._stage3_last_evaluated_update_by_symbol["BTCUSDT"], 3)
+        finally:
+            runtime._running = False
+            release_provider.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await feeder.stop()
+
     async def test_removing_last_symbol_stops_only_its_group(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         first = "BTCUSDT"
