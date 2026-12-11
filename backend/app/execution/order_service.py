@@ -1455,8 +1455,6 @@ class DemoOrderService:
             symbol = original["symbol"]
             client_id = original["client_order_id"]
             try:
-                if str(symbol).upper() in exit_history_failures:
-                    raise OrderRejected(exit_history_failures[str(symbol).upper()])
                 row = self.risk_ledger.get_reservation(key)
                 if row is None:
                     raise OrderRejected("Persisted reservation disappeared during reconciliation.")
