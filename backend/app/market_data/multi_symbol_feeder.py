@@ -27,7 +27,16 @@ class MultiSymbolOrderBookFeeder:
         on_trade: Callable[[dict[str, Any]], None] | None = None,
         max_symbols: int | None = None,
         max_concurrent_handshakes: int = 12,
+        environment: str = "DEMO",
     ):
+        self.environment = str(environment or "DEMO").strip().upper()
+        endpoints = {
+            "DEMO": ("https://demo-fapi.binance.com", "wss://demo-fstream.binance.com"),
+            "LIVE": ("https://fapi.binance.com", "wss://fstream.binance.com"),
+        }
+        if self.environment not in endpoints:
+            raise ValueError("Unsupported Binance Futures feeder environment.")
+        self.rest_base_url, self.websocket_base_url = endpoints[self.environment]
         self.on_book = on_book
         self.on_trade = on_trade
         self.max_symbols = max(1, int(max_symbols)) if max_symbols is not None else None
@@ -97,6 +106,8 @@ class MultiSymbolOrderBookFeeder:
                     if symbol not in self.streams:
                         self.streams[symbol] = BinanceOrderBookStream(
                             symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
+                            rest_base_url=self.rest_base_url,
+                            websocket_base_url=self.websocket_base_url,
                         )
                         started.append(symbol)
                     self.streams[symbol]._stop_event.clear()
@@ -227,6 +238,24 @@ class MultiSymbolOrderBookFeeder:
             self._group_symbols.clear()
             for stream in streams:
                 await stream.stop()
+
+    async def set_environment(self, environment: str) -> dict[str, Any]:
+        """Switch public market-data host while preserving the current subscriptions."""
+        selected = str(environment or "").strip().upper()
+        endpoints = {
+            "DEMO": ("https://demo-fapi.binance.com", "wss://demo-fstream.binance.com"),
+            "LIVE": ("https://fapi.binance.com", "wss://fstream.binance.com"),
+        }
+        if selected not in endpoints:
+            raise ValueError("Unsupported Binance Futures feeder environment.")
+        if selected == self.environment:
+            return {"environment": self.environment, "restarted": False, "active": sorted(self.streams)}
+        symbols = sorted(self.streams)
+        await self.stop()
+        self.environment = selected
+        self.rest_base_url, self.websocket_base_url = endpoints[selected]
+        result = await self.set_symbols(symbols) if symbols else {"active": []}
+        return {"environment": self.environment, "restarted": True, **result}
 
     @staticmethod
     def _stream_diagnostics(stream: BinanceOrderBookStream, now: float) -> dict[str, Any]:
