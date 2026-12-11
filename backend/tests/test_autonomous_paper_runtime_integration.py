@@ -226,9 +226,8 @@ def test_runtime_status_reads_durable_demo_ledger_once_per_response():
     status=runtime.status()
 
     assert status["risk_kill_switch"]["active"] is False
-    assert status["automatic_exchange_order_execution"] is False or isinstance(
-        status["automatic_exchange_order_execution"], bool
-    )
+    assert status["automatic_exchange_order_execution"] is True
+    assert status["automatic_demo_execution_blockers"] == []
     assert ledger.read_count == 1
 
 
