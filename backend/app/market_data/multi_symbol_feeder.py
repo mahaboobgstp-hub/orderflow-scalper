@@ -240,11 +240,16 @@ class MultiSymbolOrderBookFeeder:
                     async def send_control(method: str, params: list[str], control_id: int):
                         future = asyncio.get_running_loop().create_future()
                         pending_control_acks[control_id] = future
-                        await websocket.send(json.dumps({"method": method, "params": params, "id": control_id}))
                         try:
-                            await asyncio.wait_for(future, timeout=5.0)
+                            await websocket.send(json.dumps({"method": method, "params": params, "id": control_id}))
+                            # A subscription is not considered active until Binance
+                            # acknowledges the exact request. Timeout/rejection tears
+                            # down this group so reconnect rebuilds the desired set.
+                            return await asyncio.wait_for(future, timeout=5.0)
                         finally:
                             pending_control_acks.pop(control_id, None)
+                            if not future.done():
+                                future.cancel()
 
                     async def dispatch_events():
                         async for message in websocket:
