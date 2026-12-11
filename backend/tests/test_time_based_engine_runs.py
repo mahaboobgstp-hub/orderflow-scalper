@@ -111,7 +111,12 @@ def test_runtime_supervises_unexpected_scan_loop_exit():
         runtime._loop = flaky_loop
         runtime._supervisor_restart_delay_seconds = 0.001
         await runtime.start()
-        await asyncio.sleep(0.02)
+        # Startup now schedules independent Stage 1/2 and Stage 3 tasks as
+        # well as the supervisor. Wait for the supervisor's second pass rather
+        # than assuming all tasks run within one fixed 20ms scheduling window.
+        deadline = time.monotonic() + 1.0
+        while calls["count"] < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
         status = runtime.status()
         assert calls["count"] >= 2
         assert status["runtime_task_alive"] is True
