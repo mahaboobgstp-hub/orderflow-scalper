@@ -113,7 +113,8 @@ async def test_flat_private_exit_event_runs_immediate_close_reconciliation():
 
     assert result["status"] == "CLOSED"
     assert result["source"] == "BINANCE_DEMO_PRIVATE_EXIT_EVENT"
-    assert called == [("entry-a", called[0][1])]
+    assert len(called) == 1
+    assert called[0][0] == "entry-a"
     assert called[0][1] is not None
 
 
