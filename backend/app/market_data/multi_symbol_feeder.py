@@ -169,8 +169,18 @@ class MultiSymbolOrderBookFeeder:
     ):
         """Keep one combined socket alive while applying incremental membership changes."""
         while not stop_event.is_set():
+            # A membership change can race the first scheduling turn of this task.
+            # Always bootstrap from the latest desired registry, not the stale
+            # symbol list captured by create_task().
+            symbols = list(self._group_symbols.get(group_id, symbols))
+            if not symbols:
+                return
+            streams = {symbol: self.streams[symbol] for symbol in symbols if symbol in self.streams}
+            symbols = sorted(streams)
+            if not symbols:
+                await asyncio.sleep(0.05)
+                continue
             members = set(symbols)
-            streams = {symbol: self.streams[symbol] for symbol in symbols}
             queues = {symbol: asyncio.Queue(maxsize=1024) for symbol in symbols}
             consumers: dict[str, asyncio.Task] = {}
             consumer_failure = asyncio.Event()
