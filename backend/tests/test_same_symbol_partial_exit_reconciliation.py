@@ -224,3 +224,88 @@ def test_partial_fill_overfill_is_recorded_as_breach_and_halts(tmp_path):
     )
     assert "OVERFILL_EXCEEDS_RESERVED_QUANTITY" in breached["risk_breach"]
     assert ledger.kill_switch_status()["active"] is True
+
+
+class ExternalCloseHistoryClient(NetPositionClient):
+    def __init__(self, trades):
+        super().__init__(0)
+        self.trades = trades
+
+    async def get_open_orders(self, *, symbol=None):
+        return []
+
+    async def get_user_trades(self, *, symbol, start_time_ms, end_time_ms, limit):
+        assert symbol == "BTCUSDT"
+        assert limit == 1000
+        return self.trades
+
+
+@pytest.mark.asyncio
+async def test_flat_close_persists_binance_exit_fills_and_allocations_before_record_close(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "external-close-exit-ledger.sqlite3"))
+    _initialize_test_ledger(ledger, now)
+    entry_order_id = "entry-external-close"
+    trades = [
+        {
+            "id": 501, "orderId": entry_order_id, "buyer": True,
+            "qty": "0.01", "price": "100000", "time": now + 2,
+            "realizedPnl": "0", "commission": "0.4", "positionSide": "BOTH",
+        },
+        {
+            "id": 502, "orderId": "manual-close-order", "buyer": False,
+            "qty": "0.01", "price": "101000", "time": now + 10,
+            "realizedPnl": "10", "commission": "0.5", "positionSide": "BOTH",
+            "clientOrderId": "manual-close-client",
+        },
+    ]
+    client = ExternalCloseHistoryClient(trades)
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    _open_entry(service, ledger, "entry-external-close", "client-external-close", 0.01, now)
+    row = ledger.get_reservation("entry-external-close")
+    row["exchange_order_id"] = entry_order_id
+
+    result = await service._reconcile_external_flattened_position(row, now_ms=now + 100)
+
+    closed = ledger.get_reservation("entry-external-close")
+    assert result["status"] == "CLOSED"
+    assert result["exit_trade_count"] == 1
+    assert closed["status"] == "CLOSED"
+    assert closed["remaining_quantity"] == pytest.approx(0.0)
+    assert closed["remaining_notional"] == pytest.approx(0.0)
+    assert closed["remaining_risk_cash"] == pytest.approx(0.0)
+    allocations = ledger.get_exit_allocations("502")
+    assert len(allocations) == 1
+    assert allocations[0]["idempotency_key"] == "entry-external-close"
+    assert allocations[0]["quantity"] == pytest.approx(0.01)
+    assert allocations[0]["realized_pnl"] == pytest.approx(10.0)
+    assert allocations[0]["commission"] == pytest.approx(0.5)
+
+
+@pytest.mark.asyncio
+async def test_flat_close_rejects_incomplete_or_mismatched_exit_history_before_closing(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "external-close-invalid-history.sqlite3"))
+    _initialize_test_ledger(ledger, now)
+    trades = [
+        {
+            "id": 601, "orderId": "entry-invalid", "buyer": True,
+            "qty": "0.01", "price": "100000", "time": now + 2,
+            "realizedPnl": "0", "commission": "0", "positionSide": "BOTH",
+        },
+        {
+            "id": 602, "orderId": "exit-invalid", "buyer": False,
+            "qty": "0.009", "price": "101000", "time": now + 10,
+            "realizedPnl": "9", "commission": "0.1", "positionSide": "BOTH",
+        },
+    ]
+    service = DemoOrderService(client=ExternalCloseHistoryClient(trades), risk_ledger=ledger)
+    _open_entry(service, ledger, "entry-invalid", "client-invalid", 0.01, now)
+    row = ledger.get_reservation("entry-invalid")
+    row["exchange_order_id"] = "entry-invalid"
+
+    with pytest.raises(Exception, match="Closing trade quantity does not exactly offset"):
+        await service._reconcile_external_flattened_position(row, now_ms=now + 100)
+
+    assert ledger.get_reservation("entry-invalid")["status"] == "OPEN"
+    assert ledger.get_exit_allocations() == []
