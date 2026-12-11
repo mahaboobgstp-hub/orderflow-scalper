@@ -110,15 +110,34 @@ Implemented in the feature branch:
   credentials are present, the Live order-service coordinator and private
   stream. A read-only environment readiness endpoint reports status without
   returning credentials.
+- The shared market scanner and order-book feeder now accept only the exact
+  Demo or Live public Futures endpoints. The feeder can restart the same
+  subscriptions on an environment switch; it does not duplicate the scanner
+  or decision engine.
+- The autonomous runtime has environment-specific account snapshot providers,
+  callbacks, risk-ledger readiness and independent Live readiness blockers.
+  Its shared callback selects the Live or Demo service, risk engine, audit
+  writer and execution-mode label from the selected environment.
+- A shared manual execution coordinator is available at
+  `POST /api/execution/manual`; the legacy
+  `POST /api/demo/manual-execution` remains Demo-only. Live requests require
+  explicit Live confirmation, the Live server flag, a connected Live private
+  stream, completed reconciliation, a cleared Live kill switch and the
+  certified router gate.
+- Operator configuration now carries an explicit environment field and
+  defaults/migrates to Demo. Attempts to select Live are rejected until the
+  runtime reports the complete Live execution router certified.
 
 Database verification confirmed all Live foreign keys point only to Live
 tables, all Live functions reference only Live-prefixed risk objects, and Demo
 reservation count remained unchanged. Transactional tests verified the Live
 reservation/fill lifecycle without leaving test rows behind.
 
-**Live order routing is not yet enabled.** The manual and autonomous execution
-paths, scanner market-data source selection, backend environment selector,
-Control Panel dropdown, explicit Live arming, and end-to-end certification
-still need to be implemented. Until those gates pass, the application must
-continue to route orders to Demo only and must not expose a selectable Live
-mode as operational.
+**Live order routing is not yet enabled.** The remaining work is the safe environment-switch preflight
+(flat positions, no active orders or reservations in either environment),
+full operator-config persistence/restart tests, Control Panel dropdown and
+readiness display, explicit Live arming, account/permission preflight, and
+end-to-end certification. Although the generic backend manual and autonomous
+coordinators are now prepared, the router readiness flag deliberately remains
+false until those final gates pass. Until then, Live orders are blocked and
+Demo remains the only operational order route.
