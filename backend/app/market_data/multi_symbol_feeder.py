@@ -38,6 +38,7 @@ class MultiSymbolOrderBookFeeder:
         self._group_symbols: dict[int, list[str]] = {}
         self._group_tasks: dict[int, asyncio.Task] = {}
         self._group_stop_events: dict[int, asyncio.Event] = {}
+        self._group_update_queues: dict[int, asyncio.Queue] = {}
         self._lock = asyncio.Lock()
 
     @staticmethod
@@ -81,34 +82,38 @@ class MultiSymbolOrderBookFeeder:
                 new_symbols = desired.get(group_id, [])
                 if old_symbols == new_symbols:
                     continue
-                await self._stop_group(group_id)
-                for symbol in old_symbols:
-                    stream = self.streams.get(symbol)
-                    if stream:
-                        stream._record_disconnect("subscription_group_reconfigured")
-                        stream._stop_event.clear()
-                for symbol in old_symbols:
-                    if symbol not in new_symbols:
+                added = sorted(set(new_symbols) - set(old_symbols))
+                removed = sorted(set(old_symbols) - set(new_symbols))
+                started.extend(added)
+                stopped.extend(removed)
+                if not new_symbols:
+                    await self._stop_group(group_id)
+                    self._group_symbols.pop(group_id, None)
+                    self._group_update_queues.pop(group_id, None)
+                    for symbol in removed:
                         stream = self.streams.pop(symbol, None)
                         if stream:
                             await stream.stop()
-                            stopped.append(symbol)
-                for symbol in new_symbols:
-                    if symbol not in self.streams:
-                        self.streams[symbol] = BinanceOrderBookStream(
-                            symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
-                        )
-                        started.append(symbol)
-                    self.streams[symbol]._stop_event.clear()
-                if new_symbols:
+                    continue
+
+                for symbol in added:
+                    self.streams[symbol] = BinanceOrderBookStream(
+                        symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
+                    )
+                self._group_symbols[group_id] = list(new_symbols)
+                update_queue = self._group_update_queues.get(group_id)
+                if update_queue is None or group_id not in self._group_tasks or self._group_tasks[group_id].done():
                     stop_event = asyncio.Event()
+                    update_queue = asyncio.Queue()
                     self._group_stop_events[group_id] = stop_event
-                    self._group_symbols[group_id] = list(new_symbols)
+                    self._group_update_queues[group_id] = update_queue
                     self._group_tasks[group_id] = asyncio.create_task(
-                        self._run_group_forever(group_id, list(new_symbols), stop_event)
+                        self._run_group_forever(group_id, list(new_symbols), stop_event, update_queue)
                     )
                 else:
-                    self._group_symbols.pop(group_id, None)
+                    # The running socket applies this membership delta with Binance
+                    # SUBSCRIBE/UNSUBSCRIBE; unaffected symbol streams stay connected.
+                    await update_queue.put(list(new_symbols))
 
         return {
             "requested": requested, "started": started, "stopped": stopped,
@@ -123,26 +128,26 @@ class MultiSymbolOrderBookFeeder:
         except asyncio.QueueFull as exc:
             raise RuntimeError(f"Depth event backlog exceeded for {symbol}; forcing safe resynchronization") from exc
 
-    async def _run_group_forever(self, group_id: int, symbols: list[str], stop_event: asyncio.Event):
-        """One Binance combined-stream socket carries depth and aggTrade for a symbol group."""
-        streams = {symbol: self.streams[symbol] for symbol in symbols}
-        stream_names = []
-        for symbol in symbols:
-            lower = symbol.lower()
-            stream_names.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
-        stream_url = "wss://demo-fstream.binance.com/stream?streams=" + "/".join(stream_names)
-
+    async def _run_group_forever(
+        self, group_id: int, symbols: list[str], stop_event: asyncio.Event,
+        update_queue: asyncio.Queue,
+    ):
+        """Keep one combined socket alive while applying incremental membership changes."""
         while not stop_event.is_set():
-            # A reconnect starts with empty per-symbol buffers; never replay
-            # depth deltas from an old socket into a new REST snapshot.
-            # Backpressure is bounded per symbol. If a consumer falls behind, fail
-            # the group and resynchronize instead of retaining an unbounded event backlog.
+            members = set(symbols)
+            streams = {symbol: self.streams[symbol] for symbol in symbols}
             queues = {symbol: asyncio.Queue(maxsize=1024) for symbol in symbols}
-            consumers = []
+            consumers: dict[str, asyncio.Task] = {}
             reader_task = None
+            update_task = None
             try:
                 for stream in streams.values():
                     stream._record_connection_attempt()
+                stream_names = []
+                for symbol in symbols:
+                    lower = symbol.lower()
+                    stream_names.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
+                stream_url = "wss://demo-fstream.binance.com/stream?streams=" + "/".join(stream_names)
                 async with self.connection_semaphore:
                     websocket_connection = await websockets.connect(
                         stream_url, ping_interval=20, ping_timeout=20,
@@ -151,17 +156,27 @@ class MultiSymbolOrderBookFeeder:
                 async with websocket_connection as websocket:
                     for stream in streams.values():
                         stream._record_connection_success()
-                    consumers = [
-                        asyncio.create_task(
+
+                    def start_consumer(symbol: str):
+                        consumers[symbol] = asyncio.create_task(
                             streams[symbol].consume_external_events(queues[symbol], self.snapshot_semaphore)
                         )
-                        for symbol in symbols
-                    ]
+
+                    for symbol in symbols:
+                        start_consumer(symbol)
+
+                    request_id = 1
 
                     async def dispatch_events():
                         async for message in websocket:
                             payload = json.loads(message)
                             if not isinstance(payload, dict):
+                                continue
+                            # Binance control-plane acknowledgements have an id/result
+                            # and must never enter the market-data event path.
+                            if "id" in payload and ("result" in payload or "code" in payload):
+                                if payload.get("code") is not None:
+                                    logger.warning("Binance subscription control error group=%s: %s", group_id, payload)
                                 continue
                             event = payload.get("data", payload)
                             stream_name = str(payload.get("stream", "")).lower()
@@ -175,7 +190,10 @@ class MultiSymbolOrderBookFeeder:
                             stream.last_event_at = time.time()
                             if stream_name.endswith("@aggtrade") or event.get("e") == "aggTrade":
                                 if self.on_trade:
-                                    self.on_trade(event)
+                                    try:
+                                        self.on_trade(event)
+                                    except Exception as exc:
+                                        logger.warning("Trade callback failed for %s: %s", symbol, exc)
                             elif "@depth" in stream_name or ("U" in event and "u" in event):
                                 stream.depth_events_received += 1
                                 stream.last_depth_event_at = time.time()
@@ -188,32 +206,89 @@ class MultiSymbolOrderBookFeeder:
                                     stream.last_error = "Invalid Binance depth event sequence fields"
                                 self._enqueue_depth_event(queues[symbol], event, symbol)
 
+                    async def apply_membership_updates():
+                        nonlocal request_id
+                        while not stop_event.is_set():
+                            desired_members = set(await update_queue.get())
+                            additions = sorted(desired_members - members)
+                            removals = sorted(members - desired_members)
+                            if removals:
+                                params = []
+                                for symbol in removals:
+                                    lower = symbol.lower()
+                                    params.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
+                                await websocket.send(json.dumps({
+                                    "method": "UNSUBSCRIBE", "params": params, "id": request_id,
+                                }))
+                                request_id += 1
+                                for symbol in removals:
+                                    task = consumers.pop(symbol, None)
+                                    if task:
+                                        task.cancel()
+                                        await asyncio.gather(task, return_exceptions=True)
+                                    stream = streams.pop(symbol, None)
+                                    queues.pop(symbol, None)
+                                    if stream:
+                                        stream._record_disconnect("dynamic_unsubscribe")
+                                        await stream.stop()
+                                members.difference_update(removals)
+
+                            if additions:
+                                for symbol in additions:
+                                    stream = self.streams.get(symbol)
+                                    if stream is None:
+                                        continue
+                                    # Start buffering before SUBSCRIBE so the first
+                                    # depth update cannot race the REST snapshot request.
+                                    streams[symbol] = stream
+                                    queues[symbol] = asyncio.Queue(maxsize=1024)
+                                    start_consumer(symbol)
+                                params = []
+                                for symbol in additions:
+                                    lower = symbol.lower()
+                                    params.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
+                                await websocket.send(json.dumps({
+                                    "method": "SUBSCRIBE", "params": params, "id": request_id,
+                                }))
+                                request_id += 1
+                                members.update(symbol for symbol in additions if symbol in streams)
+
                     reader_task = asyncio.create_task(dispatch_events())
-                    done, _ = await asyncio.wait([reader_task, *consumers], return_when=asyncio.FIRST_COMPLETED)
+                    update_task = asyncio.create_task(apply_membership_updates())
+                    monitored = [reader_task, update_task, *consumers.values()]
+                    done, _ = await asyncio.wait(monitored, return_when=asyncio.FIRST_COMPLETED)
+                    if stop_event.is_set():
+                        break
                     for task in done:
-                        task.result()
-                    if not stop_event.is_set():
-                        raise RuntimeError("Binance Demo multiplexed stream group ended or a symbol required resynchronization")
+                        if task is reader_task or task is update_task:
+                            task.result()
+                        elif task in consumers.values():
+                            # A consumer only exits normally when its stop event is
+                            # set; otherwise its failure means sequence sync failed.
+                            task.result()
+                    raise RuntimeError("Binance multiplexed socket or symbol consumer ended; reconnecting for safe resynchronization")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 logger.warning(
                     "Binance Demo multiplexed stream group failed group=%s symbols=%s error=%s",
-                    group_id, len(symbols), type(exc).__name__,
+                    group_id, len(streams), type(exc).__name__,
                 )
                 for stream in streams.values():
                     stream.last_error = str(exc)[:240]
                     stream._record_disconnect(str(exc)[:240])
             finally:
-                if reader_task:
-                    reader_task.cancel()
-                    await asyncio.gather(reader_task, return_exceptions=True)
-                for task in consumers:
-                    task.cancel()
-                if consumers:
-                    await asyncio.gather(*consumers, return_exceptions=True)
+                for task in (reader_task, update_task, *consumers.values()):
+                    if task and not task.done():
+                        task.cancel()
+                pending = [task for task in (reader_task, update_task, *consumers.values()) if task]
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
             if not stop_event.is_set():
                 await asyncio.sleep(2.0)
+                # A membership change may have arrived during reconnect backoff.
+                latest = self._group_symbols.get(group_id, [])
+                symbols = list(latest)
 
     async def start(self, symbols: list[str] | None = None):
         await self.set_symbols(symbols or ["BTCUSDT"])
