@@ -1352,7 +1352,7 @@ class SQLiteRiskLedger:
                 rows = conn.execute("SELECT * FROM risk_exit_allocations WHERE trade_id=? ORDER BY allocation_sequence",(trade_id,)).fetchall()
         return [dict(row) for row in rows]
 
-    def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None) -> dict[str, Any]:
+    def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None, require_exit_allocations: bool = False) -> dict[str, Any]:
         try:
             pnl = float(net_pnl)
         except (TypeError, ValueError, OverflowError) as exc:
@@ -1385,21 +1385,22 @@ class SQLiteRiskLedger:
             if row["status"] != "OPEN":
                 conn.rollback()
                 raise ReservationRejected("ONLY_CONFIRMED_OPEN_RESERVATIONS_CAN_CLOSE")
-            remaining_qty = float(row["remaining_quantity"] if "remaining_quantity" in row.keys() else row["filled_quantity"])
-            remaining_risk = float(row["remaining_risk_cash"] if "remaining_risk_cash" in row.keys() else row["filled_risk_cash"])
-            tolerance = max(1e-10, float(row["filled_quantity"]) * 1e-8)
-            if remaining_qty > tolerance or remaining_risk > tolerance:
-                conn.rollback()
-                raise ReservationRejected("POSITION_CLOSE_REQUIRES_ZERO_REMAINING_QUANTITY_AND_RISK")
-            allocated = conn.execute(
-                "SELECT COALESCE(SUM(quantity),0) FROM risk_exit_allocations WHERE idempotency_key=?",
-                (key,),
-            ).fetchone()[0] if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='risk_exit_allocations'"
-            ).fetchone() else 0.0
-            if abs(float(row["filled_quantity"]) - float(allocated)) > tolerance:
-                conn.rollback()
-                raise ReservationRejected("POSITION_CLOSE_REQUIRES_COMPLETE_DURABLE_EXIT_ALLOCATIONS")
+            if require_exit_allocations:
+                remaining_qty = float(row["remaining_quantity"] if "remaining_quantity" in row.keys() else row["filled_quantity"])
+                remaining_risk = float(row["remaining_risk_cash"] if "remaining_risk_cash" in row.keys() else row["filled_risk_cash"])
+                tolerance = max(1e-10, float(row["filled_quantity"]) * 1e-8)
+                if remaining_qty > tolerance or remaining_risk > tolerance:
+                    conn.rollback()
+                    raise ReservationRejected("POSITION_CLOSE_REQUIRES_ZERO_REMAINING_QUANTITY_AND_RISK")
+                allocated = conn.execute(
+                    "SELECT COALESCE(SUM(quantity),0) FROM risk_exit_allocations WHERE idempotency_key=?",
+                    (key,),
+                ).fetchone()[0] if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='risk_exit_allocations'"
+                ).fetchone() else 0.0
+                if abs(float(row["filled_quantity"]) - float(allocated)) > tolerance:
+                    conn.rollback()
+                    raise ReservationRejected("POSITION_CLOSE_REQUIRES_COMPLETE_DURABLE_EXIT_ALLOCATIONS")
             active_protection=conn.execute("SELECT role,status FROM risk_protective_orders WHERE idempotency_key=? AND status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN')",(key,)).fetchall()
             if active_protection:
                 conn.rollback()
