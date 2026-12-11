@@ -1081,3 +1081,32 @@ async def test_restart_reconciliation_empty_ledger_and_clean_exchange_is_complet
     assert result["historical_resolution_read_error"] is None
     assert "Binance Demo REST reconciliation result" in caplog.text
 
+
+
+@pytest.mark.asyncio
+async def test_manual_position_close_failure_does_not_activate_global_kill_switch(tmp_path, monkeypatch):
+    service, ledger, client = _service(tmp_path)
+    manual_row = {
+        "idempotency_key": "manual-close-isolation",
+        "execution_mode": "MANUAL_DEMO",
+        "status": "OPEN",
+        "symbol": "BTCUSDT",
+        "side": "BUY",
+        "filled_quantity": 0.01,
+        "exchange_order_id": "101",
+    }
+    monkeypatch.setattr(ledger, "get_reservation", lambda _key: manual_row)
+    monkeypatch.setattr(service, "protection_status", lambda _key: {
+        "protected": True, "missing_roles": [], "orders": [],
+    })
+
+    async def fail_position_snapshot(**_kwargs):
+        raise RuntimeError("temporary Binance Demo read failure")
+
+    monkeypatch.setattr(client, "get_position_risk", fail_position_snapshot)
+    with pytest.raises(OrderRejected, match="Manual Demo position close outcome is uncertain"):
+        await service.close_protected_demo_position(
+            "manual-close-isolation",
+            close_client_order_id="manual_close_isolation",
+        )
+    assert ledger.kill_switch_status()["active"] is False
