@@ -1030,3 +1030,29 @@ def test_post_fill_stop_rebase_rechecks_risk_and_halts_on_breach(tmp_path):
     assert reservation["risk_cash"] > reservation["max_risk_per_trade_cash"]
     assert reservation["risk_breach_reason"]
     assert ledger.kill_switch_status()["active"] is True
+
+@pytest.mark.asyncio
+async def test_restart_reconciliation_empty_ledger_and_clean_exchange_is_complete(tmp_path, caplog):
+    class CleanEmptyAccountClient:
+        api_key = "demo-test-key"
+        api_secret = "demo-test-secret"
+
+        async def get_position_risk(self, **kwargs):
+            return []
+
+        async def get_all_open_orders(self):
+            return []
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "empty-clean-account.sqlite3"))
+    service = DemoOrderService(client=CleanEmptyAccountClient(), risk_ledger=ledger)
+
+    result = await service.reconcile_persisted_state()
+
+    assert result["complete"] is True, result
+    assert result["active_positions_or_reservations"] == 0
+    assert result["failures"] == []
+    assert result["autonomous_failures"] == []
+    assert result["historical_breach_read_error"] is None
+    assert result["historical_resolution_read_error"] is None
+    assert "Binance Demo REST reconciliation result" in caplog.text
+
