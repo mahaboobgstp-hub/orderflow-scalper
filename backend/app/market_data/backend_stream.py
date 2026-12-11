@@ -156,14 +156,14 @@ class BinanceOrderBookStream:
         self.last_error = None
 
     def _record_subscription_success(self, now: float | None = None):
-        """Mark a symbol active on an already-established multiplexed socket."""
+        """Mark a symbol active after Binance acknowledges its subscription."""
         now = time.time() if now is None else now
         self.connected = True
         self.connected_at = now
-        self.synchronized = False
-        self.synchronized_since = None
-        self.last_event_at = None
-        self.last_book_update_at = None
+        self.successful_connection_count += 1
+        if self.successful_connection_count > 1:
+            self.reconnect_count += 1
+            self.last_reconnect_at = now
         self.last_error = None
 
     def _record_disconnect(self, reason: str):
@@ -498,7 +498,7 @@ class BinanceOrderBookStream:
 
     def _emit_book_snapshot(self):
         """Publish only a synchronized snapshot to the normalized engine."""
-        if not self.on_book or not self.synchronized or self.last_update_id is None:
+        if not self.on_book or not self.connected or not self.synchronized or self.last_update_id is None:
             return
         try:
             self.on_book({
