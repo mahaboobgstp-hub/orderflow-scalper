@@ -250,7 +250,7 @@ def test_close_is_blocked_until_exit_allocations_zero_remaining_quantity_and_ris
     _open_lot(ledger, "lot-a", "BUY", 1.0, 10)
 
     with pytest.raises(ReservationRejected, match="POSITION_CLOSE_REQUIRES_ZERO_REMAINING"):
-        ledger.record_close("lot-a", net_pnl=10.0, now_ms=3000)
+        ledger.record_close("lot-a", net_pnl=10.0, now_ms=3000, require_exit_allocations=True)
     assert ledger.get_reservation("lot-a")["status"] == "OPEN"
 
     _exit(ledger, "close-guard-exit", quantity=1.0, pnl=10.0, fee=1.0)
