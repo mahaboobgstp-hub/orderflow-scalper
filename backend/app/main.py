@@ -395,7 +395,8 @@ async def lifespan(app: FastAPI):
                 return True
         if isinstance(result, dict):
             if (result.get("autonomous_state_complete") is False
-                    or result.get("historical_breach_audit_complete") is False
+                    or result.get("autonomous_historical_breach_audit_complete",
+                                  result.get("historical_breach_audit_complete")) is False
                     or int(result.get("autonomous_reservation_count", 0) or 0) > 0):
                 return True
             return False
@@ -415,7 +416,8 @@ async def lifespan(app: FastAPI):
             if reason == "USER_STREAM_DISCONNECTED" and autonomous_execution_requires_global_halt(result):
                 app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             if (result.get("autonomous_state_complete") is False
-                    or result.get("historical_breach_audit_complete") is False):
+                    or result.get("autonomous_historical_breach_audit_complete",
+                                  result.get("historical_breach_audit_complete")) is False):
                 app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
             return result
         except Exception:
@@ -1628,7 +1630,8 @@ async def phase6_recovery_reconcile(x_control_token: str | None = Header(default
         # A manual-only discrepancy keeps its own reservation unresolved;
         # it must not activate the autonomous engine's persistent global halt.
         if (result.get("autonomous_state_complete") is False
-                or result.get("historical_breach_audit_complete") is False):
+                or result.get("autonomous_historical_breach_audit_complete",
+                                  result.get("historical_breach_audit_complete")) is False):
             app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_AUTONOMOUS_RECONCILIATION_INCOMPLETE")
         return {**result,"stage":"6.8","new_order_submission":False,"live_execution_enabled":False}
     except Exception as exc:
