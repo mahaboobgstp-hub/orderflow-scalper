@@ -59,8 +59,8 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
         return {"status": "BLOCKED", "reason": "UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT"}
     is_live = selected == "LIVE"
     service = app.state.live_order_service if is_live else app.state.demo_order_service
-    risk_ledger = app.state.live_risk_ledger if is_live else risk_ledger
-    risk_engine = app.state.live_phase6_risk_engine if is_live else risk_engine
+    risk_ledger = app.state.live_risk_ledger if is_live else app.state.demo_risk_ledger
+    risk_engine = app.state.live_phase6_risk_engine if is_live else app.state.phase6_risk_engine
     execution_mode = "AUTONOMOUS_LIVE" if is_live else "AUTONOMOUS_DEMO"
     mode_label = "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"
     feature_enabled = bool(app.state.live_server_execution_enabled) if is_live else bool(settings.execution_enabled)
@@ -437,6 +437,7 @@ async def lifespan(app: FastAPI):
         app.state.live_risk_ledger = live_ledger
         app.state.live_risk_storage_ready = True
         app.state.live_risk_storage_provider = "supabase_live_prefixed_postgres"
+        app.state.live_phase6_risk_engine = Phase6RiskEngine(ledger=live_ledger)
         logger.info("Isolated Live PostgreSQL risk ledger verified; persistent Live kill switch remains active")
     except Exception as exc:
         logger.error("Isolated Live risk ledger unavailable; Live execution remains blocked: %s", type(exc).__name__)
@@ -729,7 +730,7 @@ async def lifespan(app: FastAPI):
     async def load_binance_live_runtime_risk_snapshot():
         return await load_binance_runtime_risk_snapshot("LIVE")
 
-    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot,live_account_provider=load_binance_live_runtime_risk_snapshot); app.state.autonomous_paper_runtime=runtime
+    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot,live_execution_callback=execute_autonomous_live_candidate,live_account_provider=load_binance_live_runtime_risk_snapshot); app.state.autonomous_paper_runtime=runtime
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
