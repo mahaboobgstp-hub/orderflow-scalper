@@ -1383,14 +1383,25 @@ class DemoOrderService:
             # Do not return early: historical CLOSED reservations with breach
             # markers must still be audited when there are no active reservations.
 
-        # Binance one-way mode exposes one net position per symbol, while the
-        # durable ledger can contain several independent same-direction entries.
-        # Build the expected net exposure once so each reservation is not compared
-        # incorrectly with the entire account position in isolation.
+        # Recover any exit trades missed while the process was offline before
+        # comparing the durable ledger with the exchange's current net position.
+        # The REST history, not private-stream event payloads, is authoritative.
         open_rows_by_symbol = {}
         for candidate in reservations:
             if str(candidate.get("status") or "").upper() == "OPEN":
                 open_rows_by_symbol.setdefault(str(candidate.get("symbol") or "").upper(), []).append(candidate)
+        exit_history_failures = {}
+        for sym in sorted(open_rows_by_symbol):
+            try:
+                await self.process_exit_trade_event({
+                    "e": "ORDER_TRADE_UPDATE", "o": {"s": sym, "i": "RESTART-RECOVERY"}
+                })
+            except Exception as exc:
+                exit_history_failures[sym] = f"EXIT_HISTORY_RECOVERY_FAILED:{type(exc).__name__}"
+
+        # Binance one-way mode exposes one net position per symbol, while the
+        # durable ledger can contain several independent same-direction entries.
+        # Use exit-adjusted remaining quantities, never immutable original fills.
         expected_net_by_symbol = {}
         for sym, symbol_rows in open_rows_by_symbol.items():
             sides = {str(item.get("side") or "").upper() for item in symbol_rows}
@@ -1398,14 +1409,17 @@ class DemoOrderService:
                 expected_net_by_symbol[sym] = None
                 continue
             signed_qty = sum(
-                (self._decimal(item.get("filled_quantity", 0), "durable same-symbol filled quantity")
+                (self._decimal(item.get("remaining_quantity", item.get("filled_quantity", 0)), "durable same-symbol remaining quantity")
                  * (Decimal("1") if str(item.get("side")).upper() == "BUY" else Decimal("-1"))
                  for item in symbol_rows),
                 Decimal("0"),
             )
             expected_net_by_symbol[sym] = signed_qty
 
-        failures = []
+        failures = [
+            {"symbol": sym, "reason": reason}
+            for sym, reason in exit_history_failures.items()
+        ]
         manual_failures = []
         autonomous_failures = []
         reconciled = 0
@@ -1416,6 +1430,8 @@ class DemoOrderService:
             symbol = original["symbol"]
             client_id = original["client_order_id"]
             try:
+                if str(symbol).upper() in exit_history_failures:
+                    raise OrderRejected(exit_history_failures[str(symbol).upper()])
                 row = self.risk_ledger.get_reservation(key)
                 if row is None:
                     raise OrderRejected("Persisted reservation disappeared during reconciliation.")
