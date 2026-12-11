@@ -1794,7 +1794,8 @@ class DemoOrderService:
         exit_history_failures = {}
         for sym in sorted(open_rows_by_symbol):
             try:
-                await self.process_exit_trade_event({
+                # This recovery routine already holds _exchange_state_lock.
+                await self._process_exit_trade_event_locked({
                     "e": "ORDER_TRADE_UPDATE", "o": {"s": sym, "i": "RESTART-RECOVERY"}
                 })
             except Exception as exc:
