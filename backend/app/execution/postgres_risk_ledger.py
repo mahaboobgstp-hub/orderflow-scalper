@@ -291,7 +291,10 @@ class PostgresRiskLedger:
         for row in rows:
             filled = float(row.get("filled_quantity") or 0)
             exited = allocated.get(str(row.get("idempotency_key") or ""), 0.0)
-            if filled - exited > max(1e-10, filled * 1e-8):
+            tolerance = max(1e-10, filled * 1e-8)
+            status = str(row.get("status") or "").upper()
+            remaining = float(row.get("remaining_quantity") or 0)
+            if (status in {"OPEN", "PARTIAL"} and filled - exited > tolerance) or (status == "CLOSED" and remaining > tolerance):
                 result.append({**row, "allocated_exit_quantity": exited})
         return result
 
