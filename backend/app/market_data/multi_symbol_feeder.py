@@ -248,10 +248,23 @@ class MultiSymbolOrderBookFeeder:
                         pending_control_acks[control_id] = future
                         try:
                             await websocket.send(json.dumps({"method": method, "params": params, "id": control_id}))
+                            self._subscription_command_count += 1
                             # A subscription is not considered active until Binance
                             # acknowledges the exact request. Timeout/rejection tears
                             # down this group so reconnect rebuilds the desired set.
-                            return await asyncio.wait_for(future, timeout=5.0)
+                            result = await asyncio.wait_for(future, timeout=5.0)
+                            self._subscription_ack_count += 1
+                            self._last_subscription_update_at = time.time()
+                            self._last_subscription_error = None
+                            return result
+                        except asyncio.TimeoutError:
+                            self._subscription_timeout_count += 1
+                            self._last_subscription_error = f"{method} acknowledgement timed out"
+                            raise
+                        except Exception as exc:
+                            self._subscription_error_count += 1
+                            self._last_subscription_error = f"{method}: {type(exc).__name__}: {str(exc)[:160]}"
+                            raise
                         finally:
                             pending_control_acks.pop(control_id, None)
                             if not future.done():
