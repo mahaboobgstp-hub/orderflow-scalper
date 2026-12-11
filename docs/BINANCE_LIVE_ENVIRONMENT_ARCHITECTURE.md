@@ -90,10 +90,35 @@ Demo rows and grants.
 
 ## Current implementation checkpoint
 
-The first implementation slices add `binance_environment.py` for strict
-configuration resolution and `binance_live_client.py` as a Live adapter that
-reuses the existing shared REST implementation while injecting only the
-validated Live endpoint and Live credentials. Unit tests cover endpoint and
-credential isolation. Neither component is wired into order placement yet.
-Live order routing remains unavailable until the durable ledger, backend
-routing, private stream, control panel and certification stages are complete.
+Implemented in the feature branch:
+
+- `binance_environment.py`: strict official endpoint validation, separate
+  credentials and disabled-by-default execution flags.
+- `binance_live_client.py`: a Live adapter reusing the shared REST/signing
+  implementation, preserving the shared order-service exception contracts.
+- `binance_user_data_monitor.py`: environment-specific private stream hosts;
+  Demo defaults are preserved and Live uses its own listen-key stream.
+- `PostgresRiskLedger`: explicit schema and safe object-prefix routing. Demo
+  paths remain unprefixed; Live uses `live_`-prefixed tables and RPCs.
+- Live database migrations create ten isolated Live risk tables and eleven
+  Live functions, with their own foreign keys, triggers, kill switch, and
+  cooldown state. No Demo reservation data is copied.
+- The Live ledger starts halted with `LIVE_NOT_ARMED`. Live tables have RLS
+  enabled and are accessible only to `service_role`; Live RPCs are similarly
+  restricted.
+- Backend startup initializes the Live ledger and, only when separate Live
+  credentials are present, the Live order-service coordinator and private
+  stream. A read-only environment readiness endpoint reports status without
+  returning credentials.
+
+Database verification confirmed all Live foreign keys point only to Live
+tables, all Live functions reference only Live-prefixed risk objects, and Demo
+reservation count remained unchanged. Transactional tests verified the Live
+reservation/fill lifecycle without leaving test rows behind.
+
+**Live order routing is not yet enabled.** The manual and autonomous execution
+paths, scanner market-data source selection, backend environment selector,
+Control Panel dropdown, explicit Live arming, and end-to-end certification
+still need to be implemented. Until those gates pass, the application must
+continue to route orders to Demo only and must not expose a selectable Live
+mode as operational.
