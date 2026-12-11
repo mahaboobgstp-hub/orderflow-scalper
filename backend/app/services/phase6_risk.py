@@ -142,12 +142,15 @@ class Phase6RiskEngine:
         # A single position must fit both its own notional ceiling and the
         # account-wide exposure ceiling; the durable reservation remains the
         # atomic arbiter when other positions consume part of that budget.
-        notional_cap = equity * min(
-            self.limits.max_position_notional_pct,
-            self.limits.max_total_exposure_pct,
-        ) / 100
+        enabled_notional_caps = []
+        if self.limits.enforce_single_position_notional:
+            enabled_notional_caps.append(equity * self.limits.max_position_notional_pct / 100)
+        if self.limits.enforce_total_exposure:
+            # The serialized Postgres reservation also checks aggregate exposure.
+            enabled_notional_caps.append(equity * self.limits.max_total_exposure_pct / 100)
+        notional_cap = min(enabled_notional_caps) if enabled_notional_caps else None
         qty_by_risk = risk_budget / unit_risk
-        qty_by_notional = notional_cap / worst_entry
+        qty_by_notional = notional_cap / worst_entry if notional_cap is not None else math.inf
         quantity = min(qty_by_risk, qty_by_notional)
         requested = _finite(requested_quantity) if requested_quantity is not None else None
         if requested_quantity is not None and (requested is None or requested <= 0):
@@ -169,7 +172,7 @@ class Phase6RiskEngine:
             return self._rejected(["RISK_SIZED_QUANTITY_BELOW_EXCHANGE_MINIMUM"])
         if notional < min_notional:
             return self._rejected(["RISK_SIZED_NOTIONAL_BELOW_EXCHANGE_MINIMUM"])
-        if notional > notional_cap + 1e-8:
+        if notional_cap is not None and notional > notional_cap + 1e-8:
             return self._rejected(["SINGLE_POSITION_NOTIONAL_LIMIT_EXCEEDED"])
         if risk_cash > risk_budget + 1e-8:
             return self._rejected(["PER_TRADE_RISK_LIMIT_EXCEEDED"])
@@ -191,6 +194,8 @@ class Phase6RiskEngine:
                 "risk_budget_cash": risk_budget,
                 "risk_per_trade_pct": self.limits.max_risk_per_trade_pct,
                 "max_position_notional_cash": notional_cap,
+                "enforce_single_position_notional": self.limits.enforce_single_position_notional,
+                "enforce_total_exposure": self.limits.enforce_total_exposure,
                 "fee_rate": self.fee_rate,
                 "account_equity": equity,
                 "mode": "BINANCE_FUTURES_DEMO_ONLY",

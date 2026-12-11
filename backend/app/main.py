@@ -796,6 +796,8 @@ class ManualDemoExecutionRequest(BaseModel):
     # clamped by the symbol/notional Binance bracket and independent risk sizing.
     leverage: int = Field(default=1, ge=1, le=20)
     confirm_demo_only: bool = False
+    enforce_single_position_notional: bool = False
+    enforce_total_exposure: bool = False
 
 class ManualDemoExecutionBatchRequest(BaseModel):
     # Orders are submitted sequentially through the same guarded route as the Test panel.
@@ -1396,6 +1398,8 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
             max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
             max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+            enforce_single_position_notional=request.enforce_single_position_notional,
+            enforce_total_exposure=request.enforce_total_exposure,
             max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
             max_trades_per_day=int(config.get("max_trades_per_day", 20)),
             max_open_positions=int(config.get("max_open_positions", 10)),

@@ -129,6 +129,8 @@ class PostgresRiskLedger:
             "max_consecutive_losses": limits.max_consecutive_losses,
             "max_leverage": limits.max_leverage,
             "max_risk_per_trade_pct": limits.max_risk_per_trade_pct,
+            "enforce_single_position_notional": limits.enforce_single_position_notional,
+            "enforce_total_exposure": limits.enforce_total_exposure,
         }
         try:
             return self._rpc("execution_risk_reserve_entry", payload)

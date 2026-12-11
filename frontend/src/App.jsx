@@ -70,7 +70,7 @@ export default function App() {
   const [symbolInput, setSymbolInput] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false});
+  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false,enforce_single_position_notional:false,enforce_total_exposure:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
   const [manualContractRules, setManualContractRules] = useState(null);
@@ -284,7 +284,9 @@ export default function App() {
         stop_loss_pct:Number(manualDemo.stop_loss_pct),
         take_profit_pct:Number(manualDemo.take_profit_pct),
         leverage:Number(manualDemo.leverage),
-        confirm_demo_only:manualDemo.confirm_demo_only === true
+        confirm_demo_only:manualDemo.confirm_demo_only === true,
+        enforce_single_position_notional:manualDemo.enforce_single_position_notional === true,
+        enforce_total_exposure:manualDemo.enforce_total_exposure === true
       };
       const result = await api("/api/demo/manual-execution",{method:"POST",body:JSON.stringify(payload)});
       setManualDemoResult(result);
@@ -387,7 +389,7 @@ export default function App() {
       </div>
       <div className="panel manual-demo-panel">
         <div className="panel-title"><h2>Manual Binance Demo Protection Test</h2><span className="status-chip">DEMO ONLY</span></div>
-        <p className="subtle">This independent test path bypasses the scanner and nine-layer signal engine. It still requires authenticated operator access, verified PostgreSQL risk storage, a clear persistent kill switch, Binance account checks, exchange filters, risk sizing, flat-position checks and independently verified stop-loss / take-profit Algo orders.</p>
+        <p className="subtle">This independent test path bypasses the scanner and nine-layer signal engine. It requires authenticated operator access, verified PostgreSQL risk storage, Binance account checks, exchange filters, per-trade risk sizing, no active one-way position on the same symbol, and independently verified stop-loss / take-profit Algo orders. It is independent of the autonomous persistent kill switch.</p>
         <div className="notice info">Binance Demo balance: Wallet {demoAccount?.account?.total_wallet_balance != null ? Number(demoAccount.account.total_wallet_balance).toFixed(2) + " USDT" : "unavailable"} · Available {demoAccount?.account?.available_balance != null ? Number(demoAccount.account.available_balance).toFixed(2) + " USDT" : "unavailable"}. Amount is your margin budget; leverage determines approximate position notional. The server checks current available balance and may reduce size through the risk engine.</div>
         <div className="settings-grid">
           <label>Binance Futures symbol<input value={manualDemo.symbol} onChange={e=>setManualDemo(p=>({...p,symbol:e.target.value.toUpperCase()}))} placeholder="ETHUSDT"/></label>
@@ -397,6 +399,11 @@ export default function App() {
           <label>Stop-loss (%)<input type="number" min="0.01" max="50" step="0.01" value={manualDemo.stop_loss_pct} onChange={e=>setManualDemo(p=>({...p,stop_loss_pct:e.target.value}))} placeholder="e.g. 1.00"/></label>
           <label>Take-profit (%)<input type="number" min="0.01" max="100" step="0.01" value={manualDemo.take_profit_pct} onChange={e=>setManualDemo(p=>({...p,take_profit_pct:e.target.value}))} placeholder="e.g. 2.00"/></label>
           <label>Requested leverage<input type="number" min="1" max="20" step="1" value={manualDemo.leverage} onChange={e=>setManualDemo(p=>({...p,leverage:e.target.value}))}/></label>
+        </div>
+        <div className="risk-option-list">
+          <label className="toggle-row"><span>Apply single-position notional limit</span><input type="checkbox" checked={manualDemo.enforce_single_position_notional} onChange={e=>setManualDemo(p=>({...p,enforce_single_position_notional:e.target.checked}))}/></label>
+          <label className="toggle-row"><span>Apply total account-exposure limit</span><input type="checkbox" checked={manualDemo.enforce_total_exposure} onChange={e=>setManualDemo(p=>({...p,enforce_total_exposure:e.target.checked}))}/></label>
+          <p className="subtle">Unchecked means that specific notional limit is not applied to this manual entry. Per-trade loss sizing, exchange limits, available margin, leverage ceiling, and mandatory SL/TP verification remain active.</p>
         </div>
         <div className="notice info">
           <b>Live Binance contract checks</b>
