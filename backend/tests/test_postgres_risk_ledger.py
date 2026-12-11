@@ -275,3 +275,50 @@ def test_fill_risk_rebase_maps_database_risk_breach_to_reservation_rejected():
             "risk-rebase-1", entry_price=101000, stop_loss_price=90000,
         )
     client.close()
+
+def test_status_uses_utc_day_filter_and_retains_active_reservations():
+    calls = []
+
+    # 2026-12-12 01:30 UTC; the query must begin at 2026-12-12 00:00 UTC.
+    now_ms = 1797048600000
+    expected_day_start_ms = 1797033600000
+
+    def handler(request):
+        calls.append(request)
+        if request.url.path.endswith("/execution_risk_reservations"):
+            return httpx.Response(200, json=[
+                {"idempotency_key": "active-open", "status": "OPEN", "symbol": "BTCUSDT"},
+                {"idempotency_key": "active-reserved", "status": "RESERVED", "symbol": "ETHUSDT"},
+            ])
+        if request.url.path.endswith("/execution_risk_closed_trades"):
+            return httpx.Response(200, json=[
+                {"symbol": "BTCUSDT", "net_pnl": 12.5, "closed_ms": expected_day_start_ms + 1000},
+            ])
+        if request.url.path.endswith("/execution_risk_control_state"):
+            return httpx.Response(200, json=[{
+                "singleton_id": 1,
+                "kill_switch_active": False,
+                "kill_switch_reason": None,
+                "updated_ms": now_ms,
+            }])
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ledger = PostgresRiskLedger(
+        url="https://example.supabase.co",
+        key="sb_secret_test_secret",
+        client=client,
+    )
+    snapshot = ledger.status(now_ms=now_ms)
+
+    closed_request = next(r for r in calls if r.url.path.endswith("/execution_risk_closed_trades"))
+    assert closed_request.url.params["closed_ms"] == f"gte.{expected_day_start_ms}"
+    assert closed_request.url.params["order"] == "closed_ms.asc"
+    assert snapshot["active_reservations"] == 2
+    assert snapshot["open_positions"] == 1
+    assert {row["idempotency_key"] for row in snapshot["reservations"]} == {
+        "active-open", "active-reserved",
+    }
+    assert snapshot["closed_trades"][0]["net_pnl"] == 12.5
+    assert snapshot["kill_switch"]["active"] is False
+    client.close()
