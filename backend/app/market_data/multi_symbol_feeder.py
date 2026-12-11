@@ -129,7 +129,10 @@ class MultiSymbolOrderBookFeeder:
     def _handle_book_update(self, book: dict[str, Any]):
         """Fan out synchronized book updates to the market-data store and Stage 3."""
         if self.on_book:
-            self.on_book(book)
+            try:
+                self.on_book(book)
+            except Exception:
+                logger.exception("Normalized market-data callback failed for %s", book.get("symbol"))
         symbol = str(book.get("symbol", "")).upper()
         if not symbol:
             return
@@ -478,7 +481,9 @@ class MultiSymbolOrderBookFeeder:
             "observed_at_ms": int(now * 1000),
             "max_symbols": self.max_symbols,
             "max_concurrent_handshakes": self.max_concurrent_handshakes,
-            "subscription_architecture": "BINANCE_COMBINED_STREAMS",
+            "subscription_architecture": "BINANCE_COMBINED_STREAMS_DYNAMIC_SUBSCRIBE_UNSUBSCRIBE",
+            "stage3_book_update_queue_depth": self._book_update_queue.qsize(),
+            "stage3_book_update_queue_capacity": self._book_update_queue.maxsize,
             "websocket_group_count": len(self._group_tasks),
             "symbols_per_group": {str(group): len(symbols) for group, symbols in self._group_symbols.items()},
             "active_symbols": sorted(list(selected_streams.keys())),
