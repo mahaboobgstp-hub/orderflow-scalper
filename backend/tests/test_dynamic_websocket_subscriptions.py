@@ -370,5 +370,18 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(first, feeder.streams)
 
 
+    async def test_stage3_queue_overflow_keeps_latest_update_per_symbol(self):
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        feeder._book_update_queue = asyncio.Queue(maxsize=2)
+        feeder._handle_book_update({"symbol": "BTCUSDT", "last_update_id": 1, "received_at_ms": 1})
+        feeder._handle_book_update({"symbol": "ETHUSDT", "last_update_id": 10, "received_at_ms": 10})
+        feeder._handle_book_update({"symbol": "BTCUSDT", "last_update_id": 2, "received_at_ms": 2})
+        queued = []
+        while not feeder._book_update_queue.empty():
+            queued.append(feeder._book_update_queue.get_nowait())
+        by_symbol = {item["symbol"]: item["last_update_id"] for item in queued}
+        self.assertEqual(by_symbol, {"ETHUSDT": 10, "BTCUSDT": 2})
+
+
 if __name__ == "__main__":
     unittest.main()
