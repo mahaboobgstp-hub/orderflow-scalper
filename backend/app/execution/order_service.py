@@ -587,8 +587,8 @@ class DemoOrderService:
     def reconcile_entry_unknown(self, idempotency_key: str, *, reconciliation_id: str, exchange_status: str, client_order_id: str, order_id: str | None = None, filled_quantity: float, filled_notional: float, now_ms: int | None = None) -> dict:
         return self._risk_action("resolve_unknown", idempotency_key, reconciliation_id=reconciliation_id, exchange_status=exchange_status, client_order_id=client_order_id, order_id=order_id, filled_quantity=filled_quantity, filled_notional=filled_notional, now_ms=now_ms)
 
-    def close_position_confirmed(self, idempotency_key: str, *, net_pnl: float, now_ms: int | None = None) -> dict:
-        return self._risk_action("record_close", idempotency_key, net_pnl=net_pnl, now_ms=now_ms)
+    def close_position_confirmed(self, idempotency_key: str, *, net_pnl: float, now_ms: int | None = None, require_exit_allocations: bool = False) -> dict:
+        return self._risk_action("record_close", idempotency_key, net_pnl=net_pnl, now_ms=now_ms, require_exit_allocations=require_exit_allocations)
 
     def register_protection(self, idempotency_key: str, *, role: str, side: str, trigger_price: float, client_order_id: str, now_ms: int | None = None) -> dict:
         return self._risk_action("register_protection", idempotency_key, role=role, side=side, trigger_price=trigger_price, client_order_id=client_order_id, now_ms=now_ms)
@@ -1374,7 +1374,7 @@ class DemoOrderService:
                 - self._decimal(item.get("commission", 0), "allocated exit commission")
                 for item in allocations
             ), Decimal("0")) - entry_fees
-            closed_rows.append(self.close_position_confirmed(key, net_pnl=float(lot_net_pnl), now_ms=ts))
+            closed_rows.append(self.close_position_confirmed(key, net_pnl=float(lot_net_pnl), now_ms=ts, require_exit_allocations=True))
 
         return {
             "status": "CLOSED", "symbol": symbol, "exchange_position_flat": True,
