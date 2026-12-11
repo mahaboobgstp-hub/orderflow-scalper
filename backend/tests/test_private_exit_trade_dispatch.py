@@ -117,3 +117,32 @@ async def test_private_order_dispatch_routes_unmatched_entry_event_to_exit_recon
     assert result["entry"]["status"] == "IGNORED"
     assert result["exit"]["status"] == "RECONCILED"
     assert ledger.exits[0]["trade_id"] == "2"
+
+
+
+@pytest.mark.asyncio
+async def test_repeated_partial_exit_event_replays_full_history_against_original_filled_quantity():
+    now_ms = int(time.time() * 1000)
+    row = _row(now_ms)
+    row["remaining_quantity"] = 0.75
+    ledger = FakeLedger([row])
+
+    class PartiallyReducedClient(FakeBinanceClient):
+        async def get_position_risk(self, **kwargs):
+            return [{"symbol": "BTCUSDT", "positionAmt": "0.5"}]
+
+    client = PartiallyReducedClient([
+        _trade(1, 100, True, 1.0, now_ms - 9000),
+        _trade(2, 200, False, 0.25, now_ms - 5000),
+        _trade(3, 201, False, 0.25, now_ms - 1000),
+    ])
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+
+    result = await service.process_exit_trade_event({
+        "e": "ORDER_TRADE_UPDATE",
+        "o": {"s": "BTCUSDT", "i": 201, "c": "exit-client-2"},
+    })
+
+    assert result["status"] == "RECONCILED"
+    assert result["exit_trade_count"] == 2
+    assert [item["trade_id"] for item in ledger.exits] == ["2", "3"]

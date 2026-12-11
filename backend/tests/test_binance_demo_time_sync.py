@@ -33,10 +33,10 @@ class _AsyncClient:
     async def __aexit__(self, *args):
         return False
 
-    async def get(self, url):
+    async def get(self, url, **kwargs):
         return self.get_response
 
-    async def request(self, method, url, headers=None):
+    async def request(self, method, url, headers=None, **kwargs):
         return self.request_responses.pop(0)
 
 
@@ -81,7 +81,7 @@ async def test_signed_get_resynchronizes_and_retries_once_after_minus_1021(monke
     urls = []
 
     class RecordingClient(_AsyncClient):
-        async def request(self, method, url, headers=None):
+        async def request(self, method, url, headers=None, **kwargs):
             urls.append(url)
             return responses.pop(0)
 
@@ -111,7 +111,7 @@ async def test_signed_post_is_not_retried_after_timestamp_rejection(monkeypatch)
     request_count = []
 
     class RecordingClient(_AsyncClient):
-        async def request(self, method, url, headers=None):
+        async def request(self, method, url, headers=None, **kwargs):
             request_count.append(method)
             return responses.pop(0)
 
@@ -129,7 +129,7 @@ async def test_server_time_sync_failure_fails_closed(monkeypatch):
     client = BinanceDemoClient()
 
     class BrokenClient(_AsyncClient):
-        async def get(self, url):
+        async def get(self, url, **kwargs):
             raise httpx.ConnectError("offline")
 
     monkeypatch.setattr(client_module.httpx, "AsyncClient", lambda **kwargs: BrokenClient())

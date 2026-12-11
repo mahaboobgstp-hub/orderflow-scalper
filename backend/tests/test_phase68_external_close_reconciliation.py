@@ -69,7 +69,7 @@ async def test_reconcile_manually_closed_position_when_binance_v3_omits_flat_sym
 
     result = await service.reconcile_persisted_state()
 
-    assert result["complete"] is True
+    assert result["complete"] is True, result
     assert result["active_state_complete"] is True
     assert result["reconciled"] == 1
     assert result["failures"] == []
