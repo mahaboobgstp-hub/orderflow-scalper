@@ -279,7 +279,7 @@ def test_fill_risk_rebase_maps_database_risk_breach_to_reservation_rejected():
 def test_status_uses_utc_day_filter_and_retains_active_reservations():
     calls = []
 
-    # 2026-12-12 01:30 UTC; the query must begin at 2026-12-12 00:00 UTC.
+    # 2026-12-12 04:10 UTC; the query must begin at 2026-12-12 00:00 UTC.
     now_ms = 1797048600000
     expected_day_start_ms = 1797033600000
 
