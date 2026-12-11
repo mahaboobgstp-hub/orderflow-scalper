@@ -24,12 +24,13 @@ class PostgresRiskLedger:
     ACTIVE_STATES = ("RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN")
 
     def __init__(self, *, url: str | None = None, key: str | None = None,
-                 timeout: float = 8.0, client: httpx.Client | None = None):
+                 schema: str | None = None, timeout: float = 8.0,
+                 client: httpx.Client | None = None):
         self.url = (url if url is not None else os.getenv("SUPABASE_URL", "")).rstrip("/")
         self.key = key if key is not None else (
             os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
         )
-        self.schema = os.getenv("SUPABASE_DB_SCHEMA", "public").strip()
+        self.schema = (schema if schema is not None else os.getenv("SUPABASE_DB_SCHEMA", "public")).strip()
         if not self.schema or not self.schema.replace("_", "").isalnum() or self.schema[0].isdigit():
             raise PostgresRiskLedgerError("SUPABASE_DB_SCHEMA must be a simple PostgreSQL schema identifier.")
         self.timeout = timeout
