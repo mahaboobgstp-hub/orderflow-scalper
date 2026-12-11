@@ -29,7 +29,7 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.market_data.multi_symbol_feeder.BinanceOrderBookStream", FakeStream):
             feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
 
-            async def fake_group_runner(group_id, group_symbols, stop_event):
+            async def fake_group_runner(group_id, group_symbols, stop_event, update_queue):
                 await stop_event.wait()
 
             feeder._run_group_forever = fake_group_runner
