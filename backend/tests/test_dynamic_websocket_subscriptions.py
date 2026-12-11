@@ -160,9 +160,16 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         runtime._capture_cycle_evidence = lambda symbols, scan_id, started: {"snapshots": {"BTCUSDT": {"provenance": {"book_update_id": 77}}}}
         evaluated = []
         runtime._evaluate_symbol = lambda market, broader, evidence, demo_risk_snapshot=None: evaluated.append(market["symbol"]) or {"symbol": market["symbol"], "signal_to_trade": {}}
+        # Hold the symbol lock while the event arrives. Stage 3 must wait
+        # and evaluate the newest synchronized book instead of dropping it.
+        symbol_lock = runtime._stage3_symbol_locks.setdefault("BTCUSDT", asyncio.Lock())
+        await symbol_lock.acquire()
         task = asyncio.create_task(runtime._stage3_event_loop())
         await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 77, "received_at_ms": 1000})
         try:
+            await asyncio.sleep(0.05)
+            self.assertEqual(evaluated, [])
+            symbol_lock.release()
             for _ in range(100):
                 if evaluated:
                     break
