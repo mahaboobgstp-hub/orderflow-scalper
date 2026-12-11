@@ -54,3 +54,42 @@ def test_stage2_uses_bulk_tickers_and_returns_eligible_pairs_without_klines():
     assert result["markets"][0]["symbol"] == "BTCUSDT"
     assert result["markets"][0]["spread_pct"] > scanner.max_spread_pct
     assert result["markets"][0]["status"] == "CANDIDATE"
+
+
+def test_stage_refresh_runs_outside_stage3_and_uses_independent_intervals():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    class ScheduledScanner:
+        def __init__(self):
+            self.universe_calls = 0
+            self.eligibility_calls = 0
+
+        async def discover_universe(self):
+            self.universe_calls += 1
+            return {"symbols": ["BTCUSDT", "ETHUSDT"], "count": 2}
+
+        async def filter_universe(self, universe):
+            self.eligibility_calls += 1
+            return {"markets": [{"symbol": "BTCUSDT"}], "universe_count": universe["count"]}
+
+    async def exercise():
+        scanner = ScheduledScanner()
+        runtime = AutonomousPaperRuntime(scanner, None, {}, [])
+        runtime._running = True
+        task = asyncio.create_task(runtime._stage_refresh_loop())
+        await asyncio.sleep(0.05)
+        runtime._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert scanner.universe_calls == 1
+        assert scanner.eligibility_calls == 1
+        assert runtime._stage1_interval_seconds == 3 * 60 * 60
+        assert runtime._stage2_interval_seconds == 3 * 60
+        assert runtime._stage1_last_success_at is not None
+        assert runtime._stage2_last_success_at is not None
+        assert runtime._stage2_snapshot["universe_count"] == 2
+
+    run(exercise())
