@@ -328,11 +328,12 @@ class AutonomousPaperRuntime:
                 item["result"]["demo_execution"] = {
                     "status": "CANCELLED_NOT_SUBMITTED", "reason": reason,
                 }
+                self._execution_symbols_inflight.discard(item["symbol"])
                 self._last_decisions_by_symbol[item["symbol"]] = item["result"]
                 self._queue_decision_persistence([item["result"]])
             finally:
                 self._execution_queue.task_done()
-        self._execution_symbols_inflight.clear()
+        self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
 
     def _enqueue_stage4_execution(self, candidate, result):
         """Bounded, idempotent per-symbol handoff; never blocks Stage 3."""
