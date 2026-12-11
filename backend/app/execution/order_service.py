@@ -1343,7 +1343,7 @@ class DemoOrderService:
                 exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
                 status = str(exchange_order.get("status") or "").upper()
                 exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
-                if not exchange_id or status not in {"CANCELED", "EXPIRED", "FILLED", "FINISHED", "REJECTED"}:
+                if not exchange_id or status not in {"CANCELED", "EXPIRED", "FILLED", "FINISHED", "REJECTED", "TRIGGERED"}:
                     raise OrderRejected("External-close protective order is not in an exchange-confirmed terminal state.")
                 self.reconcile_protection(
                     item["protection_id"],
