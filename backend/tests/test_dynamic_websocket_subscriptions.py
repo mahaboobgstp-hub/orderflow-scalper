@@ -92,6 +92,10 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(unsubscribe["method"], "UNSUBSCRIBE")
             self.assertIn(f"{second.lower()}@depth@100ms", unsubscribe["params"])
             self.assertEqual(len(connect_calls), 1, "membership changes must not reconnect the shared socket")
+            status = feeder.status()
+            self.assertEqual(status["subscription_commands"], 2)
+            self.assertEqual(status["subscription_acknowledgements"], 2)
+            self.assertEqual(status["subscription_errors"], 0)
             await feeder.stop()
 
     async def test_rejected_subscription_ack_forces_reconnect_with_desired_membership(self):
