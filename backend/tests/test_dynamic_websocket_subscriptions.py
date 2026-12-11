@@ -30,6 +30,8 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         await feeder.set_symbols([first])
         task_before = feeder._group_tasks[group_id]
         await started.wait()
+        initial = await asyncio.wait_for(received.get(), timeout=1)
+        self.assertEqual(initial, (group_id, [first]))
         await feeder.set_symbols([first, second])
         task_after = feeder._group_tasks[group_id]
 
