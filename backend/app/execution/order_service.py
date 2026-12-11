@@ -6,7 +6,7 @@ import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
 
-from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError, BinanceDemoOrderNotFound
 from app.execution.risk_ledger import RiskLimits, ReservationRejected, SQLiteRiskLedger
 
 
@@ -1346,8 +1346,25 @@ class DemoOrderService:
                 raise OrderRejected("Binance entry trade quantity does not match its durable reservation quantity.")
 
         exit_trades = [trade for trade in trades if str(trade.get("orderId")) not in entry_order_ids]
-        if not exit_trades or any(trade_side(trade) == entry_side for trade in exit_trades):
-            raise OrderRejected("Closing trade evidence is missing or includes unexpected same-direction trades.")
+        same_direction_trades = [
+            trade for trade in exit_trades if trade_side(trade) == entry_side
+        ]
+        if not exit_trades:
+            raise OrderRejected("Closing trade evidence is missing from Binance's complete trade-history window.")
+        if same_direction_trades:
+            unattributed_orders = sorted({
+                str(trade.get("orderId") or "MISSING_ORDER_ID")
+                for trade in same_direction_trades
+            })
+            unattributed_trade_ids = sorted({
+                str(trade.get("id") or "MISSING_TRADE_ID")
+                for trade in same_direction_trades
+            })
+            raise OrderRejected(
+                "Unattributed same-direction Binance trades prevent safe FIFO close attribution; "
+                f"order_ids={unattributed_orders}; trade_ids={unattributed_trade_ids}. "
+                "The lifecycle will not assign these fills to a known reservation."
+            )
         exit_qty = sum((self._decimal(trade.get("qty"), "closing trade quantity") for trade in exit_trades), Decimal("0"))
         aggregate_filled = sum((
             self._decimal(item.get("filled_quantity", 0), "durable filled quantity")
@@ -1388,7 +1405,42 @@ class DemoOrderService:
             key = str(lot["idempotency_key"])
             protection = self.risk_ledger.protection_status(key)
             for item in protection.get("orders", []):
-                exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
+                try:
+                    exchange_order = await self.client.get_order(
+                        symbol=symbol, client_order_id=item["client_order_id"]
+                    )
+                except BinanceDemoOrderNotFound as missing_order:
+                    # Absence is actionable only after the caller has already
+                    # proven a flat symbol, zero standard+Algo open orders, and
+                    # complete exit trades exactly covering the durable lots.
+                    # Also require the protection to be young enough that
+                    # Binance's retention rules cannot explain a missing row.
+                    created_ms = int(item.get("created_ms") or 0)
+                    age_ms = ts - created_ms
+                    if created_ms <= 0 or age_ms < 0 or age_ms > 3 * 24 * 60 * 60 * 1000:
+                        raise OrderRejected(
+                            "Protective order is absent from retained Algo history, but its age is outside "
+                            "the conclusive absence window; reservation remains unresolved."
+                        ) from missing_order
+                    if str(item.get("status") or "").upper() not in {"PLANNED", "SUBMITTED", "UNKNOWN"}:
+                        raise OrderRejected(
+                            "A previously CONFIRMED protective order is absent from Binance history; "
+                            "the exchange/ledger contradiction requires investigation."
+                        ) from missing_order
+                    self.mark_protection_failed(
+                        item["protection_id"],
+                        reason=(
+                            "EXCHANGE_ORDER_ABSENT_AFTER_COMPLETE_ALGO_HISTORY;"
+                            "SYMBOL_FLAT;NO_OPEN_STANDARD_OR_ALGO_ORDERS;"
+                            "COMPLETE_EXIT_TRADE_EVIDENCE"
+                        ),
+                        now_ms=ts,
+                    )
+                    logger.warning(
+                        "Protective order reconciled absent after flat-position proof: symbol=%s protection_id=%s client_order_id=%s",
+                        symbol, item["protection_id"], item["client_order_id"],
+                    )
+                    continue
                 status = str(exchange_order.get("status") or "").upper()
                 exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
                 if not exchange_id or status not in {"CANCELED", "EXPIRED", "FILLED", "FINISHED", "REJECTED", "TRIGGERED"}:
