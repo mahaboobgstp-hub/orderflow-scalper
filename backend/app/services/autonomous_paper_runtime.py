@@ -58,6 +58,9 @@ class AutonomousPaperRuntime:
         self._stage2_last_duration_seconds = None
         self._stage1_error = None
         self._stage2_error = None
+        self._stage3_symbol_locks = {}
+        self._stage3_evaluated_event_count = 0
+        self._stage3_last_event_at = None
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
         """Return true immediately when Stage 2 eligibility changes."""
@@ -148,7 +151,7 @@ class AutonomousPaperRuntime:
                     "last_success_at": self._stage2_last_success_at,
                     "next_scan_at": (time.time() + max(0.0, self._stage2_next_due_monotonic - time.monotonic())) if self._stage2_last_success_at else None,
                     "duration_seconds": self._stage2_last_duration_seconds, "error": self._stage2_error},
-                "stage3_decision_interval_seconds": 30,
+                "stage3_decision_interval_seconds": 30, "stage3_trigger_mode": "SYNCHRONIZED_PER_SYMBOL_WEBSOCKET_EVENTS_WITH_30S_FALLBACK", "stage3_events_evaluated": self._stage3_evaluated_event_count, "stage3_last_event_at": self._stage3_last_event_at,
                 "stage4_execution": "IMMEDIATE_EVENT_HANDOFF",
             },
             "last_error":self._last_error,
@@ -221,6 +224,7 @@ class AutonomousPaperRuntime:
         self._discard_pending_stage4("New operator session started; old in-memory signals are not replayed")
         self._running=True; self._paused=False; self._started_at=time.time()
         self._stage_task=asyncio.create_task(self._stage_refresh_loop())
+        self._stage3_event_task=asyncio.create_task(self._stage3_event_loop())
         self._execution_worker_task=asyncio.create_task(self._execution_worker())
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
@@ -266,6 +270,7 @@ class AutonomousPaperRuntime:
         self._stop_reason = None
         self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
+        self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
         self._execution_worker_task = asyncio.create_task(self._execution_worker())
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
@@ -398,6 +403,85 @@ class AutonomousPaperRuntime:
                     logger.exception("Stage 2 refresh failed; retaining last-known-good eligibility snapshot")
             await asyncio.sleep(15.0 if self._stage1_error or self._stage2_error else 2.0)
 
+    async def _stage3_event_loop(self):
+        """Evaluate each symbol as soon as its own synchronized book advances."""
+        semaphore = asyncio.Semaphore(max(1, int(self.config.get("stage3_max_concurrent_symbols", 8))))
+        async def evaluate_update(update):
+            symbol = str(update.get("symbol", "")).upper()
+            if not symbol or not self._running or self._paused:
+                return
+            lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
+            if lock.locked():
+                return
+            async with lock, semaphore:
+                snapshot = self._stage2_snapshot
+                if not isinstance(snapshot, dict):
+                    return
+                market = next((row for row in snapshot.get("markets", []) if str(row.get("symbol", "")).upper() == symbol), None)
+                if not isinstance(market, dict):
+                    return
+                book = self.market_data.get_book("binance", symbol) if self.market_data else None
+                if not isinstance(book, dict) or book.get("synchronized") is not True or book.get("stale") is not False or book.get("integrity_error"):
+                    return
+                scan_id = uuid.uuid4().hex
+                received_ms = book.get("received_timestamp_ms")
+                if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
+                    return
+                evidence = self._capture_cycle_evidence([symbol], scan_id, max(0, int(received_ms) - 1))
+                evidence_snapshot = evidence["snapshots"].get(symbol)
+                if not evidence_snapshot or evidence_snapshot.get("provenance", {}).get("book_update_id") != book.get("sequence"):
+                    return
+                breadth = snapshot.get("market_breadth")
+                broader = {**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"} if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None
+                demo_risk_snapshot = None
+                if self.demo_account_provider is not None:
+                    try:
+                        demo_risk_snapshot = await self.demo_account_provider()
+                    except Exception as exc:
+                        self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
+                        return
+                result = self._evaluate_symbol(market, broader, evidence_snapshot, demo_risk_snapshot=demo_risk_snapshot)
+                if not result:
+                    return
+                result["market_evidence"]["scan_id"] = scan_id if isinstance(result.get("market_evidence"), dict) else scan_id
+                result["demo_execution"] = {"status": "PENDING", "reason": "Stage 3 WebSocket event qualified; Stage 4 handoff pending"}
+                self._last_decisions_by_symbol[symbol] = result
+                self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
+                candidate = (result.get("signal_to_trade") or {}).get("candidate")
+                if (self.demo_execution_callback and self.config.get("demo_auto_execution_enabled") is True
+                    and isinstance(candidate, dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
+                    self._enqueue_stage4_execution(candidate, result)
+                else:
+                    result["demo_execution"] = {"status": "NOT_ATTEMPTED", "reason": "Demo auto-execution is not enabled or candidate is not eligible"}
+                self._stage3_evaluated_event_count += 1
+                self._stage3_last_event_at = time.time()
+                self._queue_decision_persistence([result])
+
+        while self._running:
+            if not self.feeder or not hasattr(self.feeder, "next_book_update"):
+                await asyncio.sleep(1.0)
+                continue
+            try:
+                update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=30.0)
+                latest = {str(update.get("symbol", "")).upper(): update}
+                # Drain pending notifications and retain only the newest update per symbol.
+                while True:
+                    try:
+                        queued = self.feeder._book_update_queue.get_nowait()
+                        latest[str(queued.get("symbol", "")).upper()] = queued
+                        self.feeder._book_update_queue.task_done()
+                    except asyncio.QueueEmpty:
+                        break
+                await asyncio.gather(*(evaluate_update(item) for item in latest.values()), return_exceptions=True)
+            except asyncio.TimeoutError:
+                # The existing 30-second scan remains the fallback supervisor.
+                continue
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._last_error = f"Stage 3 event evaluation: {type(exc).__name__}: {str(exc)[:160]}"
+                logger.exception("Stage 3 per-symbol event evaluation failed")
+
     async def _supervise_loop(self):
         """Keep the selected session alive if a scan-cycle task exits unexpectedly."""
         while self._running:
@@ -428,8 +512,8 @@ class AutonomousPaperRuntime:
         self._running=False; self._paused=False
         self._run_deadline_monotonic=None; self._run_expires_at=None
         self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
-        tasks=[self._task,self._stage_task,self._execution_worker_task]
-        self._task=None; self._stage_task=None; self._execution_worker_task=None
+        tasks=[self._task,self._stage_task,self._stage3_event_task,self._execution_worker_task]
+        self._task=None; self._stage_task=None; self._stage3_event_task=None; self._execution_worker_task=None
         for task in tasks:
             if task and task is not asyncio.current_task():
                 task.cancel()
