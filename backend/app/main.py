@@ -600,67 +600,104 @@ async def lifespan(app: FastAPI):
     validation_session=ControlledPaperSession({"enabled":False}); app.state.controlled_paper_session=validation_session
     decision_engine=NineLayerDecisionEngine(operator_control_state["config"]); app.state.nine_layer_decision_engine=decision_engine
 
-    async def load_binance_demo_runtime_risk_snapshot():
-        """Read authenticated Demo account/positions plus durable risk-ledger state once per scan."""
-        if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
+    async def load_binance_runtime_risk_snapshot(environment: str):
+        """Read the selected authenticated Binance account and its own durable risk ledger."""
+        selected = str(environment or "").strip().upper()
+        if selected == "DEMO":
+            service = app.state.demo_order_service
+            ledger = app.state.demo_risk_ledger
+            storage_ready = app.state.demo_risk_storage_ready
+            storage_provider = app.state.demo_risk_storage_provider
+        elif selected == "LIVE":
+            service = app.state.live_order_service
+            ledger = app.state.live_risk_ledger
+            storage_ready = app.state.live_risk_storage_ready
+            storage_provider = app.state.live_risk_storage_provider
+        else:
+            raise RuntimeError("UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT")
+        if not storage_ready or ledger is None or service is None:
+            raise RuntimeError(f"VERIFIED_BINANCE_{selected}_RISK_LEDGER_AND_CLIENT_REQUIRED")
+        if selected == "DEMO" and storage_provider != "supabase_postgres":
             raise RuntimeError("VERIFIED_BINANCE_DEMO_RISK_LEDGER_REQUIRED")
-        client=app.state.demo_order_service.client
-        account=await client.get_account()
-        exchange_positions=await client.get_position_risk()
-        ledger_state=await asyncio.to_thread(app.state.demo_risk_ledger.status)
-        reservations=ledger_state.get("reservations",[]) if isinstance(ledger_state,dict) else []
-        closed_rows=ledger_state.get("closed_trades",[]) if isinstance(ledger_state,dict) else []
-        closed_rows=sorted((row for row in closed_rows if isinstance(row,dict)),key=lambda row:int(row.get("closed_ms") or 0))
-        active_by_symbol={}
+        if selected == "LIVE" and storage_provider != "supabase_live_prefixed_postgres":
+            raise RuntimeError("VERIFIED_BINANCE_LIVE_RISK_LEDGER_REQUIRED")
+
+        client = service.client
+        account = await client.get_account()
+        exchange_positions = await client.get_position_risk()
+        ledger_state = await asyncio.to_thread(ledger.status)
+        reservations = ledger_state.get("reservations", []) if isinstance(ledger_state, dict) else []
+        closed_rows = ledger_state.get("closed_trades", []) if isinstance(ledger_state, dict) else []
+        closed_rows = sorted(
+            (row for row in closed_rows if isinstance(row, dict)),
+            key=lambda row: int(row.get("closed_ms") or 0),
+        )
+        active_by_symbol = {}
         for row in reservations:
-            if isinstance(row,dict):
-                active_by_symbol.setdefault(str(row.get("symbol","")).upper(),[]).append(row)
-        positions={}
+            if isinstance(row, dict):
+                active_by_symbol.setdefault(str(row.get("symbol", "")).upper(), []).append(row)
+        positions = {}
         for row in exchange_positions:
-            if not isinstance(row,dict):
+            if not isinstance(row, dict):
                 continue
-            symbol=str(row.get("symbol","")).upper()
+            symbol = str(row.get("symbol", "")).upper()
             try:
-                amount=float(row.get("positionAmt",0))
-                entry=float(row.get("entryPrice",0))
-            except (TypeError,ValueError,OverflowError):
+                amount = float(row.get("positionAmt", 0))
+                entry = float(row.get("entryPrice", 0))
+            except (TypeError, ValueError, OverflowError):
                 continue
-            if not math.isfinite(amount) or abs(amount)<=1e-12:
+            if not math.isfinite(amount) or abs(amount) <= 1e-12:
                 continue
-            reservations_for_symbol=active_by_symbol.get(symbol,[])
-            reservation=next((x for x in reversed(reservations_for_symbol) if str(x.get("status","")).upper() in {"OPEN","PARTIAL"}),None)
+            reservations_for_symbol = active_by_symbol.get(symbol, [])
+            reservation = next(
+                (item for item in reversed(reservations_for_symbol)
+                 if str(item.get("status", "")).upper() in {"OPEN", "PARTIAL"}),
+                None,
+            )
             try:
-                stop=float(reservation.get("stop_loss_price",0)) if reservation else 0.0
-            except (TypeError,ValueError,OverflowError):
-                stop=0.0
-            positions[symbol]={
-                "entry_price":entry,"stop_loss_price":stop,"quantity":abs(amount),
-                "side":"long" if amount>0 else "short",
+                stop = float(reservation.get("stop_loss_price", 0)) if reservation else 0.0
+            except (TypeError, ValueError, OverflowError):
+                stop = 0.0
+            positions[symbol] = {
+                "entry_price": entry, "stop_loss_price": stop, "quantity": abs(amount),
+                "side": "long" if amount > 0 else "short",
             }
-        closed_trades=[]
-        orders=[]
+        closed_trades = []
+        orders = []
         for row in closed_rows:
-            if not isinstance(row,dict):
+            if not isinstance(row, dict):
                 continue
-            closed_ms=row.get("closed_ms")
-            closed_trades.append({"net_pnl":row.get("net_pnl"),"closed_at_ms":closed_ms})
-            orders.append({"status":"FILLED","created_at_ms":closed_ms,"symbol":str(row.get("symbol","")).upper()})
+            closed_ms = row.get("closed_ms")
+            closed_trades.append({"net_pnl": row.get("net_pnl"), "closed_at_ms": closed_ms})
+            orders.append({"status": "FILLED", "created_at_ms": closed_ms, "symbol": str(row.get("symbol", "")).upper()})
         for row in reservations:
-            if not isinstance(row,dict):
+            if not isinstance(row, dict):
                 continue
-            orders.append({"status":str(row.get("status","")).upper(),"created_at_ms":row.get("created_ms"),"symbol":str(row.get("symbol","")).upper(),"side":str(row.get("side","")).upper()})
-        wallet=float(account.get("totalWalletBalance",0))
-        margin=float(account.get("totalMarginBalance",wallet))
-        equity=margin if math.isfinite(margin) and margin>0 else wallet
-        if not math.isfinite(equity) or equity<=0 or not math.isfinite(wallet) or wallet<=0:
-            raise RuntimeError("BINANCE_DEMO_EQUITY_UNAVAILABLE")
+            orders.append({
+                "status": str(row.get("status", "")).upper(),
+                "created_at_ms": row.get("created_ms"),
+                "symbol": str(row.get("symbol", "")).upper(),
+                "side": str(row.get("side", "")).upper(),
+            })
+        wallet = float(account.get("totalWalletBalance", 0))
+        margin = float(account.get("totalMarginBalance", wallet))
+        equity = margin if math.isfinite(margin) and margin > 0 else wallet
+        if not math.isfinite(equity) or equity <= 0 or not math.isfinite(wallet) or wallet <= 0:
+            raise RuntimeError(f"BINANCE_{selected}_EQUITY_UNAVAILABLE")
         return {
-            "account_equity":equity,"risk_limit_basis_equity":wallet,
-            "positions":positions,"closed_trades":closed_trades,"orders":orders,
-            "fee_rate":0.0004,"observed_at_ms":int(time.time()*1000),
+            "account_equity": equity, "risk_limit_basis_equity": wallet,
+            "positions": positions, "closed_trades": closed_trades, "orders": orders,
+            "fee_rate": 0.0004, "observed_at_ms": int(time.time() * 1000),
+            "environment": selected,
         }
 
-    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot); app.state.autonomous_paper_runtime=runtime
+    async def load_binance_demo_runtime_risk_snapshot():
+        return await load_binance_runtime_risk_snapshot("DEMO")
+
+    async def load_binance_live_runtime_risk_snapshot():
+        return await load_binance_runtime_risk_snapshot("LIVE")
+
+    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot,live_account_provider=load_binance_live_runtime_risk_snapshot); app.state.autonomous_paper_runtime=runtime
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
@@ -668,6 +705,12 @@ async def lifespan(app: FastAPI):
     runtime.demo_risk_storage_ready=app.state.demo_risk_storage_ready
     runtime.demo_execution_server_enabled=bool(settings.execution_enabled)
     runtime.demo_risk_reconciliation=app.state.demo_risk_reconciliation
+    runtime.live_risk_ledger=app.state.live_risk_ledger
+    runtime.live_user_stream_monitor=app.state.live_user_data_monitor
+    runtime.live_risk_storage_ready=app.state.live_risk_storage_ready
+    runtime.live_execution_server_enabled=app.state.live_server_execution_enabled
+    runtime.live_risk_reconciliation=app.state.live_risk_reconciliation
+    runtime.live_execution_router_ready=False
     set_runtime(runtime)
     callback=lambda exchange,payload: engine.process(exchange,payload)
     manager=ExchangeConnectionManager([
