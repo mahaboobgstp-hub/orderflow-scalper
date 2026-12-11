@@ -42,6 +42,19 @@ class AutonomousPaperRuntime:
         self._feed_subscription_refresh_seconds=900.0
         self._last_feed_subscription_refresh_monotonic=None
         self._feed_subscription_symbols=()
+        # Independent stage clocks: a slow Stage 3 cycle never shifts Stage 1/2 deadlines.
+        self._stage1_interval_seconds = 3 * 60 * 60
+        self._stage2_interval_seconds = 3 * 60
+        self._stage1_universe = None
+        self._stage2_snapshot = None
+        self._stage1_last_success_at = None
+        self._stage2_last_success_at = None
+        self._stage1_next_due_monotonic = 0.0
+        self._stage2_next_due_monotonic = 0.0
+        self._stage1_last_duration_seconds = None
+        self._stage2_last_duration_seconds = None
+        self._stage1_error = None
+        self._stage2_error = None
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
         """Avoid tearing down healthy combined sockets on every scanner shortlist change."""
@@ -49,8 +62,9 @@ class AutonomousPaperRuntime:
         desired = tuple(sorted(set(symbols)))
         if desired == self._feed_subscription_symbols:
             return False
-        last_refresh = self._last_feed_subscription_refresh_monotonic
-        return last_refresh is None or now_monotonic - last_refresh >= self._feed_subscription_refresh_seconds
+        # Apply membership changes immediately; the feeder retains unchanged
+        # symbol streams and only reconfigures affected WebSocket groups.
+        return True
 
     def _demo_risk_status(self):
         ledger = getattr(self, "demo_risk_ledger", None)
@@ -123,7 +137,22 @@ class AutonomousPaperRuntime:
             "scan_progress":dict(self._scan_progress) if isinstance(self._scan_progress,dict) else None,
             "scan_duration_seconds":self._scan_duration_seconds,
             "last_scan_duration_seconds":self._last_scan_duration_seconds,
-            "scanner_interval_seconds":max(5,int(self.config.get("scanner_interval_seconds",30))),
+            "scanner_interval_seconds":30,
+            "pipeline": {
+                "stage1_universe": {"interval_seconds": self._stage1_interval_seconds,
+                    "count": int((self._stage1_universe or {}).get("count", 0)),
+                    "last_success_at": self._stage1_last_success_at,
+                    "next_scan_at": (time.time() + max(0.0, self._stage1_next_due_monotonic - time.monotonic())) if self._stage1_last_success_at else None,
+                    "duration_seconds": self._stage1_last_duration_seconds, "error": self._stage1_error},
+                "stage2_eligibility": {"interval_seconds": self._stage2_interval_seconds,
+                    "count": len((self._stage2_snapshot or {}).get("markets", [])),
+                    "universe_count": int((self._stage2_snapshot or {}).get("universe_count", 0)),
+                    "last_success_at": self._stage2_last_success_at,
+                    "next_scan_at": (time.time() + max(0.0, self._stage2_next_due_monotonic - time.monotonic())) if self._stage2_last_success_at else None,
+                    "duration_seconds": self._stage2_last_duration_seconds, "error": self._stage2_error},
+                "stage3_decision_interval_seconds": 30,
+                "stage4_execution": "IMMEDIATE_EVENT_HANDOFF",
+            },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
@@ -627,7 +656,39 @@ class AutonomousPaperRuntime:
                 try:
                     if hasattr(self.scanner,"min_quote_volume_usdt"):
                         self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
-                    scan=await self.scanner.scan(limit=None,include_rejected=False)
+                    # Stage 1 and Stage 2 own independent clocks. A late Stage 3
+                    # evaluation cannot postpone either refresh. Failed refreshes retain
+                    # the last known-good snapshot and are retried on the next loop.
+                    if self._stage1_universe is None or time.monotonic() >= self._stage1_next_due_monotonic:
+                        stage_started = time.monotonic()
+                        try:
+                            universe = await self.scanner.discover_universe()
+                            self._stage1_universe = universe
+                            self._stage1_last_success_at = time.time()
+                            self._stage1_next_due_monotonic = time.monotonic() + self._stage1_interval_seconds
+                            self._stage1_last_duration_seconds = round(time.monotonic() - stage_started, 3)
+                            self._stage1_error = None
+                        except Exception as stage_exc:
+                            self._stage1_error = f"{type(stage_exc).__name__}: {str(stage_exc)[:180]}"
+                            logger.exception("Stage 1 universe refresh failed; retaining last known-good universe")
+                            if self._stage1_universe is None:
+                                raise
+                    if self._stage2_snapshot is None or time.monotonic() >= self._stage2_next_due_monotonic:
+                        stage_started = time.monotonic()
+                        try:
+                            eligibility = await self.scanner.filter_universe(self._stage1_universe)
+                            self._stage2_snapshot = eligibility
+                            self._stage2_last_success_at = time.time()
+                            self._stage2_next_due_monotonic = time.monotonic() + self._stage2_interval_seconds
+                            self._stage2_last_duration_seconds = round(time.monotonic() - stage_started, 3)
+                            self._stage2_error = None
+                        except Exception as stage_exc:
+                            self._stage2_error = f"{type(stage_exc).__name__}: {str(stage_exc)[:180]}"
+                            logger.exception("Stage 2 eligibility refresh failed; retaining last known-good eligibility snapshot")
+                            if self._stage2_snapshot is None:
+                                raise
+                    scan = dict(self._stage2_snapshot)
+                    scan["scanned_at_ms"] = int((self._stage2_last_success_at or time.time()) * 1000)
                     scan_id = uuid.uuid4().hex
                     scan_started_at_ms = int(self._scan_started_at * 1000)
                     market_snapshot_at_ms = int(time.time() * 1000)
