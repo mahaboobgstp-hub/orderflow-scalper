@@ -1712,7 +1712,9 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
         min_rr = float(config.get("min_risk_reward", 1.0))
         if not math.isfinite(rr) or rr < min_rr:
             raise HTTPException(status_code=422, detail=f"Risk/reward {rr:.3f} is below configured minimum {min_rr:.3f}.")
-        max_leverage = 20  # Manual research ceiling; Binance bracket remains authoritative.
+        max_leverage = min(5, max(1, int(operator_control_state["config"].get("max_leverage", 5)))) if is_live else 20  # Live is capped at 5x until separately certified.
+        if is_live and int(request.leverage) > max_leverage:
+            raise HTTPException(status_code=422, detail=f"Live leverage is limited to {max_leverage}x during initial rollout.")
         requested_leverage = min(int(request.leverage), max_leverage, int(bracket.get("max_leverage", 1)))
         if requested_leverage < 1:
             raise HTTPException(status_code=422, detail="No valid leverage is available for this symbol/notional tier.")
