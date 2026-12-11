@@ -245,7 +245,7 @@ async def test_flat_close_persists_binance_exit_fills_and_allocations_before_rec
     now = int(time.time() * 1000)
     ledger = SQLiteRiskLedger(str(tmp_path / "external-close-exit-ledger.sqlite3"))
     _initialize_test_ledger(ledger, now)
-    entry_order_id = "entry-external-close"
+    entry_order_id = "entry-entry-external-close"
     trades = [
         {
             "id": 501, "orderId": entry_order_id, "buyer": True,
