@@ -1365,18 +1365,49 @@ class DemoOrderService:
             # an unexplained same-direction fill is an add-on entry, a duplicate,
             # or an exchange-side adjustment without logging signed requests,
             # credentials, or the complete account payload.
-            unattributed_trade_evidence = [{
-                "order_id": str(trade.get("orderId") or ""),
-                "trade_id": str(trade.get("id") or ""),
-                "buyer": trade.get("buyer"),
-                "quantity": str(trade.get("qty") or ""),
-                "price": str(trade.get("price") or ""),
-                "quote_quantity": str(trade.get("quoteQty") or ""),
-                "trade_time_ms": str(trade.get("time") or ""),
-                "position_side": str(trade.get("positionSide") or "BOTH").upper(),
-                "realized_pnl": str(trade.get("realizedPnl") or "0"),
-                "commission": str(trade.get("commission") or "0"),
-            } for trade in same_direction_trades[:10]]
+            unattributed_trade_evidence = []
+            for trade in same_direction_trades[:10]:
+                order_id = str(trade.get("orderId") or "")
+                order_evidence = {}
+                if order_id:
+                    try:
+                        exchange_order = await self.client.get_order(symbol=symbol, order_id=order_id)
+                        order_evidence = {
+                            "client_order_id": str(exchange_order.get("clientOrderId") or ""),
+                            "order_type": str(exchange_order.get("type") or "").upper(),
+                            "order_status": str(exchange_order.get("status") or "").upper(),
+                            "original_quantity": str(exchange_order.get("origQty") or ""),
+                            "executed_quantity": str(exchange_order.get("executedQty") or ""),
+                            "reduce_only": bool(exchange_order.get("reduceOnly", False)),
+                            "close_position": bool(exchange_order.get("closePosition", False)),
+                            "order_time_ms": str(exchange_order.get("time") or exchange_order.get("updateTime") or ""),
+                        }
+                    except Exception as lookup_error:
+                        order_evidence = {"order_lookup_error": type(lookup_error).__name__}
+                evidence = {
+                    "order_id": order_id,
+                    "trade_id": str(trade.get("id") or ""),
+                    "buyer": trade.get("buyer"),
+                    "quantity": str(trade.get("qty") or ""),
+                    "price": str(trade.get("price") or ""),
+                    "quote_quantity": str(trade.get("quoteQty") or ""),
+                    "trade_time_ms": str(trade.get("time") or ""),
+                    "position_side": str(trade.get("positionSide") or "BOTH").upper(),
+                    "realized_pnl": str(trade.get("realizedPnl") or "0"),
+                    "commission": str(trade.get("commission") or "0"),
+                    "order": order_evidence,
+                }
+                unattributed_trade_evidence.append(evidence)
+                logger.warning(
+                    "Unattributed Binance fill detail symbol=%s order_id=%s trade_id=%s qty=%s price=%s buyer=%s position_side=%s client_order_id=%s order_type=%s order_status=%s reduce_only=%s",
+                    symbol, order_id, str(trade.get("id") or ""),
+                    str(trade.get("qty") or ""), str(trade.get("price") or ""),
+                    str(trade.get("buyer")), str(trade.get("positionSide") or "BOTH"),
+                    str(order_evidence.get("client_order_id") or ""),
+                    str(order_evidence.get("order_type") or ""),
+                    str(order_evidence.get("order_status") or ""),
+                    str(order_evidence.get("reduce_only", "")),
+                )
             raise OrderRejected(
                 "Unattributed same-direction Binance trades prevent safe FIFO close attribution; "
                 f"order_ids={unattributed_orders}; trade_ids={unattributed_trade_ids}; "
