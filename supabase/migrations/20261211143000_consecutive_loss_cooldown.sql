@@ -49,6 +49,22 @@ end; $$;
 
 -- Never let a generic operator activation/reset accidentally retain or create a
 -- timed cooldown. Only the closed-trade trigger may start this specific lock.
+-- The persistent switch itself enforces the consecutive-loss lock. Remove the
+-- old permanent reservation-level check so a valid expiry/early release really
+-- permits entries again; daily loss and all other reservation gates stay intact.
+do $migration$
+declare
+ v_def text;
+ v_old text := '  if v_mode <> ''MANUAL_DEMO'' and v_consecutive>=v_max_losses then raise exception ''CONSECUTIVE_LOSS_LIMIT_REACHED''; end if;';
+ v_new text := '  -- Consecutive-loss blocking is enforced by the persistent cooldown lock.';
+begin
+ v_def := pg_get_functiondef('public.execution_risk_reserve_entry(jsonb)'::regprocedure);
+ if position(v_old in v_def)=0 then raise exception 'CONSECUTIVE_LOSS_RESERVATION_GATE_NOT_FOUND'; end if;
+ v_def := replace(v_def,v_old,v_new);
+ execute v_def;
+end;
+$migration$;
+
 create or replace function public.execution_risk_clear_stale_cooldown_fields()
 returns trigger language plpgsql security invoker set search_path=''
 as $$
