@@ -156,3 +156,106 @@ async def test_reconcile_fully_allocated_open_lot_after_restart(tmp_path):
     assert refreshed["status"] == "CLOSED"
     assert refreshed["remaining_quantity"] == pytest.approx(0)
     assert ledger.status()["active_reservations"] == 0
+
+
+
+@pytest.mark.asyncio
+async def test_missing_algo_protection_is_recorded_only_after_flat_and_full_exit_proof(tmp_path):
+    from app.execution.binance_demo_client import BinanceDemoOrderNotFound
+
+    now_ms = int(time.time() * 1000)
+
+    class MissingProtectionClient(FlatAfterManualCloseDemoClient):
+        async def get_order(self, *, symbol, client_order_id=None, order_id=None):
+            raise BinanceDemoOrderNotFound(
+                f"No standard or conditional Algo order exists for {symbol} ({client_order_id})."
+            )
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "missing-protection-flat.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    client = MissingProtectionClient()
+    client.get_user_trades = lambda **kwargs: None
+    async def fixed_trades(**kwargs):
+        return [
+            {"id": 101, "orderId": "entry-missing-protection", "qty": "2", "price": "100",
+             "time": now_ms + 1, "positionSide": "BOTH", "buyer": True,
+             "realizedPnl": "0", "commission": "0"},
+            {"id": 102, "orderId": "close-missing-protection", "qty": "2", "price": "99",
+             "time": now_ms + 2, "positionSide": "BOTH", "buyer": False,
+             "realizedPnl": "-2", "commission": "0"},
+        ]
+    client.get_user_trades = fixed_trades
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="missing-protection-flat",
+        client_order_id="missing-protection-entry",
+        symbol="TESTUSDT", side="BUY", quantity=2,
+        entry_price=100, stop_loss_price=99, leverage=1, equity=1000,
+        fee_rate=0, now_ms=now_ms,
+    )
+    service.mark_entry_submitted("missing-protection-flat", "entry-missing-protection", now_ms=now_ms + 1)
+    service.record_entry_fill(
+        "missing-protection-flat", fill_id="missing-protection-entry-fill",
+        quantity=2, notional=200, order_id="entry-missing-protection", now_ms=now_ms + 2,
+    )
+    service.register_protection(
+        "missing-protection-flat", role="STOP_LOSS", side="SELL",
+        trigger_price=99, client_order_id="missing-protection-stop", now_ms=now_ms + 3,
+    )
+    service.mark_protection_unknown("missing-protection-flat:STOP_LOSS", now_ms=now_ms + 4)
+    ledger.record_exit_trade(
+        trade_id="102", symbol="TESTUSDT", closing_side="SELL", quantity=2,
+        price=99, realized_pnl=-2, commission=0, trade_time_ms=now_ms + 2,
+        history_complete=True, position_side="BOTH",
+        order_id="close-missing-protection", now_ms=now_ms + 5,
+    )
+
+    result = await service._reconcile_external_flattened_position(
+        ledger.get_reservation("missing-protection-flat"), now_ms=now_ms + 10
+    )
+
+    assert result["status"] == "CLOSED"
+    protection = ledger.protection_status("missing-protection-flat")["orders"][0]
+    assert protection["status"] == "FAILED"
+    assert "EXCHANGE_ORDER_ABSENT_AFTER_COMPLETE_ALGO_HISTORY" in protection["failure_reason"]
+    assert ledger.get_reservation("missing-protection-flat")["status"] == "CLOSED"
+
+
+@pytest.mark.asyncio
+async def test_unattributed_same_direction_trade_is_reported_and_never_allocated(tmp_path):
+    now_ms = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "unattributed-same-direction.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+
+    class UnattributedTradeClient(FlatAfterManualCloseDemoClient):
+        async def get_user_trades(self, **kwargs):
+            return [
+                {"id": 201, "orderId": "entry-known", "qty": "2", "price": "100",
+                 "time": now_ms + 1, "positionSide": "BOTH", "buyer": True,
+                 "realizedPnl": "0", "commission": "0"},
+                {"id": 202, "orderId": "entry-untracked", "qty": "0.5", "price": "101",
+                 "time": now_ms + 2, "positionSide": "BOTH", "buyer": True,
+                 "realizedPnl": "0", "commission": "0"},
+                {"id": 203, "orderId": "close-known", "qty": "2", "price": "99",
+                 "time": now_ms + 3, "positionSide": "BOTH", "buyer": False,
+                 "realizedPnl": "-2", "commission": "0"},
+            ]
+
+    service = DemoOrderService(client=UnattributedTradeClient(), risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="known-lot", client_order_id="known-entry-client",
+        symbol="TESTUSDT", side="BUY", quantity=2, entry_price=100,
+        stop_loss_price=99, leverage=1, equity=1000, fee_rate=0, now_ms=now_ms,
+    )
+    service.mark_entry_submitted("known-lot", "entry-known", now_ms=now_ms + 1)
+    service.record_entry_fill(
+        "known-lot", fill_id="known-entry-fill", quantity=2, notional=200,
+        order_id="entry-known", now_ms=now_ms + 2,
+    )
+
+    with pytest.raises(OrderRejected, match="entry-untracked"):
+        await service._reconcile_external_flattened_position(
+            ledger.get_reservation("known-lot"), now_ms=now_ms + 10
+        )
+    assert ledger.get_reservation("known-lot")["status"] == "OPEN"
+    assert ledger.get_exit_allocations() == []

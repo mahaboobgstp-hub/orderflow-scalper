@@ -15,6 +15,12 @@ class BinanceDemoError(RuntimeError):
     pass
 
 
+class BinanceDemoOrderNotFound(BinanceDemoError):
+    """Raised only when standard and Algo order history conclusively contain no match."""
+
+    pass
+
+
 class BinanceDemoClient:
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url or settings.binance_base_url).rstrip("/")
@@ -321,11 +327,13 @@ class BinanceDemoClient:
         try:
             return await self._signed_request("GET", "/fapi/v1/order", params)
         except BinanceDemoError as ordinary_error:
-            # Conditional orders moved to Binance Algo Service; try that
-            # namespace only after the ordinary-order lookup misses.
+            # Only Binance's explicit -2013 response is an order miss. Auth,
+            # rate-limit, timestamp and transport failures must never be
+            # reclassified as an absent order.
+            if "-2013" not in str(ordinary_error) or "Order does not exist" not in str(ordinary_error):
+                raise
             try:
-                # Algo Service accepts exactly one identifier. Prefer the
-                # stable clientAlgoId when available; otherwise use algoId.
+                # Conditional orders live in the Algo Service namespace.
                 return await self.get_algo_order(
                     symbol=sym,
                     **(
@@ -334,36 +342,50 @@ class BinanceDemoClient:
                         else {"algo_id": order_id}
                     ),
                 )
-            except BinanceDemoError:
-                # Terminal Algo orders may no longer be available from the
-                # single-order endpoint. Consult the bounded authoritative
-                # history endpoint before treating the protection as missing.
-                if client_order_id is not None:
-                    try:
-                        end_ms = int(time.time() * 1000)
-                        history = await self.get_all_algo_orders(
-                            symbol=sym,
-                            start_time_ms=max(0, end_ms - 7 * 24 * 60 * 60 * 1000),
-                            end_time_ms=end_ms,
-                            limit=1000,
-                        )
-                        if len(history) >= 1000:
-                            raise BinanceDemoError("Algo-order history is truncated; terminal protection cannot be verified.")
-                        matches = [
-                            item for item in history
-                            if str(item.get("clientOrderId") or item.get("clientAlgoId") or "") == client_order_id
-                        ]
-                        if len(matches) == 1:
-                            return matches[0]
-                        if len(matches) > 1:
-                            raise BinanceDemoError("Algo-order history contains duplicate clientAlgoId records.")
-                    except BinanceDemoError:
-                        raise
-                    except Exception as history_error:
-                        raise BinanceDemoError(
-                            "Binance Algo history lookup failed; protection remains unverified."
-                        ) from history_error
-                raise ordinary_error
+            except BinanceDemoError as algo_lookup_error:
+                if "-2013" not in str(algo_lookup_error) or "Order does not exist" not in str(algo_lookup_error):
+                    raise
+                # Binance documents a strictly-less-than-seven-day query
+                # window. A full seven days can be rejected by the endpoint.
+                # Query a complete bounded window and never call an empty or
+                # truncated result proof of absence.
+                end_ms = int(time.time() * 1000)
+                history_window_ms = 7 * 24 * 60 * 60 * 1000 - 60_000
+                start_ms = max(0, end_ms - history_window_ms)
+                try:
+                    history = await self.get_all_algo_orders(
+                        symbol=sym,
+                        start_time_ms=start_ms,
+                        end_time_ms=end_ms,
+                        limit=1000,
+                    )
+                except BinanceDemoError as history_error:
+                    raise BinanceDemoError(
+                        "Binance standard and single Algo lookups missed, but Algo history could not be verified; "
+                        "protection remains unresolved."
+                    ) from history_error
+                if len(history) >= 1000:
+                    raise BinanceDemoError(
+                        "Algo-order history is truncated; terminal protection cannot be verified."
+                    )
+                matches = [
+                    item for item in history
+                    if (
+                        (client_order_id is not None and
+                         str(item.get("clientOrderId") or item.get("clientAlgoId") or "") == client_order_id)
+                        or
+                        (order_id is not None and
+                         str(item.get("orderId") or item.get("algoId") or "") == str(order_id))
+                    )
+                ]
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    raise BinanceDemoError("Algo-order history contains duplicate identifiers; protection remains unverified.")
+                raise BinanceDemoOrderNotFound(
+                    f"No standard or conditional Algo order exists for {sym} "
+                    f"({client_order_id or order_id}) in the complete retained Algo-order history."
+                ) from ordinary_error
 
     async def get_open_algo_orders(self, *, symbol: str | None = None) -> list:
         params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
