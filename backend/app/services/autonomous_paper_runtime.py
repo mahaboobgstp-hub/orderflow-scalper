@@ -61,6 +61,7 @@ class AutonomousPaperRuntime:
         self._stage3_symbol_locks = {}
         self._stage3_evaluated_event_count = 0
         self._stage3_last_event_at = None
+        self._stage3_last_evaluated_update_by_symbol = {}
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
         """Return true immediately when Stage 2 eligibility changes."""
@@ -431,6 +432,8 @@ class AutonomousPaperRuntime:
                 evidence_snapshot = evidence["snapshots"].get(symbol)
                 if not evidence_snapshot or evidence_snapshot.get("provenance", {}).get("book_update_id") != book.get("sequence"):
                     return
+                if self._stage3_last_evaluated_update_by_symbol.get(symbol) == book.get("sequence"):
+                    return
                 breadth = snapshot.get("market_breadth")
                 broader = {**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"} if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None
                 demo_risk_snapshot = None
@@ -443,6 +446,7 @@ class AutonomousPaperRuntime:
                 result = self._evaluate_symbol(market, broader, evidence_snapshot, demo_risk_snapshot=demo_risk_snapshot)
                 if not result:
                     return
+                self._stage3_last_evaluated_update_by_symbol[symbol] = book.get("sequence")
                 result["demo_execution"] = {"status": "PENDING", "reason": "Stage 3 WebSocket event qualified; Stage 4 handoff pending"}
                 self._last_decisions_by_symbol[symbol] = result
                 self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
@@ -942,11 +946,20 @@ class AutonomousPaperRuntime:
                     for market in filtered:
                         if str(market.get("symbol", "")).upper() not in ready_symbols:
                             continue
-                        result=self._evaluate_symbol(
-                            market,broader,
-                            cycle_evidence["snapshots"].get(str(market.get("symbol","")).upper()),
-                            demo_risk_snapshot=demo_risk_snapshot,
-                        )
+                        symbol = str(market.get("symbol", "")).upper()
+                        evidence_snapshot = cycle_evidence["snapshots"].get(symbol)
+                        lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
+                        async with lock:
+                            current_book = self.market_data.get_book("binance", symbol) if self.market_data else None
+                            current_sequence = current_book.get("sequence") if isinstance(current_book, dict) else None
+                            if self._stage3_last_evaluated_update_by_symbol.get(symbol) == current_sequence:
+                                continue
+                            result=self._evaluate_symbol(
+                                market,broader,evidence_snapshot,
+                                demo_risk_snapshot=demo_risk_snapshot,
+                            )
+                            if result:
+                                self._stage3_last_evaluated_update_by_symbol[symbol] = current_sequence
                         if result:
                             # Publish the decision as soon as nine-layer evaluation
                             # finishes; execution is a separate, potentially slower stage.
