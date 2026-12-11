@@ -1113,7 +1113,7 @@ class SQLiteRiskLedger:
             raise ReservationRejected("A 1-128 character protection reconciliation ID is required.")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}",client_id):
             raise ReservationRejected("A valid protective client order ID is required for reconciliation.")
-        if status not in {"NEW","ACTIVE","WORKING","CANCELED","EXPIRED","REJECTED","FILLED"}:
+        if status not in {"NEW","ACTIVE","WORKING","CANCELED","EXPIRED","REJECTED","FILLED","TRIGGERED"}:
             raise ReservationRejected("PROTECTIVE_RECONCILIATION_REQUIRES_KNOWN_EXCHANGE_STATUS")
         ts=int(now_ms if now_ms is not None else self._now_ms())
         with self._connection() as conn:
@@ -1136,7 +1136,7 @@ class SQLiteRiskLedger:
                 if same:
                     return dict(row)
                 raise ReservationRejected("PROTECTION_RECONCILIATION_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
-            new_state={"NEW":"CONFIRMED","ACTIVE":"CONFIRMED","WORKING":"CONFIRMED","CANCELED":"CANCELED","EXPIRED":"CANCELED","REJECTED":"FAILED","FILLED":"TRIGGERED"}[status]
+            new_state={"NEW":"CONFIRMED","ACTIVE":"CONFIRMED","WORKING":"CONFIRMED","CANCELED":"CANCELED","EXPIRED":"CANCELED","REJECTED":"FAILED","FILLED":"TRIGGERED","TRIGGERED":"TRIGGERED"}[status]
             if row["status"] not in {"PLANNED","SUBMITTED","UNKNOWN","CONFIRMED"}:
                 conn.rollback()
                 raise ReservationRejected("INVALID_PROTECTION_RECONCILIATION_TRANSITION")
