@@ -1255,10 +1255,12 @@ class DemoOrderService:
         """Reconcile one flat one-way symbol across all durable same-direction entry lots."""
         symbol = str(row.get("symbol", "")).upper()
         ts = int(now_ms if now_ms is not None else time.time() * 1000)
+        recovery_reader = getattr(self.risk_ledger, "get_exit_recovery_positions", None)
+        candidate_rows = recovery_reader() if callable(recovery_reader) else self.risk_ledger.get_open_positions()
         active_rows = [
-            item for item in self.risk_ledger.get_open_positions()
+            item for item in candidate_rows
             if str(item.get("symbol") or "").upper() == symbol
-            and str(item.get("status") or "").upper() == "OPEN"
+            and str(item.get("status") or "").upper() in {"OPEN", "PARTIAL", "CLOSED"}
             and self._decimal(item.get("filled_quantity", 0), "durable filled quantity") > 0
         ]
         if not active_rows:
@@ -1389,7 +1391,13 @@ class DemoOrderService:
                 - self._decimal(item.get("commission", 0), "allocated exit commission")
                 for item in allocations
             ), Decimal("0")) - entry_fees
-            closed_rows.append(self.close_position_confirmed(key, net_pnl=float(lot_net_pnl), now_ms=ts, require_exit_allocations=True))
+            if str(lot.get("status") or "").upper() == "CLOSED":
+                refreshed = self.risk_ledger.get_reservation(key)
+                if not refreshed or self._decimal(refreshed.get("remaining_quantity", 0), "recovered closed quantity") > max(Decimal("1e-10"), lot_qty * Decimal("1e-8")):
+                    raise OrderRejected("Previously closed reservation retains residual quantity after FIFO recovery.")
+                closed_rows.append({"idempotency_key": key, "status": "CLOSED", "recovered": True})
+            else:
+                closed_rows.append(self.close_position_confirmed(key, net_pnl=float(lot_net_pnl), now_ms=ts, require_exit_allocations=True))
 
         return {
             "status": "CLOSED", "symbol": symbol, "exchange_position_flat": True,
@@ -1416,6 +1424,18 @@ class DemoOrderService:
         reservations = snapshot.get("active_reservations")
         if reservations is None:
             reservations = snapshot.get("reservations", [])
+        # Closed reservations with positive residual quantity are not ordinary
+        # active positions, but they still require authoritative exit-history
+        # recovery. Include them explicitly so restart does not silently skip
+        # the exact failure mode this lifecycle must repair.
+        recovery_reader = getattr(self.risk_ledger, "get_exit_recovery_positions", None)
+        if callable(recovery_reader):
+            known_keys = {str(item.get("idempotency_key")) for item in reservations}
+            for item in recovery_reader():
+                key = str(item.get("idempotency_key") or "")
+                if key and key not in known_keys and str(item.get("status") or "").upper() == "CLOSED":
+                    reservations.append(item)
+                    known_keys.add(key)
         # Manual Demo reservations are part of the same durable exchange
         # lifecycle: reconcile them on startup and on every private-stream
         # wake-up. Keep their failures separately classified so a manual-only
@@ -1541,6 +1561,17 @@ class DemoOrderService:
                 row = self.risk_ledger.get_reservation(key)
                 if row is None:
                     raise OrderRejected("Persisted reservation disappeared during reconciliation.")
+                if str(row.get("status") or "").upper() == "CLOSED" and self._decimal(row.get("remaining_quantity", 0), "closed remaining quantity") > max(Decimal("1e-10"), self._decimal(row.get("filled_quantity", 0), "closed filled quantity") * Decimal("1e-8")):
+                    recovery = await self._reconcile_external_flattened_position(row)
+                    refreshed = self.risk_ledger.get_reservation(key)
+                    if not refreshed or self._decimal(refreshed.get("remaining_quantity", 0), "recovered remaining quantity") > max(Decimal("1e-10"), self._decimal(refreshed.get("filled_quantity", 0), "recovered filled quantity") * Decimal("1e-8")):
+                        raise OrderRejected("Closed reservation still has unallocated exchange exposure after recovery.")
+                    reconciled += 1
+                    if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                        manual_reconciled += 1
+                    else:
+                        autonomous_reconciled += 1
+                    continue
                 if row["status"] != "OPEN":
                     try:
                         order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
