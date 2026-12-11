@@ -2223,13 +2223,8 @@ async def close_selected_execution_position(request: Phase6DemoCloseRequest, x_c
             raise HTTPException(status_code=423, detail="Live close route is not certified or enabled.")
         if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
             raise HTTPException(status_code=423, detail="Live private stream and reconciliation are not verified.")
-        try:
-            if ledger.kill_switch_status().get("active") is not False:
-                raise HTTPException(status_code=423, detail="Live persistent kill switch is active.")
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="Live risk ledger unavailable.") from exc
+        # Closing/reducing an existing Live position remains permitted while the
+        # entry kill switch is active; exits must never be blocked by disarming.
     close_id = request.close_client_order_id or ("close_" + hashlib.sha256(request.idempotency_key.encode()).hexdigest()[:24])
     try:
         return await service.close_protected_demo_position(
