@@ -140,16 +140,36 @@ class MultiSymbolOrderBookFeeder:
         try:
             self._book_update_queue.put_nowait(update)
         except asyncio.QueueFull:
-            # Coalesce under pressure; Stage 3 reads the latest normalized book.
-            try:
-                self._book_update_queue.get_nowait()
-                self._book_update_queue.task_done()
-            except asyncio.QueueEmpty:
-                pass
+            # Preserve the newest notification for every symbol under pressure.
+            # A blind FIFO eviction can starve a quieter symbol behind a fast one.
+            latest_by_symbol = {symbol: update}
+            retained_order = []
+            while True:
+                try:
+                    queued = self._book_update_queue.get_nowait()
+                    self._book_update_queue.task_done()
+                except asyncio.QueueEmpty:
+                    break
+                queued_symbol = str(queued.get("symbol", "")).upper()
+                if queued_symbol and queued_symbol not in latest_by_symbol:
+                    latest_by_symbol[queued_symbol] = queued
+                    retained_order.append(queued_symbol)
+                elif queued_symbol:
+                    # The incoming event is newest for its symbol; otherwise keep
+                    # the last queued event seen for each other symbol.
+                    latest_by_symbol[queued_symbol] = queued
+            for queued_symbol in retained_order:
+                if queued_symbol == symbol:
+                    continue
+                try:
+                    self._book_update_queue.put_nowait(latest_by_symbol[queued_symbol])
+                except asyncio.QueueFull:
+                    logger.error("Unable to retain latest Stage 3 notification for %s", queued_symbol)
+                    break
             try:
                 self._book_update_queue.put_nowait(update)
             except asyncio.QueueFull:
-                logger.warning("Stage 3 book-update queue remained full; latest update deferred for %s", symbol)
+                logger.error("Stage 3 notification queue full after coalescing; latest update deferred for %s", symbol)
 
     async def next_book_update(self):
         """Await the next synchronized per-symbol book update."""
