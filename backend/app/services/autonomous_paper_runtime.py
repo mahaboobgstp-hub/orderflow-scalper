@@ -791,10 +791,10 @@ class AutonomousPaperRuntime:
                                         self._last_demo_attempt_by_symbol[symbol]=now
                                         result["execution"]={"status":"ERROR","reason":type(demo_exc).__name__,"mode":selected_environment}
                                         result["live_execution" if is_live else "demo_execution"]=result["execution"]
-                                        self._last_error=f"Demo execution: {type(demo_exc).__name__}"
+                                        self._last_error=f"Binance {execution_label} execution: {type(demo_exc).__name__}"
                                 else:
                                     result["execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last))),"mode":selected_environment}
-                                        result["live_execution" if is_live else "demo_execution"]=result["execution"]
+                                    result["live_execution" if is_live else "demo_execution"]=result["execution"]
                             else:
                                 result["execution"]={"status":"NOT_ATTEMPTED","reason":f"Binance {execution_label} auto-execution is not fully enabled or candidate is not eligible","mode":selected_environment}
                                 result["live_execution" if is_live else "demo_execution"]=result["execution"]
