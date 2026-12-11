@@ -433,14 +433,17 @@ class DemoOrderService:
         if any(item["position_side"] not in {"BOTH", expected_position_side} for item in exits):
             raise OrderRejected("Exit history positionSide does not match the durable entry direction.")
 
-        total_remaining = sum((
-            self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)), "remaining quantity")
+        total_filled = sum((
+            self._decimal(row.get("filled_quantity", 0), "filled quantity")
             for row in rows
         ), Decimal("0"))
         total_exit = sum((item["quantity"] for item in exits), Decimal("0"))
-        tolerance = max(Decimal("1e-10"), total_remaining * Decimal("1e-8"))
-        if total_exit > total_remaining + tolerance:
-            raise OrderRejected("Binance exit history exceeds the aggregate remaining reservation quantity.")
+        tolerance = max(Decimal("1e-10"), total_filled * Decimal("1e-8"))
+        # Trade history contains earlier partial exits as well as the newest
+        # event. Compare cumulative exits with original fills, not the current
+        # remaining quantity, or a second partial exit is falsely rejected.
+        if total_exit > total_filled + tolerance:
+            raise OrderRejected("Binance exit history exceeds the aggregate durable entry quantity.")
 
         allocations = []
         for item in sorted(exits, key=lambda value: (value["trade_time_ms"], value["trade_id"])):
