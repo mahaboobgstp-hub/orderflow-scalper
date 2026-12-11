@@ -309,3 +309,39 @@ async def test_flat_close_rejects_incomplete_or_mismatched_exit_history_before_c
 
     assert ledger.get_reservation("entry-invalid")["status"] == "OPEN"
     assert ledger.get_exit_allocations() == []
+
+
+@pytest.mark.asyncio
+async def test_flat_close_allocates_aggregate_exit_fifo_across_multiple_same_symbol_lots(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "external-close-multi-lot.sqlite3"))
+    _initialize_test_ledger(ledger, now)
+    trades = [
+        {"id": 701, "orderId": "entry-lot-a", "buyer": True, "qty": "0.01",
+         "price": "100000", "time": now + 2, "realizedPnl": "0",
+         "commission": "0.1", "positionSide": "BOTH"},
+        {"id": 702, "orderId": "entry-lot-b", "buyer": True, "qty": "0.02",
+         "price": "100000", "time": now + 3, "realizedPnl": "0",
+         "commission": "0.2", "positionSide": "BOTH"},
+        {"id": 703, "orderId": "aggregate-close", "buyer": False, "qty": "0.03",
+         "price": "101000", "time": now + 10, "realizedPnl": "30",
+         "commission": "0.3", "positionSide": "BOTH"},
+    ]
+    service = DemoOrderService(client=ExternalCloseHistoryClient(trades), risk_ledger=ledger)
+    _open_entry(service, ledger, "lot-a", "client-lot-a", 0.01, now)
+    _open_entry(service, ledger, "lot-b", "client-lot-b", 0.02, now + 5)
+    row = ledger.get_reservation("lot-a")
+
+    result = await service._reconcile_external_flattened_position(row, now_ms=now + 100)
+
+    assert result["status"] == "CLOSED"
+    assert len(result["closed_reservations"]) == 2
+    for key in ("lot-a", "lot-b"):
+        closed = ledger.get_reservation(key)
+        assert closed["status"] == "CLOSED"
+        assert closed["remaining_quantity"] == pytest.approx(0.0)
+        assert closed["remaining_notional"] == pytest.approx(0.0)
+        assert closed["remaining_risk_cash"] == pytest.approx(0.0)
+    allocations = ledger.get_exit_allocations("703")
+    assert [item["idempotency_key"] for item in allocations] == ["lot-a", "lot-b"]
+    assert [item["quantity"] for item in allocations] == pytest.approx([0.01, 0.02])
