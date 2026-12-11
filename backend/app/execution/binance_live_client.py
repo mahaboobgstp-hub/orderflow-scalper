@@ -12,7 +12,9 @@ from urllib.parse import urlparse
 from functools import wraps
 from typing import Any, Callable
 
-from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.execution.binance_demo_client import (
+    BinanceDemoClient, BinanceDemoError, BinanceDemoOrderNotFound,
+)
 from app.execution.binance_environment import (
     BinanceEnvironmentConfigurationError,
     BinanceEnvironmentConfig,
@@ -21,8 +23,12 @@ from app.execution.binance_environment import (
 )
 
 
-class BinanceLiveError(RuntimeError):
+class BinanceLiveError(BinanceDemoError):
     """Live exchange request or validation failed."""
+
+
+class BinanceLiveOrderNotFound(BinanceDemoOrderNotFound, BinanceLiveError):
+    """A complete Live standard/Algo history lookup proved an order absent."""
 
 
 def _new_shared_client():
@@ -75,6 +81,8 @@ class BinanceLiveClient:
 
     def _translate_error(self, exc: Exception) -> BinanceLiveError:
         message = " ".join(str(exc).split()).replace("Binance Demo", "Binance Live")
+        if isinstance(exc, BinanceDemoOrderNotFound):
+            return BinanceLiveOrderNotFound(message or "Binance Live order not found.")
         return BinanceLiveError(message or "Binance Live request failed.")
 
     def __getattr__(self, name: str):
