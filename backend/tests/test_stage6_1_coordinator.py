@@ -1110,3 +1110,24 @@ async def test_manual_position_close_failure_does_not_activate_global_kill_switc
             close_client_order_id="manual_close_isolation",
         )
     assert ledger.kill_switch_status()["active"] is False
+
+
+
+@pytest.mark.asyncio
+async def test_opposite_direction_one_way_position_is_rejected_before_reservation(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    client.position_amount = "0.01"
+    with pytest.raises(OrderRejected, match="CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL"):
+        await service.execute_protected_demo_order(
+            idempotency_key="opposite-direction-conflict",
+            client_order_id="opposite_direction_conflict",
+            symbol="BTCUSDT", side="SELL", quantity=0.01,
+            entry_price=100000, stop_loss_price=105000,
+            take_profit_price=95000, leverage=1, equity=12000,
+            execution_mode="MANUAL_DEMO",
+        )
+    assert ledger.get_reservation("opposite-direction-conflict") is None
+    assert ledger.status()["active_reservations"] == 0
+    assert ledger.kill_switch_status()["active"] is False
+    assert "set_leverage" not in client.events
+    assert "place_market_order" not in client.events
