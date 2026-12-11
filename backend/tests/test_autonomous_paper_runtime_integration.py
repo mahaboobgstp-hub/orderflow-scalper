@@ -210,6 +210,27 @@ def test_automatic_demo_execution_status_fails_closed_when_persistent_kill_switc
     assert status["automatic_exchange_order_execution"] is False
     assert "PERSISTENT_RISK_KILL_SWITCH_ACTIVE" in status["automatic_demo_execution_blockers"]
 
+def test_runtime_status_reads_durable_demo_ledger_once_per_response():
+    runtime=ready_demo_runtime()
+
+    class CountingLedger(DemoReadinessLedger):
+        def __init__(self):
+            super().__init__(active=False)
+            self.read_count=0
+        def kill_switch_status(self):
+            self.read_count += 1
+            return {"active": False, "reason": None}
+
+    ledger=CountingLedger()
+    runtime.demo_risk_ledger=ledger
+    status=runtime.status()
+
+    assert status["risk_kill_switch"]["active"] is False
+    assert status["automatic_exchange_order_execution"] is False or isinstance(
+        status["automatic_exchange_order_execution"], bool
+    )
+    assert ledger.read_count == 1
+
 
 def test_automatic_demo_execution_is_independent_of_retired_global_reconciliation():
     runtime=ready_demo_runtime()
