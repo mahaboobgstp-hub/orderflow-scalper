@@ -35,6 +35,12 @@ begin
   v_new := '    v_total_limit,v_open_limit,v_single_limit,v_per_trade_limit,v_max_losses,v_enforce_single_position_notional,v_enforce_total_exposure,';
   if position(v_old in v_def)=0 then raise exception 'RESERVE_INSERT_VALUES_PATCH_NOT_FOUND'; end if;
   v_def := replace(v_def,v_old,v_new);
+  -- Restrict the no-add-on rule to manual entries. Autonomous same-direction
+  -- scale-ins remain supported; opposing one-way entries remain prohibited.
+  v_old := '  if exists(select 1 from public.execution_risk_reservations' || E'\n            where symbol=v_symbol and status in (''RESERVED'',''SUBMITTED'',''UNKNOWN'',''PARTIAL'',''OPEN'')) then' || E'\n    raise exception ''DUPLICATE_SYMBOL_ACTIVE_RESERVATION'';' || E'\n  end if;';
+  v_new := '  if exists(select 1 from public.execution_risk_reservations' || E'\n            where symbol=v_symbol and side<>v_side and status in (''RESERVED'',''SUBMITTED'',''UNKNOWN'',''PARTIAL'',''OPEN'')) then' || E'\n    raise exception ''CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL'';' || E'\n  end if;' || E'\n  if v_mode=''MANUAL_DEMO'' and exists(select 1 from public.execution_risk_reservations' || E'\n            where symbol=v_symbol and status in (''RESERVED'',''SUBMITTED'',''UNKNOWN'',''PARTIAL'',''OPEN'')) then' || E'\n    raise exception ''DUPLICATE_SYMBOL_ACTIVE_RESERVATION'';' || E'\n  end if;';
+  if position(v_old in v_def)=0 then raise exception 'RESERVE_MANUAL_DUPLICATE_PATCH_NOT_FOUND'; end if;
+  v_def := replace(v_def,v_old,v_new);
   execute v_def;
 
   -- Fill-time per-position notional check follows the option stored on the reservation.
