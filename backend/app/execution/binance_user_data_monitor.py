@@ -58,6 +58,11 @@ class BinanceDemoUserDataMonitor:
             return
         event_type = str(event.get("e") or "")
         self.last_event = {"event": event_type, "event_time": event.get("E")}
+        logger.info(
+            "Binance Demo private user-stream event received: event=%s event_time=%s",
+            event_type or "UNKNOWN",
+            event.get("E"),
+        )
         if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
             # Process the entry event first. The callback must fetch authoritative
             # REST order/trade data; the WebSocket message itself is never booked.
@@ -75,8 +80,10 @@ class BinanceDemoUserDataMonitor:
                 parsed = urlparse(url)
                 if parsed.scheme != "wss" or parsed.hostname != "demo-fstream.binance.com":
                     raise RuntimeError("Unsafe Binance Demo user-stream host")
-                self.connected = True
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20, close_timeout=5) as socket:
+                    self.connected = True
+                    self.last_error = None
+                    logger.info("Binance Demo private user stream connected after successful REST reconciliation")
                     keepalive = asyncio.create_task(self._keepalive())
                     try:
                         async for raw in socket:
