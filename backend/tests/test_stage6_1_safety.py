@@ -802,7 +802,7 @@ async def test_get_order_falls_back_to_algo_service_with_only_client_algo_id(mon
 
     async def ordinary(method, endpoint, params):
         calls.append(("ordinary", endpoint, params))
-        raise BinanceDemoError("ordinary order not found")
+        raise BinanceDemoError("Binance Demo API error for /fapi/v1/order (400): {'code': -2013, 'msg': 'Order does not exist.'}")
 
     async def algo(*, symbol, algo_id=None, client_algo_id=None):
         calls.append(("algo", algo_id, client_algo_id))
@@ -830,10 +830,10 @@ async def test_get_order_falls_back_to_algo_service_with_only_client_algo_id(mon
 async def test_get_order_falls_back_to_bounded_algo_history_for_terminal_protection(monkeypatch):
     client = BinanceDemoClient()
     async def ordinary(method, endpoint, params):
-        raise BinanceDemoError("ordinary order not found")
+        raise BinanceDemoError("Binance Demo API error for /fapi/v1/order (400): {'code': -2013, 'msg': 'Order does not exist.'}")
 
     async def single_algo(*, symbol, algo_id=None, client_algo_id=None):
-        raise BinanceDemoError("terminal Algo order is not available by direct lookup")
+        raise BinanceDemoError("Binance Demo API error for /fapi/v1/algoOrder (400): {'code': -2013, 'msg': 'Order does not exist.'}")
 
     history_calls = []
     async def history(*, symbol, start_time_ms, end_time_ms, limit=1000):
@@ -863,10 +863,10 @@ async def test_get_order_falls_back_to_bounded_algo_history_for_terminal_protect
 async def test_get_order_rejects_truncated_algo_history(monkeypatch):
     client = BinanceDemoClient()
     async def ordinary(method, endpoint, params):
-        raise BinanceDemoError("ordinary order not found")
+        raise BinanceDemoError("Binance Demo API error for /fapi/v1/order (400): {'code': -2013, 'msg': 'Order does not exist.'}")
 
     async def single_algo(**kwargs):
-        raise BinanceDemoError("direct Algo lookup failed")
+        raise BinanceDemoError("Binance Demo API error for /fapi/v1/algoOrder (400): {'code': -2013, 'msg': 'Order does not exist.'}")
 
     async def history(**kwargs):
         return [{"clientOrderId": f"other-{i}"} for i in range(1000)]
