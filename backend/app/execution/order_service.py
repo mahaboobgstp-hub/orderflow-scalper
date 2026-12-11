@@ -1342,7 +1342,7 @@ class DemoOrderService:
         ), Decimal("0"))
         full_close_tolerance = max(Decimal("1e-10"), aggregate_filled * Decimal("1e-8"))
         if abs(exit_qty - aggregate_filled) > full_close_tolerance:
-            raise OrderRejected("Closing trade history does not exactly offset all durable entry fills.")
+            raise OrderRejected("Closing trade quantity does not exactly offset aggregate durable entry quantity from complete exchange history.")
 
         # Record all exchange exits first. The allocator applies FIFO across every
         # same-direction OPEN/PARTIAL lot and rebases each lot atomically.
