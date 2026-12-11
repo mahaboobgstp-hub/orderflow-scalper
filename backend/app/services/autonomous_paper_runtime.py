@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None, live_execution_callback=None, live_account_provider=None):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None, live_execution_callback=None, live_account_provider=None, live_risk_engine=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
@@ -20,6 +20,7 @@ class AutonomousPaperRuntime:
         self.demo_account_provider=demo_account_provider
         self.live_execution_callback=live_execution_callback
         self.live_account_provider=live_account_provider
+        self.live_risk_engine=live_risk_engine
         # Live selection remains blocked until the complete shared execution
         # router, account context, risk gates and market-data switch are wired.
         self.live_execution_router_ready=False
@@ -120,7 +121,8 @@ class AutonomousPaperRuntime:
         if reconciliation.get("complete") is not True:
             blockers.append("BINANCE_DEMO_RECONCILIATION_INCOMPLETE")
         try:
-            paper_halt=self.risk_engine.kill_switch_status() if self.risk_engine else {"active":True}
+            active_risk_engine = self.live_risk_engine if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else self.risk_engine
+            paper_halt=active_risk_engine.kill_switch_status() if active_risk_engine else {"active":True}
             if paper_halt.get("active") is not False:
                 blockers.append("RISK_ENGINE_HALT_ACTIVE")
         except Exception:
@@ -154,6 +156,8 @@ class AutonomousPaperRuntime:
             blockers.append("SERVER_LIVE_EXECUTION_FEATURE_FLAG_OFF")
         if self.live_execution_callback is None:
             blockers.append("LIVE_EXECUTION_COORDINATOR_NOT_CONFIGURED")
+        if self.live_risk_engine is None:
+            blockers.append("LIVE_RISK_ENGINE_NOT_CONFIGURED")
         if self.live_execution_router_ready is not True:
             blockers.append("LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
         if getattr(self, "live_risk_storage_ready", False) is not True:
@@ -191,7 +195,7 @@ class AutonomousPaperRuntime:
             "scanner_interval_seconds":max(5,int(self.config.get("scanner_interval_seconds",30))),
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"live_risk_management_engine" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" and self.live_risk_engine else "risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
@@ -532,7 +536,7 @@ class AutonomousPaperRuntime:
             try:
                 equity=float(demo_risk_snapshot["account_equity"])
                 risk_basis=float(demo_risk_snapshot.get("risk_limit_basis_equity",equity))
-                risk=self.risk_engine.evaluate_runtime_gate(
+                risk=active_risk_engine.evaluate_runtime_gate(
                     account_equity=equity,
                     closed_trades=demo_risk_snapshot.get("closed_trades",[]),
                     orders=demo_risk_snapshot.get("orders",[]),
