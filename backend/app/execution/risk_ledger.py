@@ -279,7 +279,7 @@ class SQLiteRiskLedger:
                 if absent:
                     missing[table] = sorted(absent)
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if version > 6:
+            if version > 7:
                 raise RiskLedgerError(f"Risk ledger schema version {version} is newer than this code; fail closed.")
             if missing:
                 conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason='SCHEMA_MIGRATION_REQUIRED',updated_ms=? WHERE singleton_id=1",(self._now_ms(),))
