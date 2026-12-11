@@ -90,8 +90,10 @@ Demo rows and grants.
 
 ## Current implementation checkpoint
 
-The first implementation slice adds `binance_environment.py`, which resolves
-Demo and Live configuration explicitly, validates exact official endpoint
-hosts, defaults Live execution to disabled, and never falls back to Demo
-credentials. This module is not yet wired into order placement. Live order
-routing remains unavailable until the remaining delivery stages are complete.
+The first implementation slices add `binance_environment.py` for strict
+configuration resolution and `binance_live_client.py` as a Live adapter that
+reuses the existing shared REST implementation while injecting only the
+validated Live endpoint and Live credentials. Unit tests cover endpoint and
+credential isolation. Neither component is wired into order placement yet.
+Live order routing remains unavailable until the durable ledger, backend
+routing, private stream, control panel and certification stages are complete.
