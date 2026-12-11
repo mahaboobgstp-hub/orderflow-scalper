@@ -392,7 +392,8 @@ async def lifespan(app: FastAPI):
                 return True
         if isinstance(result, dict):
             if (result.get("autonomous_state_complete") is False
-                    or result.get("historical_breach_audit_complete") is False
+                    or result.get("autonomous_historical_breach_audit_complete",
+                                  result.get("historical_breach_audit_complete")) is False
                     or int(result.get("autonomous_reservation_count", 0) or 0) > 0):
                 return True
             return False
