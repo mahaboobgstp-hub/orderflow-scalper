@@ -104,6 +104,7 @@ def build_live_ready_runtime():
         "exchange_enabled": {"binance": True},
     }
     runtime.live_execution_callback = lambda candidate, config: None
+    runtime.live_risk_engine = object()
     runtime.live_execution_router_ready = True
     runtime.live_execution_server_enabled = True
     runtime.live_risk_storage_ready = True
