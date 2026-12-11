@@ -63,7 +63,18 @@ class AutonomousPaperRuntime:
                     and isinstance(kill.get("cooldown_until_ms"), int)
                     and int(time.time() * 1000) >= kill["cooldown_until_ms"]):
                 reconciliation = getattr(self, "demo_risk_reconciliation", None) or {}
-                if reconciliation.get("complete") is True:
+                reconciliation_safe = (
+                    reconciliation.get("complete") is True
+                    or (
+                        reconciliation.get("active_state_complete") is True
+                        and reconciliation.get("autonomous_state_complete") is True
+                        and reconciliation.get("autonomous_historical_breach_audit_complete",
+                                               reconciliation.get("historical_breach_audit_complete")) is True
+                        and not reconciliation.get("autonomous_failures")
+                        and not reconciliation.get("account_state_mismatches")
+                    )
+                )
+                if reconciliation_safe:
                     readiness = ledger.cooldown_release_readiness()
                     if readiness.get("ready") is True:
                         try:
