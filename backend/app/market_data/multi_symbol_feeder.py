@@ -373,6 +373,10 @@ class MultiSymbolOrderBookFeeder:
                                     request_id += 1
                                     for symbol in subscribed:
                                         streams[symbol]._record_subscription_success()
+                                        # If the first bridge raced ahead of the
+                                        # acknowledgement, publish the now-authorized
+                                        # synchronized snapshot exactly at readiness.
+                                        streams[symbol]._emit_book_snapshot()
                                 members.update(symbol for symbol in additions if symbol in streams)
 
                     reader_task = asyncio.create_task(dispatch_events())
