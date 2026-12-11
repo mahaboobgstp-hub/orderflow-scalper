@@ -1355,7 +1355,9 @@ class DemoOrderService:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
             except Exception:
                 pass
-            return {"attempted": False, "complete": False, "reconciled": 0, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "kill_switch_cleared": False}
+            diagnostic = {"attempted": False, "complete": False, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
+            logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
+            return {"attempted": False, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
         try:
             account_positions = await self.client.get_position_risk()
             account_open_orders = await self.client.get_all_open_orders()
@@ -1364,7 +1366,9 @@ class DemoOrderService:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_ACCOUNT_SNAPSHOT_FAILED")
             except Exception:
                 pass
-            return {"attempted": True, "complete": False, "reconciled": 0, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "kill_switch_cleared": False}
+            diagnostic = {"attempted": True, "complete": False, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
+            logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
+            return {"attempted": True, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
 
         if not reservations:
             orphan_positions = []
@@ -1382,16 +1386,21 @@ class DemoOrderService:
                     self.risk_ledger.set_kill_switch(True, "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION")
                 except Exception:
                     pass
+                orphan_failure = {
+                    "reason": "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION",
+                    "position_symbols": [str(row.get("symbol")) for row in orphan_positions],
+                    "open_order_count": len(account_open_orders),
+                }
+                logger.warning(
+                    "Binance Demo REST reconciliation result: %s",
+                    {"attempted": True, "complete": False, "failures": [orphan_failure],
+                     "autonomous_failures": [], "historical_breach_read_error": None,
+                     "historical_resolution_read_error": None,
+                     "account_state_mismatches": [orphan_failure]},
+                )
                 return {
-                    "attempted": True,
-                    "complete": False,
-                    "reconciled": 0,
-                    "failures": [{
-                        "reason": "ORPHANED_EXCHANGE_STATE_WITHOUT_DURABLE_RESERVATION",
-                        "position_symbols": [str(row.get("symbol")) for row in orphan_positions],
-                        "open_order_count": len(account_open_orders),
-                    }],
-                    "kill_switch_cleared": False,
+                    "attempted": True, "complete": False, "reconciled": 0,
+                    "failures": [orphan_failure], "kill_switch_cleared": False,
                     "mode": "BINANCE_FUTURES_DEMO_ONLY",
                 }
             # Do not return early: historical CLOSED reservations with breach
