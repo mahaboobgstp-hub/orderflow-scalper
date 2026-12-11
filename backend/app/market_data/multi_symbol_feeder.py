@@ -263,7 +263,7 @@ class MultiSymbolOrderBookFeeder:
                             raise
                         except Exception as exc:
                             self._subscription_error_count += 1
-                            self._last_subscription_error = f"{method}: {type(exc).__name__}: {str(exc)[:160]}"
+                            self._last_subscription_error = f"{method}_FAILED: {type(exc).__name__}: {str(exc)[:160]}"
                             raise
                         finally:
                             pending_control_acks.pop(control_id, None)
