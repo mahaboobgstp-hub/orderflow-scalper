@@ -1345,89 +1345,89 @@ class DemoOrderService:
             if abs(entry_qty - expected_entry_qty) > max(Decimal("1e-10"), expected_entry_qty * Decimal("1e-8")):
                 raise OrderRejected("Binance entry trade quantity does not match its durable reservation quantity.")
 
-        exit_trades = [trade for trade in trades if str(trade.get("orderId")) not in entry_order_ids]
-        same_direction_trades = [
-            trade for trade in exit_trades if trade_side(trade) == entry_side
-        ]
-        if not exit_trades:
-            raise OrderRejected("Closing trade evidence is missing from Binance's complete trade-history window.")
-        if same_direction_trades:
-            unattributed_orders = sorted({
-                str(trade.get("orderId") or "MISSING_ORDER_ID")
-                for trade in same_direction_trades
-            })
-            unattributed_trade_ids = sorted({
-                str(trade.get("id") or "MISSING_TRADE_ID")
-                for trade in same_direction_trades
-            })
-            # Include a tightly bounded, sanitized exchange-trade fingerprint in
-            # the reconciliation diagnostic. This lets operators identify whether
-            # an unexplained same-direction fill is an add-on entry, a duplicate,
-            # or an exchange-side adjustment without logging signed requests,
-            # credentials, or the complete account payload.
-            # Emit bounded per-fill chronology so the orphan entry can be
-            # matched to its own reduce-side fills without guessing FIFO ownership.
-            for history_trade in trades[:50]:
-                logger.warning(
-                    "ETH external-close history symbol=%s order_id=%s trade_id=%s side=%s qty=%s price=%s time_ms=%s position_side=%s realized_pnl=%s commission=%s",
-                    symbol, str(history_trade.get("orderId") or ""),
-                    str(history_trade.get("id") or ""),
-                    trade_side(history_trade),
-                    str(history_trade.get("qty") or ""),
-                    str(history_trade.get("price") or ""),
-                    str(history_trade.get("time") or ""),
-                    str(history_trade.get("positionSide") or "BOTH"),
-                    str(history_trade.get("realizedPnl") or "0"),
-                    str(history_trade.get("commission") or "0"),
-                )
-            unattributed_trade_evidence = []
-            for trade in same_direction_trades[:10]:
-                order_id = str(trade.get("orderId") or "")
-                order_evidence = {}
-                if order_id:
-                    try:
-                        exchange_order = await self.client.get_order(symbol=symbol, order_id=order_id)
-                        order_evidence = {
-                            "client_order_id": str(exchange_order.get("clientOrderId") or ""),
-                            "order_type": str(exchange_order.get("type") or "").upper(),
-                            "order_status": str(exchange_order.get("status") or "").upper(),
-                            "original_quantity": str(exchange_order.get("origQty") or ""),
-                            "executed_quantity": str(exchange_order.get("executedQty") or ""),
-                            "reduce_only": bool(exchange_order.get("reduceOnly", False)),
-                            "close_position": bool(exchange_order.get("closePosition", False)),
-                            "order_time_ms": str(exchange_order.get("time") or exchange_order.get("updateTime") or ""),
-                        }
-                    except Exception as lookup_error:
-                        order_evidence = {"order_lookup_error": type(lookup_error).__name__}
-                evidence = {
-                    "order_id": order_id,
-                    "trade_id": str(trade.get("id") or ""),
-                    "buyer": trade.get("buyer"),
-                    "quantity": str(trade.get("qty") or ""),
-                    "price": str(trade.get("price") or ""),
-                    "quote_quantity": str(trade.get("quoteQty") or ""),
-                    "trade_time_ms": str(trade.get("time") or ""),
-                    "position_side": str(trade.get("positionSide") or "BOTH").upper(),
-                    "realized_pnl": str(trade.get("realizedPnl") or "0"),
-                    "commission": str(trade.get("commission") or "0"),
-                    "order": order_evidence,
-                }
-                unattributed_trade_evidence.append(evidence)
-                logger.warning(
-                    "Unattributed Binance fill detail symbol=%s order_id=%s trade_id=%s qty=%s price=%s buyer=%s position_side=%s client_order_id=%s order_type=%s order_status=%s reduce_only=%s",
-                    symbol, order_id, str(trade.get("id") or ""),
-                    str(trade.get("qty") or ""), str(trade.get("price") or ""),
-                    str(trade.get("buyer")), str(trade.get("positionSide") or "BOTH"),
-                    str(order_evidence.get("client_order_id") or ""),
-                    str(order_evidence.get("order_type") or ""),
-                    str(order_evidence.get("order_status") or ""),
-                    str(order_evidence.get("reduce_only", "")),
+        # Replay the complete exchange chronology as one-way net exposure.
+        # An unreserved same-direction order is safely ignorable only when the
+        # durable lots have already returned the symbol to flat, the external
+        # order starts from flat, and later opposite-side fills close that
+        # external segment exactly before any other entry begins. Its fills are
+        # deliberately excluded from durable-lot exit allocation.
+        ordered_trades = sorted(
+            trades,
+            key=lambda item: (int(item.get("time") or 0), str(item.get("id") or "")),
+        )
+        net_quantity = Decimal("0")
+        segment_kind = None
+        segment_order_id = None
+        durable_exit_trades = []
+        isolated_external_orders = set()
+        isolated_external_trade_ids = set()
+        for trade in ordered_trades:
+            order_id = str(trade.get("orderId") or "")
+            trade_id = str(trade.get("id") or "")
+            if not order_id or not trade_id:
+                raise OrderRejected("Binance trade history omitted a stable order/trade ID.")
+            side = trade_side(trade)
+            qty = self._decimal(trade.get("qty"), "chronology trade quantity")
+            trade_time = self._decimal(trade.get("time"), "chronology trade timestamp")
+            trade_position_side = str(trade.get("positionSide") or "BOTH").upper()
+            if qty <= 0 or trade_time <= 0 or trade_position_side not in {"BOTH", position_side}:
+                raise OrderRejected("Binance trade chronology contains invalid quantity, timestamp, or position side.")
+            if order_id in entry_order_ids:
+                if side != entry_side or segment_kind == "external":
+                    raise OrderRejected("Durable entry order overlaps an isolated external round trip.")
+                if segment_kind is None:
+                    segment_kind = "durable"
+                    segment_order_id = None
+                net_quantity += qty
+                continue
+            if side == entry_side:
+                if net_quantity == 0:
+                    segment_kind = "external"
+                    segment_order_id = order_id
+                    isolated_external_orders.add(order_id)
+                elif segment_kind == "external" and order_id == segment_order_id:
+                    pass
+                else:
+                    raise OrderRejected(
+                        "Unattributed same-direction Binance entry "
+                        f"order_id={order_id} overlaps an existing one-way position; "
+                        "safe lot ownership cannot be proven."
+                    )
+                isolated_external_orders.add(order_id)
+                isolated_external_trade_ids.add(trade_id)
+                net_quantity += qty
+                continue
+            # Opposite-side fill reduces whichever isolated chronology segment
+            # is currently open. It is assigned to durable lots only in a
+            # durable segment; external round trips never enter their allocator.
+            if net_quantity <= 0 or qty > net_quantity + max(Decimal("1e-10"), net_quantity * Decimal("1e-8")):
+                raise OrderRejected("Binance opposite-side fill over-closes the chronological one-way position.")
+            if segment_kind == "external":
+                isolated_external_trade_ids.add(trade_id)
+            else:
+                durable_exit_trades.append(trade)
+            net_quantity -= qty
+            if abs(net_quantity) <= Decimal("1e-10"):
+                net_quantity = Decimal("0")
+                segment_kind = None
+                segment_order_id = None
+        if net_quantity != 0 or segment_kind is not None:
+            if segment_kind == "external":
+                raise OrderRejected(
+                    "Unattributed same-direction Binance entry remains unmatched; "
+                    f"order_id={segment_order_id}."
                 )
             raise OrderRejected(
-                "Unattributed same-direction Binance trades prevent safe FIFO close attribution; "
-                f"order_ids={unattributed_orders}; trade_ids={unattributed_trade_ids}; "
-                f"trade_evidence={unattributed_trade_evidence}. "
-                "The lifecycle will not assign these fills to a known reservation."
+                "Closing trade quantity does not exactly offset aggregate durable entry quantity "
+                "from complete exchange history."
+            )
+        exit_trades = durable_exit_trades
+        if not exit_trades:
+            raise OrderRejected("Closing trade evidence for the durable reservation is missing.")
+        for order_id in sorted(isolated_external_orders):
+            logger.warning(
+                "Isolated fully closed external Binance round trip: symbol=%s order_id=%s trade_ids=%s",
+                symbol, order_id, sorted(isolated_external_trade_ids),
             )
         exit_qty = sum((self._decimal(trade.get("qty"), "closing trade quantity") for trade in exit_trades), Decimal("0"))
         aggregate_filled = sum((
@@ -2187,12 +2187,43 @@ class DemoOrderService:
             and len(autonomous_unresolved_historical_breaches) == 0
         )
         complete = active_state_complete and historical_breach_audit_complete
+        # Clear only the two reconciliation-generated latches, and only after
+        # a subsequent full account-wide pass. A pass containing manual active
+        # reservations skips the account-wide order-set comparison, so it can
+        # never clear the global latch. Operator/risk/incident halts are never
+        # cleared by this automatic recovery path.
+        kill_switch_cleared = False
+        if (
+            not manual_active
+            and active_state_complete
+            and autonomous_state_complete
+            and autonomous_historical_breach_audit_complete
+            and not autonomous_failures
+        ):
+            try:
+                switch_reader = getattr(self.risk_ledger, "kill_switch_status", None)
+                switch_state = switch_reader() if callable(switch_reader) else {}
+                if (
+                    switch_state.get("active")
+                    and switch_state.get("reason") in {
+                        "USER_STREAM_RECONCILIATION_INCOMPLETE",
+                        "RESTART_RECONCILIATION_INCOMPLETE",
+                    }
+                ):
+                    self.risk_ledger.set_kill_switch(
+                        False, "AUTOMATIC_CLEAR_AFTER_VERIFIED_ACCOUNT_RECONCILIATION"
+                    )
+                    kill_switch_cleared = True
+            except Exception:
+                # Failure to read or clear the persistent latch is fail-closed.
+                kill_switch_cleared = False
         # Manual historical incidents remain visible and keep the overall audit
         # incomplete, but only unresolved autonomous incidents can assert the
         # autonomous persistent global kill switch.
         if autonomous_failures or not autonomous_historical_breach_audit_complete:
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+                kill_switch_cleared = False
             except Exception:
                 pass
         result = {
@@ -2220,7 +2251,7 @@ class DemoOrderService:
             "historical_breach_read_error": historical_breach_read_error,
             "historical_resolution_read_error": historical_resolution_read_error,
             "failures": failures,
-            "kill_switch_cleared": False,
+            "kill_switch_cleared": kill_switch_cleared,
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
         }
         # Emit only bounded, non-secret reconciliation evidence. Keep account
