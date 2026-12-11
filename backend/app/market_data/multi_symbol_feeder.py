@@ -33,7 +33,7 @@ class MultiSymbolOrderBookFeeder:
         self.max_symbols = max(1, int(max_symbols)) if max_symbols is not None else None
         self.max_concurrent_handshakes = max(1, int(max_concurrent_handshakes))
         self.connection_semaphore = asyncio.Semaphore(self.max_concurrent_handshakes)
-        self.snapshot_semaphore = asyncio.Semaphore(8)
+        self.snapshot_semaphore = asyncio.Semaphore(4)
         self.streams: dict[str, BinanceOrderBookStream] = {}
         self._group_symbols: dict[int, list[str]] = {}
         self._group_tasks: dict[int, asyncio.Task] = {}
@@ -209,7 +209,7 @@ class MultiSymbolOrderBookFeeder:
                 await asyncio.sleep(0.05)
                 continue
             members = set(symbols)
-            queues = {symbol: asyncio.Queue(maxsize=1024) for symbol in symbols}
+            queues = {symbol: asyncio.Queue(maxsize=128) for symbol in symbols}
             consumers: dict[str, asyncio.Task] = {}
             consumer_failure = asyncio.Event()
             reader_task = None
@@ -225,7 +225,7 @@ class MultiSymbolOrderBookFeeder:
                 async with self.connection_semaphore:
                     websocket_connection = await websockets.connect(
                         stream_url, ping_interval=20, ping_timeout=20,
-                        close_timeout=5, max_size=2**22,
+                        close_timeout=5, max_size=2**20,
                     )
                 async with websocket_connection as websocket:
                     for stream in streams.values():
@@ -383,7 +383,7 @@ class MultiSymbolOrderBookFeeder:
                                     # consumer first. Connection readiness is recorded only
                                     # after Binance acknowledges SUBSCRIBE below.
                                     streams[symbol] = stream
-                                    queues[symbol] = asyncio.Queue(maxsize=1024)
+                                    queues[symbol] = asyncio.Queue(maxsize=128)
                                     start_consumer(symbol)
                                 subscribed = sorted(symbol for symbol in additions if symbol in streams)
                                 params = []
