@@ -61,6 +61,7 @@ class AutonomousPaperRuntime:
         self._stage3_evaluated_event_count = 0
         self._stage3_last_event_at = None
         self._stage3_last_evaluated_update_by_symbol = {}
+        self._stage3_last_evaluated_at_by_symbol = {}
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
         """Return true immediately when Stage 2 eligibility changes."""
@@ -427,11 +428,16 @@ class AutonomousPaperRuntime:
                 received_ms = book.get("received_timestamp_ms")
                 if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
                     return
-                evidence = self._capture_cycle_evidence([symbol], scan_id, max(0, int(received_ms) - 1))
+                trade_window_ms = max(1000, int(float(self.config.get("stage3_trade_window_seconds", 30)) * 1000))
+                evidence = self._capture_cycle_evidence([symbol], scan_id, max(0, int(time.time() * 1000) - trade_window_ms))
                 evidence_snapshot = evidence["snapshots"].get(symbol)
                 if not evidence_snapshot or evidence_snapshot.get("provenance", {}).get("book_update_id") != book.get("sequence"):
                     return
                 if self._stage3_last_evaluated_update_by_symbol.get(symbol) == book.get("sequence"):
+                    return
+                min_interval = max(0, int(self.config.get("stage3_symbol_min_interval_ms", 250))) / 1000.0
+                last_evaluated_at = self._stage3_last_evaluated_at_by_symbol.get(symbol, 0.0)
+                if time.monotonic() - last_evaluated_at < min_interval:
                     return
                 breadth = snapshot.get("market_breadth")
                 broader = {**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"} if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None
@@ -446,6 +452,7 @@ class AutonomousPaperRuntime:
                 if not result:
                     return
                 self._stage3_last_evaluated_update_by_symbol[symbol] = book.get("sequence")
+                self._stage3_last_evaluated_at_by_symbol[symbol] = time.monotonic()
                 result["demo_execution"] = {"status": "PENDING", "reason": "Stage 3 WebSocket event qualified; Stage 4 handoff pending"}
                 self._last_decisions_by_symbol[symbol] = result
                 self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
