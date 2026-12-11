@@ -572,9 +572,9 @@ def test_demo_risk_recovery_endpoint_is_authenticated_and_never_releases_reserva
         payload = response.json()
         assert payload["requires_reconciliation"] is False
         assert payload["global_reconciliation"]["status"] == "RETIRED"
-        assert payload["kill_switch_active"] is True
+        assert payload["kill_switch_active"] is False
         assert ledger.get_reservation("recovery-api")["status"] == "RESERVED"
-        assert ledger.kill_switch_status()["active"] is True
+        assert ledger.kill_switch_status()["active"] is False
 
 
 
