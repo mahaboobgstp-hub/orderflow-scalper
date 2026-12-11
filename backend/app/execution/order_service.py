@@ -1912,6 +1912,7 @@ class DemoOrderService:
                     item = {
                         "idempotency_key": str(breach.get("idempotency_key") or ""),
                         "symbol": str(breach.get("symbol") or ""),
+                        "execution_mode": str(breach.get("execution_mode") or "AUTONOMOUS_DEMO").upper(),
                         "side": str(breach.get("side") or ""),
                         "status": str(breach.get("status") or ""),
                         "exchange_order_id": str(breach.get("exchange_order_id") or ""),
@@ -2055,17 +2056,25 @@ class DemoOrderService:
             item for item in historical_breaches
             if item.get("resolution_status") != "RESOLVED"
         ]
+        autonomous_unresolved_historical_breaches = [
+            item for item in unresolved_historical_breaches
+            if str(item.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+        ]
         historical_breach_audit_complete = (
             historical_breach_read_error is None
             and historical_resolution_read_error is None
             and len(unresolved_historical_breaches) == 0
         )
+        autonomous_historical_breach_audit_complete = (
+            historical_breach_read_error is None
+            and historical_resolution_read_error is None
+            and len(autonomous_unresolved_historical_breaches) == 0
+        )
         complete = active_state_complete and historical_breach_audit_complete
-        # Manual-only recovery failures remain fail-closed for that reservation
-        # and keep the overall certification incomplete, but do not activate the
-        # autonomous engine's global kill switch. Autonomous or historical
-        # incident failures continue to assert the durable global halt.
-        if autonomous_failures or not historical_breach_audit_complete:
+        # Manual historical incidents remain visible and keep the overall audit
+        # incomplete, but only unresolved autonomous incidents can assert the
+        # autonomous persistent global kill switch.
+        if autonomous_failures or not autonomous_historical_breach_audit_complete:
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
             except Exception:
@@ -2087,8 +2096,10 @@ class DemoOrderService:
             "autonomous_failures": autonomous_failures,
             "account_wide_audit_skipped_for_manual_scope": bool(manual_active),
             "historical_breach_audit_complete": historical_breach_audit_complete,
+            "autonomous_historical_breach_audit_complete": autonomous_historical_breach_audit_complete,
             "historical_breach_count": len(historical_breaches),
             "unresolved_historical_breach_count": len(unresolved_historical_breaches),
+            "unresolved_autonomous_historical_breach_count": len(autonomous_unresolved_historical_breaches),
             "historical_breaches": historical_breaches,
             "historical_breach_read_error": historical_breach_read_error,
             "historical_resolution_read_error": historical_resolution_read_error,
