@@ -418,21 +418,25 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_symbol_emits_readiness_only_after_snapshot_bridge(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         stream = BinanceOrderBookStream("BTCUSDT", on_book=feeder._handle_book_update)
-        stream._record_subscription_success()
         stream._load_snapshot({
             "lastUpdateId": 100,
             "bids": [["100", "2"]],
             "asks": [["101", "3"]],
         })
-        # A new subscription is connected but must not be ready from REST
-        # snapshot alone; only a valid WebSocket bridge publishes readiness.
+        # The bridge can race the control acknowledgement. The book may be
+        # synchronized internally, but it must not be published as ready until
+        # the subscription is acknowledged by Binance.
         self.assertFalse(stream.synchronized)
-        self.assertTrue(stream.connected)
+        self.assertFalse(stream.connected)
         self.assertTrue(stream._apply_snapshot_bridge({
             "e": "depthUpdate", "E": 1, "s": "BTCUSDT",
             "U": 100, "u": 101, "pu": 100,
             "b": [["100", "2.5"]], "a": [],
         }))
+        self.assertTrue(stream.synchronized)
+        self.assertTrue(feeder._book_update_queue.empty())
+        stream._record_subscription_success()
+        stream._emit_book_snapshot()
         update = await asyncio.wait_for(feeder.next_book_update(), timeout=1)
         self.assertEqual(update["symbol"], "BTCUSDT")
         self.assertEqual(update["last_update_id"], 101)
