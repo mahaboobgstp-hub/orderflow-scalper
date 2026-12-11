@@ -125,7 +125,14 @@ def test_operator_can_early_unlock_only_the_consecutive_loss_cooldown(monkeypatc
     class Runtime:
         demo_risk_ledger = Ledger()
         demo_risk_storage_ready = True
-        demo_risk_reconciliation = {"complete": True}
+        demo_risk_reconciliation = {
+            "complete": False,
+            "active_state_complete": True,
+            "autonomous_state_complete": True,
+            "autonomous_historical_breach_audit_complete": True,
+            "autonomous_failures": [],
+            "account_state_mismatches": [],
+        }
         def status(self):
             return {"state": "RUNNING"}
 
