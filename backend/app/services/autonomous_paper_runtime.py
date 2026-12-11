@@ -32,6 +32,9 @@ class AutonomousPaperRuntime:
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None; self._scan_started_at=None
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
         self._pending_persistence_by_symbol={}
+        self._execution_queue=asyncio.Queue(maxsize=100)
+        self._execution_worker_task=None
+        self._execution_symbols_inflight=set()
         self._persistence_task=None
         self._scan_progress=None
         self._scan_duration_seconds=None
@@ -220,6 +223,7 @@ class AutonomousPaperRuntime:
         self._stop_reason=None
         self._running=True; self._paused=False; self._started_at=time.time()
         self._stage_task=asyncio.create_task(self._stage_refresh_loop())
+        self._execution_worker_task=asyncio.create_task(self._execution_worker())
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
         """Return durable operator session intent; never persist monotonic clock values."""
@@ -267,6 +271,60 @@ class AutonomousPaperRuntime:
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
         return True
 
+
+
+    async def _execution_worker(self):
+        """Stage 4 worker: consume qualified signals independently of Stage 3 evaluation."""
+        while self._running:
+            item = await self._execution_queue.get()
+            symbol = item["symbol"]
+            result = item["result"]
+            try:
+                if not self._running:
+                    continue
+                execution = await self.demo_execution_callback(item["candidate"], self.config)
+                result["demo_execution"] = execution if isinstance(execution, dict) else {
+                    "status": "ERROR", "reason": "Execution coordinator returned an invalid response"
+                }
+                if not isinstance(execution, dict) or str(execution.get("status", "")).upper() != "BLOCKED":
+                    self._last_demo_attempt_by_symbol[symbol] = time.time()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._last_demo_attempt_by_symbol[symbol] = time.time()
+                result["demo_execution"] = {"status": "ERROR", "reason": type(exc).__name__}
+                self._last_error = f"Demo execution: {type(exc).__name__}"
+                logger.exception("Stage 4 execution handoff failed for %s", symbol)
+            finally:
+                self._execution_symbols_inflight.discard(symbol)
+                self._execution_queue.task_done()
+                self._last_decisions_by_symbol[symbol] = result
+                self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
+                self._queue_decision_persistence([result])
+
+    def _enqueue_stage4_execution(self, candidate, result):
+        """Bounded, idempotent per-symbol handoff; never blocks Stage 3."""
+        symbol = str(candidate.get("symbol", "")).upper()
+        if not symbol:
+            result["demo_execution"] = {"status": "BLOCKED", "reason": "Missing candidate symbol"}
+            return False
+        if symbol in self._execution_symbols_inflight:
+            result["demo_execution"] = {"status": "PENDING", "reason": "Execution already queued or in progress"}
+            return False
+        cooldown = max(0, int(self.config.get("same_symbol_cooldown_seconds", 120)))
+        last = self._last_demo_attempt_by_symbol.get(symbol, 0)
+        now = time.time()
+        if now - last < cooldown:
+            result["demo_execution"] = {"status": "COOLDOWN", "retry_after_seconds": max(0, int(cooldown - (now - last)))}
+            return False
+        try:
+            self._execution_queue.put_nowait({"symbol": symbol, "candidate": candidate, "result": result})
+        except asyncio.QueueFull:
+            result["demo_execution"] = {"status": "DEFERRED", "reason": "Stage 4 queue is full; no order was submitted"}
+            return False
+        self._execution_symbols_inflight.add(symbol)
+        result["demo_execution"] = {"status": "PENDING", "reason": "Queued for guarded Stage 4 execution"}
+        return True
 
     async def _stage_refresh_loop(self):
         """Refresh Stage 1/2 on independent clocks, outside the Stage 3 scan loop."""
@@ -345,8 +403,8 @@ class AutonomousPaperRuntime:
         self._running=False; self._paused=False
         self._run_deadline_monotonic=None; self._run_expires_at=None
         self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
-        tasks=[self._task,self._stage_task]
-        self._task=None; self._stage_task=None
+        tasks=[self._task,self._stage_task,self._execution_worker_task]
+        self._task=None; self._stage_task=None; self._execution_worker_task=None
         for task in tasks:
             if task and task is not asyncio.current_task():
                 task.cancel()
@@ -801,25 +859,10 @@ class AutonomousPaperRuntime:
                             if (self.demo_execution_callback
                                 and self.config.get("demo_auto_execution_enabled") is True
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
-                                symbol=str(candidate.get("symbol","")).upper()
-                                now=time.time()
-                                cooldown=max(0,int(self.config.get("same_symbol_cooldown_seconds",120)))
-                                last=self._last_demo_attempt_by_symbol.get(symbol,0)
-                                if now-last >= cooldown:
-                                    try:
-                                        demo_result=await self.demo_execution_callback(candidate,self.config)
-                                        result["demo_execution"]=demo_result
-                                        if not isinstance(demo_result,dict) or demo_result.get("status") != "BLOCKED":
-                                            self._last_demo_attempt_by_symbol[symbol]=now
-                                    except Exception as demo_exc:
-                                        self._last_demo_attempt_by_symbol[symbol]=now
-                                        result["demo_execution"]={"status":"ERROR","reason":type(demo_exc).__name__}
-                                        self._last_error=f"Demo execution: {type(demo_exc).__name__}"
-                                else:
-                                    result["demo_execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last)))}
+                                self._enqueue_stage4_execution(candidate, result)
                             else:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
-                            # Update the already-published row with the final execution outcome.
+                            # Stage 3 publishes immediately; Stage 4 updates this row asynchronously.
                             self._decisions=list(decision_rows)
                     self._decisions=list(decision_rows)
                     # Publish scan freshness as soon as market evaluation completes;
