@@ -76,6 +76,11 @@ begin
   v_new := '  if max_exposure is not null and total_exposure > max_exposure then';
   if position(v_old in v_def)=0 then raise exception 'REBASE_TOTAL_LIMIT_PATCH_NOT_FOUND'; end if;
   v_def := replace(v_def,v_old,v_new);
+  -- Manual stop-rebase breaches remain per-order incidents; they never set the autonomous global halt.
+  v_old := '  if cardinality(breaches)>0 then' || E'\\n    update public.execution_risk_reservations' || E'\\n      set risk_breach_reason=left(array_to_string(breaches,'',''),150)' || E'\\n      where idempotency_key=k;' || E'\\n    update public.execution_risk_control_state' || E'\\n      set kill_switch_active=true,' || E'\\n          kill_switch_reason=left(''POST_FILL_STOP_REBASE_RISK_BREACH:''||array_to_string(breaches,'',''),160),' || E'\\n          updated_ms=ts where singleton_id=1;' || E'\\n  end if;';
+  v_new := '  if cardinality(breaches)>0 then' || E'\\n    update public.execution_risk_reservations' || E'\\n      set risk_breach_reason=left(array_to_string(breaches,'',''),150)' || E'\\n      where idempotency_key=k;' || E'\\n    if r.execution_mode <> ''MANUAL_DEMO'' then' || E'\\n      update public.execution_risk_control_state' || E'\\n        set kill_switch_active=true,' || E'\\n            kill_switch_reason=left(''POST_FILL_STOP_REBASE_RISK_BREACH:''||array_to_string(breaches,'',''),160),' || E'\\n            updated_ms=ts where singleton_id=1;' || E'\\n    end if;' || E'\\n  end if;';
+  if position(v_old in v_def)=0 then raise exception 'REBASE_MANUAL_KILL_SWITCH_PATCH_NOT_FOUND'; end if;
+  v_def := replace(v_def,v_old,v_new);
   execute v_def;
 end;
 $migration$;
