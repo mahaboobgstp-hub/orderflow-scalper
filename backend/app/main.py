@@ -389,6 +389,9 @@ async def lifespan(app: FastAPI):
                 if coverage.get("protected") is not True:
                     unprotected.append(str(row.get("symbol") or "UNKNOWN"))
         current_kill=app.state.demo_risk_ledger.kill_switch_status()
+        if unprotected and current_kill.get("active") is not True:
+            app.state.demo_risk_ledger.set_kill_switch(True,"STARTUP_UNPROTECTED_RESERVATION")
+            current_kill=app.state.demo_risk_ledger.kill_switch_status()
         legacy_reconciliation_reasons={
             "STARTUP_RECONCILIATION_REQUIRED",
             "RESTART_RECONCILIATION_INCOMPLETE",
