@@ -25,12 +25,17 @@ class BinanceLiveError(RuntimeError):
     """Live exchange request or validation failed."""
 
 
+def _new_shared_client():
+    # Do not inherit a user-overridden Demo URL when constructing the Live adapter.
+    return BinanceDemoClient(base_url="https://demo-fapi.binance.com")
+
+
 class BinanceLiveClient:
     def __init__(
         self,
         *,
         config: BinanceEnvironmentConfig | None = None,
-        client_factory: Callable[[], Any] = BinanceDemoClient,
+        client_factory: Callable[[], Any] = _new_shared_client,
     ):
         resolved = config or load_binance_environment(BinanceExecutionEnvironment.LIVE)
         if resolved.environment is not BinanceExecutionEnvironment.LIVE:
@@ -56,7 +61,7 @@ class BinanceLiveClient:
                 "Binance Live API credentials are not configured."
             )
 
-        # The wrapped client supplies the shared, regression-tested signing,
+        # The wrapped client supplies the shared, Demo-regression-tested signing,
         # timestamp, precision, order, Algo-order and reconciliation methods.
         # Its constructor is deliberately invoked with its own safe Demo
         # default; the endpoint and credentials are then replaced atomically
