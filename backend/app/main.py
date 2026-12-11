@@ -8,9 +8,11 @@ from app.config import settings
 from app.database.supabase_client import database
 from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.execution.binance_environment import BinanceExecutionEnvironment, load_binance_environment
+from app.execution.binance_live_client import BinanceLiveClient
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
-from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
+from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor, BinanceLiveUserDataMonitor
 from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
@@ -382,6 +384,92 @@ async def lifespan(app: FastAPI):
         logger.exception("Durable demo risk recovery failed; refusing startup")
         raise
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+
+    # Live uses the same order lifecycle coordinator but an independent Binance
+    # client, private stream, and prefixed PostgreSQL risk ledger. Its persistent
+    # kill switch is created ACTIVE by the Live-only database migrations.
+    app.state.live_risk_storage_ready = False
+    app.state.live_risk_storage_provider = "unavailable"
+    app.state.live_risk_ledger = None
+    app.state.live_order_service = None
+    app.state.live_binance_client = None
+    app.state.live_user_data_monitor = None
+    app.state.live_risk_recovery = None
+    app.state.live_risk_reconciliation = {
+        "attempted": False, "complete": False, "reason": "LIVE_CREDENTIALS_NOT_CONFIGURED"
+    }
+    try:
+        live_ledger = PostgresRiskLedger(schema="public", object_prefix="live_")
+        live_ledger.kill_switch_status()
+        app.state.live_risk_recovery = live_ledger.recover_after_restart()
+        app.state.live_risk_ledger = live_ledger
+        app.state.live_risk_storage_ready = True
+        app.state.live_risk_storage_provider = "supabase_live_prefixed_postgres"
+        logger.info("Isolated Live PostgreSQL risk ledger verified; persistent Live kill switch remains active")
+    except Exception as exc:
+        logger.error("Isolated Live risk ledger unavailable; Live execution remains blocked: %s", type(exc).__name__)
+        try:
+            if app.state.live_risk_ledger is not None:
+                app.state.live_risk_ledger.close()
+        except Exception:
+            pass
+        app.state.live_risk_ledger = None
+        app.state.live_risk_storage_ready = False
+        app.state.live_risk_storage_provider = "unavailable"
+
+    try:
+        live_environment_config = load_binance_environment(BinanceExecutionEnvironment.LIVE)
+        app.state.live_credentials_configured = live_environment_config.credentials_configured
+        app.state.live_server_execution_enabled = live_environment_config.execution_enabled
+        if live_environment_config.credentials_configured and app.state.live_risk_storage_ready:
+            live_client = BinanceLiveClient(config=live_environment_config)
+            app.state.live_binance_client = live_client
+            app.state.live_order_service = DemoOrderService(
+                client=live_client, risk_ledger=app.state.live_risk_ledger
+            )
+
+            async def reconcile_after_live_private_event(reason: str):
+                try:
+                    result = await app.state.live_order_service.reconcile_persisted_state()
+                    app.state.live_risk_reconciliation = result
+                    if result.get("complete") is not True:
+                        app.state.live_risk_ledger.set_kill_switch(True, "LIVE_USER_STREAM_RECONCILIATION_INCOMPLETE")
+                    return result
+                except Exception:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_USER_STREAM_RECONCILIATION_FAILED")
+                    raise
+
+            async def process_live_private_order_event(event: dict):
+                return await app.state.live_order_service.process_private_order_event(event)
+
+            app.state.live_user_data_monitor = BinanceLiveUserDataMonitor(
+                client=live_client,
+                on_reconcile=reconcile_after_live_private_event,
+                on_event=process_live_private_order_event,
+            )
+            try:
+                app.state.live_risk_reconciliation = await app.state.live_order_service.reconcile_persisted_state()
+                if app.state.live_risk_reconciliation.get("complete") is not True:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_RECONCILIATION_INCOMPLETE")
+            except Exception:
+                logger.exception("Live exchange reconciliation failed; Live execution remains halted")
+                app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_RECONCILIATION_FAILED")
+                app.state.live_risk_reconciliation = {
+                    "attempted": True, "complete": False, "failures": ["LIVE_STARTUP_RECONCILIATION_FAILED"]
+                }
+        else:
+            app.state.live_credentials_configured = live_environment_config.credentials_configured
+            app.state.live_risk_reconciliation = {
+                "attempted": False, "complete": False,
+                "reason": "LIVE_CREDENTIALS_OR_ISOLATED_RISK_LEDGER_UNAVAILABLE",
+            }
+    except Exception as exc:
+        app.state.live_credentials_configured = False
+        app.state.live_server_execution_enabled = False
+        app.state.live_risk_reconciliation = {
+            "attempted": False, "complete": False, "reason": type(exc).__name__
+        }
+        logger.warning("Live Binance client could not be initialized; Live execution remains blocked: %s", type(exc).__name__)
     def autonomous_execution_requires_global_halt(result: dict | None = None) -> bool:
         # A manual-only reconciliation failure must not mutate the autonomous
         # persistent kill switch. A running autonomous engine or unresolved
