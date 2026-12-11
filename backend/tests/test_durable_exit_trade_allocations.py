@@ -143,3 +143,103 @@ def test_allocation_failure_rolls_back_exit_event_and_allocation_rows(tmp_path):
         assert conn.execute(
             "SELECT COUNT(*) FROM risk_exit_allocations WHERE trade_id='exit-atomic'"
         ).fetchone()[0] == 0
+
+
+def _remaining(ledger, key):
+    row = ledger.get_reservation(key)
+    return {
+        "original_filled_quantity": row["filled_quantity"],
+        "remaining_quantity": row["remaining_quantity"],
+        "remaining_notional": row["remaining_notional"],
+        "remaining_risk_cash": row["remaining_risk_cash"],
+    }
+
+
+def test_exit_allocation_atomically_rebases_remaining_quantity_and_risk(tmp_path):
+    ledger = _ledger(tmp_path / "risk-rebase.sqlite3")
+    _open_lot(ledger, "lot-a", "BUY", 0.4, 10)
+    _open_lot(ledger, "lot-b", "BUY", 0.6, 20)
+
+    result = _exit(ledger, "exit-rebase", quantity=0.7, pnl=7.0, fee=0.7)
+
+    assert result["rebased_reservations"] == [
+        {
+            "idempotency_key": "lot-a",
+            "original_filled_quantity": pytest.approx(0.4),
+            "remaining_quantity": pytest.approx(0.0),
+            "remaining_notional": pytest.approx(0.0),
+            "remaining_risk_cash": pytest.approx(0.0),
+        },
+        {
+            "idempotency_key": "lot-b",
+            "original_filled_quantity": pytest.approx(0.6),
+            "remaining_quantity": pytest.approx(0.3),
+            "remaining_notional": pytest.approx(30.0),
+            "remaining_risk_cash": pytest.approx(3.0),
+        },
+    ]
+    assert _remaining(ledger, "lot-a") == {
+        "original_filled_quantity": pytest.approx(0.4),
+        "remaining_quantity": pytest.approx(0.0),
+        "remaining_notional": pytest.approx(0.0),
+        "remaining_risk_cash": pytest.approx(0.0),
+    }
+    assert _remaining(ledger, "lot-b") == {
+        "original_filled_quantity": pytest.approx(0.6),
+        "remaining_quantity": pytest.approx(0.3),
+        "remaining_notional": pytest.approx(30.0),
+        "remaining_risk_cash": pytest.approx(3.0),
+    }
+    # OPEN status is intentionally retained until exchange/protection
+    # reconciliation confirms the position is flat and protections are handled.
+    assert ledger.get_reservation("lot-a")["status"] == "OPEN"
+    assert ledger.status(now_ms=3000)["reserved_stop_risk"] == pytest.approx(3.0)
+
+
+def test_duplicate_exit_replay_does_not_rebase_twice(tmp_path):
+    ledger = _ledger(tmp_path / "duplicate-rebase.sqlite3")
+    _open_lot(ledger, "lot-a", "BUY", 1.0, 10)
+
+    first = _exit(ledger, "exit-duplicate", quantity=0.25, pnl=2.5, fee=0.25)
+    before = _remaining(ledger, "lot-a")
+    replay = _exit(ledger, "exit-duplicate", quantity=0.25, pnl=2.5, fee=0.25)
+
+    assert replay["idempotent_replay"] is True
+    assert replay["rebased_reservations"][0]["remaining_quantity"] == pytest.approx(0.75)
+    assert _remaining(ledger, "lot-a") == before
+    assert _remaining(ledger, "lot-a")["remaining_quantity"] == pytest.approx(0.75)
+
+
+def test_reordered_exit_events_rebuild_same_remaining_risk(tmp_path):
+    path = tmp_path / "reordered-rebase.sqlite3"
+    ledger = _ledger(path)
+    _open_lot(ledger, "lot-a", "BUY", 0.4, 10)
+    _open_lot(ledger, "lot-b", "BUY", 0.6, 20)
+
+    _exit(ledger, "trade-later", quantity=0.3, trade_time_ms=2000)
+    state_after_later = _remaining(ledger, "lot-a"), _remaining(ledger, "lot-b")
+    _exit(ledger, "trade-earlier", quantity=0.3, trade_time_ms=1000)
+
+    assert _remaining(ledger, "lot-a")["remaining_quantity"] == pytest.approx(0.0)
+    assert _remaining(ledger, "lot-b")["remaining_quantity"] == pytest.approx(0.4)
+    assert ledger.status(now_ms=3000)["reserved_stop_risk"] == pytest.approx(4.0)
+    assert state_after_later[0]["remaining_quantity"] == pytest.approx(0.1)
+    assert state_after_later[1]["remaining_quantity"] == pytest.approx(0.6)
+
+
+def test_remaining_risk_rebase_survives_database_restart(tmp_path):
+    path = tmp_path / "restart-rebase.sqlite3"
+    ledger = _ledger(path)
+    _open_lot(ledger, "lot-a", "BUY", 0.5, 10)
+    _exit(ledger, "restart-exit", quantity=0.2)
+
+    before = _remaining(ledger, "lot-a")
+    restarted = SQLiteRiskLedger(str(path))
+    after = _remaining(restarted, "lot-a")
+
+    assert after == before
+    assert after["original_filled_quantity"] == pytest.approx(0.5)
+    assert after["remaining_quantity"] == pytest.approx(0.3)
+    assert after["remaining_notional"] == pytest.approx(30.0)
+    assert after["remaining_risk_cash"] == pytest.approx(3.0)
+    assert restarted.status(now_ms=3000)["reserved_stop_risk"] == pytest.approx(3.0)
