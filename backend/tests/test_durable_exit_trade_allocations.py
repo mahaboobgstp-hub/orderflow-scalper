@@ -243,3 +243,18 @@ def test_remaining_risk_rebase_survives_database_restart(tmp_path):
     assert after["remaining_notional"] == pytest.approx(30.0)
     assert after["remaining_risk_cash"] == pytest.approx(3.0)
     assert restarted.status(now_ms=3000)["reserved_stop_risk"] == pytest.approx(3.0)
+
+
+def test_close_is_blocked_until_exit_allocations_zero_remaining_quantity_and_risk(tmp_path):
+    ledger = _ledger(tmp_path / "close-guard.sqlite3")
+    _open_lot(ledger, "lot-a", "BUY", 1.0, 10)
+
+    with pytest.raises(ReservationRejected, match="POSITION_CLOSE_REQUIRES_ZERO_REMAINING"):
+        ledger.record_close("lot-a", net_pnl=10.0, now_ms=3000)
+    assert ledger.get_reservation("lot-a")["status"] == "OPEN"
+
+    _exit(ledger, "close-guard-exit", quantity=1.0, pnl=10.0, fee=1.0)
+    closed = ledger.record_close("lot-a", net_pnl=9.0, now_ms=4000)
+    assert closed["status"] == "CLOSED"
+    assert ledger.get_reservation("lot-a")["remaining_quantity"] == pytest.approx(0.0)
+    assert ledger.get_reservation("lot-a")["remaining_risk_cash"] == pytest.approx(0.0)
