@@ -14,6 +14,12 @@ begin
 
   v_reserve := pg_get_functiondef('stage2_test.execution_risk_reserve_entry(jsonb)'::regprocedure);
   v_old := v_reserve;
+  if position('case when status=''OPEN'' then filled_notional' in v_old)=0
+     or position('case when status=''OPEN'' then filled_risk_cash' in v_old)=0
+     or position('then filled_notional + greatest(0,quantity-filled_quantity)*entry_price' in v_old)=0
+     or position('then filled_risk_cash + greatest(0,quantity-filled_quantity)*abs(entry_price-stop_loss_price)' in v_old)=0 then
+    raise exception 'Stage 2 reserve function is missing expected filled-exposure aggregation expressions';
+  end if;
   v_reserve := replace(v_reserve,
     'case when status=''OPEN'' then filled_notional',
     'case when status=''OPEN'' then remaining_notional');
@@ -33,6 +39,10 @@ begin
 
   v_transition := pg_get_functiondef('stage2_test.execution_risk_transition(jsonb)'::regprocedure);
   v_old := v_transition;
+  if position('update stage2_test.execution_risk_reservations set filled_quantity=totalq,filled_notional=totaln,filled_risk_cash=totalr,' in v_old)=0
+     or position('update stage2_test.execution_risk_reservations set status=target,filled_quantity=q,filled_notional=n,filled_risk_cash=fr,' in v_old)=0 then
+    raise exception 'Stage 2 transition function is missing expected fill-update expressions';
+  end if;
 
   -- Each new entry fill adds to the still-open filled portion after subtracting
   -- all authoritative exit allocations already attributed to this reservation.
