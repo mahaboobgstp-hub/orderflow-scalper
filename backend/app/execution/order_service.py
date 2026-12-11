@@ -1399,6 +1399,17 @@ class DemoOrderService:
             except Exception as exc:
                 exit_history_failures[sym] = f"EXIT_HISTORY_RECOVERY_FAILED:{type(exc).__name__}"
 
+        # Refresh reservation snapshots because the atomic allocator may have
+        # rebased remaining quantities while replaying missed exchange trades.
+        reservations = [
+            self.risk_ledger.get_reservation(item["idempotency_key"]) or item
+            for item in reservations
+        ]
+        open_rows_by_symbol = {}
+        for candidate in reservations:
+            if str(candidate.get("status") or "").upper() == "OPEN":
+                open_rows_by_symbol.setdefault(str(candidate.get("symbol") or "").upper(), []).append(candidate)
+
         # Binance one-way mode exposes one net position per symbol, while the
         # durable ledger can contain several independent same-direction entries.
         # Use exit-adjusted remaining quantities, never immutable original fills.
