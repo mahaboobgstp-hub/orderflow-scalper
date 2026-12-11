@@ -303,7 +303,7 @@ export default function App() {
     setBusy(true); setNotice("");
     try {
       const result = await api("/api/control/risk/kill-switch/reset", { method:"POST" });
-      setNotice(result.reset ? "Emergency risk halt reset. Engine remains stopped until manually started." : "Reset response received.");
+      setNotice(result.reset ? (result.early_unlock ? "Consecutive-loss cooldown unlocked early. The runtime remains in its current state; all other risk checks remain active." : "Emergency risk halt reset. Engine remains stopped until manually started.") : "Reset response received.");
       await refreshAll();
     } catch (e) { setNotice(e.message); }
     finally { setBusy(false); }
