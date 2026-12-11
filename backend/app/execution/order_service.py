@@ -1474,12 +1474,16 @@ class DemoOrderService:
             row for row in reservations
             if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
         ]
+        autonomous_reservation_rows = [
+            row for row in reservations
+            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+        ]
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
             # Manual-only reservations remain isolated: missing credentials make
             # those individual orders unresolved, but must not trip the global
             # autonomous kill switch. Keep the global halt for autonomous state
             # or an account with no manual-only attribution.
-            if not manual_active or autonomous_reservations:
+            if not manual_active or autonomous_reservation_rows:
                 try:
                     self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
                 except Exception:
