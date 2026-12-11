@@ -46,6 +46,10 @@ class MultiSymbolOrderBookFeeder:
         self._subscription_timeout_count = 0
         self._last_subscription_update_at = None
         self._last_subscription_error = None
+        self._last_subscription_ack_request_id = None
+        self._last_subscription_ack_method = None
+        self._last_subscription_ack_parameter_count = 0
+        self._last_subscription_ack_latency_ms = None
         self._lock = asyncio.Lock()
 
     @staticmethod
@@ -246,6 +250,7 @@ class MultiSymbolOrderBookFeeder:
                     async def send_control(method: str, params: list[str], control_id: int):
                         future = asyncio.get_running_loop().create_future()
                         pending_control_acks[control_id] = future
+                        request_started = time.monotonic()
                         try:
                             await websocket.send(json.dumps({"method": method, "params": params, "id": control_id}))
                             self._subscription_command_count += 1
@@ -253,17 +258,34 @@ class MultiSymbolOrderBookFeeder:
                             # acknowledges the exact request. Timeout/rejection tears
                             # down this group so reconnect rebuilds the desired set.
                             result = await asyncio.wait_for(future, timeout=5.0)
+                            latency_ms = round((time.monotonic() - request_started) * 1000, 2)
                             self._subscription_ack_count += 1
                             self._last_subscription_update_at = time.time()
                             self._last_subscription_error = None
+                            self._last_subscription_ack_request_id = control_id
+                            self._last_subscription_ack_method = method
+                            self._last_subscription_ack_parameter_count = len(params)
+                            self._last_subscription_ack_latency_ms = latency_ms
+                            logger.info(
+                                "BINANCE_DEMO_SUBSCRIPTION_ACK group=%s request_id=%s method=%s parameter_count=%s latency_ms=%s result=%s",
+                                group_id, control_id, method, len(params), latency_ms, result,
+                            )
                             return result
                         except asyncio.TimeoutError:
                             self._subscription_timeout_count += 1
                             self._last_subscription_error = f"{method} acknowledgement timed out"
+                            logger.error(
+                                "BINANCE_DEMO_SUBSCRIPTION_ACK_TIMEOUT group=%s request_id=%s method=%s parameter_count=%s",
+                                group_id, control_id, method, len(params),
+                            )
                             raise
                         except Exception as exc:
                             self._subscription_error_count += 1
                             self._last_subscription_error = f"{method}_FAILED: {type(exc).__name__}: {str(exc)[:160]}"
+                            logger.error(
+                                "BINANCE_DEMO_SUBSCRIPTION_ACK_REJECTED group=%s request_id=%s method=%s parameter_count=%s error=%s",
+                                group_id, control_id, method, len(params), type(exc).__name__,
+                            )
                             raise
                         finally:
                             pending_control_acks.pop(control_id, None)
@@ -553,6 +575,10 @@ class MultiSymbolOrderBookFeeder:
             "subscription_ack_timeouts": self._subscription_timeout_count,
             "last_subscription_update_at": self._last_subscription_update_at,
             "last_subscription_error": self._last_subscription_error,
+            "last_subscription_ack_request_id": self._last_subscription_ack_request_id,
+            "last_subscription_ack_method": self._last_subscription_ack_method,
+            "last_subscription_ack_parameter_count": self._last_subscription_ack_parameter_count,
+            "last_subscription_ack_latency_ms": self._last_subscription_ack_latency_ms,
             "stage3_book_update_queue_depth": self._book_update_queue.qsize(),
             "stage3_book_update_queue_capacity": self._book_update_queue.maxsize,
             "websocket_group_count": len(self._group_tasks),
