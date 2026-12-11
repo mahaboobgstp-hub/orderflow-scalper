@@ -277,8 +277,10 @@ async def test_restart_reconciles_manually_closed_demo_position_from_complete_tr
 
         async def get_user_trades(self, **kwargs):
             return [
-                {"orderId": 501, "buyer": True, "qty": "0.01", "realizedPnl": "0", "commission": "0.04"},
-                {"orderId": 502, "buyer": False, "qty": "0.01", "realizedPnl": "1.5", "commission": "0.04"},
+                {"id": 5011, "orderId": 501, "buyer": True, "qty": "0.01", "price": "100000",
+                 "time": now_ms + 2, "positionSide": "BOTH", "realizedPnl": "0", "commission": "0.04"},
+                {"id": 5021, "orderId": 502, "buyer": False, "qty": "0.01", "price": "100150",
+                 "time": now_ms + 10, "positionSide": "BOTH", "realizedPnl": "1.5", "commission": "0.04"},
             ]
 
     ledger = SQLiteRiskLedger(str(tmp_path / "manual-close-reconcile.sqlite3"))
@@ -318,8 +320,10 @@ async def test_restart_does_not_close_external_position_without_exact_offsetting
 
         async def get_user_trades(self, **kwargs):
             return [
-                {"orderId": 501, "buyer": True, "qty": "0.01", "realizedPnl": "0", "commission": "0.04"},
-                {"orderId": 502, "buyer": False, "qty": "0.009", "realizedPnl": "1.5", "commission": "0.04"},
+                {"id": 6011, "orderId": 501, "buyer": True, "qty": "0.01", "price": "100000",
+                 "time": now_ms + 2, "positionSide": "BOTH", "realizedPnl": "0", "commission": "0.04"},
+                {"id": 6021, "orderId": 502, "buyer": False, "qty": "0.009", "price": "100150",
+                 "time": now_ms + 10, "positionSide": "BOTH", "realizedPnl": "1.5", "commission": "0.04"},
             ]
 
     ledger = SQLiteRiskLedger(str(tmp_path / "manual-close-incomplete.sqlite3"))
