@@ -393,7 +393,6 @@ class AutonomousPaperRuntime:
                     eligibility = await self.scanner.filter_universe(self._stage1_universe)
                     if not isinstance(eligibility, dict) or not isinstance(eligibility.get("markets"), list):
                         raise RuntimeError("Stage 2 returned an invalid eligibility snapshot")
-                    self._stage2_snapshot = eligibility
                     # Apply Stage 2 membership immediately. Changed eligibility is
                     # sent to the feeder now; unchanged books stay synchronized.
                     if self.feeder:
@@ -408,6 +407,9 @@ class AutonomousPaperRuntime:
                             await self.feeder.set_symbols(feed_symbols)
                             self._feed_subscription_symbols = desired_membership
                             self._last_feed_subscription_refresh_monotonic = time.monotonic()
+                    # Publish eligibility only after the matching feed membership
+                    # update succeeds; otherwise retain the last-known-good pair.
+                    self._stage2_snapshot = eligibility
                     self._stage2_last_success_at = time.time()
                     self._stage2_next_due_monotonic = time.monotonic() + self._stage2_interval_seconds
                     self._stage2_last_duration_seconds = round(time.monotonic() - started, 3)
