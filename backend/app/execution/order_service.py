@@ -409,11 +409,9 @@ class DemoOrderService:
             item for item in parsed
             if item["order_id"] not in entry_orders and item["side"] != expected_entry_side
         ]
-        if any(item["position_side"] not in {"BOTH", expected_sides and next(iter(expected_sides))} for item in exits):
-            # LONG/SHORT is validated against the closing direction below; BOTH
-            # is the expected one-way position mode used by this service.
-            if any(item["position_side"] != "BOTH" for item in exits):
-                raise OrderRejected("Exit history positionSide does not match the supported one-way position ledger.")
+        expected_position_side = "LONG" if expected_entry_side == "BUY" else "SHORT"
+        if any(item["position_side"] not in {"BOTH", expected_position_side} for item in exits):
+            raise OrderRejected("Exit history positionSide does not match the durable entry direction.")
 
         total_remaining = sum((
             self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)), "remaining quantity")
