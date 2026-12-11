@@ -39,9 +39,8 @@ class AutonomousPaperRuntime:
         self._scan_progress=None
         self._scan_duration_seconds=None
         self._last_scan_duration_seconds=None
-        # Combined-stream subscriptions are expensive to rebuild. Refresh the live
-        # depth subscription set on a slow cadence, not on every scanner cycle.
-        # Newly qualified symbols without a synchronized book remain fail-closed.
+        # Stage 2 eligibility changes are applied immediately through dynamic
+        # SUBSCRIBE/UNSUBSCRIBE; unchanged symbols keep their existing socket.
         self._feed_subscription_refresh_seconds=900.0
         self._last_feed_subscription_refresh_monotonic=None
         self._feed_subscription_symbols=()
