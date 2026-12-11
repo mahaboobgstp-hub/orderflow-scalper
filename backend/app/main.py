@@ -373,60 +373,60 @@ async def lifespan(app: FastAPI):
         app.state.demo_risk_ledger=SQLiteRiskLedger()
         app.state.demo_risk_storage_ready=False
         app.state.demo_risk_storage_provider="sqlite_diagnostic_only"
-    # Reconcile every persisted exchange reservation/protection after restart.
-    # Never assume an exchange order or protective order survived a process restart.
-    try:
-        app.state.demo_risk_recovery=app.state.demo_risk_ledger.recover_after_restart()
-    except Exception:
-        # Startup must not expose an execution service with unverifiable risk state.
-        logger.exception("Durable demo risk recovery failed; refusing startup")
-        raise
+    # Startup reads the durable reservation ledger but does not run the retired
+    # account-wide recovery/reconciliation operation or set a global startup halt.
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
-    def autonomous_execution_requires_global_halt(result: dict | None = None) -> bool:
-        # A manual-only reconciliation failure must not mutate the autonomous
-        # persistent kill switch. A running autonomous engine or unresolved
-        # autonomous reservation still requires the global safety halt.
-        runtime = getattr(app.state, "autonomous_paper_runtime", None)
-        if runtime is not None:
+    try:
+        active_rows=app.state.demo_risk_ledger.get_open_positions()
+        unprotected=[]
+        for row in active_rows:
             try:
-                if runtime.status().get("state") != "STOPPED":
-                    return True
-            except Exception:
-                return True
-        if isinstance(result, dict):
-            if (result.get("autonomous_state_complete") is False
-                    or result.get("autonomous_historical_breach_audit_complete",
-                                  result.get("historical_breach_audit_complete")) is False
-                    or int(result.get("autonomous_reservation_count", 0) or 0) > 0):
-                return True
-            return False
+                filled=float(row.get("filled_quantity") or 0)
+            except (TypeError,ValueError,OverflowError):
+                filled=0.0
+            if filled>1e-12:
+                coverage=app.state.demo_order_service.protection_status(str(row.get("idempotency_key") or ""))
+                if coverage.get("protected") is not True:
+                    unprotected.append(str(row.get("symbol") or "UNKNOWN"))
+        current_kill=app.state.demo_risk_ledger.kill_switch_status()
+        if unprotected and current_kill.get("active") is not True:
+            app.state.demo_risk_ledger.set_kill_switch(True,"STARTUP_UNPROTECTED_RESERVATION")
+            current_kill=app.state.demo_risk_ledger.kill_switch_status()
+        legacy_reconciliation_reasons={
+            "STARTUP_RECONCILIATION_REQUIRED",
+            "RESTART_RECONCILIATION_INCOMPLETE",
+            "STARTUP_RECONCILIATION_NOT_COMPLETED",
+            "STARTUP_EXCHANGE_RECONCILIATION_FAILED",
+            "BINANCE_DEMO_RECONCILIATION_INCOMPLETE",
+            "PHASE68_MANUAL_RECONCILIATION_INCOMPLETE",
+        }
+        if current_kill.get("active") is True and current_kill.get("reason") in legacy_reconciliation_reasons and not unprotected:
+            app.state.demo_risk_ledger.set_kill_switch(False,"LEGACY_GLOBAL_RECONCILIATION_RETIRED")
+            logger.info("Cleared legacy global-reconciliation-only halt after durable reservation/protection checks")
+        app.state.demo_risk_recovery={
+            "recovered":True,
+            "requires_reconciliation":False,
+            "active_reservations":active_rows,
+            "unprotected_positions":sorted(set(unprotected)),
+            "kill_switch_active":app.state.demo_risk_ledger.kill_switch_status().get("active"),
+            "global_reconciliation":{"status":"RETIRED"},
+        }
+    except Exception:
+        # A failed durable-ledger/protection read remains fail-closed. No
+        # account-wide Binance REST reconciliation is attempted.
+        logger.exception("Durable reservation state unavailable during startup")
+        raise
+    async def handle_private_stream_disconnect():
+        # Private-stream loss is an independent execution-safety condition.
+        # It must not invoke the retired account-wide reconciliation process.
+        current_runtime = getattr(app.state, "autonomous_paper_runtime", None)
         try:
-            recovery = app.state.demo_risk_ledger.recover_after_restart()
-            return bool(recovery.get("requires_reconciliation"))
-        except Exception:
-            return True
-
-    async def reconcile_after_private_event(reason: str):
-        try:
-            result = await app.state.demo_order_service.reconcile_persisted_state()
-            app.state.demo_risk_reconciliation = result
-            current_runtime=getattr(app.state,"autonomous_paper_runtime",None)
-            if current_runtime is not None:
-                current_runtime.demo_risk_reconciliation=result
-            # Stream loss is a global halt only when autonomous execution is
-            # running or autonomous state needs reconciliation. Manual-only
-            # failures remain unresolved per order and do not set global halt.
-            if reason == "USER_STREAM_DISCONNECTED" and autonomous_execution_requires_global_halt(result):
+            if current_runtime is not None and current_runtime.status().get("state") != "STOPPED":
                 app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
-            if (result.get("autonomous_state_complete") is False
-                    or result.get("autonomous_historical_breach_audit_complete",
-                                  result.get("historical_breach_audit_complete")) is False):
-                app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
-            return result
+                logger.warning("Binance Demo private stream disconnected; autonomous entries halted without global reconciliation")
         except Exception:
-            if autonomous_execution_requires_global_halt():
-                app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_FAILED")
-            raise
+            logger.exception("Could not persist private-stream disconnect halt; entry execution remains fail-closed")
+
     async def process_private_order_event(event: dict):
         # Private events only wake the service. Entry and reduce-side fills are
         # reconciled from authoritative Binance Demo REST order/trade history.
@@ -434,63 +434,16 @@ async def lifespan(app: FastAPI):
 
     app.state.binance_user_data_monitor = BinanceDemoUserDataMonitor(
         client=app.state.demo_order_service.client,
-        on_reconcile=reconcile_after_private_event,
         on_event=process_private_order_event,
+        on_disconnect=handle_private_stream_disconnect,
     )
     app.state.phase6_risk_engine=Phase6RiskEngine(ledger=app.state.demo_risk_ledger)
-    # Reconcile exchange-side state only through the strict Binance Demo client.
-    # Any unavailable credentials or mismatch leaves the durable kill switch on.
-    try:
-        app.state.demo_risk_reconciliation=await app.state.demo_order_service.reconcile_persisted_state()
-    except Exception:
-        logger.exception("Exchange reconciliation failed; demo execution remains halted")
-        app.state.demo_risk_ledger.set_kill_switch(True,"STARTUP_EXCHANGE_RECONCILIATION_FAILED")
-        app.state.demo_risk_reconciliation={"attempted":False,"complete":False,"failures":["STARTUP_RECONCILIATION_EXCEPTION"],"kill_switch_cleared":False}
+    # Retire the legacy account-wide startup reconciliation. The reservation-
+    # scoped order lifecycle remains active in DemoOrderService.
+    app.state.demo_risk_reconciliation={"status":"RETIRED","complete":None,"reason":"ORDER_SCOPED_LIFECYCLE_IS_AUTHORITATIVE"}
 
-    # One-shot, deployment-operator-authorized historical incident containment.
-    # This only records containment after the normal startup audit has matched
-    # the original entry order/trades and the resolver independently verifies
-    # the current Binance Futures Demo position and open standard/conditional
-    # orders. It never submits an order or clears the persistent kill switch.
-    historical_resolution_key = os.getenv("HISTORICAL_BREACH_RESOLUTION_KEY", "").strip()
-    if historical_resolution_key:
-        try:
-            if (app.state.demo_risk_storage_ready
-                    and app.state.demo_risk_storage_provider == "supabase_postgres"):
-                audited_breach = next((
-                    item for item in app.state.demo_risk_reconciliation.get("historical_breaches", [])
-                    if item.get("idempotency_key") == historical_resolution_key
-                ), None)
-                if audited_breach and audited_breach.get("resolution_status") != "RESOLVED":
-                    if (audited_breach.get("exchange_order_audit") != "MATCHED"
-                            or audited_breach.get("trade_history_audit") != "MATCHED"
-                            or audited_breach.get("protective_order_audit") != "MISSING_OR_UNVERIFIED"):
-                        raise RuntimeError("Historical breach evidence did not meet the expected immutable audit state.")
-                    await app.state.demo_order_service.resolve_historical_breach(
-                        idempotency_key=historical_resolution_key,
-                        resolution_notes=(
-                            "Historical ARIAUSDT incident containment recorded only after fresh Binance "
-                            "Futures Demo verification. Original stop-loss protection was not present; "
-                            "that historical protection failure remains preserved. Current position and "
-                            "standard/conditional open-order checks were independently verified by the resolver."
-                        ),
-                        resolved_by="render_one_shot_operator_authorization",
-                    )
-                    app.state.demo_risk_reconciliation = await app.state.demo_order_service.reconcile_persisted_state()
-                    # Preserve the operator's emergency halt regardless of reconciliation outcome.
-                    app.state.demo_risk_ledger.set_kill_switch(True, "OPERATOR_EMERGENCY_HALT")
-                    logger.info(
-                        "One-shot historical breach containment finished: complete=%s unresolved=%s",
-                        app.state.demo_risk_reconciliation.get("complete"),
-                        app.state.demo_risk_reconciliation.get("unresolved_historical_breach_count"),
-                    )
-        except Exception:
-            # Retain the operator's exact emergency-halt reason on every failure path.
-            try:
-                app.state.demo_risk_ledger.set_kill_switch(True, "OPERATOR_EMERGENCY_HALT")
-            except Exception:
-                logger.exception("Could not reaffirm the persistent operator emergency halt")
-            logger.exception("One-shot historical breach containment did not complete; operator halt retained")
+    # Historical breach resolution remains available through its authenticated,
+    # explicit operator endpoint; it is not part of startup reconciliation.
 
     app.state.paper_trading_engine=PaperTradingEngine()
     app.state.trade_management_engine=TradeManagementEngine()
@@ -579,7 +532,6 @@ async def lifespan(app: FastAPI):
     runtime.demo_user_stream_monitor=app.state.binance_user_data_monitor
     runtime.demo_risk_storage_ready=app.state.demo_risk_storage_ready
     runtime.demo_execution_server_enabled=bool(settings.execution_enabled)
-    runtime.demo_risk_reconciliation=app.state.demo_risk_reconciliation
     set_runtime(runtime)
     callback=lambda exchange,payload: engine.process(exchange,payload)
     manager=ExchangeConnectionManager([
@@ -622,24 +574,19 @@ async def lifespan(app: FastAPI):
             await app.state.binance_user_data_monitor.start()
 
         # Restore only an unexpired session that the operator explicitly
-        # started. This runs after durable-ledger recovery and Binance Demo
-        # exchange reconciliation above, and after market-data startup here.
+        # started. Durable PostgreSQL ledger recovery and market-data startup
+        # remain prerequisites; retired account-wide REST reconciliation is
+        # not part of scanner/runtime restoration.
         app.state.runtime_recovery = {"attempted": False, "restored": False, "reason": "NO_ACTIVE_PERSISTED_SESSION"}
         try:
             saved_session = await repository.load_runtime_session()
             if isinstance(saved_session, dict) and saved_session.get("active") is True:
-                app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "SAFETY_RECONCILIATION_REQUIRED"}
-                reconciliation = app.state.demo_risk_reconciliation or {}
+                app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "DURABLE_LEDGER_AND_SESSION_VALIDATION"}
                 if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
                     raise RuntimeError("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
-                if reconciliation.get("attempted") is not True:
-                    raise RuntimeError("BINANCE_DEMO_RECONCILIATION_NOT_COMPLETED")
-                if reconciliation.get("complete") is not True:
-                    raise RuntimeError("BINANCE_DEMO_RECONCILIATION_INCOMPLETE")
-                # Require complete durable-ledger and exchange reconciliation,
-                # including verified protective-order coverage, before restoring
-                # the scanner session. Entry execution still uses every normal
-                # independent Demo risk and protection gate.
+                # Restore the market/decision runtime independently. Each entry
+                # still passes order-scoped reservation, duplicate, account-risk,
+                # exchange-position and SL/TP protection checks.
                 restored = await runtime.restore_session(saved_session)
                 if restored:
                     app.state.runtime_recovery = {"attempted": True, "restored": True, "reason": None,
@@ -651,8 +598,9 @@ async def lifespan(app: FastAPI):
                     await repository.save_runtime_session({"active": False, "state": "STOPPED",
                         "reason": "SESSION_EXPIRED_OR_INVALID", "mode": "BINANCE_FUTURES_DEMO_ONLY"}, status="stopped")
         except Exception as recovery_exc:
-            # Never clear a kill switch or bypass exchange reconciliation to
-            # resume. A blocked recovery is visible in logs and stays stopped.
+            # Never clear a kill switch or bypass durable-ledger, account-risk,
+            # order-idempotency or protection checks to resume. A blocked
+            # recovery is visible in logs and stays stopped.
             app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": str(recovery_exc)[:180]}
             logger.error("Automatic runtime recovery blocked; scanner remains stopped: %s", str(recovery_exc)[:180])
             # Preserve the original active intent. A transient storage or
@@ -1621,7 +1569,7 @@ async def phase6_recovery_status():
         ledger=app.state.demo_risk_ledger.status()
         return {
             "stage":"6.8",
-            "reconciliation":getattr(app.state,"demo_risk_reconciliation",None),
+            "global_reconciliation":{"status":"RETIRED"},
             "active_reservations":ledger.get("active_reservations"),
             "kill_switch_active":ledger.get("kill_switch",{}).get("active",True),
             "mode":"BINANCE_FUTURES_DEMO_ONLY",
@@ -1631,7 +1579,7 @@ async def phase6_recovery_status():
     except Exception as exc:
         return {
             "stage":"6.8",
-            "reconciliation":{"complete":False,"failures":[type(exc).__name__]},
+            "global_reconciliation":{"status":"RETIRED"},
             "active_reservations":None,
             "kill_switch_active":True,
             "mode":"BINANCE_FUTURES_DEMO_ONLY",
@@ -1642,24 +1590,10 @@ async def phase6_recovery_status():
 @app.post("/api/phase6-recovery/reconcile")
 async def phase6_recovery_reconcile(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
-    try:
-        result=await app.state.demo_order_service.reconcile_persisted_state()
-        app.state.demo_risk_reconciliation=result
-        if getattr(app.state,"autonomous_paper_runtime",None) is not None:
-            app.state.autonomous_paper_runtime.demo_risk_reconciliation=result
-        # A manual-only discrepancy keeps its own reservation unresolved;
-        # it must not activate the autonomous engine's persistent global halt.
-        if (result.get("autonomous_state_complete") is False
-                or result.get("autonomous_historical_breach_audit_complete",
-                                  result.get("historical_breach_audit_complete")) is False):
-            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_AUTONOMOUS_RECONCILIATION_INCOMPLETE")
-        return {**result,"stage":"6.8","new_order_submission":False,"live_execution_enabled":False}
-    except Exception as exc:
-        try:
-            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_MANUAL_RECONCILIATION_FAILED")
-        except Exception:
-            pass
-        raise HTTPException(status_code=503,detail="Phase 6.8 reconciliation failed closed.") from exc
+    raise HTTPException(
+        status_code=410,
+        detail="BINANCE_DEMO_GLOBAL_RECONCILIATION_RETIRED; reservation lifecycle reconciliation remains active per order.",
+    )
 
 @app.get("/api/phase6-demo/status")
 async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3, max_length=20)):
@@ -1898,36 +1832,29 @@ async def demo_risk_ledger_status(x_control_token: str | None = Header(default=N
 
 @app.post("/api/demo/risk-ledger/reconcile")
 async def reconcile_demo_risk_ledger(x_control_token: str | None = Header(default=None)):
-    """Run a fresh read-only exchange/ledger reconciliation; never resets the kill switch."""
     control_auth(x_control_token)
-    if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
-        raise HTTPException(status_code=423, detail="Verified PostgreSQL risk storage is required for Demo reconciliation.")
-    try:
-        result = await app.state.demo_order_service.reconcile_persisted_state()
-        app.state.demo_risk_reconciliation = result
-        return {
-            **result,
-            "kill_switch_reset_performed": False,
-            "execution_enabled": False,
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
-        }
-    except Exception as exc:
-        logger.exception("Manual Demo risk reconciliation failed")
-        try:
-            app.state.demo_risk_ledger.set_kill_switch(True, "MANUAL_RECONCILIATION_FAILED")
-        except Exception:
-            pass
-        raise HTTPException(status_code=503, detail="Reconciliation failed; persistent Demo kill switch remains active.") from exc
+    raise HTTPException(
+        status_code=410,
+        detail="BINANCE_DEMO_GLOBAL_RECONCILIATION_RETIRED; use the reservation-scoped order lifecycle.",
+    )
 
 @app.get("/api/demo/risk-ledger/recovery")
 async def demo_risk_ledger_recovery(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
     try:
-        # Re-running this check is deliberately conservative: any persisted
-        # active reservation reasserts the durable halt and is never auto-released.
-        recovery=app.state.demo_risk_ledger.recover_after_restart()
-        app.state.demo_risk_recovery=recovery
-        return {**recovery,"exchange_reconciliation":getattr(app.state,"demo_risk_reconciliation",None)}
+        # Read-only local ledger status. This endpoint never runs startup
+        # reconciliation or changes the persistent kill switch.
+        active_rows=app.state.demo_risk_ledger.get_open_positions()
+        kill=app.state.demo_risk_ledger.kill_switch_status()
+        recovery={
+            "recovered":True,
+            "requires_reconciliation":False,
+            "active_reservations":active_rows,
+            "kill_switch_active":kill.get("active"),
+            "kill_switch_reason":kill.get("reason"),
+            "global_reconciliation":{"status":"RETIRED"},
+        }
+        return recovery
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable risk recovery unavailable; execution remains blocked.") from exc
 
@@ -1985,13 +1912,9 @@ async def demo_risk_ledger_reset(request:DemoRiskResetRequest, x_control_token: 
         status=app.state.demo_risk_ledger.status()
         if status["active_reservations"]:
             raise HTTPException(status_code=409,detail="Cannot reset while active reservations exist.")
-        reconciliation=getattr(app.state,"demo_risk_reconciliation",None)
-        if not isinstance(reconciliation,dict) or reconciliation.get("complete") is not True:
-            raise HTTPException(status_code=409,detail="A fresh complete Demo exchange reconciliation is required before reset.")
-        if reconciliation.get("historical_breach_audit_complete") is not True or int(reconciliation.get("unresolved_historical_breach_count",1)) != 0:
-            raise HTTPException(status_code=409,detail="All historical breach incidents must be resolved and re-audited before reset.")
         current_kill=status.get("kill_switch",{})
-        # OPERATOR_EMERGENCY_HALT may be cleared only through this explicit, authenticated, confirm_reset=true path after every reconciliation and flat-exposure guard above passes.
+        # OPERATOR_EMERGENCY_HALT may be cleared only through this explicit,
+        # authenticated reset after the durable reservation ledger is verified empty.
         allowed_reset_reasons={"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE","RESTART_RECONCILIATION_INCOMPLETE","STARTUP_RECONCILIATION_REQUIRED","OPERATOR_EMERGENCY_HALT"}
         if current_kill.get("reason") not in allowed_reset_reasons:
             raise HTTPException(status_code=409,detail="Kill switch reason is not an eligible reconciliation-only halt; it will not be cleared by this workflow.")

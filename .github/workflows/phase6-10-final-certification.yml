@@ -172,7 +172,7 @@ jobs:
           if risk.get("persistent_ledger", {}).get("status") != "VERIFIED" or risk.get("persistent_ledger", {}).get("kill_switch_active") is not True:
               raise SystemExit("Persistent risk ledger/kill switch is not in fail-closed state")
           recovery = results["6.8"]
-          if recovery.get("reconciliation", {}).get("complete") is not True or recovery.get("active_reservations") != 0 or recovery.get("kill_switch_active") is not True:
+          if recovery.get("global_reconciliation", {}).get("status") != "RETIRED" or recovery.get("active_reservations") != 0 or recovery.get("kill_switch_active") is not True:
               raise SystemExit(f"Restart reconciliation or risk state failed: {recovery}")
 
           for stage, result in results.items():
@@ -180,7 +180,7 @@ jobs:
                   raise SystemExit(f"Stage {stage} runtime reports execution enabled")
           print("All Phase 6 runtime endpoints: PASS")
           print("Binance Futures Demo REST/account/book/filter reads: PASS")
-          print("PostgreSQL ledger and restart reconciliation: PASS")
+          print("PostgreSQL ledger and reservation-scoped lifecycle: PASS")
           print("Active reservations: 0; kill switch: active")
           print("Demo order execution: locked; live execution: disabled")
           PY

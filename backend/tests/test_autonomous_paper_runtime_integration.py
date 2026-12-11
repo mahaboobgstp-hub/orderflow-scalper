@@ -211,12 +211,13 @@ def test_automatic_demo_execution_status_fails_closed_when_persistent_kill_switc
     assert "PERSISTENT_RISK_KILL_SWITCH_ACTIVE" in status["automatic_demo_execution_blockers"]
 
 
-def test_automatic_demo_execution_status_fails_closed_when_startup_reconciliation_is_incomplete():
+def test_automatic_demo_execution_is_independent_of_retired_global_reconciliation():
     runtime=ready_demo_runtime()
-    runtime.demo_risk_reconciliation={"complete":False,"failures":["TEST"]}
+    runtime.demo_risk_reconciliation={"complete":False,"failures":["LEGACY_DIAGNOSTIC"]}
     status=runtime.status()
-    assert status["automatic_exchange_order_execution"] is False
-    assert "BINANCE_DEMO_RECONCILIATION_INCOMPLETE" in status["automatic_demo_execution_blockers"]
+    assert status["automatic_exchange_order_execution"] is True
+    assert "BINANCE_DEMO_RECONCILIATION_INCOMPLETE" not in status["automatic_demo_execution_blockers"]
+    assert status["global_reconciliation"]["status"] == "RETIRED"
 
 
 def test_automatic_demo_execution_status_fails_closed_when_server_feature_flag_is_off():
