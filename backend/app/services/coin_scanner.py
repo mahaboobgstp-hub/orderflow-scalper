@@ -141,7 +141,6 @@ class CoinMarketScanner:
             momentum_score = self._clamp((change + 10) * 0.75, 0, 15)
             rejects = []
             if quote_volume < self.min_quote_volume_usdt: rejects.append("Low 24h quote volume")
-            if spread > self.max_spread_pct + 1e-9: rejects.append("Spread too wide")
             if daily_range < self.min_24h_range_pct - 1e-9: rejects.append("Insufficient daily movement")
             if daily_range > self.max_24h_range_pct + 1e-9: rejects.append("Extreme daily range")
             markets.append({
