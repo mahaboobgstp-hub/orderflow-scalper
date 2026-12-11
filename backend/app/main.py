@@ -1558,7 +1558,7 @@ async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_
         raise HTTPException(status_code=502, detail=str(exc))
 
 async def _manual_execution_for_environment(request: ManualDemoExecutionRequest, x_control_token: str | None, environment: str):
-    """Manual market-entry test path; bypasses scanner/signals but retains all Demo risk/protection gates."""
+    """Manual market-entry path; bypasses scanner/signals but retains environment-specific risk/protection gates."""
     control_auth(x_control_token)
     selected = str(environment or "").strip().upper()
     if selected not in {"DEMO", "LIVE"}:
@@ -1613,7 +1613,7 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
     symbol = request.symbol.upper()
     side = request.side.upper()
     try:
-        timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
+        timeout = max(1.0, min(15.0, float(config.get("live_preflight_timeout_seconds" if is_live else "demo_preflight_timeout_seconds", 8.0))))
         book, filters, account = await asyncio.wait_for(asyncio.gather(
             client.get_book_ticker(symbol),
             service.get_symbol_filters(symbol),
@@ -1621,13 +1621,13 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
         ), timeout=timeout)
         equity = float(account.get("totalWalletBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
-            raise HTTPException(status_code=503, detail="Binance Demo wallet equity is unavailable.")
+            raise HTTPException(status_code=503, detail=f"Binance {selected} wallet equity is unavailable.")
         entry = float(book.get("askPrice" if side == "BUY" else "bidPrice", 0))
         available_balance = float(account.get("availableBalance", 0))
         if not math.isfinite(available_balance) or available_balance <= 0:
-            raise HTTPException(status_code=503, detail="Binance Demo available balance is unavailable.")
+            raise HTTPException(status_code=503, detail=f"Binance {selected} available balance is unavailable.")
         if request.amount_usdt > available_balance:
-            raise HTTPException(status_code=422, detail=f"Requested margin budget {request.amount_usdt:.4f} USDT exceeds available Demo balance {available_balance:.4f} USDT.")
+            raise HTTPException(status_code=422, detail=f"Requested margin budget {request.amount_usdt:.4f} USDT exceeds available {selected} balance {available_balance:.4f} USDT.")
         if not math.isfinite(entry) or entry <= 0:
             raise HTTPException(status_code=503, detail="Fresh executable market price is unavailable.")
         stop = entry * (1 - request.stop_loss_pct / 100 if side == "BUY" else 1 + request.stop_loss_pct / 100)
@@ -1670,7 +1670,7 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
         min_rr = float(config.get("min_risk_reward", 1.0))
         if not math.isfinite(rr) or rr < min_rr:
             raise HTTPException(status_code=422, detail=f"Risk/reward {rr:.3f} is below configured minimum {min_rr:.3f}.")
-        max_leverage = 20  # Manual Demo research ceiling; Binance bracket remains authoritative.
+        max_leverage = 20  # Manual research ceiling; Binance bracket remains authoritative.
         requested_leverage = min(int(request.leverage), max_leverage, int(bracket.get("max_leverage", 1)))
         if requested_leverage < 1:
             raise HTTPException(status_code=422, detail="No valid leverage is available for this symbol/notional tier.")
@@ -1733,9 +1733,9 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
                     "mode":mode_label,"captured_at":datetime.now(timezone.utc).isoformat()},
             )
         if result.get("status") != "PROTECTED":
-            raise HTTPException(status_code=409, detail={"message":"Manual Demo execution did not achieve verified protection.", "execution":result})
+            raise HTTPException(status_code=409, detail={"message":f"Manual Binance {selected} execution did not achieve verified protection.", "execution":result})
         return {
-            "status":"PROTECTED", "mode":"BINANCE_FUTURES_DEMO_ONLY",
+            "status":"PROTECTED", "mode":mode_label,
             "scanner_bypassed":True, "nine_layer_engine_bypassed":True,
             "requested_margin_usdt":request.amount_usdt, "risk_approved_quantity":sizing["sizing"]["quantity"],
             "entry_reference_price":entry, "requested_stop_loss_pct":request.stop_loss_pct, "requested_take_profit_pct":request.take_profit_pct,
