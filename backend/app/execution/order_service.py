@@ -2178,12 +2178,43 @@ class DemoOrderService:
             and len(autonomous_unresolved_historical_breaches) == 0
         )
         complete = active_state_complete and historical_breach_audit_complete
+        # Clear only the two reconciliation-generated latches, and only after
+        # a subsequent full account-wide pass. A pass containing manual active
+        # reservations skips the account-wide order-set comparison, so it can
+        # never clear the global latch. Operator/risk/incident halts are never
+        # cleared by this automatic recovery path.
+        kill_switch_cleared = False
+        if (
+            not manual_active
+            and active_state_complete
+            and autonomous_state_complete
+            and autonomous_historical_breach_audit_complete
+            and not autonomous_failures
+        ):
+            try:
+                switch_reader = getattr(self.risk_ledger, "kill_switch_status", None)
+                switch_state = switch_reader() if callable(switch_reader) else {}
+                if (
+                    switch_state.get("active")
+                    and switch_state.get("reason") in {
+                        "USER_STREAM_RECONCILIATION_INCOMPLETE",
+                        "RESTART_RECONCILIATION_INCOMPLETE",
+                    }
+                ):
+                    self.risk_ledger.set_kill_switch(
+                        False, "AUTOMATIC_CLEAR_AFTER_VERIFIED_ACCOUNT_RECONCILIATION"
+                    )
+                    kill_switch_cleared = True
+            except Exception:
+                # Failure to read or clear the persistent latch is fail-closed.
+                kill_switch_cleared = False
         # Manual historical incidents remain visible and keep the overall audit
         # incomplete, but only unresolved autonomous incidents can assert the
         # autonomous persistent global kill switch.
         if autonomous_failures or not autonomous_historical_breach_audit_complete:
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+                kill_switch_cleared = False
             except Exception:
                 pass
         result = {
@@ -2211,7 +2242,7 @@ class DemoOrderService:
             "historical_breach_read_error": historical_breach_read_error,
             "historical_resolution_read_error": historical_resolution_read_error,
             "failures": failures,
-            "kill_switch_cleared": False,
+            "kill_switch_cleared": kill_switch_cleared,
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
         }
         # Emit only bounded, non-secret reconciliation evidence. Keep account
