@@ -1002,6 +1002,7 @@ class ManualDemoExecutionRequest(BaseModel):
     # clamped by the symbol/notional Binance bracket and independent risk sizing.
     leverage: int = Field(default=1, ge=1, le=20)
     confirm_demo_only: bool = False
+    confirm_live: bool = False
     enforce_single_position_notional: bool = False
     enforce_total_exposure: bool = False
 
@@ -1556,36 +1557,66 @@ async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_
     except BinanceDemoError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
-@app.post("/api/demo/manual-execution")
-async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_token: str | None = Header(default=None)):
+async def _manual_execution_for_environment(request: ManualDemoExecutionRequest, x_control_token: str | None, environment: str):
     """Manual market-entry test path; bypasses scanner/signals but retains all Demo risk/protection gates."""
     control_auth(x_control_token)
-    if request.confirm_demo_only is not True:
+    selected = str(environment or "").strip().upper()
+    if selected not in {"DEMO", "LIVE"}:
+        raise HTTPException(status_code=422, detail="Unsupported Binance execution environment.")
+    is_live = selected == "LIVE"
+    mode_label = "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"
+    execution_mode = "MANUAL_LIVE" if is_live else "MANUAL_DEMO"
+    service = app.state.live_order_service if is_live else app.state.demo_order_service
+    risk_ledger = app.state.live_risk_ledger if is_live else app.state.demo_risk_ledger
+    risk_engine = app.state.live_phase6_risk_engine if is_live else app.state.phase6_risk_engine
+    storage_ready = app.state.live_risk_storage_ready if is_live else app.state.demo_risk_storage_ready
+    storage_provider = app.state.live_risk_storage_provider if is_live else app.state.demo_risk_storage_provider
+    expected_provider = "supabase_live_prefixed_postgres" if is_live else "supabase_postgres"
+    feature_enabled = app.state.live_server_execution_enabled if is_live else settings.execution_enabled
+    expected_base_url = "https://fapi.binance.com" if is_live else "https://demo-fapi.binance.com"
+    if is_live:
+        if request.confirm_live is not True:
+            raise HTTPException(status_code=422, detail="Explicit Binance Futures Live confirmation is required.")
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        monitor = getattr(app.state, "live_user_data_monitor", None)
+        reconciliation = getattr(app.state, "live_risk_reconciliation", {}) or {}
+        if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+            raise HTTPException(status_code=423, detail="Binance Live execution router is not certified.")
+        if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
+            raise HTTPException(status_code=423, detail="Binance Live private stream and reconciliation must be verified.")
+        try:
+            if risk_ledger.kill_switch_status().get("active") is not False:
+                raise HTTPException(status_code=423, detail="Live persistent kill switch is active; manual Live execution is blocked.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Live persistent risk ledger is unavailable; execution fails closed.") from exc
+    elif request.confirm_demo_only is not True:
         raise HTTPException(status_code=422, detail="Explicit Binance Futures Demo confirmation is required.")
     if request.side.upper() not in {"BUY", "SELL"}:
         raise HTTPException(status_code=422, detail="side must be BUY (LONG) or SELL (SHORT).")
     if request.order_type.upper() != "MARKET":
         raise HTTPException(status_code=422, detail="Only MARKET entry is currently supported by the protected manual test route.")
-    if not settings.execution_enabled:
-        raise HTTPException(status_code=423, detail="Server Demo execution feature flag is disabled.")
+    if not feature_enabled:
+        raise HTTPException(status_code=423, detail=f"Server Binance {selected} execution feature flag is disabled.")
     # Manual Demo orders are operator-initiated and are deliberately independent
     # of the autonomous engine's in-memory/persistent global kill switches and
     # startup reconciliation gate. Keep the durable per-order reservation,
     # authoritative exchange outcome checks, risk sizing, and SL/TP verification
     # inside DemoOrderService; these protect this individual manual test.
-    if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
-        raise HTTPException(status_code=423, detail="Verified Supabase PostgreSQL per-order risk ledger is required.")
+    if not storage_ready or storage_provider != expected_provider or risk_ledger is None or service is None:
+        raise HTTPException(status_code=423, detail=f"Verified isolated Binance {selected} PostgreSQL risk ledger and client are required.")
     config = operator_control_state.get("config", {})
-    client = app.state.demo_order_service.client
-    if client.base_url != "https://demo-fapi.binance.com":
-        raise HTTPException(status_code=423, detail="Manual execution is restricted to the exact Binance Futures Demo host.")
+    client = service.client
+    if client.base_url != expected_base_url:
+        raise HTTPException(status_code=423, detail=f"Manual execution is restricted to the exact Binance Futures {selected} host.")
     symbol = request.symbol.upper()
     side = request.side.upper()
     try:
         timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
         book, filters, account = await asyncio.wait_for(asyncio.gather(
             client.get_book_ticker(symbol),
-            app.state.demo_order_service.get_symbol_filters(symbol),
+            service.get_symbol_filters(symbol),
             client.get_account(),
         ), timeout=timeout)
         equity = float(account.get("totalWalletBalance", 0))
@@ -1657,13 +1688,12 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             max_leverage=float(max_leverage),
             max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
         )
-        risk_engine = app.state.phase6_risk_engine
         risk_engine.limits = limits
         now_ms = int(time.time() * 1000)
         candidate = {
             "candidate_id": "manual_" + hashlib.sha256(f"{symbol}:{side}:{now_ms}".encode()).hexdigest()[:24],
             "symbol": symbol, "side": side, "exchange": "binance",
-            "status": "ELIGIBLE_DEMO_CANDIDATE", "mode": "BINANCE_FUTURES_DEMO_CANDIDATE",
+            "status": "ELIGIBLE_DEMO_CANDIDATE", "mode": mode_label + "_CANDIDATE",
             "execution_authorized": False, "reference_price": entry, "expires_at_ms": now_ms + 15000,
         }
         requested_quantity = (request.amount_usdt * requested_leverage) / entry
@@ -1679,12 +1709,12 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         # Never let the sizing engine silently change the operator's protective trigger.
         if abs(float(sizing["sizing"]["stop_loss_price"]) - stop) > tick * 0.500001:
             raise HTTPException(status_code=422, detail="Requested stop-loss does not align with the risk engine's exchange-rounded trigger.")
-        digest = hashlib.sha256((candidate["candidate_id"] + ":MANUAL_DEMO").encode()).hexdigest()
+        digest = hashlib.sha256((candidate["candidate_id"] + ":" + execution_mode).encode()).hexdigest()
         idempotency_key = "manual_" + digest[:48]
         client_order_id = "mtest_" + digest[:24]
-        result = await app.state.demo_order_service.execute_protected_demo_order(
+        result = await service.execute_protected_demo_order(
             idempotency_key=idempotency_key, client_order_id=client_order_id,
-            execution_mode="MANUAL_DEMO",
+            execution_mode=execution_mode,
             symbol=symbol, side=side, quantity=float(sizing["sizing"]["quantity"]),
             entry_price=entry, stop_loss_price=stop, take_profit_price=take,
             stop_loss_pct=request.stop_loss_pct, take_profit_pct=request.take_profit_pct,
@@ -1693,13 +1723,14 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
         )
         audit_ok = False
         if result.get("status") == "PROTECTED":
-            audit_ok = await repository.demo_trade_audit(
+            audit_writer = repository.live_trade_audit if is_live else repository.demo_trade_audit
+            audit_ok = await audit_writer(
                 idempotency_key=idempotency_key, symbol=symbol, side=side,
                 candidate_id=candidate["candidate_id"], execution_status="PROTECTED",
                 config_version=operator_control_module.config_version,
                 decision_snapshot={"manual_test":True,"request":request.model_dump(),"risk_sizing":sizing,
                     "effective_leverage":requested_leverage,"execution":result,
-                    "mode":"BINANCE_FUTURES_DEMO_ONLY","captured_at":datetime.now(timezone.utc).isoformat()},
+                    "mode":mode_label,"captured_at":datetime.now(timezone.utc).isoformat()},
             )
         if result.get("status") != "PROTECTED":
             raise HTTPException(status_code=409, detail={"message":"Manual Demo execution did not achieve verified protection.", "execution":result})
@@ -1711,17 +1742,30 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             "risk_sizing":sizing, "effective_leverage":requested_leverage,
             "execution":result, "trade_audit_persisted":audit_ok,
             "protection_verified":bool(result.get("protection",{}).get("protected")),
-            "live_execution_enabled":False,
+            "live_execution_enabled":is_live,
         }
     except HTTPException:
         raise
     except (OrderRejected, BinanceDemoError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail="Binance Demo preflight timed out; no order should be assumed submitted.") from exc
+        raise HTTPException(status_code=504, detail=f"Binance {selected} preflight timed out; no order should be assumed submitted.") from exc
     except Exception as exc:
-        logger.exception("Manual Binance Demo execution failed; per-order outcome remains subject to reconciliation")
-        raise HTTPException(status_code=503, detail="Manual Demo execution failed; inspect this order's exchange outcome before retrying.") from exc
+        logger.exception("Manual Binance %s execution failed; per-order outcome remains subject to reconciliation", selected)
+        raise HTTPException(status_code=503, detail=f"Manual Binance {selected} execution failed; inspect this order's exchange outcome before retrying.") from exc
+
+
+@app.post("/api/demo/manual-execution")
+async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_token: str | None = Header(default=None)):
+    """Backward-compatible Demo-only manual route."""
+    return await _manual_execution_for_environment(request, x_control_token, "DEMO")
+
+
+@app.post("/api/execution/manual")
+async def manual_execution(request: ManualDemoExecutionRequest, x_control_token: str | None = Header(default=None)):
+    """Shared manual entry route; destination is selected by backend operator configuration."""
+    selected = "LIVE" if operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE" else "DEMO"
+    return await _manual_execution_for_environment(request, x_control_token, selected)
 
 @app.post("/api/demo/manual-execution/batch")
 async def manual_demo_execution_batch(
