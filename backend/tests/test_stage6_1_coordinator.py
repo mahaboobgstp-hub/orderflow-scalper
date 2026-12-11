@@ -1045,6 +1045,7 @@ async def test_restart_reconciliation_empty_ledger_and_clean_exchange_is_complet
 
     ledger = SQLiteRiskLedger(str(tmp_path / "empty-clean-account.sqlite3"))
     service = DemoOrderService(client=CleanEmptyAccountClient(), risk_ledger=ledger)
+    caplog.set_level("INFO")
 
     result = await service.reconcile_persisted_state()
 
