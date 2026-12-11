@@ -242,6 +242,37 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(task, return_exceptions=True)
             await feeder.stop()
 
+
+    async def test_stage3_rejects_unsynchronized_or_stale_book_events(self):
+        class EmptyScanner:
+            min_quote_volume_usdt = 0
+        class EmptyPaperEngine:
+            positions = []
+            closed_trades = []
+            orders = []
+            fee_rate = 0.0004
+        class FakeMarketData:
+            def get_book(self, exchange, symbol):
+                return {"synchronized": False, "stale": True, "integrity_error": None, "received_timestamp_ms": 1000, "sequence": 77}
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600}, [], feeder=feeder, market_data=FakeMarketData())
+        runtime._running = True
+        runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT"}], "market_breadth": None}
+        runtime._capture_cycle_evidence = lambda symbols, scan_id, started: {"snapshots": {"BTCUSDT": {"provenance": {"book_update_id": 77}}}}
+        evaluated = []
+        runtime._evaluate_symbol = lambda *args, **kwargs: evaluated.append("BTCUSDT") or {"symbol": "BTCUSDT"}
+        task = asyncio.create_task(runtime._stage3_event_loop())
+        await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 77, "received_at_ms": 1000})
+        try:
+            await asyncio.sleep(0.1)
+            self.assertEqual(evaluated, [])
+            self.assertEqual(runtime._stage3_evaluated_event_count, 0)
+        finally:
+            runtime._running = False
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await feeder.stop()
+
     async def test_removing_last_symbol_stops_only_its_group(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         first = "BTCUSDT"
