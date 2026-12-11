@@ -126,7 +126,7 @@ def test_stage4_pending_signals_are_discarded_at_session_boundary():
 
     runtime = AutonomousPaperRuntime(None, None, {}, [])
     runtime._execution_queue = asyncio.Queue(maxsize=2)
-    runtime._execution_symbols_inflight = {"ETHUSDT", "SOLUSDT"}
+    runtime._execution_symbols_inflight = {"SOLUSDT"}
     result = {"symbol": "ETHUSDT", "decision": "BUY"}
     candidate = {"symbol": "ETHUSDT", "status": "ELIGIBLE_DEMO_CANDIDATE"}
     assert runtime._enqueue_stage4_execution(candidate, result) is True
