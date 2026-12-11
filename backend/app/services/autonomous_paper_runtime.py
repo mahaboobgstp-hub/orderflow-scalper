@@ -431,6 +431,14 @@ class AutonomousPaperRuntime:
             if not symbol or not self._running or self._paused:
                 return
             async with semaphore:
+                # The periodic fallback and WebSocket event path share this
+                # per-symbol lock so a single book sequence is never evaluated
+                # concurrently by both schedulers.
+                symbol_lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
+                async with symbol_lock:
+                    await _evaluate_locked(update, symbol, shared_demo_risk_snapshot)
+
+        async def _evaluate_locked(update, symbol, shared_demo_risk_snapshot):
                 snapshot = self._stage2_snapshot
                 if not isinstance(snapshot, dict):
                     return
