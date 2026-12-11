@@ -423,6 +423,7 @@ async def lifespan(app: FastAPI):
     app.state.live_risk_storage_ready = False
     app.state.live_risk_storage_provider = "unavailable"
     app.state.live_risk_ledger = None
+    app.state.live_phase6_risk_engine = None
     app.state.live_order_service = None
     app.state.live_binance_client = None
     app.state.live_user_data_monitor = None
