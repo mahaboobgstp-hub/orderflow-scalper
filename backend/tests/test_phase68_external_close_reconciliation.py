@@ -225,6 +225,7 @@ async def test_missing_algo_protection_is_recorded_only_after_flat_and_full_exit
 async def test_unattributed_same_direction_trade_is_reported_and_never_allocated(tmp_path):
     now_ms = int(time.time() * 1000)
     ledger = SQLiteRiskLedger(str(tmp_path / "unattributed-same-direction.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
 
     class UnattributedTradeClient(FlatAfterManualCloseDemoClient):
         async def get_user_trades(self, **kwargs):
