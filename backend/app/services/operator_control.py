@@ -387,20 +387,6 @@ async def reset_risk_kill_switch(x_control_token: str | None = Header(default=No
         # Special early release: this endpoint may clear only the exact
         # consecutive-loss cooldown reason, never another simultaneous halt.
         if current_kill.get("reason") == "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED":
-            reconciliation=getattr(runtime,"demo_risk_reconciliation",None) or {}
-            reconciliation_safe=(
-                reconciliation.get("complete") is True
-                or (
-                    reconciliation.get("active_state_complete") is True
-                    and reconciliation.get("autonomous_state_complete") is True
-                    and reconciliation.get("autonomous_historical_breach_audit_complete",
-                                            reconciliation.get("historical_breach_audit_complete")) is True
-                    and not reconciliation.get("autonomous_failures")
-                    and not reconciliation.get("account_state_mismatches")
-                )
-            )
-            if not reconciliation_safe:
-                raise HTTPException(status_code=409,detail="Binance Demo autonomous reconciliation is incomplete; consecutive-loss cooldown remains active.")
             stream_monitor=getattr(runtime,"demo_user_stream_monitor",None)
             if stream_monitor is not None and getattr(stream_monitor,"connected",False) is not True:
                 raise HTTPException(status_code=409,detail="Binance Demo private user stream is not connected; consecutive-loss cooldown remains active.")
@@ -433,9 +419,6 @@ async def reset_risk_kill_switch(x_control_token: str | None = Header(default=No
 
     demo_reset=None
     if demo_ledger is not None:
-        reconciliation=getattr(runtime,"demo_risk_reconciliation",None) or {}
-        if reconciliation.get("complete") is not True:
-            raise HTTPException(status_code=409,detail="Binance Demo restart reconciliation is incomplete; persistent kill switch remains active.")
         try:
             ledger_status=demo_ledger.status()
         except Exception as exc:
