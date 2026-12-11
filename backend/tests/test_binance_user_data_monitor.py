@@ -68,16 +68,14 @@ async def test_private_stream_logs_connection_only_after_rest_reconciliation(mon
             self.monitor._stop.set()
             return json.dumps({"e": "ACCOUNT_UPDATE", "E": 987654321})
 
-    monitor = BinanceDemoUserDataMonitor(
-        client=Client(),
-        on_reconcile=lambda reason: _record_reconcile(reconciliations, reason),
-    )
-
     async def fake_reconcile(reason):
         reconciliations.append(reason)
         return {"complete": True}
 
-    monitor.on_reconcile = fake_reconcile
+    monitor = BinanceDemoUserDataMonitor(
+        client=Client(),
+        on_reconcile=fake_reconcile,
+    )
     monkeypatch.setattr(
         module.websockets,
         "connect",
@@ -96,7 +94,3 @@ async def test_private_stream_logs_connection_only_after_rest_reconciliation(mon
     }
     assert reconciliations == ["USER_STREAM_CONNECT", "USER_STREAM_ACCOUNT_UPDATE"]
 
-
-async def _record_reconcile(reconciliations, reason):
-    reconciliations.append(reason)
-    return {"complete": True}
