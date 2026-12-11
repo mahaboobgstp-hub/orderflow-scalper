@@ -313,7 +313,7 @@ class AutonomousPaperRuntime:
                 except Exception as exc:
                     self._stage2_error = type(exc).__name__ + ": " + str(exc)[:180]
                     logger.exception("Stage 2 refresh failed; retaining last-known-good eligibility snapshot")
-            await asyncio.sleep(1.0 if self._stage1_error or self._stage2_error else 2.0)
+            await asyncio.sleep(15.0 if self._stage1_error or self._stage2_error else 2.0)
 
     async def _supervise_loop(self):
         """Keep the selected session alive if a scan-cycle task exits unexpectedly."""
