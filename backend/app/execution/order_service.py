@@ -315,6 +315,11 @@ class DemoOrderService:
                 "filled_notional": float(total_quote), "events": results}
 
     async def process_exit_trade_event(self, event: dict) -> dict:
+        """Serialize duplicate private exit events with execution and recovery."""
+        async with self._exchange_state_lock:
+            return await self._process_exit_trade_event_locked(event)
+
+    async def _process_exit_trade_event_locked(self, event: dict) -> dict:
         """Reconcile reduce-side fills from complete Binance Demo REST trade history.
 
         The private-stream event is only a wake-up signal. Its last-fill fields
