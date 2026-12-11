@@ -162,6 +162,8 @@ class AutonomousPaperRuntime:
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
+            "stage4_queue_depth":self._execution_queue.qsize(),
+            "stage4_symbols_inflight":sorted(self._execution_symbols_inflight),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
             "configured_run_duration_seconds":int(self.config.get("run_duration_seconds",self._run_duration_seconds)),
@@ -221,6 +223,7 @@ class AutonomousPaperRuntime:
         self._run_deadline_monotonic=time.monotonic()+duration
         self._run_expires_at=datetime.fromtimestamp(time.time()+duration,timezone.utc).isoformat()
         self._stop_reason=None
+        self._discard_pending_stage4("New operator session started; old in-memory signals are not replayed")
         self._running=True; self._paused=False; self._started_at=time.time()
         self._stage_task=asyncio.create_task(self._stage_refresh_loop())
         self._execution_worker_task=asyncio.create_task(self._execution_worker())
@@ -266,6 +269,7 @@ class AutonomousPaperRuntime:
         self._run_deadline_monotonic = time.monotonic() + remaining
         self._run_expires_at = expires_at.astimezone(timezone.utc).isoformat()
         self._stop_reason = None
+        self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
         self._execution_worker_task = asyncio.create_task(self._execution_worker())
         self._task = asyncio.create_task(self._supervise_loop())
@@ -290,6 +294,13 @@ class AutonomousPaperRuntime:
                 if not isinstance(execution, dict) or str(execution.get("status", "")).upper() != "BLOCKED":
                     self._last_demo_attempt_by_symbol[symbol] = time.time()
             except asyncio.CancelledError:
+                # The coordinator may have reached the exchange before cancellation.
+                # Mark the outcome unknown and never blindly replay this candidate.
+                result["demo_execution"] = {
+                    "status": "INTERRUPTED_UNKNOWN",
+                    "reason": "Worker cancelled during execution; reservation-scoped verification is required",
+                }
+                self._last_demo_attempt_by_symbol[symbol] = time.time()
                 raise
             except Exception as exc:
                 self._last_demo_attempt_by_symbol[symbol] = time.time()
@@ -303,6 +314,23 @@ class AutonomousPaperRuntime:
                 self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
                 self._queue_decision_persistence([result])
 
+    def _discard_pending_stage4(self, reason):
+        """Discard only queued signals that have not begun execution."""
+        while True:
+            try:
+                item = self._execution_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            try:
+                item["result"]["demo_execution"] = {
+                    "status": "CANCELLED_NOT_SUBMITTED", "reason": reason,
+                }
+                self._last_decisions_by_symbol[item["symbol"]] = item["result"]
+                self._queue_decision_persistence([item["result"]])
+            finally:
+                self._execution_queue.task_done()
+        self._execution_symbols_inflight.clear()
+
     def _enqueue_stage4_execution(self, candidate, result):
         """Bounded, idempotent per-symbol handoff; never blocks Stage 3."""
         symbol = str(candidate.get("symbol", "")).upper()
@@ -310,7 +338,7 @@ class AutonomousPaperRuntime:
             result["demo_execution"] = {"status": "BLOCKED", "reason": "Missing candidate symbol"}
             return False
         if symbol in self._execution_symbols_inflight:
-            result["demo_execution"] = {"status": "PENDING", "reason": "Execution already queued or in progress"}
+            result["demo_execution"] = {"status": "ALREADY_QUEUED_OR_IN_PROGRESS", "reason": "Same-symbol execution is already queued or in progress; no duplicate was added"}
             return False
         cooldown = max(0, int(self.config.get("same_symbol_cooldown_seconds", 120)))
         last = self._last_demo_attempt_by_symbol.get(symbol, 0)
@@ -411,6 +439,7 @@ class AutonomousPaperRuntime:
                 task.cancel()
                 try: await task
                 except asyncio.CancelledError: pass
+        self._discard_pending_stage4("Operator stopped the session before this signal began execution")
 
     def _detect(self, detector, book, trades, *args):
         if detector is None: return None
