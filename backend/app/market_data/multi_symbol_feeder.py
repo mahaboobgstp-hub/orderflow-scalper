@@ -566,10 +566,38 @@ class MultiSymbolOrderBookFeeder:
             "ask_level_count": ask_count,
         }
 
+    @staticmethod
+    def _process_memory_diagnostics() -> dict[str, int | None]:
+        """Read Linux process RSS counters without adding a runtime dependency."""
+        values: dict[str, int | None] = {"rss_bytes": None, "peak_rss_bytes": None}
+        try:
+            with open("/proc/self/status", "r", encoding="utf-8") as status_file:
+                for line in status_file:
+                    if line.startswith("VmRSS:"):
+                        values["rss_bytes"] = int(line.split()[1]) * 1024
+                    elif line.startswith("VmHWM:"):
+                        values["peak_rss_bytes"] = int(line.split()[1]) * 1024
+        except (OSError, ValueError, IndexError):
+            # Non-Linux/test environments simply omit process memory readings.
+            pass
+        return values
+
     def status(self, symbols: set[str] | None = None) -> dict[str, Any]:
         now = time.time()
         selected_streams = {symbol: stream for symbol, stream in self.streams.items() if symbols is None or symbol in symbols}
+        bid_levels = sum(len(stream.bids) for stream in selected_streams.values())
+        ask_levels = sum(len(stream.asks) for stream in selected_streams.values())
+        memory = self._process_memory_diagnostics()
         return {
+            "process_memory": memory,
+            "book_storage": {
+                "active_symbol_count": len(selected_streams),
+                "bid_level_count": bid_levels,
+                "ask_level_count": ask_levels,
+                "total_book_level_count": bid_levels + ask_levels,
+                "stage3_notification_queue_depth": self._book_update_queue.qsize(),
+                "stage3_notification_queue_capacity": self._book_update_queue.maxsize,
+            },
             "mode": "BINANCE_USDM_DEMO_PUBLIC_BOOKS",
             "observed_at_ms": int(now * 1000),
             "max_symbols": self.max_symbols,
