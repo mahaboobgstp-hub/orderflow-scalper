@@ -427,6 +427,7 @@ async def lifespan(app: FastAPI):
     app.state.live_risk_storage_provider = "unavailable"
     app.state.live_risk_ledger = None
     app.state.live_phase6_risk_engine = None
+    app.state.live_risk_management_engine = RiskManagementEngine(defaults=app.state.risk_management_engine.defaults.copy())
     app.state.live_order_service = None
     app.state.live_binance_client = None
     app.state.live_user_data_monitor = None
@@ -734,7 +735,7 @@ async def lifespan(app: FastAPI):
     async def load_binance_live_runtime_risk_snapshot():
         return await load_binance_runtime_risk_snapshot("LIVE")
 
-    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot,live_execution_callback=execute_autonomous_live_candidate,live_account_provider=load_binance_live_runtime_risk_snapshot); app.state.autonomous_paper_runtime=runtime
+    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot,live_execution_callback=execute_autonomous_live_candidate,live_account_provider=load_binance_live_runtime_risk_snapshot,live_risk_engine=app.state.live_risk_management_engine); app.state.autonomous_paper_runtime=runtime
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
