@@ -1890,7 +1890,7 @@ class DemoOrderService:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
             except Exception:
                 pass
-        return {
+        result = {
             "attempted": True,
             "complete": complete,
             "active_state_complete": active_state_complete,
@@ -1916,6 +1916,29 @@ class DemoOrderService:
             "kill_switch_cleared": False,
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
         }
+        # Emit only bounded, non-secret reconciliation evidence. Keep account
+        # mismatches explicit so operators can distinguish position/order drift
+        # from historical-read failures without logging credentials or payloads.
+        account_state_mismatches = [
+            item for item in failures
+            if isinstance(item, dict) and (
+                str(item.get("reason", "")).startswith("ACCOUNT_")
+                or item.get("reason") == "INVALID_ACCOUNT_POSITION_AMOUNT"
+            )
+        ]
+        logger.info(
+            "Binance Demo REST reconciliation result: %s",
+            {
+                "complete": result["complete"],
+                "active_state_complete": result["active_state_complete"],
+                "failures": result["failures"],
+                "autonomous_failures": result["autonomous_failures"],
+                "historical_breach_read_error": result["historical_breach_read_error"],
+                "historical_resolution_read_error": result["historical_resolution_read_error"],
+                "account_state_mismatches": account_state_mismatches,
+            },
+        )
+        return result
 
     async def resolve_historical_breach(self, *, idempotency_key: str,
                                         resolution_notes: str,
