@@ -27,6 +27,9 @@ class FakeBinanceClient:
         self.calls.append(kwargs)
         return self.trades
 
+    async def get_position_risk(self, **kwargs):
+        return [{"symbol": "BTCUSDT", "positionAmt": "0.75"}]
+
 
 def _row(now_ms):
     return {
