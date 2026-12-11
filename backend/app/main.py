@@ -410,6 +410,9 @@ async def lifespan(app: FastAPI):
         try:
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
+            current_runtime=getattr(app.state,"autonomous_paper_runtime",None)
+            if current_runtime is not None:
+                current_runtime.demo_risk_reconciliation=result
             # Stream loss is a global halt only when autonomous execution is
             # running or autonomous state needs reconciliation. Manual-only
             # failures remain unresolved per order and do not set global halt.
