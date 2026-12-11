@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from urllib.parse import urlparse
 from typing import Any
 import httpx
 
@@ -20,6 +21,7 @@ class CoinMarketScanner:
         max_24h_range_pct: float = 35.0,
         shortlist_for_activity: int | None = None,
         request_timeout: float = 8.0,
+        base_url: str | None = None,
     ):
         self.min_quote_volume_usdt = min_quote_volume_usdt
         self.max_spread_pct = max_spread_pct
@@ -27,6 +29,13 @@ class CoinMarketScanner:
         self.max_24h_range_pct = max_24h_range_pct
         self.shortlist_for_activity = max(0, int(shortlist_for_activity)) if shortlist_for_activity is not None else None
         self.request_timeout = request_timeout
+        self.base_url = str(base_url or self.BASE_URL).rstrip("/")
+        parsed = urlparse(self.base_url)
+        if (parsed.scheme, parsed.hostname, parsed.port, parsed.path, parsed.query, parsed.fragment) not in {
+            ("https", "demo-fapi.binance.com", None, "", "", ""),
+            ("https", "fapi.binance.com", None, "", "", ""),
+        }:
+            raise ValueError("Unsupported Binance USD-M Futures market-data endpoint.")
         self.last_scan: dict[str, Any] | None = None
         self.last_scan_at: float | None = None
 
@@ -35,7 +44,7 @@ class CoinMarketScanner:
         last_error = None
         for attempt in range(3):
             try:
-                response = await client.get(self.BASE_URL + path, params=params)
+                response = await client.get(self.base_url + path, params=params)
                 status = getattr(response, "status_code", 200)
                 if status == 429 or status >= 500:
                     response.raise_for_status()
