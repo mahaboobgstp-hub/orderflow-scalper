@@ -443,11 +443,11 @@ class AutonomousPaperRuntime:
                     return
                 breadth = snapshot.get("market_breadth")
                 broader = {**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"} if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None
+                self._stage3_last_evaluated_update_by_symbol[symbol] = book.get("sequence")
+                self._stage3_last_evaluated_at_by_symbol[symbol] = time.monotonic()
                 result = self._evaluate_symbol(market, broader, evidence_snapshot, demo_risk_snapshot=shared_demo_risk_snapshot)
                 if not result:
                     return
-                self._stage3_last_evaluated_update_by_symbol[symbol] = book.get("sequence")
-                self._stage3_last_evaluated_at_by_symbol[symbol] = time.monotonic()
                 result["demo_execution"] = {"status": "PENDING", "reason": "Stage 3 WebSocket event qualified; Stage 4 handoff pending"}
                 self._last_decisions_by_symbol[symbol] = result
                 self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
