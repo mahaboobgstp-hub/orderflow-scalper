@@ -170,6 +170,7 @@ class MultiSymbolOrderBookFeeder:
             streams = {symbol: self.streams[symbol] for symbol in symbols}
             queues = {symbol: asyncio.Queue(maxsize=1024) for symbol in symbols}
             consumers: dict[str, asyncio.Task] = {}
+            consumer_failure = asyncio.Event()
             reader_task = None
             update_task = None
             try:
