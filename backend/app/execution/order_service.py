@@ -1056,7 +1056,9 @@ class DemoOrderService:
                     if row and row["status"] in {"PLANNED", "SUBMITTED"}:
                         self.mark_protection_unknown(f"{idempotency_key}:{role}")
                 finally:
-                    # Fail closed, then attempt a verified reduce-only emergency close.
+                    # Fail closed for autonomous execution, then attempt a verified
+                    # reduce-only emergency close. Manual failures remain order-scoped.
+                    halt_note = "manual order remains isolated for order-specific reconciliation" if execution_mode == "MANUAL_DEMO" else "persistent autonomous halt remains active"
                     try:
                         activate_global_halt(f"PROTECTION_FAILURE:{idempotency_key}:{role}")
                         live = await self.client.get_position_risk(symbol=sym)
@@ -1095,8 +1097,7 @@ class DemoOrderService:
                             activate_global_halt(f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
                         except Exception:
                             pass
-                        halt_note = "manual order remains isolated for order-specific reconciliation" if execution_mode == "MANUAL_DEMO" else "persistent autonomous halt remains active"
-                    raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; {halt_note}: {close_exc}") from exc
+                        raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; {halt_note}: {close_exc}") from exc
                     raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed; {halt_note}.") from exc
 
         coverage = self.protection_status(idempotency_key)
