@@ -1365,6 +1365,21 @@ class DemoOrderService:
             # an unexplained same-direction fill is an add-on entry, a duplicate,
             # or an exchange-side adjustment without logging signed requests,
             # credentials, or the complete account payload.
+            # Emit bounded per-fill chronology so the orphan entry can be
+            # matched to its own reduce-side fills without guessing FIFO ownership.
+            for history_trade in trades[:50]:
+                logger.warning(
+                    "ETH external-close history symbol=%s order_id=%s trade_id=%s side=%s qty=%s price=%s time_ms=%s position_side=%s realized_pnl=%s commission=%s",
+                    symbol, str(history_trade.get("orderId") or ""),
+                    str(history_trade.get("id") or ""),
+                    trade_side(history_trade),
+                    str(history_trade.get("qty") or ""),
+                    str(history_trade.get("price") or ""),
+                    str(history_trade.get("time") or ""),
+                    str(history_trade.get("positionSide") or "BOTH"),
+                    str(history_trade.get("realizedPnl") or "0"),
+                    str(history_trade.get("commission") or "0"),
+                )
             unattributed_trade_evidence = []
             for trade in same_direction_trades[:10]:
                 order_id = str(trade.get("orderId") or "")
