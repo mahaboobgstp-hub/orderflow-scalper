@@ -405,7 +405,6 @@ export default function App() {
           <label className="toggle-row"><span>Apply total account-exposure limit</span><input type="checkbox" checked={manualDemo.enforce_total_exposure} onChange={e=>setManualDemo(p=>({...p,enforce_total_exposure:e.target.checked}))}/></label>
           <p className="subtle">Unchecked means that specific notional limit is not applied to this manual entry. Per-trade loss sizing, exchange limits, available margin, leverage ceiling, and mandatory SL/TP verification remain active.</p>
         </div>
-        </div>
         <div className="notice info">
           <b>Live Binance contract checks</b>
           {manualContractLoading?<p>Checking symbol, minimum/maximum filters and leverage tier…</p>:!manualContractRules?<p>Enter a symbol and authenticate Control API to load Binance Demo rules.</p>:<>
