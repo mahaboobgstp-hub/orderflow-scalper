@@ -708,6 +708,8 @@ async def lifespan(app: FastAPI):
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         if app.state.demo_risk_storage_ready and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
             await app.state.binance_user_data_monitor.start()
+        if app.state.live_user_data_monitor is not None and app.state.live_credentials_configured:
+            await app.state.live_user_data_monitor.start()
 
         # Restore only an unexpired session that the operator explicitly
         # started. This runs after durable-ledger recovery and Binance Demo
@@ -771,6 +773,21 @@ async def lifespan(app: FastAPI):
     finally:
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
+        try:
+            if app.state.live_user_data_monitor is not None:
+                await app.state.live_user_data_monitor.stop()
+        except Exception:
+            logger.exception("Binance Live User Data Stream shutdown error")
+        try:
+            if app.state.live_binance_client is not None:
+                await app.state.live_binance_client.close()
+        except Exception:
+            logger.exception("Binance Live client shutdown error")
+        try:
+            if app.state.live_risk_ledger is not None:
+                app.state.live_risk_ledger.close()
+        except Exception:
+            logger.exception("Live risk ledger shutdown error")
         if absorption_probe_task is not None:
             absorption_probe_task.cancel()
             try: await absorption_probe_task
@@ -953,6 +970,49 @@ async def health():
         "demo_execution_allowed":bool(storage_ready and settings.execution_enabled and not kill_active),
     }
     return payload
+
+@app.get("/api/execution-environments/status")
+async def execution_environments_status():
+    """Read-only readiness report; never returns API credentials or enables execution."""
+    try:
+        demo_kill = app.state.demo_risk_ledger.kill_switch_status()
+    except Exception:
+        demo_kill = {"active": True, "reason": "DEMO_RISK_LEDGER_UNAVAILABLE"}
+    try:
+        live_kill = (
+            app.state.live_risk_ledger.kill_switch_status()
+            if app.state.live_risk_ledger is not None
+            else {"active": True, "reason": "LIVE_RISK_LEDGER_UNAVAILABLE"}
+        )
+    except Exception:
+        live_kill = {"active": True, "reason": "LIVE_RISK_LEDGER_UNAVAILABLE"}
+    live_stream = (
+        app.state.live_user_data_monitor.status()
+        if app.state.live_user_data_monitor is not None
+        else {"connected": False, "mode": "BINANCE_FUTURES_LIVE", "last_error": None}
+    )
+    return {
+        "selected_environment": operator_control_state["config"].get(
+            "execution_environment", "BINANCE_FUTURES_DEMO"
+        ),
+        "demo": {
+            "storage_ready": bool(getattr(app.state, "demo_risk_storage_ready", False)),
+            "server_execution_enabled": bool(settings.execution_enabled),
+            "kill_switch": demo_kill,
+            "private_stream": app.state.binance_user_data_monitor.status()
+                if hasattr(app.state, "binance_user_data_monitor") else {"connected": False},
+        },
+        "live": {
+            "storage_ready": bool(getattr(app.state, "live_risk_storage_ready", False)),
+            "credentials_configured": bool(getattr(app.state, "live_credentials_configured", False)),
+            "server_execution_enabled": bool(getattr(app.state, "live_server_execution_enabled", False)),
+            "kill_switch": live_kill,
+            "private_stream": live_stream,
+            "reconciliation": getattr(app.state, "live_risk_reconciliation", None),
+            "execution_router_ready": False,
+            "execution_armed": False,
+        },
+    }
 
 @app.get("/api/database/status")
 async def database_status():
