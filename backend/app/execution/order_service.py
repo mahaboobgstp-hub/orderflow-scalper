@@ -946,6 +946,7 @@ class DemoOrderService:
 
         if filled_qty <= 0:
             return {"status": status, "filled_quantity": 0, "reservation": self.risk_ledger.get_reservation(idempotency_key)}
+        fill_confirmed_monotonic = time.monotonic()
 
         # A canceled partial order is promoted to OPEN by release_entry_confirmed.
         position = self.risk_ledger.get_reservation(idempotency_key)
@@ -1014,7 +1015,7 @@ class DemoOrderService:
         # Persist both planned exits before either exchange mutation. Then submit
         # both Algo orders concurrently; the preflight already verified one-way
         # position mode, so repeating that REST read for each order is redundant.
-        protection_started = time.monotonic()
+        protection_started = fill_confirmed_monotonic
         for role, trigger, suffix in protection_specs:
             protection_id = f"{client_order_id[:30]}_{suffix}"
             self.register_protection(
@@ -1364,7 +1365,11 @@ class DemoOrderService:
             self._decimal(item.get("remaining_quantity", item.get("filled_quantity", 0)), "durable remaining quantity")
             for item in active_rows
         ), Decimal("0"))
-        tolerance = max(Decimal("1e-10"), aggregate_remaining * Decimal("1e-8"))
+        aggregate_filled = sum((
+            self._decimal(item.get("filled_quantity", 0), "durable filled quantity")
+            for item in active_rows
+        ), Decimal("0"))
+        tolerance = max(Decimal("1e-10"), aggregate_filled * Decimal("1e-8"))
         if abs(amount) > tolerance:
             raise OrderRejected("External-close reconciliation requires Binance to confirm a flat aggregate position.")
         protection_by_key = {}
@@ -1416,8 +1421,8 @@ class DemoOrderService:
         if not exit_trades or any(trade_side(trade) == entry_side for trade in exit_trades):
             raise OrderRejected("Closing trade evidence is missing or includes unexpected same-direction trades.")
         exit_qty = sum((self._decimal(trade.get("qty"), "closing trade quantity") for trade in exit_trades), Decimal("0"))
-        if abs(exit_qty - aggregate_remaining) > tolerance:
-            raise OrderRejected("Closing trade quantity does not exactly offset aggregate durable remaining exposure.")
+        if abs(exit_qty - aggregate_filled) > tolerance:
+            raise OrderRejected("Complete Binance exit history does not exactly offset aggregate durable entry fills.")
 
         # Record all exchange exits first. The allocator applies FIFO across every
         # same-direction OPEN/PARTIAL lot and rebases each lot atomically.
@@ -1457,7 +1462,12 @@ class DemoOrderService:
                     # A sibling closePosition order can remain open after the
                     # other exit flattens the one-way position. Cancel it and
                     # independently verify terminal state before closing ledger lots.
-                    await self.client.cancel_algo_order(symbol=symbol, client_algo_id=item["client_order_id"])
+                    try:
+                        await self.client.cancel_algo_order(symbol=symbol, client_algo_id=item["client_order_id"])
+                    except Exception:
+                        # The order may have triggered/cancelled between the
+                        # lookup and DELETE. The following fresh lookup decides.
+                        pass
                     exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
                     status = str(exchange_order.get("status") or "").upper()
                     exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
