@@ -2219,7 +2219,7 @@ async def close_selected_execution_position(request: Phase6DemoCloseRequest, x_c
         reconciliation = getattr(app.state, "live_risk_reconciliation", {}) or {}
         if request.confirm_live is not True:
             raise HTTPException(status_code=422, detail="Explicit Live close confirmation is required.")
-        if not getattr(app.state, "live_server_execution_enabled", False) or runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+        if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
             raise HTTPException(status_code=423, detail="Live close route is not certified or enabled.")
         if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
             raise HTTPException(status_code=423, detail="Live private stream and reconciliation are not verified.")
