@@ -289,7 +289,7 @@ async def test_flat_close_rejects_incomplete_or_mismatched_exit_history_before_c
     _initialize_test_ledger(ledger, now)
     trades = [
         {
-            "id": 601, "orderId": "entry-invalid", "buyer": True,
+            "id": 601, "orderId": "entry-entry-invalid", "buyer": True,
             "qty": "0.01", "price": "100000", "time": now + 2,
             "realizedPnl": "0", "commission": "0", "positionSide": "BOTH",
         },
