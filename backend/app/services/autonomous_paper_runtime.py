@@ -949,8 +949,7 @@ class AutonomousPaperRuntime:
                         evidence_snapshot = cycle_evidence["snapshots"].get(symbol)
                         lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
                         async with lock:
-                            current_book = self.market_data.get_book("binance", symbol) if self.market_data else None
-                            current_sequence = current_book.get("sequence") if isinstance(current_book, dict) else None
+                            current_sequence = evidence_snapshot.get("provenance", {}).get("book_update_id") if isinstance(evidence_snapshot, dict) else None
                             if self._stage3_last_evaluated_update_by_symbol.get(symbol) == current_sequence:
                                 continue
                             result=self._evaluate_symbol(
