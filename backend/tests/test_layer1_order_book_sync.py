@@ -31,6 +31,7 @@ class BinanceOrderBookSynchronizationTests(unittest.TestCase):
             "bids": [["100.0", "2.0"]],
             "asks": [["101.0", "3.0"]],
         })
+        stream._record_connection_success()
         stream.synchronized = True
         stream._emit_book_snapshot()
         self.assertEqual(len(published), 1)
