@@ -458,6 +458,31 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unexpected Binance Demo algo-order history response shape.")
         return [self._normalize_algo_order(row) for row in result if isinstance(row, dict)]
 
+    async def get_all_open_orders(self) -> list:
+        """Fetch all standard and conditional open Futures orders for environment-switch safety."""
+        async def fetch(endpoint: str):
+            try:
+                result = await self._signed_request("GET", endpoint, {})
+            except Exception as exc:
+                raise BinanceDemoError(
+                    f"Binance {endpoint.rsplit('/', 1)[-1]} all-symbol lookup failed: "
+                    f"{type(exc).__name__}: {' '.join(str(exc).split())[:120]}"
+                ) from exc
+            if not isinstance(result, list):
+                raise BinanceDemoError(
+                    f"Unexpected Binance {endpoint.rsplit('/', 1)[-1]} all-symbol response shape."
+                )
+            return result
+
+        regular, algo = await asyncio.gather(
+            fetch("/fapi/v1/openOrders"),
+            fetch("/fapi/v1/openAlgoOrders"),
+        )
+        return (
+            [self._normalize_order(row) for row in regular if isinstance(row, dict)]
+            + [self._normalize_algo_order(row) for row in algo if isinstance(row, dict)]
+        )
+
     async def get_open_orders(self, *, symbol: str) -> list:
         """Fetch standard and conditional open orders concurrently for one symbol."""
         sym = self._validate_symbol(symbol)
