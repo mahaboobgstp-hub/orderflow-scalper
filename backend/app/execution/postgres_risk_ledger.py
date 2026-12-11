@@ -274,6 +274,27 @@ class PostgresRiskLedger:
             raise PostgresRiskLedgerError("Could not read active reservations.")
         return rows
 
+    def get_exit_recovery_positions(self):
+        """Read open and closed lots that still lack durable exit allocations."""
+        rows = self._request("GET", "execution_risk_reservations", params={
+            "select": "*", "status": "in.(OPEN,PARTIAL,CLOSED)",
+            "order": "created_ms.asc",
+        })
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Could not read exit-recovery reservations.")
+        allocations = self.get_exit_allocations()
+        allocated = {}
+        for item in allocations:
+            key = str(item.get("idempotency_key") or "")
+            allocated[key] = allocated.get(key, 0.0) + float(item.get("quantity") or 0)
+        result = []
+        for row in rows:
+            filled = float(row.get("filled_quantity") or 0)
+            exited = allocated.get(str(row.get("idempotency_key") or ""), 0.0)
+            if filled - exited > max(1e-10, filled * 1e-8):
+                result.append({**row, "allocated_exit_quantity": exited})
+        return result
+
     def list_historical_risk_breaches(self):
         """Return closed/released reservations that retain a post-fill breach marker."""
         rows = self._request("GET", "execution_risk_reservations", params={
