@@ -702,19 +702,29 @@ class AutonomousPaperRuntime:
                     feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=5.0, scan_started_at_ms=market_snapshot_at_ms)
                     cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, market_snapshot_at_ms)
                     ready_symbols = set(cycle_evidence["snapshots"])
+                    selected_environment = self.config.get("execution_environment", "BINANCE_FUTURES_DEMO")
+                    is_live = selected_environment == "BINANCE_FUTURES_LIVE"
+                    risk_snapshot_provider = self.live_account_provider if is_live else self.demo_account_provider
+                    execution_callback = self.live_execution_callback if is_live else self.demo_execution_callback
+                    auto_execution_enabled = (
+                        self.config.get("live_auto_execution_enabled") is True
+                        if is_live else self.config.get("demo_auto_execution_enabled") is True
+                    )
+                    expected_entry_mode = "AUTONOMOUS_LIVE" if is_live else "AUTONOMOUS_DEMO"
+                    execution_label = "LIVE" if is_live else "DEMO"
                     demo_risk_snapshot = None
                     demo_risk_snapshot_status = "NOT_CONFIGURED"
-                    if self.demo_account_provider is not None:
+                    if risk_snapshot_provider is not None:
                         try:
-                            demo_risk_snapshot = await self.demo_account_provider()
+                            demo_risk_snapshot = await risk_snapshot_provider()
                             demo_risk_snapshot_status = "CONNECTED"
-                        except Exception as demo_account_exc:
-                            demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
-                            safe_detail=str(demo_account_exc).replace("\n"," ")[:240]
-                            self._last_error=f"Binance Demo account/risk snapshot: {type(demo_account_exc).__name__}: {safe_detail}"
+                        except Exception as account_exc:
+                            demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(account_exc).__name__}"
+                            safe_detail=str(account_exc).replace("\n"," ")[:240]
+                            self._last_error=f"Binance {execution_label} account/risk snapshot: {type(account_exc).__name__}: {safe_detail}"
                             logger.warning(
-                                "Binance Demo risk snapshot unavailable; entry gate remains fail-closed: exception_type=%s detail=%s",
-                                type(demo_account_exc).__name__, safe_detail,
+                                "Binance %s risk snapshot unavailable; entry gate remains fail-closed: exception_type=%s detail=%s",
+                                execution_label, type(account_exc).__name__, safe_detail,
                             )
                     # L8 context uses scanner breadth from the full eligible contract universe,
                     # not the post-filter shortlist (which would introduce selection bias).
@@ -741,7 +751,11 @@ class AutonomousPaperRuntime:
                         if result:
                             # Publish the decision as soon as nine-layer evaluation
                             # finishes; execution is a separate, potentially slower stage.
-                            result["demo_execution"]={"status":"PENDING","reason":"Demo execution evaluation in progress"}
+                            result["execution"]={"status":"PENDING","reason":f"Binance {execution_label} execution evaluation in progress","mode":selected_environment}
+                            if not is_live:
+                                result["demo_execution"] = result["execution"]
+                            else:
+                                result["live_execution"] = result["execution"]
                             decision_rows.append(result)
                             self._last_decisions_by_symbol[result["symbol"]]=result
                             self._decisions=list(decision_rows)
@@ -757,8 +771,10 @@ class AutonomousPaperRuntime:
                                     "elapsed_seconds": round(max(0.0, time.monotonic() - scan_started_monotonic), 3),
                                 })
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
-                            if (self.demo_execution_callback
-                                and self.config.get("demo_auto_execution_enabled") is True
+                            if (execution_callback
+                                and auto_execution_enabled is True
+                                and self.config.get("entry_mode") == expected_entry_mode
+                                and (not is_live or self.live_execution_router_ready is True)
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                                 symbol=str(candidate.get("symbol","")).upper()
                                 now=time.time()
@@ -766,18 +782,22 @@ class AutonomousPaperRuntime:
                                 last=self._last_demo_attempt_by_symbol.get(symbol,0)
                                 if now-last >= cooldown:
                                     try:
-                                        demo_result=await self.demo_execution_callback(candidate,self.config)
-                                        result["demo_execution"]=demo_result
+                                        demo_result=await execution_callback(candidate,self.config)
+                                        result["execution"]=demo_result
+                                        result["live_execution" if is_live else "demo_execution"]=demo_result
                                         if not isinstance(demo_result,dict) or demo_result.get("status") != "BLOCKED":
                                             self._last_demo_attempt_by_symbol[symbol]=now
                                     except Exception as demo_exc:
                                         self._last_demo_attempt_by_symbol[symbol]=now
-                                        result["demo_execution"]={"status":"ERROR","reason":type(demo_exc).__name__}
+                                        result["execution"]={"status":"ERROR","reason":type(demo_exc).__name__,"mode":selected_environment}
+                                        result["live_execution" if is_live else "demo_execution"]=result["execution"]
                                         self._last_error=f"Demo execution: {type(demo_exc).__name__}"
                                 else:
-                                    result["demo_execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last)))}
+                                    result["execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last))),"mode":selected_environment}
+                                        result["live_execution" if is_live else "demo_execution"]=result["execution"]
                             else:
-                                result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
+                                result["execution"]={"status":"NOT_ATTEMPTED","reason":f"Binance {execution_label} auto-execution is not fully enabled or candidate is not eligible","mode":selected_environment}
+                                result["live_execution" if is_live else "demo_execution"]=result["execution"]
                             # Update the already-published row with the final execution outcome.
                             self._decisions=list(decision_rows)
                     self._decisions=list(decision_rows)
