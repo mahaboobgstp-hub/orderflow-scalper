@@ -314,6 +314,143 @@ class DemoOrderService:
         return {"fill_count": len(results), "filled_quantity": float(total_qty),
                 "filled_notional": float(total_quote), "events": results}
 
+    async def process_exit_trade_event(self, event: dict) -> dict:
+        """Reconcile reduce-side fills from complete Binance Demo REST trade history.
+
+        The private-stream event is only a wake-up signal. Its last-fill fields
+        are never trusted; every exit is sourced and deduplicated by Binance's
+        authoritative user-trade ID.
+        """
+        if not isinstance(event, dict) or str(event.get("e") or "") != "ORDER_TRADE_UPDATE":
+            return {"status": "IGNORED", "reason": "NOT_AN_ORDER_TRADE_UPDATE"}
+        order_event = event.get("o")
+        if not isinstance(order_event, dict):
+            raise OrderRejected("Binance order event is missing its order payload.")
+        symbol = str(order_event.get("s") or "").strip().upper()
+        if not symbol:
+            raise OrderRejected("Binance order event omitted symbol.")
+
+        rows = [
+            row for row in self.risk_ledger.get_open_positions()
+            if str(row.get("symbol") or "").upper() == symbol
+            and str(row.get("status") or "").upper() == "OPEN"
+            and self._decimal(row.get("filled_quantity", 0), "durable filled quantity") > 0
+        ]
+        if not rows:
+            return {"status": "IGNORED", "reason": "NO_OPEN_RESERVATIONS_FOR_SYMBOL", "symbol": symbol}
+
+        now_ms = int(time.time() * 1000)
+        oldest_created = min(int(row.get("created_ms") or 0) for row in rows)
+        if oldest_created <= 0 or oldest_created < now_ms - 7 * 24 * 60 * 60 * 1000:
+            raise OrderRejected("Exit trade-history window is outside Binance's verifiable seven-day window.")
+
+        # Binance's endpoint is capped at 1,000 rows. A full page is ambiguous,
+        # so fail closed rather than claiming complete history or partially rebasing.
+        trades = await self.client.get_user_trades(
+            symbol=symbol, start_time_ms=max(0, oldest_created - 1000),
+            end_time_ms=now_ms, limit=1000,
+        )
+        if not isinstance(trades, list) or len(trades) >= 1000:
+            raise OrderRejected("Exit trade history is missing, malformed, or truncated; risk rebase is blocked.")
+
+        def side_of(trade):
+            buyer = trade.get("buyer")
+            if buyer is True or str(buyer).lower() == "true":
+                return "BUY"
+            if buyer is False or str(buyer).lower() == "false":
+                return "SELL"
+            raise OrderRejected("Binance trade history contains an invalid buyer-side field.")
+
+        parsed = []
+        for trade in trades:
+            if not isinstance(trade, dict) or trade.get("id") is None or trade.get("orderId") is None:
+                raise OrderRejected("Binance trade history omitted a unique trade or order ID.")
+            qty = self._decimal(trade.get("qty"), "trade quantity")
+            price = self._decimal(trade.get("price"), "trade price")
+            trade_time = self._decimal(trade.get("time"), "trade timestamp")
+            pnl = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
+            commission = self._decimal(trade.get("commission", 0), "commission")
+            if qty <= 0 or price <= 0 or trade_time <= 0 or commission < 0:
+                raise OrderRejected("Binance trade history contains invalid exit economics.")
+            position_side = str(trade.get("positionSide") or "BOTH").upper()
+            if position_side not in {"BOTH", "LONG", "SHORT"}:
+                raise OrderRejected("Binance trade history contains an ambiguous position side.")
+            parsed.append({
+                "trade_id": str(trade["id"]), "order_id": str(trade["orderId"]),
+                "side": side_of(trade), "position_side": position_side,
+                "quantity": qty, "price": price, "trade_time_ms": int(trade_time),
+                "realized_pnl": pnl, "commission": commission,
+            })
+
+        entry_orders = {str(row.get("exchange_order_id") or "") for row in rows}
+        if "" in entry_orders:
+            raise OrderRejected("An open reservation is missing its authoritative entry order ID.")
+        expected_sides = {str(row.get("side") or "").upper() for row in rows}
+        if len(expected_sides) != 1:
+            raise OrderRejected("Mixed-direction open reservations make exit attribution ambiguous.")
+        expected_entry_side = next(iter(expected_sides))
+        if expected_entry_side not in {"BUY", "SELL"}:
+            raise OrderRejected("Open reservation has an invalid entry direction.")
+
+        # Verify every durable entry against the same complete history snapshot
+        # before writing any exit event.
+        for row in rows:
+            order_id = str(row["exchange_order_id"])
+            entry_trades = [item for item in parsed if item["order_id"] == order_id]
+            if not entry_trades or any(item["side"] != expected_entry_side for item in entry_trades):
+                raise OrderRejected("Original entry fills are missing or directionally inconsistent in Binance history.")
+            entry_qty = sum((item["quantity"] for item in entry_trades), Decimal("0"))
+            expected_qty = self._decimal(row.get("filled_quantity", 0), "durable filled quantity")
+            tolerance = max(Decimal("1e-10"), expected_qty * Decimal("1e-8"))
+            if abs(entry_qty - expected_qty) > tolerance:
+                raise OrderRejected("Binance entry fills do not reconcile to the durable reservation quantity.")
+
+        exits = [
+            item for item in parsed
+            if item["order_id"] not in entry_orders and item["side"] != expected_entry_side
+        ]
+        if any(item["position_side"] not in {"BOTH", expected_sides and next(iter(expected_sides))} for item in exits):
+            # LONG/SHORT is validated against the closing direction below; BOTH
+            # is the expected one-way position mode used by this service.
+            if any(item["position_side"] != "BOTH" for item in exits):
+                raise OrderRejected("Exit history positionSide does not match the supported one-way position ledger.")
+
+        total_remaining = sum((
+            self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)), "remaining quantity")
+            for row in rows
+        ), Decimal("0"))
+        total_exit = sum((item["quantity"] for item in exits), Decimal("0"))
+        tolerance = max(Decimal("1e-10"), total_remaining * Decimal("1e-8"))
+        if total_exit > total_remaining + tolerance:
+            raise OrderRejected("Binance exit history exceeds the aggregate remaining reservation quantity.")
+
+        allocations = []
+        for item in sorted(exits, key=lambda value: (value["trade_time_ms"], value["trade_id"])):
+            result = self.risk_ledger.record_exit_trade(
+                trade_id=item["trade_id"], symbol=symbol,
+                closing_side=item["side"], quantity=float(item["quantity"]),
+                price=float(item["price"]), realized_pnl=float(item["realized_pnl"]),
+                commission=float(item["commission"]), trade_time_ms=item["trade_time_ms"],
+                history_complete=True, position_side=item["position_side"],
+                order_id=item["order_id"], client_order_id=None, now_ms=now_ms,
+            )
+            allocations.append(result)
+
+        return {
+            "status": "RECONCILED" if allocations else "NO_EXIT_TRADES",
+            "symbol": symbol, "exit_trade_count": len(allocations),
+            "allocations": allocations, "history_complete": True,
+            "source": "BINANCE_DEMO_USER_TRADES",
+        }
+
+    async def process_private_order_event(self, event: dict) -> dict:
+        """Dispatch a private order update to authoritative entry and exit reconciliation."""
+        entry_result = await self.process_entry_fill_event(event)
+        if entry_result.get("status") != "IGNORED":
+            return {"entry": entry_result, "exit": {"status": "NOT_REQUIRED"}}
+        exit_result = await self.process_exit_trade_event(event)
+        return {"entry": entry_result, "exit": exit_result}
+
     async def process_entry_fill_event(self, event: dict) -> dict:
         """Apply a Binance Demo entry event using authoritative order and trade REST data.
 
