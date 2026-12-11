@@ -71,7 +71,7 @@ export default function App() {
   const [symbolInput, setSymbolInput] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false,enforce_single_position_notional:false,enforce_total_exposure:false});
+  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false,confirm_live:false,enforce_single_position_notional:false,enforce_total_exposure:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
   const [manualContractRules, setManualContractRules] = useState(null);
@@ -286,11 +286,12 @@ export default function App() {
         stop_loss_pct:Number(manualDemo.stop_loss_pct),
         take_profit_pct:Number(manualDemo.take_profit_pct),
         leverage:Number(manualDemo.leverage),
-        confirm_demo_only:manualDemo.confirm_demo_only === true,
+        confirm_demo_only:cfg.execution_environment !== "BINANCE_FUTURES_LIVE" && manualDemo.confirm_demo_only === true,
+        confirm_live:cfg.execution_environment === "BINANCE_FUTURES_LIVE" && manualDemo.confirm_live === true,
         enforce_single_position_notional:manualDemo.enforce_single_position_notional === true,
         enforce_total_exposure:manualDemo.enforce_total_exposure === true
       };
-      const result = await api("/api/demo/manual-execution",{method:"POST",body:JSON.stringify(payload)});
+      const result = await api("/api/execution/manual",{method:"POST",body:JSON.stringify(payload)});
       setManualDemoResult(result);
       setNotice(result.protection_verified ? "Manual Demo position opened and both Binance Algo protections independently verified." : "Execution response received, but protection verification is not confirmed.");
       await refreshAll();
