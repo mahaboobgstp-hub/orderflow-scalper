@@ -129,7 +129,7 @@ class AutonomousPaperRuntime:
     def status(self):
         execution_readiness=self._automatic_demo_execution_readiness()
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":{"enabled":False,"blockers":["LIVE_EXECUTION_ROUTER_NOT_CERTIFIED"]},"automatic_exchange_order_execution":execution_readiness["enabled"],
+            "mode":"BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"market_data_environment":getattr(self.feeder,"environment","DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":{"enabled":False,"blockers":["LIVE_EXECUTION_ROUTER_NOT_CERTIFIED"]},"automatic_exchange_order_execution":execution_readiness["enabled"],
             "automatic_demo_execution_blockers":execution_readiness["blockers"],
             "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
@@ -157,6 +157,32 @@ class AutonomousPaperRuntime:
             "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else {"active":True,"reason":"DEMO_RISK_LEDGER_UNAVAILABLE"},
             "demo_risk_reconciliation":getattr(self,"demo_risk_reconciliation",None),
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
+
+    async def switch_market_data_environment(self, environment: str):
+        """Switch the shared scanner/book feeder together; never while the engine runs."""
+        selected = str(environment or "").strip().upper()
+        endpoints = {
+            "BINANCE_FUTURES_DEMO": ("DEMO", "https://demo-fapi.binance.com"),
+            "BINANCE_FUTURES_LIVE": ("LIVE", "https://fapi.binance.com"),
+        }
+        if selected not in endpoints:
+            raise RuntimeError("UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT")
+        if self._running:
+            raise RuntimeError("STOP_AUTONOMOUS_RUNTIME_BEFORE_ENVIRONMENT_SWITCH")
+        if selected == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
+            raise RuntimeError("BINANCE_LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        feeder_environment, scanner_base_url = endpoints[selected]
+        if self.feeder is None or self.scanner is None:
+            raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
+        await self.feeder.set_environment(feeder_environment)
+        self.scanner.base_url = scanner_base_url
+        self.config["execution_environment"] = selected
+        return {
+            "environment": selected,
+            "scanner_base_url": scanner_base_url,
+            "order_book_feeder_environment": feeder_environment,
+            "active_symbols": sorted(getattr(self.feeder, "streams", {})),
+        }
 
     def apply_config(self,config):
         previous_duration=int(self.config.get("run_duration_seconds",self._run_duration_seconds))
