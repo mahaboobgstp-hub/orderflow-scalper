@@ -155,6 +155,17 @@ class BinanceOrderBookStream:
         self.last_book_update_at = None
         self.last_error = None
 
+    def _record_subscription_success(self, now: float | None = None):
+        """Mark a symbol active on an already-established multiplexed socket."""
+        now = time.time() if now is None else now
+        self.connected = True
+        self.connected_at = now
+        self.synchronized = False
+        self.synchronized_since = None
+        self.last_event_at = None
+        self.last_book_update_at = None
+        self.last_error = None
+
     def _record_disconnect(self, reason: str):
         now = time.time()
         self.connected = False
