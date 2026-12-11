@@ -25,10 +25,19 @@ def _private_stream_reconciliation_is_safe(result: dict) -> bool:
 
 
 class BinanceDemoUserDataMonitor:
-    """Demo-only private order event stream; every reconnect forces REST reconciliation."""
+    """Environment-scoped private order stream; Demo defaults remain unchanged."""
 
-    def __init__(self, *, client, on_reconcile, on_event=None, reconnect_delay: float = 3.0):
+    def __init__(self, *, client, on_reconcile, on_event=None, reconnect_delay: float = 3.0,
+                 stream_host: str = "demo-fstream.binance.com", mode: str = "BINANCE_FUTURES_DEMO_ONLY",
+                 stream_url_builder=None):
+        if stream_host not in {"demo-fstream.binance.com", "fstream.binance.com"}:
+            raise ValueError("Unsupported Binance Futures private-stream host.")
+        if mode not in {"BINANCE_FUTURES_DEMO_ONLY", "BINANCE_FUTURES_LIVE"}:
+            raise ValueError("Unsupported Binance Futures execution mode.")
         self.client = client
+        self.stream_host = stream_host
+        self.mode = mode
+        self.stream_url_builder = stream_url_builder
         self.on_reconcile = on_reconcile
         self.on_event = on_event
         self.reconnect_delay = max(1.0, min(30.0, float(reconnect_delay)))
@@ -43,7 +52,7 @@ class BinanceDemoUserDataMonitor:
         if self._task and not self._task.done():
             return
         self._stop.clear()
-        self._task = asyncio.create_task(self.run(), name="binance-demo-user-data-stream")
+        self._task = asyncio.create_task(self.run(), name="binance-user-data-stream-" + self.mode.lower())
 
     async def stop(self):
         self._stop.set()
@@ -63,7 +72,7 @@ class BinanceDemoUserDataMonitor:
             self.last_error = None
         except Exception as exc:
             self.last_error = type(exc).__name__
-            logger.exception("Binance Demo user-stream reconciliation failed; execution must remain halted")
+            logger.exception("Binance %s user-stream reconciliation failed; execution must remain halted", self.mode)
             try:
                 self.client  # retain explicit client ownership; halt is performed by callback/service
             finally:
@@ -92,10 +101,14 @@ class BinanceDemoUserDataMonitor:
             try:
                 self._listen_key = await self.client.create_user_data_listen_key()
                 await self._reconcile("USER_STREAM_CONNECT")
-                url = self.client.user_data_stream_url(self._listen_key)
+                if self.stream_url_builder is not None:
+                    url = self.stream_url_builder(self._listen_key)
+                else:
+                    url = self.client.user_data_stream_url(self._listen_key)
                 parsed = urlparse(url)
-                if parsed.scheme != "wss" or parsed.hostname != "demo-fstream.binance.com":
-                    raise RuntimeError("Unsafe Binance Demo user-stream host")
+                expected_path = "/ws/" + self._listen_key
+                if parsed.scheme != "wss" or parsed.hostname != self.stream_host or parsed.path != expected_path or parsed.query or parsed.fragment:
+                    raise RuntimeError("Unsafe Binance Futures private user-stream host")
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20, close_timeout=5) as socket:
                     self.connected = True
                     self.last_error = None
@@ -142,10 +155,25 @@ class BinanceDemoUserDataMonitor:
 
     def status(self):
         return {
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": self.mode,
             "connected": self.connected,
             "last_event": self.last_event,
             "last_error": self.last_error,
             "reconciliation_on_connect_and_events": True,
             "entry_fill_event_processor": self.on_event is not None,
         }
+
+
+class BinanceLiveUserDataMonitor(BinanceDemoUserDataMonitor):
+    """Live private stream using independent Live client, callbacks and reconciliation state."""
+
+    def __init__(self, *, client, on_reconcile, on_event=None, reconnect_delay: float = 3.0):
+        import re
+        def build_live_stream_url(listen_key: str) -> str:
+            key = str(listen_key or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{20,256}", key):
+                raise RuntimeError("Invalid Binance Live listenKey.")
+            return "wss://fstream.binance.com/ws/" + key
+        super().__init__(client=client, on_reconcile=on_reconcile, on_event=on_event,
+                         reconnect_delay=reconnect_delay, stream_host="fstream.binance.com",
+                         mode="BINANCE_FUTURES_LIVE", stream_url_builder=build_live_stream_url)
