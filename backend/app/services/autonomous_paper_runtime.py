@@ -23,6 +23,7 @@ class AutonomousPaperRuntime:
         # Live selection remains blocked until the complete shared execution
         # router, account context, risk gates and market-data switch are wired.
         self.live_execution_router_ready=False
+        self.environment_switch_guard=None
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         # Deployment facts are injected by main.py; defaults remain fail-closed.
@@ -223,6 +224,10 @@ class AutonomousPaperRuntime:
         feeder_environment, scanner_base_url = endpoints[selected]
         if self.feeder is None or self.scanner is None:
             raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
+        if callable(self.environment_switch_guard):
+            guard_result = await self.environment_switch_guard(selected)
+            if guard_result is not True:
+                raise RuntimeError("BINANCE_ENVIRONMENT_SWITCH_PREFLIGHT_FAILED")
         await self.feeder.set_environment(feeder_environment)
         self.scanner.base_url = scanner_base_url
         self.config["execution_environment"] = selected
