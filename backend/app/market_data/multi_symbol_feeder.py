@@ -104,11 +104,18 @@ class MultiSymbolOrderBookFeeder:
                             stopped.append(symbol)
                 for symbol in new_symbols:
                     if symbol not in self.streams:
-                        self.streams[symbol] = BinanceOrderBookStream(
-                            symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
-                            rest_base_url=self.rest_base_url,
-                            websocket_base_url=self.websocket_base_url,
-                        )
+                        if self.environment == "DEMO":
+                            # Preserve the original Demo constructor contract for existing
+                            # adapters, mocks and Stage 2 integrations.
+                            self.streams[symbol] = BinanceOrderBookStream(
+                                symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
+                            )
+                        else:
+                            self.streams[symbol] = BinanceOrderBookStream(
+                                symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
+                                rest_base_url=self.rest_base_url,
+                                websocket_base_url=self.websocket_base_url,
+                            )
                         started.append(symbol)
                     self.streams[symbol]._stop_event.clear()
                 if new_symbols:
