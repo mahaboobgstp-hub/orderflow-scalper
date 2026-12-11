@@ -203,6 +203,16 @@ class MultiSymbolOrderBookFeeder:
                         start_consumer(symbol)
 
                     request_id = 1
+                    pending_control_acks: dict[int, asyncio.Future] = {}
+
+                    async def send_control(method: str, params: list[str], control_id: int):
+                        future = asyncio.get_running_loop().create_future()
+                        pending_control_acks[control_id] = future
+                        await websocket.send(json.dumps({"method": method, "params": params, "id": control_id}))
+                        try:
+                            await asyncio.wait_for(future, timeout=5.0)
+                        finally:
+                            pending_control_acks.pop(control_id, None)
 
                     async def dispatch_events():
                         async for message in websocket:
@@ -212,8 +222,12 @@ class MultiSymbolOrderBookFeeder:
                             # Binance control-plane acknowledgements have an id/result
                             # and must never enter the market-data event path.
                             if "id" in payload and ("result" in payload or "code" in payload):
-                                if payload.get("code") is not None:
-                                    logger.warning("Binance subscription control error group=%s: %s", group_id, payload)
+                                ack = pending_control_acks.get(int(payload["id"]))
+                                if ack is not None and not ack.done():
+                                    if payload.get("code") is not None:
+                                        ack.set_exception(RuntimeError(f"Binance {payload.get('code')}: {payload.get('msg', 'subscription control rejected')}"))
+                                    else:
+                                        ack.set_result(payload.get("result"))
                                 continue
                             event = payload.get("data", payload)
                             stream_name = str(payload.get("stream", "")).lower()
@@ -246,7 +260,15 @@ class MultiSymbolOrderBookFeeder:
                     async def apply_membership_updates():
                         nonlocal request_id
                         while not stop_event.is_set():
-                            desired_members = set(await update_queue.get())
+                            await update_queue.get()
+                            # Coalesce rapid Stage 2 changes and apply only the latest
+                            # desired membership, preventing orphan subscriptions.
+                            while True:
+                                try:
+                                    update_queue.get_nowait()
+                                except asyncio.QueueEmpty:
+                                    break
+                            desired_members = set(self._group_symbols.get(group_id, []))
                             additions = sorted(desired_members - members)
                             removals = sorted(members - desired_members)
                             if removals:
@@ -254,9 +276,7 @@ class MultiSymbolOrderBookFeeder:
                                 for symbol in removals:
                                     lower = symbol.lower()
                                     params.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
-                                await websocket.send(json.dumps({
-                                    "method": "UNSUBSCRIBE", "params": params, "id": request_id,
-                                }))
+                                await send_control("UNSUBSCRIBE", params, request_id)
                                 request_id += 1
                                 for symbol in removals:
                                     task = consumers.pop(symbol, None)
@@ -280,14 +300,14 @@ class MultiSymbolOrderBookFeeder:
                                     streams[symbol] = stream
                                     queues[symbol] = asyncio.Queue(maxsize=1024)
                                     start_consumer(symbol)
+                                subscribed = sorted(symbol for symbol in additions if symbol in streams)
                                 params = []
-                                for symbol in additions:
+                                for symbol in subscribed:
                                     lower = symbol.lower()
                                     params.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
-                                await websocket.send(json.dumps({
-                                    "method": "SUBSCRIBE", "params": params, "id": request_id,
-                                }))
-                                request_id += 1
+                                if params:
+                                    await send_control("SUBSCRIBE", params, request_id)
+                                    request_id += 1
                                 members.update(symbol for symbol in additions if symbol in streams)
 
                     reader_task = asyncio.create_task(dispatch_events())
