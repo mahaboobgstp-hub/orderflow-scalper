@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from app.market_data.backend_stream import BinanceOrderBookStream
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
+from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
 
 class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
@@ -83,6 +84,39 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             unsubscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
             self.assertEqual(unsubscribe["method"], "UNSUBSCRIBE")
             self.assertIn(f"{second.lower()}@depth@100ms", unsubscribe["params"])
+            await feeder.stop()
+
+    async def test_stage3_evaluates_from_per_symbol_synchronized_book_event(self):
+        class EmptyScanner:
+            min_quote_volume_usdt = 0
+        class EmptyPaperEngine:
+            positions = []
+            closed_trades = []
+            orders = []
+            fee_rate = 0.0004
+        class FakeMarketData:
+            def get_book(self, exchange, symbol):
+                return {"synchronized": True, "stale": False, "integrity_error": None, "received_timestamp_ms": 1000, "sequence": 77}
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600}, [], feeder=feeder, market_data=FakeMarketData())
+        runtime._running = True
+        runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT"}], "market_breadth": None}
+        runtime._capture_cycle_evidence = lambda symbols, scan_id, started: {"snapshots": {"BTCUSDT": {"provenance": {"book_update_id": 77}}}}
+        evaluated = []
+        runtime._evaluate_symbol = lambda market, broader, evidence, demo_risk_snapshot=None: evaluated.append(market["symbol"]) or {"symbol": market["symbol"], "signal_to_trade": {}}
+        task = asyncio.create_task(runtime._stage3_event_loop())
+        await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 77, "received_at_ms": 1000})
+        try:
+            for _ in range(100):
+                if evaluated:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(evaluated, ["BTCUSDT"])
+            self.assertEqual(runtime._stage3_evaluated_event_count, 1)
+        finally:
+            runtime._running = False
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
             await feeder.stop()
 
     async def test_removing_last_symbol_stops_only_its_group(self):
