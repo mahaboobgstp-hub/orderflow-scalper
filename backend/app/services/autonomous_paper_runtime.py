@@ -296,7 +296,8 @@ class AutonomousPaperRuntime:
             "started_at": datetime.fromtimestamp(self._started_at, timezone.utc).isoformat() if self._started_at else None,
             "expires_at": self._run_expires_at,
             "duration_seconds": int(self._run_duration_seconds),
-            "mode": self.config.get("execution_environment", "BINANCE_FUTURES_DEMO"),
+            "mode": "BINANCE_FUTURES_LIVE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY",
+            "execution_environment": self.config.get("execution_environment", "BINANCE_FUTURES_DEMO"),
         }
 
     async def restore_session(self, session: dict[str, Any]) -> bool:
@@ -304,7 +305,8 @@ class AutonomousPaperRuntime:
         if not isinstance(session, dict) or session.get("active") is not True or session.get("state") != "RUNNING":
             return False
         expected_mode = self.config.get("execution_environment", "BINANCE_FUTURES_DEMO")
-        if session.get("mode") != expected_mode:
+        accepted_session_modes = {"BINANCE_FUTURES_DEMO_ONLY", "BINANCE_FUTURES_DEMO"} if expected_mode == "BINANCE_FUTURES_DEMO" else {"BINANCE_FUTURES_LIVE"}
+        if session.get("mode") not in accepted_session_modes:
             return False
         if expected_mode == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
             return False
@@ -555,7 +557,7 @@ class AutonomousPaperRuntime:
         elif evidence_snapshot is not None:
             # The autonomous path must never substitute the paper simulator's
             # balance/positions when the authenticated Demo account is unavailable.
-            risk={"allowed":False,"blockers":["BINANCE_EXECUTION_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
+            risk={"allowed":False,"blockers":["BINANCE_LIVE_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
                 "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY"}
         else:
             # Direct unit/diagnostic invocation only; production scan cycles pass
