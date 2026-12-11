@@ -259,3 +259,50 @@ async def test_unattributed_same_direction_trade_is_reported_and_never_allocated
         )
     assert ledger.get_reservation("known-lot")["status"] == "OPEN"
     assert ledger.get_exit_allocations() == []
+
+
+@pytest.mark.asyncio
+async def test_isolates_fully_closed_external_round_trip_after_durable_lot_is_flat(tmp_path):
+    now_ms = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "isolated-external-roundtrip.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+
+    class IsolatedRoundTripClient(FlatAfterManualCloseDemoClient):
+        async def get_user_trades(self, **kwargs):
+            return [
+                {"id": 301, "orderId": "entry-known", "qty": "2", "price": "100",
+                 "time": now_ms + 1, "positionSide": "BOTH", "buyer": True,
+                 "realizedPnl": "0", "commission": "0"},
+                {"id": 302, "orderId": "close-known", "qty": "2", "price": "99",
+                 "time": now_ms + 2, "positionSide": "BOTH", "buyer": False,
+                 "realizedPnl": "-2", "commission": "0"},
+                {"id": 303, "orderId": "external-entry", "qty": "0.5", "price": "101",
+                 "time": now_ms + 3, "positionSide": "BOTH", "buyer": True,
+                 "realizedPnl": "0", "commission": "0"},
+                {"id": 304, "orderId": "external-close", "qty": "0.5", "price": "102",
+                 "time": now_ms + 4, "positionSide": "BOTH", "buyer": False,
+                 "realizedPnl": "0.5", "commission": "0"},
+            ]
+
+    service = DemoOrderService(client=IsolatedRoundTripClient(), risk_ledger=ledger)
+    service.reserve_entry_risk(
+        idempotency_key="known-lot-isolated",
+        client_order_id="known-entry-client",
+        symbol="TESTUSDT", side="BUY", quantity=2, entry_price=100,
+        stop_loss_price=99, leverage=1, equity=1000, fee_rate=0, now_ms=now_ms,
+    )
+    service.mark_entry_submitted("known-lot-isolated", "entry-known", now_ms=now_ms + 1)
+    service.record_entry_fill(
+        "known-lot-isolated", fill_id="known-entry-fill", quantity=2,
+        notional=200, order_id="entry-known", now_ms=now_ms + 2,
+    )
+
+    result = await service._reconcile_external_flattened_position(
+        ledger.get_reservation("known-lot-isolated"), now_ms=now_ms + 10
+    )
+
+    assert result["status"] == "CLOSED"
+    assert ledger.get_reservation("known-lot-isolated")["status"] == "CLOSED"
+    allocations = ledger.get_exit_allocations()
+    assert [item["trade_id"] for item in allocations] == ["302"]
+    assert all(item["trade_id"] not in {"303", "304"} for item in allocations)
