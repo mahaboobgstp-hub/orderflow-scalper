@@ -1475,10 +1475,15 @@ class DemoOrderService:
             if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
         ]
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
-            try:
-                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
-            except Exception:
-                pass
+            # Manual-only reservations remain isolated: missing credentials make
+            # those individual orders unresolved, but must not trip the global
+            # autonomous kill switch. Keep the global halt for autonomous state
+            # or an account with no manual-only attribution.
+            if not manual_active or autonomous_reservations:
+                try:
+                    self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
+                except Exception:
+                    pass
             diagnostic = {"attempted": False, "complete": False, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
             logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
             return {"attempted": False, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
@@ -1486,10 +1491,13 @@ class DemoOrderService:
             account_positions = await self.client.get_position_risk()
             account_open_orders = await self.client.get_all_open_orders()
         except Exception as exc:
-            try:
-                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_ACCOUNT_SNAPSHOT_FAILED")
-            except Exception:
-                pass
+            # A manual-only recovery failure is scoped to its own reservation.
+            # Autonomous state (or unattributed account state) still fails closed.
+            if not manual_active or autonomous_reservations:
+                try:
+                    self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_ACCOUNT_SNAPSHOT_FAILED")
+                except Exception:
+                    pass
             diagnostic = {"attempted": True, "complete": False, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
             logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
             return {"attempted": True, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
