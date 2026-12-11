@@ -426,11 +426,12 @@ class SQLiteRiskLedger:
                 "SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
             ).fetchall()
             same_symbol_active = [row for row in active if row["symbol"] == sym]
-            # One-way exchange positions may be built from multiple entries only
-            # in the same direction. Opposing reservations remain prohibited.
-            if any(row["side"] != direction for row in same_symbol_active):
+            # One-way exchange mode has one net position per symbol. Reject
+            # any active same-symbol reservation before creating another one.
+            if same_symbol_active:
                 conn.rollback()
-                raise ReservationRejected("CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL")
+                reason = "DUPLICATE_SYMBOL_ACTIVE_RESERVATION" if any(row["side"] == direction for row in same_symbol_active) else "CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL"
+                raise ReservationRejected(reason)
             cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
             # Cooldown applies to a new position after the prior one is released/
             # closed, not to an add-on belonging to the existing same-side net position.
@@ -456,10 +457,10 @@ class SQLiteRiskLedger:
             active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
             same_symbol_notional = sum(self._active_totals(row)[0] for row in same_symbol_active)
-            if same_symbol_notional + exposure > single_notional_limit:
+            if limits.enforce_single_position_notional and same_symbol_notional + exposure > single_notional_limit:
                 conn.rollback()
                 raise ReservationRejected("AGGREGATE_SYMBOL_NOTIONAL_LIMIT_EXCEEDED")
-            if active_notional + exposure > total_exposure_limit:
+            if limits.enforce_total_exposure and active_notional + exposure > total_exposure_limit:
                 conn.rollback()
                 raise ReservationRejected("TOTAL_EXPOSURE_LIMIT_EXCEEDED")
             if active_risk + risk > open_risk_limit:
