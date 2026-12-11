@@ -94,3 +94,49 @@ async def test_private_stream_logs_connection_only_after_rest_reconciliation(mon
     }
     assert reconciliations == ["USER_STREAM_CONNECT", "USER_STREAM_ACCOUNT_UPDATE"]
 
+
+
+
+@pytest.mark.asyncio
+async def test_private_stream_accepts_clean_active_state_with_manual_only_historical_audit_debt():
+    class Client:
+        pass
+
+    async def reconcile(_reason):
+        return {
+            "complete": False,
+            "active_state_complete": True,
+            "manual_state_complete": True,
+            "autonomous_state_complete": True,
+            "historical_breach_audit_complete": False,
+            "autonomous_historical_breach_audit_complete": True,
+            "manual_failures": [],
+            "autonomous_failures": [],
+            "account_state_mismatches": [],
+        }
+
+    monitor = BinanceDemoUserDataMonitor(client=Client(), on_reconcile=reconcile)
+    await monitor._reconcile("USER_STREAM_CONNECT")
+    assert monitor.last_error is None
+
+
+@pytest.mark.asyncio
+async def test_private_stream_still_rejects_incomplete_autonomous_reconciliation():
+    class Client:
+        pass
+
+    async def reconcile(_reason):
+        return {
+            "complete": False,
+            "active_state_complete": True,
+            "manual_state_complete": True,
+            "autonomous_state_complete": False,
+            "autonomous_historical_breach_audit_complete": True,
+            "manual_failures": [],
+            "autonomous_failures": [{"reason": "AUTONOMOUS_RESERVATION_MISMATCH"}],
+            "account_state_mismatches": [],
+        }
+
+    monitor = BinanceDemoUserDataMonitor(client=Client(), on_reconcile=reconcile)
+    with pytest.raises(RuntimeError, match="active/autonomous"):
+        await monitor._reconcile("USER_STREAM_CONNECT")

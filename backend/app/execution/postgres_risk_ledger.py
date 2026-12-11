@@ -106,8 +106,49 @@ class PostgresRiskLedger:
         if not isinstance(rows, list) or len(rows) != 1:
             raise PostgresRiskLedgerError("Risk control singleton is missing; fail closed.")
         row = rows[0]
+        cooldown_until = int(row["cooldown_until_ms"]) if row.get("cooldown_until_ms") is not None else None
+        now_ms = self._now_ms()
         return {"active": bool(row["kill_switch_active"]), "reason": row.get("kill_switch_reason"),
-                "updated_ms": int(row["updated_ms"])}
+                "updated_ms": int(row["updated_ms"]),
+                "cooldown_started_ms": int(row["cooldown_started_ms"]) if row.get("cooldown_started_ms") is not None else None,
+                "cooldown_until_ms": cooldown_until,
+                "cooldown_remaining_seconds": max(0, int((cooldown_until-now_ms+999)//1000)) if cooldown_until is not None else None}
+    
+    def release_consecutive_loss_cooldown(self, *, automatic: bool = False, now_ms: int | None = None):
+        """Release only the dedicated consecutive-loss cooldown through its guarded Postgres RPC."""
+        payload = {"automatic": bool(automatic), "now_ms": now_ms}
+        try:
+            result = self._rpc("execution_risk_release_consecutive_loss_cooldown", payload)
+        except PostgresRiskLedgerError as exc:
+            if any(token in str(exc) for token in (
+                "ONLY_CONSECUTIVE_LOSS_COOLDOWN", "NOT_EXPIRED", "UNRESOLVED_RESERVATIONS",
+                "UNPROTECTED_POSITIONS",
+            )):
+                raise ReservationRejected(str(exc)) from exc
+            raise
+        return result
+
+    def cooldown_release_readiness(self):
+        """Read durable order/protection state before timed or early cooldown release."""
+        active = self.get_open_positions()
+        unresolved = [row for row in active if str(row.get("status", "")).upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL"}]
+        protections = self._request("GET", "execution_risk_protective_orders", params={
+            "select": "idempotency_key,role,status"
+        })
+        if not isinstance(protections, list):
+            raise PostgresRiskLedgerError("Could not verify protective orders for cooldown release.")
+        by_key = {}
+        for item in protections:
+            by_key.setdefault(str(item.get("idempotency_key") or ""), {})[str(item.get("role") or "").upper()] = str(item.get("status") or "").upper()
+        unprotected = []
+        for row in active:
+            if str(row.get("status", "")).upper() == "OPEN":
+                roles = by_key.get(str(row.get("idempotency_key") or ""), {})
+                if roles.get("STOP_LOSS") != "CONFIRMED" or roles.get("TAKE_PROFIT") != "CONFIRMED":
+                    unprotected.append(str(row.get("symbol") or "UNKNOWN"))
+        return {"ready": not unresolved and not unprotected,
+                "unresolved_reservations": len(unresolved),
+                "unprotected_positions": sorted(set(unprotected))}
 
     def reserve_entry(self, *, idempotency_key: str, client_order_id: str, symbol: str,
                       side: str, quantity: float, entry_price: float, stop_loss_price: float,
@@ -129,6 +170,8 @@ class PostgresRiskLedger:
             "max_consecutive_losses": limits.max_consecutive_losses,
             "max_leverage": limits.max_leverage,
             "max_risk_per_trade_pct": limits.max_risk_per_trade_pct,
+            "enforce_single_position_notional": limits.enforce_single_position_notional,
+            "enforce_total_exposure": limits.enforce_total_exposure,
         }
         try:
             return self._rpc("execution_risk_reserve_entry", payload)

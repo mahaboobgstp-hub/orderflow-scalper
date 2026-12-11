@@ -42,6 +42,8 @@ class RiskLimits:
     max_consecutive_losses: int = 3
     max_leverage: float = 5.0
     max_risk_per_trade_pct: float = 0.5
+    enforce_single_position_notional: bool = True
+    enforce_total_exposure: bool = True
 
     def __post_init__(self):
         percent_limits = {
@@ -62,6 +64,8 @@ class RiskLimits:
         }.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or int(value) < 1:
                 raise ValueError(f"{name} must be a positive integer.")
+        if not isinstance(self.enforce_single_position_notional, bool) or not isinstance(self.enforce_total_exposure, bool):
+            raise ValueError("Notional enforcement flags must be booleans.")
         cooldown = self.same_symbol_cooldown_seconds
         if isinstance(cooldown, bool) or not isinstance(cooldown, (int, float)) or int(cooldown) != cooldown or not 0 <= int(cooldown) <= 3600:
             raise ValueError("same_symbol_cooldown_seconds must be an integer between 0 and 3600.")
@@ -395,7 +399,7 @@ class SQLiteRiskLedger:
 
         if risk > per_trade_risk_limit:
             raise ReservationRejected("PER_TRADE_RISK_LIMIT_EXCEEDED")
-        if exposure > single_notional_limit:
+        if limits.enforce_single_position_notional and exposure > single_notional_limit:
             raise ReservationRejected("SINGLE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
         if lev > limits.max_leverage:
             raise ReservationRejected("MAX_LEVERAGE_EXCEEDED")
@@ -422,8 +426,8 @@ class SQLiteRiskLedger:
                 "SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
             ).fetchall()
             same_symbol_active = [row for row in active if row["symbol"] == sym]
-            # One-way exchange positions may be built from multiple entries only
-            # in the same direction. Opposing reservations remain prohibited.
+            # Autonomous execution may add same-direction entries to the
+            # exchange's net one-way position; opposing entries remain blocked.
             if any(row["side"] != direction for row in same_symbol_active):
                 conn.rollback()
                 raise ReservationRejected("CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL")
@@ -452,10 +456,10 @@ class SQLiteRiskLedger:
             active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
             same_symbol_notional = sum(self._active_totals(row)[0] for row in same_symbol_active)
-            if same_symbol_notional + exposure > single_notional_limit:
+            if limits.enforce_single_position_notional and same_symbol_notional + exposure > single_notional_limit:
                 conn.rollback()
                 raise ReservationRejected("AGGREGATE_SYMBOL_NOTIONAL_LIMIT_EXCEEDED")
-            if active_notional + exposure > total_exposure_limit:
+            if limits.enforce_total_exposure and active_notional + exposure > total_exposure_limit:
                 conn.rollback()
                 raise ReservationRejected("TOTAL_EXPOSURE_LIMIT_EXCEEDED")
             if active_risk + risk > open_risk_limit:

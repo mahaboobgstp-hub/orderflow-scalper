@@ -57,7 +57,36 @@ class AutonomousPaperRuntime:
         if ledger is None:
             return {"active": False, "reason": None, "verified": False}
         try:
-            return {**ledger.kill_switch_status(), "verified": True}
+            kill = ledger.kill_switch_status()
+            if (kill.get("active") is True
+                    and kill.get("reason") == "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED"
+                    and isinstance(kill.get("cooldown_until_ms"), int)
+                    and int(time.time() * 1000) >= kill["cooldown_until_ms"]):
+                reconciliation = getattr(self, "demo_risk_reconciliation", None) or {}
+                reconciliation_safe = (
+                    reconciliation.get("complete") is True
+                    or (
+                        reconciliation.get("active_state_complete") is True
+                        and reconciliation.get("autonomous_state_complete") is True
+                        and reconciliation.get("autonomous_historical_breach_audit_complete",
+                                               reconciliation.get("historical_breach_audit_complete")) is True
+                        and not reconciliation.get("autonomous_failures")
+                        and not reconciliation.get("account_state_mismatches")
+                    )
+                )
+                stream_monitor = getattr(self, "demo_user_stream_monitor", None)
+                stream_ready = stream_monitor is None or getattr(stream_monitor, "connected", False) is True
+                if reconciliation_safe and stream_ready:
+                    readiness = ledger.cooldown_release_readiness()
+                    if readiness.get("ready") is True:
+                        try:
+                            ledger.release_consecutive_loss_cooldown(automatic=True)
+                            kill = ledger.kill_switch_status()
+                            logger.info("Automatically released expired consecutive-loss cooldown after verified reconciliation")
+                        except Exception as release_exc:
+                            # Expiry alone never overrides unresolved orders or missing protection.
+                            logger.warning("Consecutive-loss cooldown expiry did not pass release guards: %s", type(release_exc).__name__)
+            return {**kill, "verified": True}
         except Exception:
             return {"active": True, "reason": "PERSISTENT_RISK_LEDGER_UNAVAILABLE", "verified": False}
 

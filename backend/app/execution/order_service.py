@@ -6,7 +6,7 @@ import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
 
-from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError, BinanceDemoOrderNotFound
 from app.execution.risk_ledger import RiskLimits, ReservationRejected, SQLiteRiskLedger
 
 
@@ -794,6 +794,13 @@ class DemoOrderService:
         ])
         if bool(mode.get("dualSidePosition")):
             raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
+        # One-way execution cannot add a second manual trade to an active net
+        # position. The autonomous coordinator is also flat-only at this entry
+        # boundary; opposing orders are rejected rather than treated as hedges.
+        if abs(position_amount) > Decimal("1e-12"):
+            active_direction = "BUY" if position_amount > 0 else "SELL"
+            reason = "DUPLICATE_SAME_DIRECTION_POSITION" if active_direction == direction else "CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL"
+            raise OrderRejected(reason)
         if execution_mode != "MANUAL_DEMO":
             if abs(position_amount) > Decimal("1e-12"):
                 raise OrderRejected("A verified flat one-way Demo position is required before entry.")
@@ -1049,7 +1056,9 @@ class DemoOrderService:
                     if row and row["status"] in {"PLANNED", "SUBMITTED"}:
                         self.mark_protection_unknown(f"{idempotency_key}:{role}")
                 finally:
-                    # Fail closed, then attempt a verified reduce-only emergency close.
+                    # Fail closed for autonomous execution, then attempt a verified
+                    # reduce-only emergency close. Manual failures remain order-scoped.
+                    halt_note = "manual order remains isolated for order-specific reconciliation" if execution_mode == "MANUAL_DEMO" else "persistent autonomous halt remains active"
                     try:
                         activate_global_halt(f"PROTECTION_FAILURE:{idempotency_key}:{role}")
                         live = await self.client.get_position_risk(symbol=sym)
@@ -1088,8 +1097,8 @@ class DemoOrderService:
                             activate_global_halt(f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
                         except Exception:
                             pass
-                        raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; persistent halt remains active: {close_exc}") from exc
-                    raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed and persistent halt remains active.") from exc
+                        raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; {halt_note}: {close_exc}") from exc
+                    raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed; {halt_note}.") from exc
 
         coverage = self.protection_status(idempotency_key)
         if not coverage.get("protected"):
@@ -1188,13 +1197,17 @@ class DemoOrderService:
                 "exchange_position_flat": True,
             }
         except Exception as exc:
-            try:
-                self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
-            except Exception:
-                pass
+            manual_execution = str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
+            if not manual_execution:
+                try:
+                    self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
+                except Exception:
+                    pass
             if isinstance(exc, OrderRejected):
                 raise
-            raise OrderRejected("Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
+            if manual_execution:
+                raise OrderRejected("Manual Demo position close outcome is uncertain; this order remains isolated for order-specific reconciliation.") from exc
+            raise OrderRejected("Autonomous Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
 
     async def _resolve_unknown_if_exchange_confirms_absence(self, row: dict) -> bool:
         """Release an UNKNOWN reservation only after bounded account-wide evidence proves no order/fill exists."""
@@ -1256,7 +1269,20 @@ class DemoOrderService:
         symbol = str(row.get("symbol", "")).upper()
         ts = int(now_ms if now_ms is not None else time.time() * 1000)
         recovery_reader = getattr(self.risk_ledger, "get_exit_recovery_positions", None)
-        candidate_rows = recovery_reader() if callable(recovery_reader) else self.risk_ledger.get_open_positions()
+        candidate_rows = recovery_reader() if callable(recovery_reader) else []
+        # The recovery reader intentionally omits fully allocated OPEN lots.
+        # They still need their terminal protections verified and their status
+        # transitioned to CLOSED after Binance confirms the symbol is flat.
+        open_reader = getattr(self.risk_ledger, "get_open_positions", None)
+        if callable(open_reader):
+            known = {str(item.get("idempotency_key") or "") for item in candidate_rows}
+            for item in open_reader():
+                key = str(item.get("idempotency_key") or "")
+                if (key and key not in known
+                        and str(item.get("symbol") or "").upper() == symbol
+                        and str(item.get("status") or "").upper() in {"OPEN", "PARTIAL"}):
+                    candidate_rows.append(item)
+                    known.add(key)
         active_rows = [
             item for item in candidate_rows
             if str(item.get("symbol") or "").upper() == symbol
@@ -1319,12 +1345,98 @@ class DemoOrderService:
             if abs(entry_qty - expected_entry_qty) > max(Decimal("1e-10"), expected_entry_qty * Decimal("1e-8")):
                 raise OrderRejected("Binance entry trade quantity does not match its durable reservation quantity.")
 
-        exit_trades = [trade for trade in trades if str(trade.get("orderId")) not in entry_order_ids]
-        if not exit_trades or any(trade_side(trade) == entry_side for trade in exit_trades):
-            raise OrderRejected("Closing trade evidence is missing or includes unexpected same-direction trades.")
+        # Replay the complete exchange chronology as one-way net exposure.
+        # An unreserved same-direction order is safely ignorable only when the
+        # durable lots have already returned the symbol to flat, the external
+        # order starts from flat, and later opposite-side fills close that
+        # external segment exactly before any other entry begins. Its fills are
+        # deliberately excluded from durable-lot exit allocation.
+        ordered_trades = sorted(
+            trades,
+            key=lambda item: (int(item.get("time") or 0), str(item.get("id") or "")),
+        )
+        net_quantity = Decimal("0")
+        segment_kind = None
+        segment_order_id = None
+        durable_exit_trades = []
+        isolated_external_orders = set()
+        isolated_external_trade_ids = set()
+        for trade in ordered_trades:
+            order_id = str(trade.get("orderId") or "")
+            trade_id = str(trade.get("id") or "")
+            if not order_id or not trade_id:
+                raise OrderRejected("Binance trade history omitted a stable order/trade ID.")
+            side = trade_side(trade)
+            qty = self._decimal(trade.get("qty"), "chronology trade quantity")
+            trade_time = self._decimal(trade.get("time"), "chronology trade timestamp")
+            trade_position_side = str(trade.get("positionSide") or "BOTH").upper()
+            if qty <= 0 or trade_time <= 0 or trade_position_side not in {"BOTH", position_side}:
+                raise OrderRejected("Binance trade chronology contains invalid quantity, timestamp, or position side.")
+            if order_id in entry_order_ids:
+                if side != entry_side or segment_kind == "external":
+                    raise OrderRejected("Durable entry order overlaps an isolated external round trip.")
+                if segment_kind is None:
+                    segment_kind = "durable"
+                    segment_order_id = None
+                net_quantity += qty
+                continue
+            if side == entry_side:
+                if net_quantity == 0:
+                    segment_kind = "external"
+                    segment_order_id = order_id
+                    isolated_external_orders.add(order_id)
+                elif segment_kind == "external" and order_id == segment_order_id:
+                    pass
+                else:
+                    raise OrderRejected(
+                        "Unattributed same-direction Binance entry "
+                        f"order_id={order_id} overlaps an existing one-way position; "
+                        "safe lot ownership cannot be proven."
+                    )
+                isolated_external_orders.add(order_id)
+                isolated_external_trade_ids.add(trade_id)
+                net_quantity += qty
+                continue
+            # Opposite-side fill reduces whichever isolated chronology segment
+            # is currently open. It is assigned to durable lots only in a
+            # durable segment; external round trips never enter their allocator.
+            if net_quantity <= 0 or qty > net_quantity + max(Decimal("1e-10"), net_quantity * Decimal("1e-8")):
+                raise OrderRejected("Binance opposite-side fill over-closes the chronological one-way position.")
+            if segment_kind == "external":
+                isolated_external_trade_ids.add(trade_id)
+            else:
+                durable_exit_trades.append(trade)
+            net_quantity -= qty
+            if abs(net_quantity) <= Decimal("1e-10"):
+                net_quantity = Decimal("0")
+                segment_kind = None
+                segment_order_id = None
+        if net_quantity != 0 or segment_kind is not None:
+            if segment_kind == "external":
+                raise OrderRejected(
+                    "Unattributed same-direction Binance entry remains unmatched; "
+                    f"order_id={segment_order_id}."
+                )
+            raise OrderRejected(
+                "Closing trade quantity does not exactly offset aggregate durable entry quantity "
+                "from complete exchange history."
+            )
+        exit_trades = durable_exit_trades
+        if not exit_trades:
+            raise OrderRejected("Closing trade evidence for the durable reservation is missing.")
+        for order_id in sorted(isolated_external_orders):
+            logger.warning(
+                "Isolated fully closed external Binance round trip: symbol=%s order_id=%s trade_ids=%s",
+                symbol, order_id, sorted(isolated_external_trade_ids),
+            )
         exit_qty = sum((self._decimal(trade.get("qty"), "closing trade quantity") for trade in exit_trades), Decimal("0"))
-        if abs(exit_qty - aggregate_remaining) > tolerance:
-            raise OrderRejected("Closing trade quantity does not exactly offset aggregate durable remaining exposure.")
+        aggregate_filled = sum((
+            self._decimal(item.get("filled_quantity", 0), "durable filled quantity")
+            for item in active_rows
+        ), Decimal("0"))
+        full_close_tolerance = max(Decimal("1e-10"), aggregate_filled * Decimal("1e-8"))
+        if abs(exit_qty - aggregate_filled) > full_close_tolerance:
+            raise OrderRejected("Closing trade quantity does not exactly offset aggregate durable entry quantity from complete exchange history.")
 
         # Record all exchange exits first. The allocator applies FIFO across every
         # same-direction OPEN/PARTIAL lot and rebases each lot atomically.
@@ -1357,7 +1469,42 @@ class DemoOrderService:
             key = str(lot["idempotency_key"])
             protection = self.risk_ledger.protection_status(key)
             for item in protection.get("orders", []):
-                exchange_order = await self.client.get_order(symbol=symbol, client_order_id=item["client_order_id"])
+                try:
+                    exchange_order = await self.client.get_order(
+                        symbol=symbol, client_order_id=item["client_order_id"]
+                    )
+                except BinanceDemoOrderNotFound as missing_order:
+                    # Absence is actionable only after the caller has already
+                    # proven a flat symbol, zero standard+Algo open orders, and
+                    # complete exit trades exactly covering the durable lots.
+                    # Also require the protection to be young enough that
+                    # Binance's retention rules cannot explain a missing row.
+                    created_ms = int(item.get("created_ms") or 0)
+                    age_ms = ts - created_ms
+                    if created_ms <= 0 or age_ms < 0 or age_ms > 3 * 24 * 60 * 60 * 1000:
+                        raise OrderRejected(
+                            "Protective order is absent from retained Algo history, but its age is outside "
+                            "the conclusive absence window; reservation remains unresolved."
+                        ) from missing_order
+                    if str(item.get("status") or "").upper() not in {"PLANNED", "SUBMITTED", "UNKNOWN"}:
+                        raise OrderRejected(
+                            "A previously CONFIRMED protective order is absent from Binance history; "
+                            "the exchange/ledger contradiction requires investigation."
+                        ) from missing_order
+                    self.mark_protection_failed(
+                        item["protection_id"],
+                        reason=(
+                            "EXCHANGE_ORDER_ABSENT_AFTER_COMPLETE_ALGO_HISTORY;"
+                            "SYMBOL_FLAT;NO_OPEN_STANDARD_OR_ALGO_ORDERS;"
+                            "COMPLETE_EXIT_TRADE_EVIDENCE"
+                        ),
+                        now_ms=ts,
+                    )
+                    logger.warning(
+                        "Protective order reconciled absent after flat-position proof: symbol=%s protection_id=%s client_order_id=%s",
+                        symbol, item["protection_id"], item["client_order_id"],
+                    )
+                    continue
                 status = str(exchange_order.get("status") or "").upper()
                 exchange_id = str(exchange_order.get("orderId")) if exchange_order.get("orderId") is not None else None
                 if not exchange_id or status not in {"CANCELED", "EXPIRED", "FILLED", "FINISHED", "REJECTED", "TRIGGERED"}:
@@ -1444,11 +1591,20 @@ class DemoOrderService:
             row for row in reservations
             if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
         ]
+        autonomous_reservation_rows = [
+            row for row in reservations
+            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+        ]
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
-            try:
-                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
-            except Exception:
-                pass
+            # Manual-only reservations remain isolated: missing credentials make
+            # those individual orders unresolved, but must not trip the global
+            # autonomous kill switch. Keep the global halt for autonomous state
+            # or an account with no manual-only attribution.
+            if not manual_active or autonomous_reservation_rows:
+                try:
+                    self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
+                except Exception:
+                    pass
             diagnostic = {"attempted": False, "complete": False, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
             logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
             return {"attempted": False, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
@@ -1456,10 +1612,13 @@ class DemoOrderService:
             account_positions = await self.client.get_position_risk()
             account_open_orders = await self.client.get_all_open_orders()
         except Exception as exc:
-            try:
-                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_ACCOUNT_SNAPSHOT_FAILED")
-            except Exception:
-                pass
+            # A manual-only recovery failure is scoped to its own reservation.
+            # Autonomous state (or unattributed account state) still fails closed.
+            if not manual_active or autonomous_reservations:
+                try:
+                    self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_ACCOUNT_SNAPSHOT_FAILED")
+                except Exception:
+                    pass
             diagnostic = {"attempted": True, "complete": False, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
             logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
             return {"attempted": True, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
@@ -1668,6 +1827,24 @@ class DemoOrderService:
                     if expected is None:
                         raise OrderRejected("MULTIPLE_OPEN_RESERVATIONS_HAVE_CONFLICTING_DIRECTIONS_ON_ONE_WAY_SYMBOL.")
                     tolerance = max(Decimal("1e-10"), abs(expected) * Decimal("1e-8"))
+                    row_remaining = self._decimal(
+                        row.get("remaining_quantity", row.get("filled_quantity", 0)),
+                        "durable remaining quantity",
+                    )
+                    if abs(amount) <= tolerance and abs(expected) <= tolerance and row_remaining <= tolerance:
+                        # Exit fills may already be fully allocated while the
+                        # reservation remains OPEN. Verify terminal protections
+                        # and close the FIFO lots from complete exchange history.
+                        await self._reconcile_external_flattened_position(row)
+                        refreshed = self.risk_ledger.get_reservation(key)
+                        if not refreshed or refreshed.get("status") != "CLOSED" or self._decimal(refreshed.get("remaining_quantity", 0), "closed remaining quantity") > tolerance:
+                            raise OrderRejected("Fully allocated flat reservation did not pass the strict close transition.")
+                        reconciled += 1
+                        if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                            manual_reconciled += 1
+                        else:
+                            autonomous_reconciled += 1
+                        continue
                     if abs(amount - expected) > tolerance:
                         if abs(amount) <= tolerance:
                             same_symbol_rows = open_rows_by_symbol.get(str(symbol).upper(), [])
@@ -1851,6 +2028,7 @@ class DemoOrderService:
                     item = {
                         "idempotency_key": str(breach.get("idempotency_key") or ""),
                         "symbol": str(breach.get("symbol") or ""),
+                        "execution_mode": str(breach.get("execution_mode") or "AUTONOMOUS_DEMO").upper(),
                         "side": str(breach.get("side") or ""),
                         "status": str(breach.get("status") or ""),
                         "exchange_order_id": str(breach.get("exchange_order_id") or ""),
@@ -1994,19 +2172,58 @@ class DemoOrderService:
             item for item in historical_breaches
             if item.get("resolution_status") != "RESOLVED"
         ]
+        autonomous_unresolved_historical_breaches = [
+            item for item in unresolved_historical_breaches
+            if str(item.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+        ]
         historical_breach_audit_complete = (
             historical_breach_read_error is None
             and historical_resolution_read_error is None
             and len(unresolved_historical_breaches) == 0
         )
+        autonomous_historical_breach_audit_complete = (
+            historical_breach_read_error is None
+            and historical_resolution_read_error is None
+            and len(autonomous_unresolved_historical_breaches) == 0
+        )
         complete = active_state_complete and historical_breach_audit_complete
-        # Manual-only recovery failures remain fail-closed for that reservation
-        # and keep the overall certification incomplete, but do not activate the
-        # autonomous engine's global kill switch. Autonomous or historical
-        # incident failures continue to assert the durable global halt.
-        if autonomous_failures or not historical_breach_audit_complete:
+        # Clear only the two reconciliation-generated latches, and only after
+        # a subsequent full account-wide pass. A pass containing manual active
+        # reservations skips the account-wide order-set comparison, so it can
+        # never clear the global latch. Operator/risk/incident halts are never
+        # cleared by this automatic recovery path.
+        kill_switch_cleared = False
+        if (
+            not manual_active
+            and active_state_complete
+            and autonomous_state_complete
+            and autonomous_historical_breach_audit_complete
+            and not autonomous_failures
+        ):
+            try:
+                switch_reader = getattr(self.risk_ledger, "kill_switch_status", None)
+                switch_state = switch_reader() if callable(switch_reader) else {}
+                if (
+                    switch_state.get("active")
+                    and switch_state.get("reason") in {
+                        "USER_STREAM_RECONCILIATION_INCOMPLETE",
+                        "RESTART_RECONCILIATION_INCOMPLETE",
+                    }
+                ):
+                    self.risk_ledger.set_kill_switch(
+                        False, "AUTOMATIC_CLEAR_AFTER_VERIFIED_ACCOUNT_RECONCILIATION"
+                    )
+                    kill_switch_cleared = True
+            except Exception:
+                # Failure to read or clear the persistent latch is fail-closed.
+                kill_switch_cleared = False
+        # Manual historical incidents remain visible and keep the overall audit
+        # incomplete, but only unresolved autonomous incidents can assert the
+        # autonomous persistent global kill switch.
+        if autonomous_failures or not autonomous_historical_breach_audit_complete:
             try:
                 self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+                kill_switch_cleared = False
             except Exception:
                 pass
         result = {
@@ -2026,13 +2243,15 @@ class DemoOrderService:
             "autonomous_failures": autonomous_failures,
             "account_wide_audit_skipped_for_manual_scope": bool(manual_active),
             "historical_breach_audit_complete": historical_breach_audit_complete,
+            "autonomous_historical_breach_audit_complete": autonomous_historical_breach_audit_complete,
             "historical_breach_count": len(historical_breaches),
             "unresolved_historical_breach_count": len(unresolved_historical_breaches),
+            "unresolved_autonomous_historical_breach_count": len(autonomous_unresolved_historical_breaches),
             "historical_breaches": historical_breaches,
             "historical_breach_read_error": historical_breach_read_error,
             "historical_resolution_read_error": historical_resolution_read_error,
             "failures": failures,
-            "kill_switch_cleared": False,
+            "kill_switch_cleared": kill_switch_cleared,
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
         }
         # Emit only bounded, non-secret reconciliation evidence. Keep account

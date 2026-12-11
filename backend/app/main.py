@@ -146,6 +146,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
                 max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
                 max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+                enforce_single_position_notional=config.get("enforce_single_position_notional", False) is True,
+                enforce_total_exposure=config.get("enforce_total_exposure", False) is True,
                 max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
                 max_trades_per_day=int(config.get("max_trades_per_day", 20)),
                 max_open_positions=int(config.get("max_open_positions", 10)),
@@ -269,6 +271,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             stop_loss_pct=stop_pct, take_profit_pct=take_pct,
             leverage=leverage, equity=equity, limits=limits,
             max_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
+            execution_mode="AUTONOMOUS_DEMO",
             submission_deadline_ms=int(live_candidate["expires_at_ms"]),
         )
         lifecycle.transition("RESERVED")
@@ -379,21 +382,50 @@ async def lifespan(app: FastAPI):
         logger.exception("Durable demo risk recovery failed; refusing startup")
         raise
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    def autonomous_execution_requires_global_halt(result: dict | None = None) -> bool:
+        # A manual-only reconciliation failure must not mutate the autonomous
+        # persistent kill switch. A running autonomous engine or unresolved
+        # autonomous reservation still requires the global safety halt.
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        if runtime is not None:
+            try:
+                if runtime.status().get("state") != "STOPPED":
+                    return True
+            except Exception:
+                return True
+        if isinstance(result, dict):
+            if (result.get("autonomous_state_complete") is False
+                    or result.get("autonomous_historical_breach_audit_complete",
+                                  result.get("historical_breach_audit_complete")) is False
+                    or int(result.get("autonomous_reservation_count", 0) or 0) > 0):
+                return True
+            return False
+        try:
+            recovery = app.state.demo_risk_ledger.recover_after_restart()
+            return bool(recovery.get("requires_reconciliation"))
+        except Exception:
+            return True
+
     async def reconcile_after_private_event(reason: str):
         try:
-            if reason == "USER_STREAM_DISCONNECTED":
-                app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
-            # Manual Demo reservations are reconciled per order. A manual-only
-            # discrepancy keeps that reservation unresolved and the overall
-            # result incomplete, but must not halt autonomous execution globally.
+            current_runtime=getattr(app.state,"autonomous_paper_runtime",None)
+            if current_runtime is not None:
+                current_runtime.demo_risk_reconciliation=result
+            # Stream loss is a global halt only when autonomous execution is
+            # running or autonomous state needs reconciliation. Manual-only
+            # failures remain unresolved per order and do not set global halt.
+            if reason == "USER_STREAM_DISCONNECTED" and autonomous_execution_requires_global_halt(result):
+                app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             if (result.get("autonomous_state_complete") is False
-                    or result.get("historical_breach_audit_complete") is False):
+                    or result.get("autonomous_historical_breach_audit_complete",
+                                  result.get("historical_breach_audit_complete")) is False):
                 app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
             return result
         except Exception:
-            app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_FAILED")
+            if autonomous_execution_requires_global_halt():
+                app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_FAILED")
             raise
     async def process_private_order_event(event: dict):
         # Private events only wake the service. Entry and reduce-side fills are
@@ -544,6 +576,7 @@ async def lifespan(app: FastAPI):
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
+    runtime.demo_user_stream_monitor=app.state.binance_user_data_monitor
     runtime.demo_risk_storage_ready=app.state.demo_risk_storage_ready
     runtime.demo_execution_server_enabled=bool(settings.execution_enabled)
     runtime.demo_risk_reconciliation=app.state.demo_risk_reconciliation
@@ -559,6 +592,7 @@ async def lifespan(app: FastAPI):
     ])
     app.state.exchange_manager=manager
     absorption_probe_task=None
+    cooldown_watchdog_task=None
     async def run_absorption_probe():
         # Read-only BTCUSDT probe. This continues even when the decision engine is stopped,
         # allowing us to verify Demo aggTrade ingestion and Layer 2 scoring independently.
@@ -626,6 +660,17 @@ async def lifespan(app: FastAPI):
             # unexpired session; execution remains blocked by independent gates.
 
         runtime.restart_recovery_status = app.state.runtime_recovery
+        async def run_consecutive_loss_cooldown_watchdog():
+            # Run independently of the scanner so a stopped runtime still
+            # releases an expired, verified two-hour loss cooldown.
+            while True:
+                await asyncio.sleep(10)
+                if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
+                    try:
+                        await asyncio.to_thread(runtime._demo_risk_status)
+                    except Exception:
+                        logger.exception("Consecutive-loss cooldown watchdog check failed; persistent lock remains fail-closed")
+        cooldown_watchdog_task=asyncio.create_task(run_consecutive_loss_cooldown_watchdog())
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
         await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
@@ -641,6 +686,10 @@ async def lifespan(app: FastAPI):
         if absorption_probe_task is not None:
             absorption_probe_task.cancel()
             try: await absorption_probe_task
+            except asyncio.CancelledError: pass
+        if cooldown_watchdog_task is not None:
+            cooldown_watchdog_task.cancel()
+            try: await cooldown_watchdog_task
             except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
@@ -772,6 +821,8 @@ class ManualDemoExecutionRequest(BaseModel):
     # clamped by the symbol/notional Binance bracket and independent risk sizing.
     leverage: int = Field(default=1, ge=1, le=20)
     confirm_demo_only: bool = False
+    enforce_single_position_notional: bool = False
+    enforce_total_exposure: bool = False
 
 class ManualDemoExecutionBatchRequest(BaseModel):
     # Orders are submitted sequentially through the same guarded route as the Test panel.
@@ -1372,6 +1423,8 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
             max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
             max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+            enforce_single_position_notional=request.enforce_single_position_notional,
+            enforce_total_exposure=request.enforce_total_exposure,
             max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
             max_trades_per_day=int(config.get("max_trades_per_day", 20)),
             max_open_positions=int(config.get("max_open_positions", 10)),
@@ -1594,8 +1647,12 @@ async def phase6_recovery_reconcile(x_control_token: str | None = Header(default
         app.state.demo_risk_reconciliation=result
         if getattr(app.state,"autonomous_paper_runtime",None) is not None:
             app.state.autonomous_paper_runtime.demo_risk_reconciliation=result
-        if not result.get("complete"):
-            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE")
+        # A manual-only discrepancy keeps its own reservation unresolved;
+        # it must not activate the autonomous engine's persistent global halt.
+        if (result.get("autonomous_state_complete") is False
+                or result.get("autonomous_historical_breach_audit_complete",
+                                  result.get("historical_breach_audit_complete")) is False):
+            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_AUTONOMOUS_RECONCILIATION_INCOMPLETE")
         return {**result,"stage":"6.8","new_order_submission":False,"live_execution_enabled":False}
     except Exception as exc:
         try:

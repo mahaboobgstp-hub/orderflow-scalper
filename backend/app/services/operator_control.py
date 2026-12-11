@@ -77,6 +77,8 @@ state: dict[str, Any] = {
         "requested_leverage": 3,
         "max_total_exposure_pct": 10.0,
         "max_position_notional_pct": 10.0,
+        "enforce_single_position_notional": False,
+        "enforce_total_exposure": False,
         "max_total_open_risk_pct": 0.5,
         "max_trades_per_day": 3,
         "max_consecutive_losses": 2,
@@ -249,7 +251,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         elif key == "run_duration_seconds":
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not float(value).is_integer() or int(value) not in {3600, 7200, 86400, 604800}:
                 raise HTTPException(status_code=422, detail="run_duration_seconds must be 3600 (1 hour), 7200 (2 hours), 86400 (24 hours), or 604800 (7 days).")
-        elif key.endswith("_enabled"):
+        elif key.endswith("_enabled") or key in {"enforce_single_position_notional", "enforce_total_exposure"}:
             if not isinstance(value, bool):
                 raise HTTPException(status_code=422, detail=f"{key} must be boolean.")
         else:
@@ -366,8 +368,62 @@ async def reset_risk_kill_switch(x_control_token: str | None = Header(default=No
     _auth(x_control_token)
     if runtime is None:
         raise HTTPException(status_code=503, detail="Runtime service is not connected.")
+
+    demo_ledger=getattr(runtime,"demo_risk_ledger",None)
+    if demo_ledger is not None:
+        if getattr(runtime,"demo_risk_storage_ready",False) is not True:
+            raise HTTPException(status_code=503,detail="Verified PostgreSQL Demo risk storage is unavailable; reset is blocked.")
+        status_reader=getattr(demo_ledger,"kill_switch_status",None)
+        if callable(status_reader):
+            try:
+                current_kill=status_reader()
+            except Exception as exc:
+                raise HTTPException(status_code=503,detail="Could not verify the persistent Demo kill switch; reset is blocked.") from exc
+        else:
+            # Legacy/test adapters without the cooldown API use the existing
+            # strict generic reset path; they cannot request an early release.
+            current_kill={}
+
+        # Special early release: this endpoint may clear only the exact
+        # consecutive-loss cooldown reason, never another simultaneous halt.
+        if current_kill.get("reason") == "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED":
+            reconciliation=getattr(runtime,"demo_risk_reconciliation",None) or {}
+            reconciliation_safe=(
+                reconciliation.get("complete") is True
+                or (
+                    reconciliation.get("active_state_complete") is True
+                    and reconciliation.get("autonomous_state_complete") is True
+                    and reconciliation.get("autonomous_historical_breach_audit_complete",
+                                            reconciliation.get("historical_breach_audit_complete")) is True
+                    and not reconciliation.get("autonomous_failures")
+                    and not reconciliation.get("account_state_mismatches")
+                )
+            )
+            if not reconciliation_safe:
+                raise HTTPException(status_code=409,detail="Binance Demo autonomous reconciliation is incomplete; consecutive-loss cooldown remains active.")
+            stream_monitor=getattr(runtime,"demo_user_stream_monitor",None)
+            if stream_monitor is not None and getattr(stream_monitor,"connected",False) is not True:
+                raise HTTPException(status_code=409,detail="Binance Demo private user stream is not connected; consecutive-loss cooldown remains active.")
+            try:
+                readiness=demo_ledger.cooldown_release_readiness()
+            except Exception as exc:
+                raise HTTPException(status_code=503,detail="Could not verify active Demo orders and protective orders; cooldown release is blocked.") from exc
+            if readiness.get("ready") is not True:
+                raise HTTPException(status_code=409,detail={
+                    "message":"Resolve outstanding orders and verify SL/TP protection before releasing the consecutive-loss cooldown.",
+                    "release_readiness":readiness,
+                })
+            try:
+                demo_reset=demo_ledger.release_consecutive_loss_cooldown(automatic=False)
+            except Exception as exc:
+                raise HTTPException(status_code=409,detail="The persistent consecutive-loss cooldown could not be released; all other safety halts remain in force.") from exc
+            _event("consecutive_loss_cooldown_released_early", {"demo":demo_reset})
+            return {"reset":True,"persisted":True,"early_unlock":True,
+                    "kill_switch":demo_reset,"demo_kill_switch":demo_reset,
+                    "engine_state":runtime.status().get("state","UNKNOWN")}
+
     if runtime.status().get("state") != "STOPPED":
-        raise HTTPException(status_code=409, detail="Stop the paper runtime before resetting the emergency risk halt.")
+        raise HTTPException(status_code=409, detail="Stop the runtime before resetting a non-cooldown emergency risk halt.")
     engine=getattr(runtime,"risk_engine",None)
     if engine is None:
         raise HTTPException(status_code=503, detail="Risk engine is not connected.")
@@ -375,11 +431,8 @@ async def reset_risk_kill_switch(x_control_token: str | None = Header(default=No
     if not repository or not hasattr(repository,"engine_state"):
         raise HTTPException(status_code=503, detail="Persistent risk-control storage is unavailable; kill switch remains active.")
 
-    demo_ledger=getattr(runtime,"demo_risk_ledger",None)
     demo_reset=None
     if demo_ledger is not None:
-        if getattr(runtime,"demo_risk_storage_ready",False) is not True:
-            raise HTTPException(status_code=503,detail="Verified PostgreSQL Demo risk storage is unavailable; reset is blocked.")
         reconciliation=getattr(runtime,"demo_risk_reconciliation",None) or {}
         if reconciliation.get("complete") is not True:
             raise HTTPException(status_code=409,detail="Binance Demo restart reconciliation is incomplete; persistent kill switch remains active.")

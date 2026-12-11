@@ -150,6 +150,26 @@ async def test_guarded_demo_coordinator_reserves_fills_and_confirms_both_protect
 
 
 @pytest.mark.asyncio
+async def test_same_direction_active_position_is_rejected_without_reservation_or_kill_switch(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    client.position_amount = "0.01"
+    with pytest.raises(OrderRejected, match="DUPLICATE_SAME_DIRECTION_POSITION"):
+        await service.execute_protected_demo_order(
+            idempotency_key="duplicate-same-direction",
+            client_order_id="duplicate_same_direction",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+            execution_mode="MANUAL_DEMO",
+        )
+    assert ledger.get_reservation("duplicate-same-direction") is None
+    assert ledger.status()["active_reservations"] == 0
+    assert ledger.kill_switch_status()["active"] is False
+    assert "set_leverage" not in client.events
+    assert "place_market_order" not in client.events
+
+
+@pytest.mark.asyncio
 async def test_pretrade_slippage_guard_rejects_adverse_quote_before_reservation_or_order(tmp_path):
     service, ledger, client = _service(tmp_path)
     async def adverse_quote(symbol):
@@ -407,7 +427,7 @@ async def test_demo_execution_rejects_hedge_mode_before_reserving(tmp_path):
 async def test_demo_execution_rejects_existing_position_and_open_orders(tmp_path):
     service, ledger, client = _service(tmp_path)
     client.position_amount = "0.01"
-    with pytest.raises(OrderRejected, match="flat"):
+    with pytest.raises(OrderRejected, match="DUPLICATE_SAME_DIRECTION_POSITION"):
         await service.execute_protected_demo_order(
             idempotency_key="coordinator-existing-position",
             client_order_id="entry_existing",
@@ -1061,3 +1081,92 @@ async def test_restart_reconciliation_empty_ledger_and_clean_exchange_is_complet
     assert result["historical_resolution_read_error"] is None
     assert "Binance Demo REST reconciliation result" in caplog.text
 
+
+
+@pytest.mark.asyncio
+async def test_manual_position_close_failure_does_not_activate_global_kill_switch(tmp_path, monkeypatch):
+    service, ledger, client = _service(tmp_path)
+    manual_row = {
+        "idempotency_key": "manual-close-isolation",
+        "execution_mode": "MANUAL_DEMO",
+        "status": "OPEN",
+        "symbol": "BTCUSDT",
+        "side": "BUY",
+        "filled_quantity": 0.01,
+        "exchange_order_id": "101",
+    }
+    monkeypatch.setattr(ledger, "get_reservation", lambda _key: manual_row)
+    monkeypatch.setattr(service, "protection_status", lambda _key: {
+        "protected": True, "missing_roles": [], "orders": [],
+    })
+
+    async def fail_position_snapshot(**_kwargs):
+        raise RuntimeError("temporary Binance Demo read failure")
+
+    monkeypatch.setattr(client, "get_position_risk", fail_position_snapshot)
+    with pytest.raises(OrderRejected, match="Manual Demo position close outcome is uncertain"):
+        await service.close_protected_demo_position(
+            "manual-close-isolation",
+            close_client_order_id="manual_close_isolation",
+        )
+    assert ledger.kill_switch_status()["active"] is False
+
+
+
+@pytest.mark.asyncio
+async def test_opposite_direction_one_way_position_is_rejected_before_reservation(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    client.position_amount = "0.01"
+    with pytest.raises(OrderRejected, match="CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL"):
+        await service.execute_protected_demo_order(
+            idempotency_key="opposite-direction-conflict",
+            client_order_id="opposite_direction_conflict",
+            symbol="BTCUSDT", side="SELL", quantity=0.01,
+            entry_price=100000, stop_loss_price=105000,
+            take_profit_price=95000, leverage=1, equity=12000,
+            execution_mode="MANUAL_DEMO",
+        )
+    assert ledger.get_reservation("opposite-direction-conflict") is None
+    assert ledger.status()["active_reservations"] == 0
+    assert ledger.kill_switch_status()["active"] is False
+    assert "set_leverage" not in client.events
+    assert "place_market_order" not in client.events
+
+
+@pytest.mark.asyncio
+async def test_manual_historical_breach_remains_visible_without_autonomous_global_halt(tmp_path):
+    class ManualHistoryLedger(SQLiteRiskLedger):
+        def list_historical_risk_breaches(self):
+            return [
+                {**row, "execution_mode": "MANUAL_DEMO"}
+                for row in super().list_historical_risk_breaches()
+            ]
+
+    ledger = ManualHistoryLedger(str(tmp_path / "manual-historical-breach.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="manual-historical-breach",
+        client_order_id="manual_historical_breach_order",
+        symbol="ARIAUSDT", side="SELL", quantity=2426,
+        entry_price=0.205, stop_loss_price=0.21,
+        leverage=1, equity=12000,
+    )
+    with ledger._connection() as conn:
+        conn.execute(
+            "UPDATE risk_reservations SET status='CLOSED', filled_quantity=2426, "
+            "filled_notional=498.39744, risk_breach_reason='TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL', "
+            "exchange_order_id='391457058' WHERE idempotency_key='manual-historical-breach'"
+        )
+        conn.commit()
+
+    service = DemoOrderService(client=FakeRecoveryClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+
+    assert result["active_state_complete"] is True
+    assert result["historical_breach_audit_complete"] is False
+    assert result["autonomous_historical_breach_audit_complete"] is True
+    assert result["unresolved_historical_breach_count"] == 1
+    assert result["unresolved_autonomous_historical_breach_count"] == 0
+    assert result["historical_breaches"][0]["execution_mode"] == "MANUAL_DEMO"
+    assert result["complete"] is False
+    assert ledger.kill_switch_status()["active"] is False

@@ -187,3 +187,28 @@ def test_exchange_max_quantity_filter_is_fail_closed_when_invalid():
     )
     assert result["status"] == "BLOCKED"
     assert "INVALID_EXCHANGE_FILTERS" in result["blockers"]
+
+
+
+def test_manual_notional_controls_are_independently_optional():
+    data = candidate()
+    filters = {"quantity_step":"0.001","min_quantity":"0.001","min_notional":"1"}
+    single_only = Phase6RiskEngine(limits=RiskLimits(
+        max_position_notional_pct=10, max_total_exposure_pct=50,
+        enforce_single_position_notional=True, enforce_total_exposure=False,
+    )).calculate(data, account_equity=10000, requested_quantity=100, filters=filters, now_ms=1000)
+    total_only = Phase6RiskEngine(limits=RiskLimits(
+        max_position_notional_pct=10, max_total_exposure_pct=40,
+        enforce_single_position_notional=False, enforce_total_exposure=True,
+    )).calculate(data, account_equity=10000, requested_quantity=100, filters=filters, now_ms=1000)
+    neither = Phase6RiskEngine(limits=RiskLimits(
+        max_position_notional_pct=10, max_total_exposure_pct=40,
+        enforce_single_position_notional=False, enforce_total_exposure=False,
+    )).calculate(data, account_equity=10000, requested_quantity=100, filters=filters, now_ms=1000)
+    assert single_only["status"] == total_only["status"] == neither["status"] == "SIZED"
+    assert single_only["sizing"]["notional"] <= 1000
+    assert total_only["sizing"]["notional"] <= 4000
+    assert neither["sizing"]["notional"] > 1000
+    assert neither["sizing"]["max_position_notional_cash"] is None
+    assert neither["sizing"]["enforce_single_position_notional"] is False
+    assert neither["sizing"]["enforce_total_exposure"] is False
