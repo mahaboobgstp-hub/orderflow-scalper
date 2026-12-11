@@ -267,6 +267,7 @@ class AutonomousPaperRuntime:
         self._run_expires_at = expires_at.astimezone(timezone.utc).isoformat()
         self._stop_reason = None
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
+        self._execution_worker_task = asyncio.create_task(self._execution_worker())
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
         return True
