@@ -4,7 +4,7 @@ const NAV = [
   { key: "dashboard", label: "Dashboard", icon: "⌂" },
   { key: "marketdata", label: "Feed Monitor", icon: "⌁" },
   { key: "test", label: "Test Center", icon: "▣" },
-  { key: "activity", label: "Live Activity", icon: "◷" },
+  { key: "activity", label: "Live Trading", icon: "◷" },
   { key: "positions", label: "Positions & Trades", icon: "▤" },
   { key: "watchlist", label: "Watchlist", icon: "☆" },
   { key: "controls", label: "Controls & Settings", icon: "⚙" },
