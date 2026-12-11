@@ -345,3 +345,40 @@ async def test_flat_close_allocates_aggregate_exit_fifo_across_multiple_same_sym
     allocations = ledger.get_exit_allocations("703")
     assert [item["idempotency_key"] for item in allocations] == ["lot-a", "lot-b"]
     assert [item["quantity"] for item in allocations] == pytest.approx([0.01, 0.02])
+
+
+@pytest.mark.asyncio
+async def test_restart_recovers_closed_reservation_with_unallocated_exit_history(tmp_path):
+    now = int(time.time() * 1000)
+    ledger = SQLiteRiskLedger(str(tmp_path / "closed-residual-recovery.sqlite3"))
+    _initialize_test_ledger(ledger, now)
+    entry_order_id = "entry-entry-closed-residual"
+    trades = [
+        {"id": 801, "orderId": entry_order_id, "buyer": True, "qty": "0.01",
+         "price": "100000", "time": now + 2, "realizedPnl": "0",
+         "commission": "0.1", "positionSide": "BOTH"},
+        {"id": 802, "orderId": "external-close-closed-residual", "buyer": False,
+         "qty": "0.01", "price": "101000", "time": now + 10, "realizedPnl": "10",
+         "commission": "0.2", "positionSide": "BOTH"},
+    ]
+    service = DemoOrderService(client=ExternalCloseHistoryClient(trades), risk_ledger=ledger)
+    _open_entry(service, ledger, "entry-closed-residual", "client-closed-residual", 0.01, now)
+    with ledger._connection() as conn:
+        conn.execute(
+            "UPDATE risk_reservations SET status='CLOSED' WHERE idempotency_key=?",
+            ("entry-closed-residual",),
+        )
+    closed_before = ledger.get_reservation("entry-closed-residual")
+    assert closed_before["remaining_quantity"] == pytest.approx(0.01)
+
+    result = await service._reconcile_external_flattened_position(
+        closed_before, now_ms=now + 100
+    )
+
+    recovered = ledger.get_reservation("entry-closed-residual")
+    assert result["status"] == "CLOSED"
+    assert recovered["status"] == "CLOSED"
+    assert recovered["remaining_quantity"] == pytest.approx(0.0)
+    assert recovered["remaining_notional"] == pytest.approx(0.0)
+    assert recovered["remaining_risk_cash"] == pytest.approx(0.0)
+    assert [item["trade_id"] for item in ledger.get_exit_allocations()] == ["802"]
