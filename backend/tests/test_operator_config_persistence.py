@@ -156,6 +156,8 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["loaded"])
         self.assertEqual(result["version"], 2)
         self.assertEqual(controls.state["config"]["initial_stop_loss_pct"], 1.4)
+        self.assertFalse(controls.state["config"]["enforce_single_position_notional"])
+        self.assertFalse(controls.state["config"]["enforce_total_exposure"])
         self.assertEqual(self.runtime.applied["entry_mode"], "AUTONOMOUS_DEMO")
 
 
