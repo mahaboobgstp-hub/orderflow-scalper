@@ -205,7 +205,7 @@ class AutonomousPaperRuntime:
         }
 
     async def restore_session(self, session: dict[str, Any]) -> bool:
-        """Restore an unexpired operator-started session after exchange reconciliation."""
+        """Restore an unexpired operator-started session after durable-ledger recovery."""
         if not isinstance(session, dict) or session.get("active") is not True or session.get("state") != "RUNNING":
             return False
         if session.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
