@@ -744,6 +744,46 @@ async def lifespan(app: FastAPI):
     runtime.live_execution_server_enabled=app.state.live_server_execution_enabled
     runtime.live_risk_reconciliation=app.state.live_risk_reconciliation
     runtime.live_execution_router_ready=False
+
+    async def validate_binance_environment_switch(target_environment: str):
+        """Both accounts must be exchange-flat and ledger-flat before changing destinations."""
+        if runtime.status().get("state") != "STOPPED":
+            raise RuntimeError("AUTONOMOUS_RUNTIME_MUST_BE_STOPPED")
+        environments = [
+            ("DEMO", app.state.demo_order_service, app.state.demo_risk_ledger),
+            ("LIVE", app.state.live_order_service, app.state.live_risk_ledger),
+        ]
+        for label, service, ledger in environments:
+            if service is None or ledger is None:
+                raise RuntimeError(f"BINANCE_{label}_ACCOUNT_OR_RISK_LEDGER_UNAVAILABLE")
+            ledger_state = await asyncio.to_thread(ledger.status)
+            reservations = ledger_state.get("reservations", []) if isinstance(ledger_state, dict) else []
+            terminal = {"CLOSED", "CANCELLED", "RELEASED", "EXPIRED", "REJECTED"}
+            active = [
+                row for row in reservations
+                if isinstance(row, dict) and str(row.get("status", "")).upper() not in terminal
+            ]
+            if active:
+                raise RuntimeError(f"BINANCE_{label}_HAS_ACTIVE_RISK_RESERVATIONS")
+            positions = await service.client.get_position_risk()
+            open_positions = []
+            for row in positions:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    amount = float(row.get("positionAmt", 0))
+                except (TypeError, ValueError, OverflowError):
+                    raise RuntimeError(f"BINANCE_{label}_POSITION_STATE_INVALID")
+                if not math.isfinite(amount) or abs(amount) > 1e-12:
+                    open_positions.append(str(row.get("symbol", "UNKNOWN")))
+            if open_positions:
+                raise RuntimeError(f"BINANCE_{label}_HAS_OPEN_POSITIONS")
+            open_orders = await service.client.get_all_open_orders()
+            if open_orders:
+                raise RuntimeError(f"BINANCE_{label}_HAS_OPEN_ORDERS")
+        return True
+
+    runtime.environment_switch_guard=validate_binance_environment_switch
     set_runtime(runtime)
     callback=lambda exchange,payload: engine.process(exchange,payload)
     manager=ExchangeConnectionManager([
