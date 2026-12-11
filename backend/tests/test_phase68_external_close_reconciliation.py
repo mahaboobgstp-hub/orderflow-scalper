@@ -100,6 +100,17 @@ async def test_reconcile_fully_allocated_open_lot_after_restart(tmp_path):
     ledger = SQLiteRiskLedger(str(tmp_path / "fully-allocated-open.sqlite3"))
     ledger.set_kill_switch(False, "TEST_SETUP")
     client = FlatAfterManualCloseDemoClient()
+    exit_time_ms = now_ms + 4
+    async def fixed_trades(**kwargs):
+        return [
+            {"id": 1, "orderId": "entry-portal", "qty": "30000", "price": "0.01067",
+             "time": now_ms + 3, "positionSide": "BOTH", "buyer": True,
+             "realizedPnl": "0", "commission": "0.05"},
+            {"id": 2, "orderId": "manual-close-portal", "qty": "30000", "price": "0.01117",
+             "time": exit_time_ms, "positionSide": "BOTH", "buyer": False,
+             "realizedPnl": "15.00", "commission": "0.05"},
+        ]
+    client.get_user_trades = fixed_trades
     service = DemoOrderService(client=client, risk_ledger=ledger)
     service.reserve_entry_risk(
         idempotency_key="fully-allocated-open",
@@ -128,7 +139,7 @@ async def test_reconcile_fully_allocated_open_lot_after_restart(tmp_path):
     ledger.record_exit_trade(
         trade_id="2", symbol="PORTALUSDT", closing_side="SELL",
         quantity=30000, price=0.01117, realized_pnl=15.0,
-        commission=0.05, trade_time_ms=now_ms + 4,
+        commission=0.05, trade_time_ms=exit_time_ms,
         history_complete=True, position_side="BOTH",
         order_id="manual-close-portal", now_ms=now_ms + 5,
     )
