@@ -427,8 +427,8 @@ class MultiSymbolOrderBookFeeder:
                 raise
             except Exception as exc:
                 logger.warning(
-                    "Binance Demo multiplexed stream group failed group=%s symbols=%s error=%s",
-                    group_id, len(streams), type(exc).__name__,
+                    "Binance Demo multiplexed stream group failed group=%s symbols=%s error=%s detail=%s",
+                    group_id, len(streams), type(exc).__name__, str(exc)[:240],
                 )
                 for stream in streams.values():
                     stream.last_error = str(exc)[:240]
@@ -487,21 +487,27 @@ class MultiSymbolOrderBookFeeder:
             if stream.synchronized and stream.synchronized_since is not None
             else None
         )
-        # Copy each live level map before iterating. WebSocket callbacks can
-        # mutate the original dictionaries from another task/thread while the
-        # operator status endpoint is being rendered.
-        bids_snapshot = dict(stream.bids)
-        asks_snapshot = dict(stream.asks)
-        best_bid = max(bids_snapshot) if bids_snapshot else None
-        best_ask = min(asks_snapshot) if asks_snapshot else None
-        levels_valid = all(
-            math.isfinite(float(price)) and float(price) > 0
-            and math.isfinite(float(quantity)) and float(quantity) > 0
-            for side in (bids_snapshot, asks_snapshot)
-            for price, quantity in side.items()
-        )
+        # Status rendering runs synchronously on the event loop, so stream
+        # callbacks cannot interleave unless a foreign thread mutates a book.
+        # Read the live maps directly to avoid allocating two full dictionary
+        # copies per symbol on every dashboard poll. If concurrent mutation is
+        # detected, report an invalid book and let readiness fail closed.
+        bid_count = len(stream.bids)
+        ask_count = len(stream.asks)
+        try:
+            best_bid = max(stream.bids, default=None)
+            best_ask = min(stream.asks, default=None)
+            levels_valid = all(
+                math.isfinite(float(price)) and float(price) > 0
+                and math.isfinite(float(quantity)) and float(quantity) > 0
+                for side in (stream.bids, stream.asks)
+                for price, quantity in side.items()
+            )
+        except RuntimeError:
+            best_bid = best_ask = None
+            levels_valid = False
         book_valid = bool(
-            bids_snapshot and asks_snapshot and levels_valid
+            bid_count and ask_count and levels_valid
             and best_bid is not None and best_ask is not None
             and best_bid < best_ask
         )
@@ -556,8 +562,8 @@ class MultiSymbolOrderBookFeeder:
             "book_valid": book_valid,
             "best_bid": best_bid,
             "best_ask": best_ask,
-            "bid_level_count": len(bids_snapshot),
-            "ask_level_count": len(asks_snapshot),
+            "bid_level_count": bid_count,
+            "ask_level_count": ask_count,
         }
 
     def status(self, symbols: set[str] | None = None) -> dict[str, Any]:
