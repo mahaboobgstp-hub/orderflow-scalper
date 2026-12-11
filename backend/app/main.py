@@ -1557,20 +1557,33 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
         except Exception: pass
         raise HTTPException(status_code=503,detail="Guarded demo execution failed; durable safety halt requested.") from exc
 
-@app.get("/api/demo/contract-rules")
-async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_length=20), amount_usdt: float = Query(0, ge=0), leverage: int = Query(1, ge=1, le=20), x_control_token: str | None = Header(default=None)):
-    """Read-only Binance Futures Demo contract validation for the manual panel."""
+async def _manual_contract_rules_for_environment(symbol: str, amount_usdt: float, leverage: int, x_control_token: str | None, environment: str):
+    """Read-only Binance Futures contract validation for the selected environment."""
     control_auth(x_control_token)
-    client = app.state.demo_order_service.client
-    if client.base_url != "https://demo-fapi.binance.com":
-        raise HTTPException(status_code=423, detail="Contract validation is restricted to Binance Futures Demo.")
+    selected = str(environment or "").strip().upper()
+    if selected not in {"DEMO", "LIVE"}:
+        raise HTTPException(status_code=422, detail="Unsupported Binance execution environment.")
+    is_live = selected == "LIVE"
+    service = getattr(app.state, "live_order_service" if is_live else "demo_order_service", None)
+    expected_base_url = "https://fapi.binance.com" if is_live else "https://demo-fapi.binance.com"
+    if service is None:
+        raise HTTPException(status_code=503, detail=f"Binance {selected} client is unavailable.")
+    if is_live:
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+            raise HTTPException(status_code=423, detail="Binance Live execution router is not certified.")
+        if leverage > 5:
+            raise HTTPException(status_code=422, detail="Live leverage is limited to 5x during initial rollout.")
+    client = service.client
+    if client.base_url != expected_base_url:
+        raise HTTPException(status_code=423, detail=f"Contract validation is restricted to the exact Binance Futures {selected} host.")
     sym = symbol.strip().upper()
     try:
-        filters = await app.state.demo_order_service.get_symbol_filters(sym)
+        filters = await service.get_symbol_filters(sym)
         book = await client.get_book_ticker(sym)
         price = float(book.get("askPrice") or 0)
         if not math.isfinite(price) or price <= 0:
-            raise HTTPException(status_code=503, detail="Fresh Binance Demo quote unavailable.")
+            raise HTTPException(status_code=503, detail=f"Fresh Binance {selected} quote unavailable.")
         notional = float(amount_usdt) * int(leverage)
         qty = notional / price if notional > 0 else 0.0
         step = float(filters.get("quantity_step") or 0)
@@ -1598,6 +1611,17 @@ async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_
         return {"symbol":sym,"tradable":False,"valid":False,"issues":[{"code":"SYMBOL_UNAVAILABLE","message":str(exc)}]}
     except BinanceDemoError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/demo/contract-rules")
+async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_length=20), amount_usdt: float = Query(0, ge=0), leverage: int = Query(1, ge=1, le=20), x_control_token: str | None = Header(default=None)):
+    return await _manual_contract_rules_for_environment(symbol, amount_usdt, leverage, x_control_token, "DEMO")
+
+
+@app.get("/api/execution/contract-rules")
+async def manual_contract_rules(symbol: str = Query(..., min_length=3, max_length=20), amount_usdt: float = Query(0, ge=0), leverage: int = Query(1, ge=1, le=20), x_control_token: str | None = Header(default=None)):
+    selected = "LIVE" if operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE" else "DEMO"
+    return await _manual_contract_rules_for_environment(symbol, amount_usdt, leverage, x_control_token, selected)
 
 async def _manual_execution_for_environment(request: ManualDemoExecutionRequest, x_control_token: str | None, environment: str):
     """Manual market-entry path; bypasses scanner/signals but retains environment-specific risk/protection gates."""
