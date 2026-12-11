@@ -39,6 +39,7 @@ class MultiSymbolOrderBookFeeder:
         self._group_tasks: dict[int, asyncio.Task] = {}
         self._group_stop_events: dict[int, asyncio.Event] = {}
         self._group_update_queues: dict[int, asyncio.Queue] = {}
+        self._book_update_queue: asyncio.Queue = asyncio.Queue(maxsize=2048)
         self._lock = asyncio.Lock()
 
     @staticmethod
@@ -98,7 +99,7 @@ class MultiSymbolOrderBookFeeder:
 
                 for symbol in added:
                     self.streams[symbol] = BinanceOrderBookStream(
-                        symbol=symbol, on_book=self.on_book, on_trade=self.on_trade,
+                        symbol=symbol, on_book=self._handle_book_update, on_trade=self.on_trade,
                     )
                 self._group_symbols[group_id] = list(new_symbols)
                 update_queue = self._group_update_queues.get(group_id)
@@ -124,6 +125,32 @@ class MultiSymbolOrderBookFeeder:
             "requested": requested, "started": started, "stopped": stopped,
             "active": sorted(self.streams), "websocket_group_count": len(self._group_tasks),
         }
+
+    def _handle_book_update(self, book: dict[str, Any]):
+        """Fan out synchronized book updates to the market-data store and Stage 3."""
+        if self.on_book:
+            self.on_book(book)
+        symbol = str(book.get("symbol", "")).upper()
+        if not symbol:
+            return
+        update = {"symbol": symbol, "last_update_id": book.get("last_update_id"), "received_at_ms": book.get("received_at_ms")}
+        try:
+            self._book_update_queue.put_nowait(update)
+        except asyncio.QueueFull:
+            # Coalesce under pressure; Stage 3 reads the latest normalized book.
+            try:
+                self._book_update_queue.get_nowait()
+                self._book_update_queue.task_done()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                self._book_update_queue.put_nowait(update)
+            except asyncio.QueueFull:
+                logger.warning("Stage 3 book-update queue remained full; latest update deferred for %s", symbol)
+
+    async def next_book_update(self):
+        """Await the next synchronized per-symbol book update."""
+        return await self._book_update_queue.get()
 
     @staticmethod
     def _enqueue_depth_event(event_queue: asyncio.Queue, event: dict[str, Any], symbol: str) -> None:
