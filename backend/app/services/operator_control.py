@@ -306,6 +306,15 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             raise HTTPException(status_code=422, detail="Binance feed must remain enabled in AUTONOMOUS_DEMO entry mode.")
     if config_store is None:
         raise HTTPException(status_code=503, detail="Supabase operator configuration storage is unavailable; settings were not changed.")
+    previous_environment = state["config"].get("execution_environment", "BINANCE_FUTURES_DEMO")
+    environment_changed = selected_environment != previous_environment
+    if environment_changed:
+        if runtime is None or not callable(getattr(runtime, "switch_market_data_environment", None)):
+            raise HTTPException(status_code=409, detail="Execution environment switching is unavailable.")
+        try:
+            await runtime.switch_market_data_environment(selected_environment)
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"Execution environment switch blocked by safety preflight ({str(exc)[:180]}).") from exc
     async with _config_lock:
         try:
             rows = await config_store.select(
@@ -333,6 +342,11 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
                     except Exception as cleanup_exc:
                         logger.warning("Could not deactivate older config version %s: %s", row.get("version"), type(cleanup_exc).__name__)
         except Exception as exc:
+            if environment_changed and runtime is not None:
+                try:
+                    await runtime.switch_market_data_environment(previous_environment)
+                except Exception:
+                    logger.exception("Could not roll back market-data environment after configuration persistence failure")
             raise HTTPException(status_code=503, detail=f"Could not persist operator configuration; settings were not applied ({type(exc).__name__}).") from exc
     if runtime is not None:
         runtime.apply_config(state["config"])
