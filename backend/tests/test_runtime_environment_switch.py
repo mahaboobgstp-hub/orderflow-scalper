@@ -134,3 +134,12 @@ def test_live_autonomous_readiness_fails_closed_when_private_stream_disconnected
     result = runtime._automatic_live_execution_readiness()
     assert result["enabled"] is False
     assert "BINANCE_LIVE_PRIVATE_STREAM_DISCONNECTED" in result["blockers"]
+
+
+
+def test_live_autonomous_readiness_blocks_when_environment_risk_engine_missing():
+    runtime = build_live_ready_runtime()
+    runtime.live_risk_engine = None
+    result = runtime._automatic_live_execution_readiness()
+    assert result["enabled"] is False
+    assert "LIVE_RISK_ENGINE_NOT_CONFIGURED" in result["blockers"]
