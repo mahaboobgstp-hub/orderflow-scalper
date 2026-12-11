@@ -78,3 +78,58 @@ async def test_environment_switch_is_blocked_while_runtime_running():
 
     with pytest.raises(RuntimeError, match="RUNTIME"):
         await runtime.switch_market_data_environment("BINANCE_FUTURES_DEMO")
+
+
+
+class FakeLiveLedger:
+    def __init__(self, active=False):
+        self.active = active
+
+    def kill_switch_status(self):
+        return {"active": self.active, "reason": "LIVE_NOT_ARMED" if self.active else None}
+
+
+class FakeStreamMonitor:
+    connected = True
+
+
+def build_live_ready_runtime():
+    runtime = object.__new__(AutonomousPaperRuntime)
+    runtime._running = True
+    runtime._paused = False
+    runtime.config = {
+        "execution_environment": "BINANCE_FUTURES_LIVE",
+        "live_auto_execution_enabled": True,
+        "entry_mode": "AUTONOMOUS_LIVE",
+        "exchange_enabled": {"binance": True},
+    }
+    runtime.live_execution_callback = lambda candidate, config: None
+    runtime.live_execution_router_ready = True
+    runtime.live_execution_server_enabled = True
+    runtime.live_risk_storage_ready = True
+    runtime.live_risk_ledger = FakeLiveLedger(active=False)
+    runtime.live_risk_reconciliation = {"complete": True}
+    runtime.live_user_stream_monitor = FakeStreamMonitor()
+    return runtime
+
+
+def test_live_autonomous_readiness_requires_every_independent_gate():
+    runtime = build_live_ready_runtime()
+    result = runtime._automatic_live_execution_readiness()
+    assert result == {"enabled": True, "blockers": []}
+
+
+def test_live_autonomous_readiness_fails_closed_when_live_kill_switch_active():
+    runtime = build_live_ready_runtime()
+    runtime.live_risk_ledger = FakeLiveLedger(active=True)
+    result = runtime._automatic_live_execution_readiness()
+    assert result["enabled"] is False
+    assert "LIVE_PERSISTENT_KILL_SWITCH_ACTIVE" in result["blockers"]
+
+
+def test_live_autonomous_readiness_fails_closed_when_private_stream_disconnected():
+    runtime = build_live_ready_runtime()
+    runtime.live_user_stream_monitor = None
+    result = runtime._automatic_live_execution_readiness()
+    assert result["enabled"] is False
+    assert "BINANCE_LIVE_PRIVATE_STREAM_DISCONNECTED" in result["blockers"]
