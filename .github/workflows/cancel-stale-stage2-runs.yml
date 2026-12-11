@@ -1,0 +1,28 @@
+name: Cancel stale Stage 2 certification runs
+
+on:
+  push:
+    branches:
+      - ops/cancel-stale-stage2-ci-runs
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cancel-stale:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel runs from the superseded lock-reentrant commit
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runIds = [48776757054, 48776757102, 48776757133, 48776757193, 48776757080, 48776757122, 48776757066, 48776757118, 48776757178, 48776757071];
+            for (const run_id of runIds) {
+              try {
+                await github.rest.actions.cancelWorkflowRun({ owner: context.repo.owner, repo: context.repo.repo, run_id });
+                core.info('Requested cancellation of stale run ' + run_id);
+              } catch (error) {
+                core.warning('Could not cancel run ' + run_id + ': ' + error.message);
+              }
+            }
