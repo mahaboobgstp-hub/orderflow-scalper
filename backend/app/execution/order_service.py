@@ -794,6 +794,13 @@ class DemoOrderService:
         ])
         if bool(mode.get("dualSidePosition")):
             raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
+        # Reject same-direction add-ons before creating any durable reservation.
+        # This is a normal per-order business-rule rejection: it must not mutate
+        # the risk ledger or activate a persistent/global kill switch.
+        if abs(position_amount) > Decimal("1e-12"):
+            active_direction = "BUY" if position_amount > 0 else "SELL"
+            if active_direction == direction:
+                raise OrderRejected("DUPLICATE_SAME_DIRECTION_POSITION")
         if execution_mode != "MANUAL_DEMO":
             if abs(position_amount) > Decimal("1e-12"):
                 raise OrderRejected("A verified flat one-way Demo position is required before entry.")
