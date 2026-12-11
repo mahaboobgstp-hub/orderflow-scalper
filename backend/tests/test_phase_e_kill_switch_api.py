@@ -393,7 +393,7 @@ async def test_phase_e_demo_reset_refuses_unresolved_reservations(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_phase_e_demo_reset_refuses_incomplete_restart_reconciliation(monkeypatch):
+async def test_phase_e_demo_reset_ignores_retired_global_reconciliation_when_ledger_is_clear(monkeypatch):
     from app.services import operator_control
     old_runtime=operator_control.runtime
     old_state=operator_control.state["engine_state"]
@@ -403,8 +403,11 @@ async def test_phase_e_demo_reset_refuses_incomplete_restart_reconciliation(monk
     class RepoStub:
         async def engine_state(self,**kwargs): return True
     class DemoLedgerStub:
+        def __init__(self): self.active=True; self.calls=[]
         def status(self): return {"active_reservations":0,"open_positions":0}
-        def set_kill_switch(self,*args,**kwargs): raise AssertionError("must not reset")
+        def set_kill_switch(self,active,reason):
+            self.calls.append((active,reason)); self.active=active
+            return {"active":active,"reason":None if not active else reason}
     class RuntimeStub:
         risk_engine=risk
         repository=RepoStub()
@@ -412,13 +415,14 @@ async def test_phase_e_demo_reset_refuses_incomplete_restart_reconciliation(monk
         demo_risk_storage_ready=True
         demo_risk_reconciliation={"complete":False}
         def status(self): return {"state":"STOPPED"}
-    operator_control.set_runtime(RuntimeStub())
+    stub=RuntimeStub(); operator_control.set_runtime(stub)
     monkeypatch.setenv("CONTROL_API_TOKEN","test-control-token")
     try:
-        with pytest.raises(HTTPException) as exc:
-            await operator_control.reset_risk_kill_switch("test-control-token")
-        assert exc.value.status_code==409
-        assert risk.kill_switch_status()["active"] is True
+        result=await operator_control.reset_risk_kill_switch("test-control-token")
+        assert result["reset"] is True
+        assert stub.demo_risk_ledger.active is False
+        assert stub.demo_risk_ledger.calls[0][0] is False
+        assert risk.kill_switch_status()["active"] is False
     finally:
         operator_control.set_runtime(old_runtime)
         operator_control.state["engine_state"]=old_state
