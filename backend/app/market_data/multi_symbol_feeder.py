@@ -114,6 +114,11 @@ class MultiSymbolOrderBookFeeder:
                     # The running socket applies this membership delta with Binance
                     # SUBSCRIBE/UNSUBSCRIBE; unaffected symbol streams stay connected.
                     await update_queue.put(list(new_symbols))
+                    # Remove retired symbols from the public active-stream registry
+                    # immediately; the group task still owns their objects long
+                    # enough to cancel their consumers and send UNSUBSCRIBE.
+                    for symbol in removed:
+                        self.streams.pop(symbol, None)
 
         return {
             "requested": requested, "started": started, "stopped": stopped,
