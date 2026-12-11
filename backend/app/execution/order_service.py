@@ -330,10 +330,22 @@ class DemoOrderService:
         if not symbol:
             raise OrderRejected("Binance order event omitted symbol.")
 
+        recovery_reader = getattr(self.risk_ledger, "get_exit_recovery_positions", None)
+        rows = recovery_reader() if callable(recovery_reader) else []
+        open_reader = getattr(self.risk_ledger, "get_open_positions", None)
+        if callable(open_reader):
+            known_keys = {str(item.get("idempotency_key") or "") for item in rows}
+            for item in open_reader():
+                key = str(item.get("idempotency_key") or "")
+                if (key and key not in known_keys
+                        and str(item.get("symbol") or "").upper() == symbol
+                        and str(item.get("status") or "").upper() in {"OPEN", "PARTIAL"}):
+                    rows.append(item)
+                    known_keys.add(key)
         rows = [
-            row for row in self.risk_ledger.get_open_positions()
+            row for row in rows
             if str(row.get("symbol") or "").upper() == symbol
-            and str(row.get("status") or "").upper() == "OPEN"
+            and str(row.get("status") or "").upper() in {"OPEN", "PARTIAL", "CLOSED"}
             and self._decimal(row.get("filled_quantity", 0), "durable filled quantity") > 0
         ]
         if not rows:
