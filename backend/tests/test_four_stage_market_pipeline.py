@@ -93,3 +93,30 @@ def test_stage_refresh_runs_outside_stage3_and_uses_independent_intervals():
         assert runtime._stage2_snapshot["universe_count"] == 2
 
     run(exercise())
+
+
+def test_stage4_handoff_is_bounded_and_does_not_await_execution():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    runtime = AutonomousPaperRuntime(None, None, {"same_symbol_cooldown_seconds": 120}, [])
+    runtime.demo_execution_callback = None
+    runtime._execution_queue = asyncio.Queue(maxsize=1)
+    runtime._execution_symbols_inflight = set()
+    candidate = {"symbol": "BTCUSDT", "status": "ELIGIBLE_DEMO_CANDIDATE"}
+    result = {"symbol": "BTCUSDT", "decision": "BUY"}
+    assert runtime._enqueue_stage4_execution(candidate, result) is True
+    assert result["demo_execution"]["status"] == "PENDING"
+    assert runtime._execution_queue.qsize() == 1
+    # A duplicate signal for the same symbol is not enqueued twice.
+    duplicate = {"symbol": "BTCUSDT", "decision": "BUY"}
+    assert runtime._enqueue_stage4_execution(candidate, duplicate) is False
+    assert runtime._execution_queue.qsize() == 1
+    assert duplicate["demo_execution"]["status"] == "PENDING"
+    # A full queue explicitly defers the signal without placing an order.
+    runtime._execution_symbols_inflight.clear()
+    deferred = {"symbol": "ETHUSDT", "decision": "BUY"}
+    assert runtime._enqueue_stage4_execution(
+        {"symbol": "ETHUSDT", "status": "ELIGIBLE_DEMO_CANDIDATE"}, deferred
+    ) is False
+    assert deferred["demo_execution"]["status"] == "DEFERRED"
+    assert runtime._execution_queue.qsize() == 1
