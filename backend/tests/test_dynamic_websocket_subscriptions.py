@@ -232,7 +232,8 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         class FakeMarketData:
             def get_book(self, exchange, symbol):
                 return {"synchronized": True, "stale": False, "integrity_error": None, "received_timestamp_ms": 1000, "sequence": 77}
-        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        published_books = []
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: published_books.append(book))
         runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600}, [], feeder=feeder, market_data=FakeMarketData())
         runtime._running = True
         runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT"}], "market_breadth": None}
@@ -244,7 +245,8 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         symbol_lock = runtime._stage3_symbol_locks.setdefault("BTCUSDT", asyncio.Lock())
         await symbol_lock.acquire()
         task = asyncio.create_task(runtime._stage3_event_loop())
-        await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 77, "received_at_ms": 1000})
+        feeder._handle_book_update({"symbol": "BTCUSDT", "last_update_id": 77, "received_at_ms": 1000, "bids": [[100, 1]], "asks": [[101, 1]]})
+        self.assertEqual(len(published_books), 1)
         try:
             await asyncio.sleep(0.05)
             self.assertEqual(evaluated, [])
