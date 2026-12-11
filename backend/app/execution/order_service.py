@@ -1360,9 +1360,27 @@ class DemoOrderService:
                 str(trade.get("id") or "MISSING_TRADE_ID")
                 for trade in same_direction_trades
             })
+            # Include a tightly bounded, sanitized exchange-trade fingerprint in
+            # the reconciliation diagnostic. This lets operators identify whether
+            # an unexplained same-direction fill is an add-on entry, a duplicate,
+            # or an exchange-side adjustment without logging signed requests,
+            # credentials, or the complete account payload.
+            unattributed_trade_evidence = [{
+                "order_id": str(trade.get("orderId") or ""),
+                "trade_id": str(trade.get("id") or ""),
+                "buyer": trade.get("buyer"),
+                "quantity": str(trade.get("qty") or ""),
+                "price": str(trade.get("price") or ""),
+                "quote_quantity": str(trade.get("quoteQty") or ""),
+                "trade_time_ms": str(trade.get("time") or ""),
+                "position_side": str(trade.get("positionSide") or "BOTH").upper(),
+                "realized_pnl": str(trade.get("realizedPnl") or "0"),
+                "commission": str(trade.get("commission") or "0"),
+            } for trade in same_direction_trades[:10]]
             raise OrderRejected(
                 "Unattributed same-direction Binance trades prevent safe FIFO close attribution; "
-                f"order_ids={unattributed_orders}; trade_ids={unattributed_trade_ids}. "
+                f"order_ids={unattributed_orders}; trade_ids={unattributed_trade_ids}; "
+                f"trade_evidence={unattributed_trade_evidence}. "
                 "The lifecycle will not assign these fills to a known reservation."
             )
         exit_qty = sum((self._decimal(trade.get("qty"), "closing trade quantity") for trade in exit_trades), Decimal("0"))
