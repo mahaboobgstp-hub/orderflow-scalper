@@ -73,6 +73,22 @@ def test_persistent_demo_risk_ledger_api_is_authenticated_and_reset_guarded(monk
         assert client.get("/api/demo/risk-ledger/status", headers=headers).json()["kill_switch"]["active"] is False
 
 
+def test_retired_global_reconciliation_endpoints_return_gone(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
+    monkeypatch.setenv("ORDERFLOW_RISK_DB", str(tmp_path / "retired-reconciliation.sqlite3"))
+    from app.main import app
+    with TestClient(app) as client:
+        headers = {"X-Control-Token": "stage6-test-token"}
+        retired = client.post("/api/phase6-recovery/reconcile", headers=headers)
+        assert retired.status_code == 410
+        assert "GLOBAL_RECONCILIATION_RETIRED" in retired.json()["detail"]
+        retired_ledger = client.post("/api/demo/risk-ledger/reconcile", headers=headers)
+        assert retired_ledger.status_code == 410
+        assert "GLOBAL_RECONCILIATION_RETIRED" in retired_ledger.json()["detail"]
+        status = client.get("/api/phase6-recovery/status")
+        assert status.json()["global_reconciliation"]["status"] == "RETIRED"
+
+
 def test_demo_order_route_stays_locked_after_guard_reset(monkeypatch, tmp_path):
     monkeypatch.setenv("CONTROL_API_TOKEN", "stage6-test-token")
     monkeypatch.setenv("ORDERFLOW_RISK_DB", str(tmp_path / "order-lock-risk.sqlite3"))
