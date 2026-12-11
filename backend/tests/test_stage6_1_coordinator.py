@@ -150,6 +150,26 @@ async def test_guarded_demo_coordinator_reserves_fills_and_confirms_both_protect
 
 
 @pytest.mark.asyncio
+async def test_same_direction_active_position_is_rejected_without_reservation_or_kill_switch(tmp_path):
+    service, ledger, client = _service(tmp_path)
+    client.position_amount = "0.01"
+    with pytest.raises(OrderRejected, match="DUPLICATE_SAME_DIRECTION_POSITION"):
+        await service.execute_protected_demo_order(
+            idempotency_key="duplicate-same-direction",
+            client_order_id="duplicate_same_direction",
+            symbol="BTCUSDT", side="BUY", quantity=0.01,
+            entry_price=100000, stop_loss_price=95000,
+            take_profit_price=105000, leverage=1, equity=12000,
+            execution_mode="MANUAL_DEMO",
+        )
+    assert ledger.get_reservation("duplicate-same-direction") is None
+    assert ledger.status()["active_reservations"] == 0
+    assert ledger.kill_switch_status()["active"] is False
+    assert "set_leverage" not in client.events
+    assert "place_market_order" not in client.events
+
+
+@pytest.mark.asyncio
 async def test_pretrade_slippage_guard_rejects_adverse_quote_before_reservation_or_order(tmp_path):
     service, ledger, client = _service(tmp_path)
     async def adverse_quote(symbol):
