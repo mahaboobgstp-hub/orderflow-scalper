@@ -62,6 +62,8 @@ class AutonomousPaperRuntime:
         self._stage3_last_event_at = None
         self._stage3_last_evaluated_update_by_symbol = {}
         self._stage3_last_evaluated_at_by_symbol = {}
+        self._stage3_demo_risk_snapshot = None
+        self._stage3_demo_risk_snapshot_at_monotonic = 0.0
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
         """Return true immediately when Stage 2 eligibility changes."""
@@ -407,7 +409,7 @@ class AutonomousPaperRuntime:
     async def _stage3_event_loop(self):
         """Evaluate each symbol as soon as its own synchronized book advances."""
         semaphore = asyncio.Semaphore(max(1, int(self.config.get("stage3_max_concurrent_symbols", 8))))
-        async def evaluate_update(update):
+        async def evaluate_update(update, shared_demo_risk_snapshot=None):
             symbol = str(update.get("symbol", "")).upper()
             if not symbol or not self._running or self._paused:
                 return
@@ -441,14 +443,7 @@ class AutonomousPaperRuntime:
                     return
                 breadth = snapshot.get("market_breadth")
                 broader = {**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"} if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None
-                demo_risk_snapshot = None
-                if self.demo_account_provider is not None:
-                    try:
-                        demo_risk_snapshot = await self.demo_account_provider()
-                    except Exception as exc:
-                        self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
-                        return
-                result = self._evaluate_symbol(market, broader, evidence_snapshot, demo_risk_snapshot=demo_risk_snapshot)
+                result = self._evaluate_symbol(market, broader, evidence_snapshot, demo_risk_snapshot=shared_demo_risk_snapshot)
                 if not result:
                     return
                 self._stage3_last_evaluated_update_by_symbol[symbol] = book.get("sequence")
@@ -482,7 +477,18 @@ class AutonomousPaperRuntime:
                         self.feeder._book_update_queue.task_done()
                     except asyncio.QueueEmpty:
                         break
-                await asyncio.gather(*(evaluate_update(item) for item in latest.values()), return_exceptions=True)
+                shared_risk_snapshot = None
+                if self.demo_account_provider is not None:
+                    now_monotonic = time.monotonic()
+                    if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
+                        try:
+                            self._stage3_demo_risk_snapshot = await self.demo_account_provider()
+                            self._stage3_demo_risk_snapshot_at_monotonic = now_monotonic
+                        except Exception as exc:
+                            self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
+                            continue
+                    shared_risk_snapshot = self._stage3_demo_risk_snapshot
+                await asyncio.gather(*(evaluate_update(item, shared_risk_snapshot) for item in latest.values()), return_exceptions=True)
             except asyncio.TimeoutError:
                 # The existing 30-second scan remains the fallback supervisor.
                 continue
