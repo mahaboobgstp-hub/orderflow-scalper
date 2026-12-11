@@ -303,8 +303,14 @@ class MultiSymbolOrderBookFeeder:
                                 except asyncio.QueueEmpty:
                                     break
                             desired_members = set(self._group_symbols.get(group_id, []))
-                            additions = sorted(desired_members - members)
-                            removals = sorted(members - desired_members)
+                            # A symbol can be removed and re-added while an earlier
+                            # delta is queued. Compare stream identity as well as name.
+                            replacements = sorted(
+                                symbol for symbol in (desired_members & members)
+                                if symbol in streams and self.streams.get(symbol) is not streams[symbol]
+                            )
+                            removals = sorted((members - desired_members) | set(replacements))
+                            additions = sorted((desired_members - members) | set(replacements))
                             if removals:
                                 params = []
                                 for symbol in removals:
