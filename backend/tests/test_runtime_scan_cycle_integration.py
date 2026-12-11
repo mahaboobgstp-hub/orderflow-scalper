@@ -125,6 +125,10 @@ def test_one_scan_uses_one_frozen_binance_demo_book_and_trade_window_for_decisio
     runtime.demo_account_provider = demo_account_snapshot
 
     async def run_one_cycle():
+        # The four-stage runtime consumes the last-known-good Stage 2 snapshot;
+        # seed it here because this test isolates one Stage 3 decision cycle.
+        runtime._stage2_snapshot = await runtime.scanner.scan()
+        runtime._stage2_last_success_at = time.time()
         runtime._running = True
         task = asyncio.create_task(runtime._loop())
         try:
