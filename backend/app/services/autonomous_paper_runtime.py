@@ -407,18 +407,16 @@ class AutonomousPaperRuntime:
             await asyncio.sleep(15.0 if self._stage1_error or self._stage2_error else 2.0)
 
     async def _stage3_event_loop(self):
-        """Evaluate each symbol as soon as its own synchronized book advances."""
+        """Evaluate each symbol on its own synchronized book events with latest-wins coalescing."""
         semaphore = asyncio.Semaphore(max(1, int(self.config.get("stage3_max_concurrent_symbols", 8))))
+        pending_by_symbol: dict[str, dict[str, Any]] = {}
+        symbol_workers: dict[str, asyncio.Task] = {}
+
         async def evaluate_update(update, shared_demo_risk_snapshot=None):
             symbol = str(update.get("symbol", "")).upper()
             if not symbol or not self._running or self._paused:
                 return
-            lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
-            # Never discard a same-symbol notification merely because an
-            # evaluation is already running. The event loop coalesces queued
-            # notifications by symbol; waiting here serializes evaluation and
-            # then reads the latest synchronized book from the market-data store.
-            async with lock, semaphore:
+            async with semaphore:
                 snapshot = self._stage2_snapshot
                 if not isinstance(snapshot, dict):
                     return
@@ -428,6 +426,11 @@ class AutonomousPaperRuntime:
                 book = self.market_data.get_book("binance", symbol) if self.market_data else None
                 if not isinstance(book, dict) or book.get("synchronized") is not True or book.get("stale") is not False or book.get("integrity_error"):
                     return
+                # The event is only a wake-up hint. Evaluate the latest normalized
+                # book, and reject stale notifications that no longer match it.
+                event_sequence = update.get("last_update_id")
+                if event_sequence is not None and book.get("sequence") != event_sequence:
+                    event_sequence = book.get("sequence")
                 scan_id = uuid.uuid4().hex
                 received_ms = book.get("received_timestamp_ms")
                 if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
@@ -442,6 +445,14 @@ class AutonomousPaperRuntime:
                 min_interval = max(0, int(self.config.get("stage3_symbol_min_interval_ms", 250))) / 1000.0
                 last_evaluated_at = self._stage3_last_evaluated_at_by_symbol.get(symbol, 0.0)
                 if time.monotonic() - last_evaluated_at < min_interval:
+                    # Do not lose this update: the symbol worker will receive the
+                    # newest pending notification when the cadence window expires.
+                    wait_seconds = min_interval - (time.monotonic() - last_evaluated_at)
+                    await asyncio.sleep(wait_seconds)
+                    pending_by_symbol[symbol] = {
+                        "symbol": symbol, "last_update_id": book.get("sequence"),
+                        "received_at_ms": book.get("received_timestamp_ms"),
+                    }
                     return
                 breadth = snapshot.get("market_breadth")
                 broader = {**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"} if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None
@@ -463,6 +474,30 @@ class AutonomousPaperRuntime:
                 self._stage3_last_event_at = time.time()
                 self._queue_decision_persistence([result])
 
+        async def run_symbol_worker(symbol: str):
+            try:
+                while self._running and not self._paused:
+                    update = pending_by_symbol.pop(symbol, None)
+                    if update is None:
+                        return
+                    shared_risk_snapshot = None
+                    if self.demo_account_provider is not None:
+                        now_monotonic = time.monotonic()
+                        if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
+                            try:
+                                self._stage3_demo_risk_snapshot = await self.demo_account_provider()
+                                self._stage3_demo_risk_snapshot_at_monotonic = now_monotonic
+                            except Exception as exc:
+                                self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
+                                continue
+                        shared_risk_snapshot = self._stage3_demo_risk_snapshot
+                    await evaluate_update(update, shared_risk_snapshot)
+            finally:
+                symbol_workers.pop(symbol, None)
+                # Close the race where an event arrived as this worker was exiting.
+                if self._running and not self._paused and symbol in pending_by_symbol:
+                    symbol_workers[symbol] = asyncio.create_task(run_symbol_worker(symbol))
+
         while self._running:
             if not self.feeder or not hasattr(self.feeder, "next_book_update"):
                 await asyncio.sleep(1.0)
@@ -471,7 +506,6 @@ class AutonomousPaperRuntime:
                 update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=30.0)
                 self.feeder._book_update_queue.task_done()
                 latest = {str(update.get("symbol", "")).upper(): update}
-                # Drain pending notifications and retain only the newest update per symbol.
                 while True:
                     try:
                         queued = self.feeder._book_update_queue.get_nowait()
@@ -479,22 +513,21 @@ class AutonomousPaperRuntime:
                         self.feeder._book_update_queue.task_done()
                     except asyncio.QueueEmpty:
                         break
-                shared_risk_snapshot = None
-                if self.demo_account_provider is not None:
-                    now_monotonic = time.monotonic()
-                    if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
-                        try:
-                            self._stage3_demo_risk_snapshot = await self.demo_account_provider()
-                            self._stage3_demo_risk_snapshot_at_monotonic = now_monotonic
-                        except Exception as exc:
-                            self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
-                            continue
-                    shared_risk_snapshot = self._stage3_demo_risk_snapshot
-                await asyncio.gather(*(evaluate_update(item, shared_risk_snapshot) for item in latest.values()), return_exceptions=True)
+                for symbol, item in latest.items():
+                    if not symbol:
+                        continue
+                    # Same-symbol updates coalesce to the newest book sequence;
+                    # different symbols progress independently up to the semaphore.
+                    pending_by_symbol[symbol] = item
+                    worker = symbol_workers.get(symbol)
+                    if worker is None or worker.done():
+                        symbol_workers[symbol] = asyncio.create_task(run_symbol_worker(symbol))
             except asyncio.TimeoutError:
-                # The existing 30-second scan remains the fallback supervisor.
                 continue
             except asyncio.CancelledError:
+                for worker in symbol_workers.values():
+                    worker.cancel()
+                await asyncio.gather(*symbol_workers.values(), return_exceptions=True)
                 raise
             except Exception as exc:
                 self._last_error = f"Stage 3 event evaluation: {type(exc).__name__}: {str(exc)[:160]}"
