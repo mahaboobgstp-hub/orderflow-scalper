@@ -794,6 +794,13 @@ class DemoOrderService:
         ])
         if bool(mode.get("dualSidePosition")):
             raise OrderRejected("Hedge mode is unsupported by the Stage 6.7 one-way Demo coordinator.")
+        # Reject same-direction add-ons before creating any durable reservation.
+        # This is a normal per-order business-rule rejection: it must not mutate
+        # the risk ledger or activate a persistent/global kill switch.
+        if abs(position_amount) > Decimal("1e-12"):
+            active_direction = "BUY" if position_amount > 0 else "SELL"
+            if active_direction == direction:
+                raise OrderRejected("DUPLICATE_SAME_DIRECTION_POSITION")
         if execution_mode != "MANUAL_DEMO":
             if abs(position_amount) > Decimal("1e-12"):
                 raise OrderRejected("A verified flat one-way Demo position is required before entry.")
@@ -1049,7 +1056,9 @@ class DemoOrderService:
                     if row and row["status"] in {"PLANNED", "SUBMITTED"}:
                         self.mark_protection_unknown(f"{idempotency_key}:{role}")
                 finally:
-                    # Fail closed, then attempt a verified reduce-only emergency close.
+                    # Fail closed for autonomous execution, then attempt a verified
+                    # reduce-only emergency close. Manual failures remain order-scoped.
+                    halt_note = "manual order remains isolated for order-specific reconciliation" if execution_mode == "MANUAL_DEMO" else "persistent autonomous halt remains active"
                     try:
                         activate_global_halt(f"PROTECTION_FAILURE:{idempotency_key}:{role}")
                         live = await self.client.get_position_risk(symbol=sym)
@@ -1088,8 +1097,8 @@ class DemoOrderService:
                             activate_global_halt(f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
                         except Exception:
                             pass
-                        raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; persistent halt remains active: {close_exc}") from exc
-                    raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed and persistent halt remains active.") from exc
+                        raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; {halt_note}: {close_exc}") from exc
+                    raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed; {halt_note}.") from exc
 
         coverage = self.protection_status(idempotency_key)
         if not coverage.get("protected"):
@@ -1188,13 +1197,17 @@ class DemoOrderService:
                 "exchange_position_flat": True,
             }
         except Exception as exc:
-            try:
-                self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
-            except Exception:
-                pass
+            manual_execution = str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
+            if not manual_execution:
+                try:
+                    self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
+                except Exception:
+                    pass
             if isinstance(exc, OrderRejected):
                 raise
-            raise OrderRejected("Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
+            if manual_execution:
+                raise OrderRejected("Manual Demo position close outcome is uncertain; this order remains isolated for order-specific reconciliation.") from exc
+            raise OrderRejected("Autonomous Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
 
     async def _resolve_unknown_if_exchange_confirms_absence(self, row: dict) -> bool:
         """Release an UNKNOWN reservation only after bounded account-wide evidence proves no order/fill exists."""
@@ -1462,11 +1475,20 @@ class DemoOrderService:
             row for row in reservations
             if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
         ]
+        autonomous_reservation_rows = [
+            row for row in reservations
+            if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
+        ]
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
-            try:
-                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
-            except Exception:
-                pass
+            # Manual-only reservations remain isolated: missing credentials make
+            # those individual orders unresolved, but must not trip the global
+            # autonomous kill switch. Keep the global halt for autonomous state
+            # or an account with no manual-only attribution.
+            if not manual_active or autonomous_reservation_rows:
+                try:
+                    self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_CREDENTIALS_UNAVAILABLE")
+                except Exception:
+                    pass
             diagnostic = {"attempted": False, "complete": False, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
             logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
             return {"attempted": False, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
@@ -1474,10 +1496,13 @@ class DemoOrderService:
             account_positions = await self.client.get_position_risk()
             account_open_orders = await self.client.get_all_open_orders()
         except Exception as exc:
-            try:
-                self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_ACCOUNT_SNAPSHOT_FAILED")
-            except Exception:
-                pass
+            # A manual-only recovery failure is scoped to its own reservation.
+            # Autonomous state (or unattributed account state) still fails closed.
+            if not manual_active or autonomous_reservations:
+                try:
+                    self.risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_ACCOUNT_SNAPSHOT_FAILED")
+                except Exception:
+                    pass
             diagnostic = {"attempted": True, "complete": False, "failures": [f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
             logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
             return {"attempted": True, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
