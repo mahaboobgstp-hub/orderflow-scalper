@@ -339,6 +339,20 @@ class DemoOrderService:
         if not rows:
             return {"status": "IGNORED", "reason": "NO_OPEN_RESERVATIONS_FOR_SYMBOL", "symbol": symbol}
 
+        # A fully flat exchange position is handled by the existing strict close
+        # reconciler, which also verifies terminal protective-order states before
+        # recording closure. This processor is for partial exits only.
+        exchange_amount = self._decimal(
+            await self._symbol_position_amount_or_flat(symbol),
+            "Binance net position amount",
+        )
+        flat_tolerance = max(
+            Decimal("1e-10"),
+            sum((self._decimal(row.get("filled_quantity", 0), "filled quantity") for row in rows), Decimal("0")) * Decimal("1e-8"),
+        )
+        if abs(exchange_amount) <= flat_tolerance:
+            return {"status": "DEFERRED_TO_FLAT_CLOSE_RECONCILIATION", "symbol": symbol}
+
         now_ms = int(time.time() * 1000)
         oldest_created = min(int(row.get("created_ms") or 0) for row in rows)
         if oldest_created <= 0 or oldest_created < now_ms - 7 * 24 * 60 * 60 * 1000:
