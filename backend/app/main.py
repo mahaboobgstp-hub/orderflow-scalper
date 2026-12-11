@@ -373,15 +373,46 @@ async def lifespan(app: FastAPI):
         app.state.demo_risk_ledger=SQLiteRiskLedger()
         app.state.demo_risk_storage_ready=False
         app.state.demo_risk_storage_provider="sqlite_diagnostic_only"
-    # Reconcile every persisted exchange reservation/protection after restart.
-    # Never assume an exchange order or protective order survived a process restart.
-    try:
-        app.state.demo_risk_recovery=app.state.demo_risk_ledger.recover_after_restart()
-    except Exception:
-        # Startup must not expose an execution service with unverifiable risk state.
-        logger.exception("Durable demo risk recovery failed; refusing startup")
-        raise
+    # Startup reads the durable reservation ledger but does not run the retired
+    # account-wide recovery/reconciliation operation or set a global startup halt.
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    try:
+        active_rows=app.state.demo_risk_ledger.get_open_positions()
+        unprotected=[]
+        for row in active_rows:
+            try:
+                filled=float(row.get("filled_quantity") or 0)
+            except (TypeError,ValueError,OverflowError):
+                filled=0.0
+            if filled>1e-12:
+                coverage=app.state.demo_order_service.protection_status(str(row.get("idempotency_key") or ""))
+                if coverage.get("protected") is not True:
+                    unprotected.append(str(row.get("symbol") or "UNKNOWN"))
+        current_kill=app.state.demo_risk_ledger.kill_switch_status()
+        legacy_reconciliation_reasons={
+            "STARTUP_RECONCILIATION_REQUIRED",
+            "RESTART_RECONCILIATION_INCOMPLETE",
+            "STARTUP_RECONCILIATION_NOT_COMPLETED",
+            "STARTUP_EXCHANGE_RECONCILIATION_FAILED",
+            "BINANCE_DEMO_RECONCILIATION_INCOMPLETE",
+            "PHASE68_MANUAL_RECONCILIATION_INCOMPLETE",
+        }
+        if current_kill.get("active") is True and current_kill.get("reason") in legacy_reconciliation_reasons and not unprotected:
+            app.state.demo_risk_ledger.set_kill_switch(False,"LEGACY_GLOBAL_RECONCILIATION_RETIRED")
+            logger.info("Cleared legacy global-reconciliation-only halt after durable reservation/protection checks")
+        app.state.demo_risk_recovery={
+            "recovered":True,
+            "requires_reconciliation":False,
+            "active_reservations":active_rows,
+            "unprotected_positions":sorted(set(unprotected)),
+            "kill_switch_active":app.state.demo_risk_ledger.kill_switch_status().get("active"),
+            "global_reconciliation":{"status":"RETIRED"},
+        }
+    except Exception:
+        # A failed durable-ledger/protection read remains fail-closed. No
+        # account-wide Binance REST reconciliation is attempted.
+        logger.exception("Durable reservation state unavailable during startup")
+        raise
     async def handle_private_stream_disconnect():
         # Private-stream loss is an independent execution-safety condition.
         # It must not invoke the retired account-wide reconciliation process.
@@ -1808,11 +1839,19 @@ async def reconcile_demo_risk_ledger(x_control_token: str | None = Header(defaul
 async def demo_risk_ledger_recovery(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
     try:
-        # Re-running this check is deliberately conservative: any persisted
-        # active reservation reasserts the durable halt and is never auto-released.
-        recovery=app.state.demo_risk_ledger.recover_after_restart()
-        app.state.demo_risk_recovery=recovery
-        return {**recovery,"global_reconciliation":{"status":"RETIRED"}}
+        # Read-only local ledger status. This endpoint never runs startup
+        # reconciliation or changes the persistent kill switch.
+        active_rows=app.state.demo_risk_ledger.get_open_positions()
+        kill=app.state.demo_risk_ledger.kill_switch_status()
+        recovery={
+            "recovered":True,
+            "requires_reconciliation":False,
+            "active_reservations":active_rows,
+            "kill_switch_active":kill.get("active"),
+            "kill_switch_reason":kill.get("reason"),
+            "global_reconciliation":{"status":"RETIRED"},
+        }
+        return recovery
     except Exception as exc:
         raise HTTPException(status_code=503,detail="Durable risk recovery unavailable; execution remains blocked.") from exc
 
