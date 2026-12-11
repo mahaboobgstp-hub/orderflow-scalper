@@ -65,7 +65,7 @@ class RiskLimits:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or int(value) < 1:
                 raise ValueError(f"{name} must be a positive integer.")
         if not isinstance(self.enforce_single_position_notional, bool) or not isinstance(self.enforce_total_exposure, bool):
-            raise ValueError("Manual notional enforcement flags must be booleans.")
+            raise ValueError("Notional enforcement flags must be booleans.")
         cooldown = self.same_symbol_cooldown_seconds
         if isinstance(cooldown, bool) or not isinstance(cooldown, (int, float)) or int(cooldown) != cooldown or not 0 <= int(cooldown) <= 3600:
             raise ValueError("same_symbol_cooldown_seconds must be an integer between 0 and 3600.")
