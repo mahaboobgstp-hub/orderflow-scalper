@@ -5,7 +5,9 @@ from app.execution.binance_environment import (
     BinanceEnvironmentConfig,
     BinanceExecutionEnvironment,
 )
-from app.execution.binance_live_client import BinanceLiveClient, BinanceLiveError
+from app.execution.binance_live_client import (
+    BinanceLiveClient, BinanceLiveError, BinanceLiveOrderNotFound,
+)
 
 
 class FakeSharedClient:
@@ -93,3 +95,12 @@ def test_live_adapter_rejects_untrusted_injected_endpoint():
     )
     with pytest.raises(Exception, match="Unsafe Binance Live endpoint"):
         BinanceLiveClient(config=unsafe, client_factory=FakeSharedClient)
+
+
+
+def test_live_errors_preserve_shared_order_service_exception_contracts():
+    from app.execution.binance_demo_client import BinanceDemoError, BinanceDemoOrderNotFound
+
+    assert issubclass(BinanceLiveError, BinanceDemoError)
+    assert issubclass(BinanceLiveOrderNotFound, BinanceDemoOrderNotFound)
+    assert issubclass(BinanceLiveOrderNotFound, BinanceLiveError)
