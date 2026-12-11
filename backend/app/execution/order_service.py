@@ -588,7 +588,22 @@ class DemoOrderService:
         return self._risk_action("resolve_unknown", idempotency_key, reconciliation_id=reconciliation_id, exchange_status=exchange_status, client_order_id=client_order_id, order_id=order_id, filled_quantity=filled_quantity, filled_notional=filled_notional, now_ms=now_ms)
 
     def close_position_confirmed(self, idempotency_key: str, *, net_pnl: float, now_ms: int | None = None, require_exit_allocations: bool = False) -> dict:
-        return self._risk_action("record_close", idempotency_key, net_pnl=net_pnl, now_ms=now_ms, require_exit_allocations=require_exit_allocations)
+        if require_exit_allocations:
+            row = self.risk_ledger.get_reservation(idempotency_key)
+            if not row:
+                raise OrderRejected("Cannot close an unknown durable reservation.")
+            filled = self._decimal(row.get("filled_quantity", 0), "filled quantity")
+            remaining = self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)), "remaining quantity")
+            remaining_risk = self._decimal(row.get("remaining_risk_cash", row.get("filled_risk_cash", 0)), "remaining risk")
+            tolerance = max(Decimal("1e-10"), filled * Decimal("1e-8"))
+            allocations = self.risk_ledger.get_exit_allocations()
+            allocated = sum((
+                self._decimal(item.get("quantity", 0), "allocated exit quantity")
+                for item in allocations if item.get("idempotency_key") == idempotency_key
+            ), Decimal("0"))
+            if remaining > tolerance or remaining_risk > tolerance or abs(allocated - filled) > tolerance:
+                raise OrderRejected("POSITION_CLOSE_REQUIRES_ZERO_REMAINING_QUANTITY_AND_COMPLETE_DURABLE_EXIT_ALLOCATIONS")
+        return self._risk_action("record_close", idempotency_key, net_pnl=net_pnl, now_ms=now_ms)
 
     def register_protection(self, idempotency_key: str, *, role: str, side: str, trigger_price: float, client_order_id: str, now_ms: int | None = None) -> dict:
         return self._risk_action("register_protection", idempotency_key, role=role, side=side, trigger_price=trigger_price, client_order_id=client_order_id, now_ms=now_ms)
