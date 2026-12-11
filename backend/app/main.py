@@ -1032,6 +1032,10 @@ class Phase6DemoExecutionRequest(BaseModel):
     leverage: int = Field(default=1, ge=1, le=5)
     requested_quantity: float | None = Field(default=None, gt=0)
 
+class LiveArmRequest(BaseModel):
+    confirm_live: bool = False
+
+
 class ManualDemoExecutionRequest(BaseModel):
     symbol: str = Field(min_length=3, max_length=20, pattern=r"^[A-Z0-9]{3,20}$")
     side: str
@@ -1128,10 +1132,70 @@ async def execution_environments_status():
             "kill_switch": live_kill,
             "private_stream": live_stream,
             "reconciliation": getattr(app.state, "live_risk_reconciliation", None),
-            "execution_router_ready": False,
-            "execution_armed": False,
+            "execution_router_ready": bool(getattr(getattr(app.state, "autonomous_paper_runtime", None), "live_execution_router_ready", False)),
+            "execution_armed": live_kill.get("active") is False,
         },
     }
+
+@app.post("/api/execution/live/arm")
+async def arm_binance_live_execution(request: LiveArmRequest, x_control_token: str | None = Header(default=None)):
+    """Explicitly arm Live only after every independent safety gate is verified."""
+    control_auth(x_control_token)
+    if request.confirm_live is not True:
+        raise HTTPException(status_code=422, detail="Explicit real-money Binance Live arming confirmation is required.")
+    runtime = getattr(app.state, "autonomous_paper_runtime", None)
+    ledger = getattr(app.state, "live_risk_ledger", None)
+    service = getattr(app.state, "live_order_service", None)
+    monitor = getattr(app.state, "live_user_data_monitor", None)
+    reconciliation = getattr(app.state, "live_risk_reconciliation", {}) or {}
+    if not getattr(app.state, "live_server_execution_enabled", False):
+        raise HTTPException(status_code=423, detail="BINANCE_LIVE_EXECUTION_ENABLED server flag is not enabled.")
+    if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+        raise HTTPException(status_code=423, detail="Live execution router is not certified.")
+    if ledger is None or service is None or not getattr(app.state, "live_risk_storage_ready", False):
+        raise HTTPException(status_code=503, detail="Isolated Live client and risk ledger are unavailable.")
+    if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
+        raise HTTPException(status_code=423, detail="Live private stream and exchange reconciliation are not verified.")
+    try:
+        account = await service.client.get_account()
+        wallet = float(account.get("totalWalletBalance", 0))
+        if not math.isfinite(wallet) or wallet <= 0:
+            raise HTTPException(status_code=423, detail="Live Futures wallet equity is unavailable.")
+        positions = await service.client.get_position_risk()
+        if any(abs(float(row.get("positionAmt", 0))) > 1e-12 for row in positions if isinstance(row, dict)):
+            raise HTTPException(status_code=423, detail="Close all Live Futures positions before arming.")
+        if await service.client.get_all_open_orders():
+            raise HTTPException(status_code=423, detail="Cancel all Live open orders before arming.")
+        ledger_state = await asyncio.to_thread(ledger.status)
+        reservations = ledger_state.get("reservations", []) if isinstance(ledger_state, dict) else []
+        terminal = {"CLOSED", "CANCELLED", "RELEASED", "EXPIRED", "REJECTED"}
+        if any(isinstance(row, dict) and str(row.get("status", "")).upper() not in terminal for row in reservations):
+            raise HTTPException(status_code=423, detail="Resolve all Live risk reservations before arming.")
+        ledger.set_kill_switch(False, "OPERATOR_LIVE_ARMED")
+        return {"armed": True, "environment": "BINANCE_FUTURES_LIVE", "kill_switch_active": False}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        try:
+            ledger.set_kill_switch(True, "LIVE_ARM_PREFLIGHT_FAILED")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503, detail="Live arming preflight failed; Live remains halted.") from exc
+
+
+@app.post("/api/execution/live/disarm")
+async def disarm_binance_live_execution(x_control_token: str | None = Header(default=None)):
+    """Persistently halt all Live manual and autonomous execution."""
+    control_auth(x_control_token)
+    ledger = getattr(app.state, "live_risk_ledger", None)
+    if ledger is None:
+        raise HTTPException(status_code=503, detail="Isolated Live risk ledger is unavailable.")
+    try:
+        ledger.set_kill_switch(True, "OPERATOR_LIVE_DISARMED")
+        return {"armed": False, "environment": "BINANCE_FUTURES_LIVE", "kill_switch_active": True}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Could not persist Live disarm; verify risk ledger state immediately.") from exc
+
 
 @app.get("/api/database/status")
 async def database_status():
