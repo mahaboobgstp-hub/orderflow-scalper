@@ -414,8 +414,10 @@ class AutonomousPaperRuntime:
             if not symbol or not self._running or self._paused:
                 return
             lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
-            if lock.locked():
-                return
+            # Never discard a same-symbol notification merely because an
+            # evaluation is already running. The event loop coalesces queued
+            # notifications by symbol; waiting here serializes evaluation and
+            # then reads the latest synchronized book from the market-data store.
             async with lock, semaphore:
                 snapshot = self._stage2_snapshot
                 if not isinstance(snapshot, dict):
