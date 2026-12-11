@@ -1131,3 +1131,42 @@ async def test_opposite_direction_one_way_position_is_rejected_before_reservatio
     assert ledger.kill_switch_status()["active"] is False
     assert "set_leverage" not in client.events
     assert "place_market_order" not in client.events
+
+
+@pytest.mark.asyncio
+async def test_manual_historical_breach_remains_visible_without_autonomous_global_halt(tmp_path):
+    class ManualHistoryLedger(SQLiteRiskLedger):
+        def list_historical_risk_breaches(self):
+            return [
+                {**row, "execution_mode": "MANUAL_DEMO"}
+                for row in super().list_historical_risk_breaches()
+            ]
+
+    ledger = ManualHistoryLedger(str(tmp_path / "manual-historical-breach.sqlite3"))
+    ledger.set_kill_switch(False, "TEST_SETUP")
+    ledger.reserve_entry(
+        idempotency_key="manual-historical-breach",
+        client_order_id="manual_historical_breach_order",
+        symbol="ARIAUSDT", side="SELL", quantity=2426,
+        entry_price=0.205, stop_loss_price=0.21,
+        leverage=1, equity=12000,
+    )
+    with ledger._connection() as conn:
+        conn.execute(
+            "UPDATE risk_reservations SET status='CLOSED', filled_quantity=2426, "
+            "filled_notional=498.39744, risk_breach_reason='TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL', "
+            "exchange_order_id='391457058' WHERE idempotency_key='manual-historical-breach'"
+        )
+        conn.commit()
+
+    service = DemoOrderService(client=FakeRecoveryClient(), risk_ledger=ledger)
+    result = await service.reconcile_persisted_state()
+
+    assert result["active_state_complete"] is True
+    assert result["historical_breach_audit_complete"] is False
+    assert result["autonomous_historical_breach_audit_complete"] is True
+    assert result["unresolved_historical_breach_count"] == 1
+    assert result["unresolved_autonomous_historical_breach_count"] == 0
+    assert result["historical_breaches"][0]["execution_mode"] == "MANUAL_DEMO"
+    assert result["complete"] is False
+    assert ledger.kill_switch_status()["active"] is False

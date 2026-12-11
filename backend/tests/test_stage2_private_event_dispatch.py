@@ -82,3 +82,29 @@ async def test_entry_event_processor_failure_prevents_successful_reconciliation(
         await monitor._handle_event({"e": "ORDER_TRADE_UPDATE", "o": {"i": 9001}})
 
     assert calls == ["entry"]
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    ["ALGO_UPDATE", "ACCOUNT_UPDATE", "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"],
+)
+@pytest.mark.asyncio
+async def test_each_protection_or_account_event_triggers_immediate_reservation_reconciliation(event_type):
+    calls = []
+
+    async def on_event(event):
+        calls.append(("event", event["e"]))
+
+    async def on_reconcile(reason):
+        calls.append(("reconcile", reason))
+        return {"complete": True}
+
+    monitor = BinanceDemoUserDataMonitor(
+        client=FakeClient(),
+        on_event=on_event,
+        on_reconcile=on_reconcile,
+    )
+
+    await monitor._handle_event({"e": event_type, "E": 789})
+
+    assert calls == [("reconcile", "USER_STREAM_" + event_type)]
