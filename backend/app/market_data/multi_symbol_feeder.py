@@ -151,12 +151,10 @@ class MultiSymbolOrderBookFeeder:
                 except asyncio.QueueEmpty:
                     break
                 queued_symbol = str(queued.get("symbol", "")).upper()
-                if queued_symbol and queued_symbol not in latest_by_symbol:
-                    latest_by_symbol[queued_symbol] = queued
-                    retained_order.append(queued_symbol)
-                elif queued_symbol:
-                    # The incoming event is newest for its symbol; otherwise keep
-                    # the last queued event seen for each other symbol.
+                if queued_symbol and queued_symbol != symbol:
+                    if queued_symbol not in latest_by_symbol:
+                        retained_order.append(queued_symbol)
+                    # Iteration is FIFO, so the last queued update wins.
                     latest_by_symbol[queued_symbol] = queued
             for queued_symbol in retained_order:
                 if queued_symbol == symbol:
