@@ -401,6 +401,9 @@ async def reset_risk_kill_switch(x_control_token: str | None = Header(default=No
             )
             if not reconciliation_safe:
                 raise HTTPException(status_code=409,detail="Binance Demo autonomous reconciliation is incomplete; consecutive-loss cooldown remains active.")
+            stream_monitor=getattr(runtime,"demo_user_stream_monitor",None)
+            if stream_monitor is not None and getattr(stream_monitor,"connected",False) is not True:
+                raise HTTPException(status_code=409,detail="Binance Demo private user stream is not connected; consecutive-loss cooldown remains active.")
             try:
                 readiness=demo_ledger.cooldown_release_readiness()
             except Exception as exc:
