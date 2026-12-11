@@ -1625,12 +1625,17 @@ class DemoOrderService:
                     if abs(amount - expected) > tolerance:
                         if abs(amount) <= tolerance:
                             same_symbol_rows = open_rows_by_symbol.get(str(symbol).upper(), [])
-                            if len(same_symbol_rows) != 1:
-                                raise OrderRejected("NET_POSITION_FLAT_BUT_MULTIPLE_RESERVATIONS_SHARE_SYMBOL; exact exit-to-reservation attribution is required before any reservation can close.")
+                            if not same_symbol_rows:
+                                raise OrderRejected("Flat exchange position has no matching durable reservation lots.")
                             external_close = await self._reconcile_external_flattened_position(row)
-                            row = self.risk_ledger.get_reservation(key)
-                            if not row or row.get("status") != "CLOSED":
-                                raise OrderRejected("External-close evidence was processed but durable closure was not confirmed.")
+                            remaining_rows = [
+                                self.risk_ledger.get_reservation(item["idempotency_key"])
+                                for item in same_symbol_rows
+                            ]
+                            if any(not item or item.get("status") != "CLOSED"
+                                   or self._decimal(item.get("remaining_quantity", 0), "closed remaining quantity") > tolerance
+                                   for item in remaining_rows):
+                                raise OrderRejected("Aggregate external-close evidence did not close every FIFO-allocated reservation lot.")
                             reconciled += 1
                             continue
                         if (amount * expected > 0 and abs(amount) < abs(expected) - tolerance):
