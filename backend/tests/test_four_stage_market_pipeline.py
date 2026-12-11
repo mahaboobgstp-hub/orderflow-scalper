@@ -111,7 +111,7 @@ def test_stage4_handoff_is_bounded_and_does_not_await_execution():
     duplicate = {"symbol": "BTCUSDT", "decision": "BUY"}
     assert runtime._enqueue_stage4_execution(candidate, duplicate) is False
     assert runtime._execution_queue.qsize() == 1
-    assert duplicate["demo_execution"]["status"] == "PENDING"
+    assert duplicate["demo_execution"]["status"] == "ALREADY_QUEUED_OR_IN_PROGRESS"
     # A full queue explicitly defers the signal without placing an order.
     runtime._execution_symbols_inflight.clear()
     deferred = {"symbol": "ETHUSDT", "decision": "BUY"}
@@ -120,3 +120,52 @@ def test_stage4_handoff_is_bounded_and_does_not_await_execution():
     ) is False
     assert deferred["demo_execution"]["status"] == "DEFERRED"
     assert runtime._execution_queue.qsize() == 1
+
+def test_stage4_pending_signals_are_discarded_at_session_boundary():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    runtime = AutonomousPaperRuntime(None, None, {}, [])
+    runtime._execution_queue = asyncio.Queue(maxsize=2)
+    runtime._execution_symbols_inflight = set()
+    result = {"symbol": "ETHUSDT", "decision": "BUY"}
+    candidate = {"symbol": "ETHUSDT", "status": "ELIGIBLE_DEMO_CANDIDATE"}
+    assert runtime._enqueue_stage4_execution(candidate, result) is True
+
+    runtime._discard_pending_stage4("Session ended before execution")
+
+    assert runtime._execution_queue.empty()
+    assert runtime._execution_symbols_inflight == set()
+    assert result["demo_execution"]["status"] == "CANCELLED_NOT_SUBMITTED"
+
+
+def test_stage4_worker_cancellation_marks_exchange_outcome_unknown():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    async def scenario():
+        started = asyncio.Event()
+        never_finish = asyncio.Event()
+        runtime = AutonomousPaperRuntime(None, None, {}, [])
+
+        async def callback(candidate, config):
+            started.set()
+            await never_finish.wait()
+            return {"status": "PROTECTED_DEMO_POSITION"}
+
+        runtime.demo_execution_callback = callback
+        runtime._running = True
+        result = {"symbol": "SOLUSDT", "decision": "BUY"}
+        runtime._enqueue_stage4_execution(
+            {"symbol": "SOLUSDT", "status": "ELIGIBLE_DEMO_CANDIDATE"}, result
+        )
+        worker = asyncio.create_task(runtime._execution_worker())
+        await started.wait()
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+        assert result["demo_execution"]["status"] == "INTERRUPTED_UNKNOWN"
+        assert "reservation-scoped verification" in result["demo_execution"]["reason"]
+        assert "SOLUSDT" not in runtime._execution_symbols_inflight
+
+    run(scenario())
