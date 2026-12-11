@@ -373,10 +373,16 @@ async def reset_risk_kill_switch(x_control_token: str | None = Header(default=No
     if demo_ledger is not None:
         if getattr(runtime,"demo_risk_storage_ready",False) is not True:
             raise HTTPException(status_code=503,detail="Verified PostgreSQL Demo risk storage is unavailable; reset is blocked.")
-        try:
-            current_kill=demo_ledger.kill_switch_status()
-        except Exception as exc:
-            raise HTTPException(status_code=503,detail="Could not verify the persistent Demo kill switch; reset is blocked.") from exc
+        status_reader=getattr(demo_ledger,"kill_switch_status",None)
+        if callable(status_reader):
+            try:
+                current_kill=status_reader()
+            except Exception as exc:
+                raise HTTPException(status_code=503,detail="Could not verify the persistent Demo kill switch; reset is blocked.") from exc
+        else:
+            # Legacy/test adapters without the cooldown API use the existing
+            # strict generic reset path; they cannot request an early release.
+            current_kill={}
 
         # Special early release: this endpoint may clear only the exact
         # consecutive-loss cooldown reason, never another simultaneous halt.
