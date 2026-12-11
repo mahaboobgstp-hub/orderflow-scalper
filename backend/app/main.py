@@ -149,6 +149,8 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
         if isinstance(raw_requested_leverage, bool) or not isinstance(raw_requested_leverage, (int, float)) or not float(raw_requested_leverage).is_integer() or not 1 <= float(raw_requested_leverage) <= 125:
             return {"status": "REJECTED", "reason": "INVALID_REQUESTED_LEVERAGE"}
         requested_leverage = int(raw_requested_leverage)
+        if is_live:
+            requested_leverage = min(requested_leverage, 5)
         stop_pct = float(config.get("initial_stop_loss_pct", 1.0))
         rr = float(config.get("min_risk_reward", 1.5))
         take_pct = min(99.0, stop_pct * rr)
