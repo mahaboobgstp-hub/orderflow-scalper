@@ -94,7 +94,11 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(connect_calls), 1, "membership changes must not reconnect the shared socket")
             status = feeder.status()
             self.assertEqual(status["subscription_commands"], 2)
-            self.assertEqual(status["subscription_acknowledgements"], 2)
+            for _ in range(100):
+                if feeder.status()["subscription_acknowledgements"] == 2:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(feeder.status()["subscription_acknowledgements"], 2)
             self.assertEqual(status["subscription_errors"], 0)
             await feeder.stop()
 
@@ -416,6 +420,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                 "bids": [["100", "2"]],
                 "asks": [["101", "3"]],
             }
+        stream._record_subscription_success()
         events = asyncio.Queue()
         await events.put({
             "e": "depthUpdate", "E": 1, "s": "BTCUSDT",
