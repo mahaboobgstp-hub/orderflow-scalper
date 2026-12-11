@@ -114,5 +114,7 @@ class BinanceDemoUserDataMonitor:
             "last_event": self.last_event,
             "last_error": self.last_error,
             "global_reconciliation_enabled": False,
+            "reconciliation_on_connect_and_events": False,
             "reservation_event_processing": self.on_event is not None,
+            "entry_fill_event_processor": self.on_event is not None,
         }
