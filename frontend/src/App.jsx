@@ -261,12 +261,12 @@ export default function App() {
   useEffect(() => {
     const symbol=String(manualDemo.symbol||"").trim().toUpperCase();
     const amount=Number(manualDemo.amount_usdt), leverage=Number(manualDemo.leverage);
-    if (!base || !token || controlAuthStatus!=="VALID" || !symbol || !Number.isFinite(amount) || amount<0 || !Number.isInteger(leverage) || leverage<1 || leverage>20) { setManualContractRules(null); return; }
+    if (!base || !token || controlAuthStatus!=="VALID" || !symbol || !Number.isFinite(amount) || amount<0 || !Number.isInteger(leverage) || leverage<1 || leverage>(cfg.execution_environment==="BINANCE_FUTURES_LIVE"?5:20)) { setManualContractRules(null); return; }
     let cancelled=false;
     const timer=setTimeout(async()=>{
       setManualContractLoading(true);
       try {
-        const result=await api("/api/demo/contract-rules?symbol="+encodeURIComponent(symbol)+"&amount_usdt="+encodeURIComponent(amount)+"&leverage="+encodeURIComponent(leverage));
+        const result=await api("/api/execution/contract-rules?symbol="+encodeURIComponent(symbol)+"&amount_usdt="+encodeURIComponent(amount)+"&leverage="+encodeURIComponent(leverage));
         if(!cancelled) setManualContractRules(result);
       } catch(error) {
         if(!cancelled) setManualContractRules({symbol,valid:false,issues:[{code:"RULES_UNAVAILABLE",message:error.message||"Binance contract rules unavailable."}]});
