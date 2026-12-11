@@ -40,15 +40,22 @@ class BinanceDemoClient:
         self._exchange_info_cache_ttl_seconds = 60.0
         self._exchange_info_lock = asyncio.Lock()
         # Reuse TCP/TLS connections across the fill-to-protection critical path.
-        self._http_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(20.0, connect=12.0),
-            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=30.0),
-        )
+        self._http_client = None
+
+    def _get_http_client(self):
+        """Lazily create one pooled client, allowing transport injection in tests."""
+        if self._http_client is None or getattr(self._http_client, "is_closed", False):
+            self._http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(20.0, connect=12.0),
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=30.0),
+            )
+        return self._http_client
 
     async def close(self):
         """Release pooled Binance HTTP connections during application shutdown."""
-        if not self._http_client.is_closed:
-            await self._http_client.aclose()
+        client = self._http_client
+        if client is not None and not getattr(client, "is_closed", False) and hasattr(client, "aclose"):
+            await client.aclose()
 
     def _require_credentials(self):
         if not self.api_key or not self.api_secret:
@@ -73,7 +80,7 @@ class BinanceDemoClient:
                 return self._server_time_offset_ms
             try:
                 started_ms = time.time() * 1000
-                response = await self._http_client.get(
+                response = await self._get_http_client().get(
                     f"{self.base_url}/fapi/v1/time",
                     timeout=httpx.Timeout(8.0, connect=5.0),
                 )
@@ -141,7 +148,7 @@ class BinanceDemoClient:
             ).hexdigest()
             url = f"{self.base_url}{path}?{query}&signature={signature}"
             try:
-                response = await self._http_client.request(
+                response = await self._get_http_client().request(
                     verb, url, headers=headers,
                     timeout=httpx.Timeout(20.0, connect=12.0),
                 )
@@ -191,7 +198,7 @@ class BinanceDemoClient:
         url = f"{self.base_url}{path}"
 
         try:
-            response = await self._http_client.get(url, params=params or {}, timeout=10)
+            response = await self._get_http_client().get(url, params=params or {}, timeout=10)
         except httpx.TimeoutException as exc:
             raise BinanceDemoError("Binance Demo public request timed out.") from exc
         except httpx.RequestError as exc:
