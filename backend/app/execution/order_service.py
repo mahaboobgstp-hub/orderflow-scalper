@@ -1840,6 +1840,19 @@ class DemoOrderService:
                 row = self.risk_ledger.get_reservation(key)
                 if row is None:
                     raise OrderRejected("Persisted reservation disappeared during reconciliation.")
+                if str(row.get("status") or "").upper() == "CLOSED":
+                    closed_remaining = self._decimal(row.get("remaining_quantity", 0), "closed remaining quantity")
+                    closed_tolerance = max(Decimal("1e-10"), self._decimal(row.get("filled_quantity", 0), "closed filled quantity") * Decimal("1e-8"))
+                    if closed_remaining <= closed_tolerance:
+                        # The private-stream fast path may have completed the
+                        # authoritative exit allocation and close transition just
+                        # before this restart-recovery loop reaches the same lot.
+                        reconciled += 1
+                        if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                            manual_reconciled += 1
+                        else:
+                            autonomous_reconciled += 1
+                        continue
                 if str(row.get("status") or "").upper() == "CLOSED" and self._decimal(row.get("remaining_quantity", 0), "closed remaining quantity") > max(Decimal("1e-10"), self._decimal(row.get("filled_quantity", 0), "closed filled quantity") * Decimal("1e-8")):
                     recovery = await self._reconcile_external_flattened_position(row)
                     refreshed = self.risk_ledger.get_reservation(key)
