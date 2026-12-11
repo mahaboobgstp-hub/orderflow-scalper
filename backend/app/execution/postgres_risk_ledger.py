@@ -24,8 +24,8 @@ class PostgresRiskLedger:
     ACTIVE_STATES = ("RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN")
 
     def __init__(self, *, url: str | None = None, key: str | None = None,
-                 schema: str | None = None, timeout: float = 8.0,
-                 client: httpx.Client | None = None):
+                 schema: str | None = None, object_prefix: str = "",
+                 timeout: float = 8.0, client: httpx.Client | None = None):
         self.url = (url if url is not None else os.getenv("SUPABASE_URL", "")).rstrip("/")
         self.key = key if key is not None else (
             os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
@@ -33,6 +33,15 @@ class PostgresRiskLedger:
         self.schema = (schema if schema is not None else os.getenv("SUPABASE_DB_SCHEMA", "public")).strip()
         if not self.schema or not self.schema.replace("_", "").isalnum() or self.schema[0].isdigit():
             raise PostgresRiskLedgerError("SUPABASE_DB_SCHEMA must be a simple PostgreSQL schema identifier.")
+        self.object_prefix = str(object_prefix or "")
+        if self.object_prefix and (
+            not self.object_prefix.endswith("_")
+            or not self.object_prefix[:-1].replace("_", "").isalnum()
+            or not self.object_prefix[0].isalpha()
+        ):
+            raise PostgresRiskLedgerError("Risk-ledger object prefix must be a safe lowercase SQL identifier prefix.")
+        if self.object_prefix and self.object_prefix != self.object_prefix.lower():
+            raise PostgresRiskLedgerError("Risk-ledger object prefix must be lowercase.")
         self.timeout = timeout
         if not self.url or not self._is_server_credential(self.key):
             raise PostgresRiskLedgerError("A verified server-side Supabase service-role credential is required.")
@@ -66,6 +75,11 @@ class PostgresRiskLedger:
             self._client.close()
 
     def _request(self, method: str, path: str, *, params=None, payload=None, headers=None):
+        if self.object_prefix:
+            if path.startswith("rpc/"):
+                path = "rpc/" + self.object_prefix + path[4:]
+            else:
+                path = self.object_prefix + path
         try:
             request_headers = dict(self._headers)
             if headers:
