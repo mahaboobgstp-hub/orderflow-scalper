@@ -1482,6 +1482,23 @@ class SQLiteRiskLedger:
             rows=conn.execute("SELECT * FROM risk_reservations WHERE status='OPEN' ORDER BY created_ms,idempotency_key").fetchall()
         return [dict(row) for row in rows]
 
+    def get_exit_recovery_positions(self) -> list[dict[str, Any]]:
+        """Return lots with filled quantity not yet represented by durable exit allocations."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT r.*, COALESCE(x.allocated_quantity,0) AS allocated_exit_quantity
+                   FROM risk_reservations r
+                   LEFT JOIN (
+                     SELECT idempotency_key,SUM(quantity) AS allocated_quantity
+                     FROM risk_exit_allocations GROUP BY idempotency_key
+                   ) x ON x.idempotency_key=r.idempotency_key
+                   WHERE r.status IN ('OPEN','PARTIAL','CLOSED')
+                     AND r.filled_quantity-COALESCE(x.allocated_quantity,0)>
+                         MAX(1e-10,r.filled_quantity*1e-8)
+                   ORDER BY r.created_ms,r.idempotency_key"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_historical_risk_breaches(self) -> list[dict[str, Any]]:
         with self._connection() as conn:
             rows = conn.execute(
