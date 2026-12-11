@@ -140,8 +140,8 @@ export default function App() {
     try {
       const results = await Promise.allSettled([
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
-        api("/api/phase6-demo/positions"), api("/api/control/status"), api("/api/control/events"),
-        api("/api/phase6-demo/positions"), api("/api/monitoring/events?limit=100"),
+        api("/api/execution/positions"), api("/api/control/status"), api("/api/control/events"),
+        api("/api/execution/positions"), api("/api/monitoring/events?limit=100"),
         api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT"), api("/api/execution-environments/status")
       ]);
       const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,persist,risk,feed,demo,environments] = results;
