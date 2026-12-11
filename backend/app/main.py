@@ -412,7 +412,8 @@ async def lifespan(app: FastAPI):
             if reason == "USER_STREAM_DISCONNECTED" and autonomous_execution_requires_global_halt(result):
                 app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             if (result.get("autonomous_state_complete") is False
-                    or result.get("historical_breach_audit_complete") is False):
+                    or result.get("autonomous_historical_breach_audit_complete",
+                                  result.get("historical_breach_audit_complete")) is False):
                 app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
             return result
         except Exception:
