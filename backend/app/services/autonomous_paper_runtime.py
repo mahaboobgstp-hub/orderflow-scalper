@@ -23,7 +23,7 @@ class AutonomousPaperRuntime:
         # Deployment facts are injected by main.py; defaults remain fail-closed.
         self.demo_execution_server_enabled=False
         self.demo_risk_storage_ready=False
-        self._task=None; self._running=False; self._paused=False
+        self._task=None; self._stage_task=None; self._running=False; self._paused=False
         self._runtime_task_restart_count=0
         self._supervisor_restart_delay_seconds=1.0
         self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
@@ -219,6 +219,7 @@ class AutonomousPaperRuntime:
         self._run_expires_at=datetime.fromtimestamp(time.time()+duration,timezone.utc).isoformat()
         self._stop_reason=None
         self._running=True; self._paused=False; self._started_at=time.time()
+        self._stage_task=asyncio.create_task(self._stage_refresh_loop())
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
         """Return durable operator session intent; never persist monotonic clock values."""
@@ -261,9 +262,58 @@ class AutonomousPaperRuntime:
         self._run_deadline_monotonic = time.monotonic() + remaining
         self._run_expires_at = expires_at.astimezone(timezone.utc).isoformat()
         self._stop_reason = None
+        self._stage_task = asyncio.create_task(self._stage_refresh_loop())
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
         return True
+
+
+    async def _stage_refresh_loop(self):
+        """Refresh Stage 1/2 on independent clocks, outside the Stage 3 scan loop."""
+        while self._running:
+            if self._finish_if_expired():
+                return
+            now = time.monotonic()
+            stage1_changed = False
+            if self._stage1_universe is None or now >= self._stage1_next_due_monotonic:
+                started = time.monotonic()
+                try:
+                    universe = await self.scanner.discover_universe()
+                    if not isinstance(universe, dict) or not universe.get("symbols"):
+                        raise RuntimeError("Stage 1 returned an empty or invalid contract universe")
+                    self._stage1_universe = universe
+                    self._stage1_last_success_at = time.time()
+                    self._stage1_next_due_monotonic = time.monotonic() + self._stage1_interval_seconds
+                    self._stage1_last_duration_seconds = round(time.monotonic() - started, 3)
+                    self._stage1_error = None
+                    stage1_changed = True
+                    logger.info("Stage 1 refreshed: %s contracts in %.3fs", universe.get("count", len(universe.get("symbols", []))), self._stage1_last_duration_seconds)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._stage1_error = type(exc).__name__ + ": " + str(exc)[:180]
+                    logger.exception("Stage 1 refresh failed; retaining last-known-good universe")
+            now = time.monotonic()
+            if self._stage1_universe is not None and (self._stage2_snapshot is None or stage1_changed or now >= self._stage2_next_due_monotonic):
+                started = time.monotonic()
+                try:
+                    if hasattr(self.scanner, "min_quote_volume_usdt"):
+                        self.scanner.min_quote_volume_usdt = max(0.0, float(self.config.get("min_24h_volume_usd", 1_000_000)))
+                    eligibility = await self.scanner.filter_universe(self._stage1_universe)
+                    if not isinstance(eligibility, dict) or not isinstance(eligibility.get("markets"), list):
+                        raise RuntimeError("Stage 2 returned an invalid eligibility snapshot")
+                    self._stage2_snapshot = eligibility
+                    self._stage2_last_success_at = time.time()
+                    self._stage2_next_due_monotonic = time.monotonic() + self._stage2_interval_seconds
+                    self._stage2_last_duration_seconds = round(time.monotonic() - started, 3)
+                    self._stage2_error = None
+                    logger.info("Stage 2 refreshed: %s/%s eligible in %.3fs", len(eligibility["markets"]), eligibility.get("universe_count", 0), self._stage2_last_duration_seconds)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._stage2_error = type(exc).__name__ + ": " + str(exc)[:180]
+                    logger.exception("Stage 2 refresh failed; retaining last-known-good eligibility snapshot")
+            await asyncio.sleep(1.0 if self._stage1_error or self._stage2_error else 2.0)
 
     async def _supervise_loop(self):
         """Keep the selected session alive if a scan-cycle task exits unexpectedly."""
@@ -295,11 +345,13 @@ class AutonomousPaperRuntime:
         self._running=False; self._paused=False
         self._run_deadline_monotonic=None; self._run_expires_at=None
         self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
-        task=self._task; self._task=None
-        if task and task is not asyncio.current_task():
-            task.cancel()
-            try: await task
-            except asyncio.CancelledError: pass
+        tasks=[self._task,self._stage_task]
+        self._task=None; self._stage_task=None
+        for task in tasks:
+            if task and task is not asyncio.current_task():
+                task.cancel()
+                try: await task
+                except asyncio.CancelledError: pass
 
     def _detect(self, detector, book, trades, *args):
         if detector is None: return None
@@ -656,37 +708,9 @@ class AutonomousPaperRuntime:
                 try:
                     if hasattr(self.scanner,"min_quote_volume_usdt"):
                         self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
-                    # Stage 1 and Stage 2 own independent clocks. A late Stage 3
-                    # evaluation cannot postpone either refresh. Failed refreshes retain
-                    # the last known-good snapshot and are retried on the next loop.
-                    if self._stage1_universe is None or time.monotonic() >= self._stage1_next_due_monotonic:
-                        stage_started = time.monotonic()
-                        try:
-                            universe = await self.scanner.discover_universe()
-                            self._stage1_universe = universe
-                            self._stage1_last_success_at = time.time()
-                            self._stage1_next_due_monotonic = time.monotonic() + self._stage1_interval_seconds
-                            self._stage1_last_duration_seconds = round(time.monotonic() - stage_started, 3)
-                            self._stage1_error = None
-                        except Exception as stage_exc:
-                            self._stage1_error = f"{type(stage_exc).__name__}: {str(stage_exc)[:180]}"
-                            logger.exception("Stage 1 universe refresh failed; retaining last known-good universe")
-                            if self._stage1_universe is None:
-                                raise
-                    if self._stage2_snapshot is None or time.monotonic() >= self._stage2_next_due_monotonic:
-                        stage_started = time.monotonic()
-                        try:
-                            eligibility = await self.scanner.filter_universe(self._stage1_universe)
-                            self._stage2_snapshot = eligibility
-                            self._stage2_last_success_at = time.time()
-                            self._stage2_next_due_monotonic = time.monotonic() + self._stage2_interval_seconds
-                            self._stage2_last_duration_seconds = round(time.monotonic() - stage_started, 3)
-                            self._stage2_error = None
-                        except Exception as stage_exc:
-                            self._stage2_error = f"{type(stage_exc).__name__}: {str(stage_exc)[:180]}"
-                            logger.exception("Stage 2 eligibility refresh failed; retaining last known-good eligibility snapshot")
-                            if self._stage2_snapshot is None:
-                                raise
+                    if self._stage2_snapshot is None:
+                        await asyncio.sleep(0.25)
+                        continue
                     scan = dict(self._stage2_snapshot)
                     scan["scanned_at_ms"] = int((self._stage2_last_success_at or time.time()) * 1000)
                     scan_id = uuid.uuid4().hex
