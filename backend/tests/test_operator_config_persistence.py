@@ -78,6 +78,31 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.runtime.applied["demo_auto_execution_enabled"])
         self.assertTrue(self.runtime.applied["exchange_enabled"]["binance"])
 
+    async def test_autonomous_optional_notional_guards_default_unchecked_and_persist_independently(self):
+        self.assertFalse(controls.state["config"]["enforce_single_position_notional"])
+        self.assertFalse(controls.state["config"]["enforce_total_exposure"])
+        request = controls.ConfigRequest(config={
+            "enforce_single_position_notional": True,
+            "enforce_total_exposure": False,
+        })
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            result = await controls.update_config(request, "test-control-token")
+        self.assertTrue(result["persisted"])
+        self.assertTrue(result["config"]["enforce_single_position_notional"])
+        self.assertFalse(result["config"]["enforce_total_exposure"])
+        self.assertTrue(self.runtime.applied["enforce_single_position_notional"])
+        self.assertFalse(self.runtime.applied["enforce_total_exposure"])
+        self.assertEqual(self.store.rows[0]["config"]["enforce_single_position_notional"], True)
+        self.assertEqual(self.store.rows[0]["config"]["enforce_total_exposure"], False)
+
+    async def test_optional_notional_guard_rejects_non_boolean_values(self):
+        from fastapi import HTTPException
+        request = controls.ConfigRequest(config={"enforce_total_exposure": 1})
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            with self.assertRaises(HTTPException) as raised:
+                await controls.update_config(request, "test-control-token")
+        self.assertEqual(raised.exception.status_code, 422)
+
     async def test_requested_leverage_is_persisted_as_operator_preference(self):
         request = controls.ConfigRequest(config={"requested_leverage": 20})
         with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
