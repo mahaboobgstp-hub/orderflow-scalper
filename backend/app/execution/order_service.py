@@ -351,7 +351,9 @@ class DemoOrderService:
             sum((self._decimal(row.get("filled_quantity", 0), "filled quantity") for row in rows), Decimal("0")) * Decimal("1e-8"),
         )
         if abs(exchange_amount) <= flat_tolerance:
-            return {"status": "DEFERRED_TO_FLAT_CLOSE_RECONCILIATION", "symbol": symbol}
+            closure = await self._reconcile_external_flattened_position(rows[0], now_ms=int(time.time() * 1000))
+            return {"status": "CLOSED", "symbol": symbol, "close_reconciliation": closure,
+                    "source": "BINANCE_DEMO_PRIVATE_EXIT_EVENT"}
 
         now_ms = int(time.time() * 1000)
         oldest_created = min(int(row.get("created_ms") or 0) for row in rows)
@@ -427,14 +429,16 @@ class DemoOrderService:
         if any(item["position_side"] not in {"BOTH", expected_position_side} for item in exits):
             raise OrderRejected("Exit history positionSide does not match the durable entry direction.")
 
-        total_remaining = sum((
-            self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)), "remaining quantity")
+        total_filled = sum((
+            self._decimal(row.get("filled_quantity", 0), "filled quantity")
             for row in rows
         ), Decimal("0"))
         total_exit = sum((item["quantity"] for item in exits), Decimal("0"))
-        tolerance = max(Decimal("1e-10"), total_remaining * Decimal("1e-8"))
-        if total_exit > total_remaining + tolerance:
-            raise OrderRejected("Binance exit history exceeds the aggregate remaining reservation quantity.")
+        tolerance = max(Decimal("1e-10"), total_filled * Decimal("1e-8"))
+        # Binance user-trade history is cumulative and includes prior partial
+        # exits. Compare it with original fills, not the current residual size.
+        if total_exit > total_filled + tolerance:
+            raise OrderRejected("Binance exit history exceeds the aggregate durable entry quantity.")
 
         allocations = []
         for item in sorted(exits, key=lambda value: (value["trade_time_ms"], value["trade_id"])):
@@ -1388,9 +1392,23 @@ class DemoOrderService:
         tolerance = max(Decimal("1e-10"), aggregate_remaining * Decimal("1e-8"))
         if abs(amount) > tolerance:
             raise OrderRejected("External-close reconciliation requires Binance to confirm a flat aggregate position.")
+        protection_by_key = {}
+        known_protection_client_ids = set()
+        for lot in active_rows:
+            key = str(lot["idempotency_key"])
+            protection = self.risk_ledger.protection_status(key)
+            protection_by_key[key] = protection
+            known_protection_client_ids.update(
+                str(item.get("client_order_id") or "")
+                for item in protection.get("orders", []) if item.get("client_order_id")
+            )
         open_orders = await self.client.get_open_orders(symbol=symbol)
-        if open_orders:
-            raise OrderRejected("External-close reconciliation found outstanding symbol orders; protection/order state must be resolved first.")
+        unmanaged_open_orders = [
+            item for item in open_orders
+            if str(item.get("clientOrderId") or item.get("clientAlgoId") or "") not in known_protection_client_ids
+        ]
+        if unmanaged_open_orders:
+            raise OrderRejected("External-close reconciliation found unmanaged symbol orders; protection/order state must be resolved first.")
 
         trades = await self.client.get_user_trades(
             symbol=symbol, start_time_ms=max(0, oldest_created - 1000), end_time_ms=ts, limit=1000
@@ -1541,12 +1559,27 @@ class DemoOrderService:
         # order lookup, then close each lot only after all its protections are terminal.
         for lot in active_rows:
             key = str(lot["idempotency_key"])
-            protection = self.risk_ledger.protection_status(key)
+            protection = protection_by_key.get(key) or {"orders": []}
             for item in protection.get("orders", []):
                 try:
                     exchange_order = await self.client.get_order(
                         symbol=symbol, client_order_id=item["client_order_id"]
                     )
+                    status = str(exchange_order.get("status") or "").upper()
+                    if status in {"NEW", "ACTIVE", "WORKING", "PENDING_NEW"}:
+                        # The sibling closePosition order can remain open after
+                        # the other exit flattens the net one-way position.
+                        try:
+                            await self.client.cancel_algo_order(
+                                symbol=symbol, client_algo_id=item["client_order_id"]
+                            )
+                        except Exception:
+                            # A trigger/cancel race is resolved by the fresh
+                            # exchange lookup below, never by assuming success.
+                            pass
+                        exchange_order = await self.client.get_order(
+                            symbol=symbol, client_order_id=item["client_order_id"]
+                        )
                 except BinanceDemoOrderNotFound as missing_order:
                     # Absence is actionable only after the caller has already
                     # proven a flat symbol, zero standard+Algo open orders, and
