@@ -808,12 +808,12 @@ async def test_get_order_falls_back_to_algo_service_with_only_client_algo_id(mon
         calls.append(("algo", algo_id, client_algo_id))
         assert algo_id is None
         assert client_algo_id == "protect_take"
-        return {
+        return client._normalize_algo_order({
             "algoId": 987, "clientAlgoId": "protect_take",
             "symbol": "ETHUSDT", "side": "SELL",
             "orderType": "TAKE_PROFIT_MARKET", "triggerPrice": "1462.68",
             "algoStatus": "CANCELED",
-        }
+        })
 
     monkeypatch.setattr(client, "_signed_request", ordinary)
     monkeypatch.setattr(client, "get_algo_order", algo)
