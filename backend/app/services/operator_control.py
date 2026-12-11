@@ -77,6 +77,8 @@ state: dict[str, Any] = {
         "requested_leverage": 3,
         "max_total_exposure_pct": 10.0,
         "max_position_notional_pct": 10.0,
+        "enforce_single_position_notional": False,
+        "enforce_total_exposure": False,
         "max_total_open_risk_pct": 0.5,
         "max_trades_per_day": 3,
         "max_consecutive_losses": 2,
@@ -249,7 +251,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         elif key == "run_duration_seconds":
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not float(value).is_integer() or int(value) not in {3600, 7200, 86400, 604800}:
                 raise HTTPException(status_code=422, detail="run_duration_seconds must be 3600 (1 hour), 7200 (2 hours), 86400 (24 hours), or 604800 (7 days).")
-        elif key.endswith("_enabled"):
+        elif key.endswith("_enabled") or key in {"enforce_single_position_notional", "enforce_total_exposure"}:
             if not isinstance(value, bool):
                 raise HTTPException(status_code=422, detail=f"{key} must be boolean.")
         else:
