@@ -3,6 +3,7 @@ import time
 import pytest
 
 from app.execution.order_service import DemoOrderService
+from app.execution.binance_demo_client import BinanceDemoClient
 
 
 def _entry_row(now_ms):
@@ -150,3 +151,41 @@ async def test_flat_exit_closes_reservation_and_cancels_open_sibling_protection(
     assert client.cancelled == ["entry_STOP"]
     assert len(closed) == 2
     assert result["closed_reservations"][0]["status"] == "CLOSED"
+
+
+@pytest.mark.asyncio
+async def test_protection_submit_reuses_preverified_one_way_mode_without_extra_rest_read():
+    client = BinanceDemoClient()
+    mode_reads = []
+
+    async def unexpected_mode_read():
+        mode_reads.append(True)
+        raise AssertionError("position mode was already verified by execution preflight")
+
+    async def signed_request(method, path, params):
+        assert method == "POST"
+        assert path == "/fapi/v1/algoOrder"
+        assert params["type"] == "TAKE_PROFIT_MARKET"
+        return {
+            "algoId": 7001,
+            "algoStatus": "NEW",
+            "orderType": "TAKE_PROFIT_MARKET",
+            "triggerPrice": "105",
+            "symbol": "BTCUSDT",
+            "side": "SELL",
+        }
+
+    client.get_position_mode = unexpected_mode_read
+    client._signed_request = signed_request
+    try:
+        result = await client.place_take_profit(
+            symbol="BTCUSDT", side="SELL", position_side="LONG",
+            entry_price=100, stop_price=105, client_order_id="entry_TAKE",
+            position_mode_verified=True,
+        )
+    finally:
+        await client.close()
+
+    assert result["orderId"] == 7001
+    assert result["status"] == "NEW"
+    assert mode_reads == []
