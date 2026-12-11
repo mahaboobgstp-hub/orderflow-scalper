@@ -58,14 +58,11 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
     if selected not in {"DEMO", "LIVE"}:
         return {"status": "BLOCKED", "reason": "UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT"}
     is_live = selected == "LIVE"
-    service = app.state.live_order_service if is_live else app.state.demo_order_service
-    risk_ledger = app.state.live_risk_ledger if is_live else app.state.demo_risk_ledger
-    risk_engine = app.state.live_phase6_risk_engine if is_live else app.state.phase6_risk_engine
     execution_mode = "AUTONOMOUS_LIVE" if is_live else "AUTONOMOUS_DEMO"
     mode_label = "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"
-    feature_enabled = bool(app.state.live_server_execution_enabled) if is_live else bool(settings.execution_enabled)
-    storage_ready = bool(app.state.live_risk_storage_ready) if is_live else bool(app.state.demo_risk_storage_ready)
-    storage_provider = app.state.live_risk_storage_provider if is_live else app.state.demo_risk_storage_provider
+    feature_enabled = bool(getattr(app.state, "live_server_execution_enabled", False)) if is_live else bool(settings.execution_enabled)
+    storage_ready = bool(getattr(app.state, "live_risk_storage_ready" if is_live else "demo_risk_storage_ready", False))
+    storage_provider = getattr(app.state, "live_risk_storage_provider" if is_live else "demo_risk_storage_provider", "")
     expected_provider = "supabase_live_prefixed_postgres" if is_live else "supabase_postgres"
     operator_enabled = config.get("live_auto_execution_enabled") is True if is_live else config.get("demo_auto_execution_enabled") is True
     expected_entry_mode = "AUTONOMOUS_LIVE" if is_live else "AUTONOMOUS_DEMO"
@@ -73,7 +70,12 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
         return {"status": "BLOCKED", "reason": f"OPERATOR_{selected}_EXECUTION_SWITCH_OFF"}
     if not feature_enabled:
         return {"status": "BLOCKED", "reason": f"SERVER_{selected}_EXECUTION_FEATURE_FLAG_OFF"}
-    if not storage_ready or storage_provider != expected_provider or risk_ledger is None or service is None:
+    if not storage_ready or storage_provider != expected_provider:
+        return {"status": "BLOCKED", "reason": f"VERIFIED_{selected}_RISK_LEDGER_REQUIRED"}
+    service = getattr(app.state, "live_order_service" if is_live else "demo_order_service", None)
+    risk_ledger = getattr(app.state, "live_risk_ledger" if is_live else "demo_risk_ledger", None)
+    risk_engine = getattr(app.state, "live_phase6_risk_engine" if is_live else "phase6_risk_engine", None)
+    if risk_ledger is None or service is None or risk_engine is None:
         return {"status": "BLOCKED", "reason": f"VERIFIED_{selected}_RISK_LEDGER_AND_CLIENT_REQUIRED"}
     if is_live:
         runtime = getattr(app.state, "autonomous_paper_runtime", None)
