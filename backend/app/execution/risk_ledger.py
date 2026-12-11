@@ -42,6 +42,8 @@ class RiskLimits:
     max_consecutive_losses: int = 3
     max_leverage: float = 5.0
     max_risk_per_trade_pct: float = 0.5
+    enforce_single_position_notional: bool = True
+    enforce_total_exposure: bool = True
 
     def __post_init__(self):
         percent_limits = {
@@ -62,6 +64,8 @@ class RiskLimits:
         }.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or int(value) < 1:
                 raise ValueError(f"{name} must be a positive integer.")
+        if not isinstance(self.enforce_single_position_notional, bool) or not isinstance(self.enforce_total_exposure, bool):
+            raise ValueError("Manual notional enforcement flags must be booleans.")
         cooldown = self.same_symbol_cooldown_seconds
         if isinstance(cooldown, bool) or not isinstance(cooldown, (int, float)) or int(cooldown) != cooldown or not 0 <= int(cooldown) <= 3600:
             raise ValueError("same_symbol_cooldown_seconds must be an integer between 0 and 3600.")
@@ -395,7 +399,7 @@ class SQLiteRiskLedger:
 
         if risk > per_trade_risk_limit:
             raise ReservationRejected("PER_TRADE_RISK_LIMIT_EXCEEDED")
-        if exposure > single_notional_limit:
+        if limits.enforce_single_position_notional and exposure > single_notional_limit:
             raise ReservationRejected("SINGLE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
         if lev > limits.max_leverage:
             raise ReservationRejected("MAX_LEVERAGE_EXCEEDED")
