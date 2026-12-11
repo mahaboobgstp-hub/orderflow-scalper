@@ -98,8 +98,13 @@ class AutonomousPaperRuntime:
         except Exception:
             return {"active": True, "reason": "PERSISTENT_RISK_LEDGER_UNAVAILABLE", "verified": False}
 
-    def _automatic_demo_execution_readiness(self):
-        """Report the same fail-closed gates used by the Demo entry callback."""
+    def _automatic_demo_execution_readiness(self, ledger_status=None):
+        """Report the same fail-closed gates used by the Demo entry callback.
+
+        Callers that already fetched the durable ledger snapshot may pass it in,
+        avoiding a second round of identical PostgREST reads in one status request.
+        Entry-time callers omit it and always perform a fresh safety check.
+        """
         blockers=[]
         if not self._running or self._paused:
             blockers.append("AUTONOMOUS_RUNTIME_NOT_RUNNING")
@@ -113,7 +118,7 @@ class AutonomousPaperRuntime:
             blockers.append("DEMO_EXECUTION_COORDINATOR_NOT_CONFIGURED")
         if self.demo_risk_storage_ready is not True:
             blockers.append("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
-        ledger=self._demo_risk_status()
+        ledger=ledger_status if ledger_status is not None else self._demo_risk_status()
         if ledger.get("verified") is not True:
             blockers.append("PERSISTENT_RISK_LEDGER_UNAVAILABLE")
         if ledger.get("active") is not False:
@@ -130,7 +135,12 @@ class AutonomousPaperRuntime:
         return {"enabled":not blockers,"blockers":blockers}
 
     def status(self):
-        execution_readiness=self._automatic_demo_execution_readiness()
+        # Reuse one durable snapshot within this response. Never share this
+        # snapshot across requests or entry attempts; risk gates stay fresh.
+        ledger_status = self._demo_risk_status() if getattr(self, "demo_risk_ledger", None) else {
+            "active": True, "reason": "DEMO_RISK_LEDGER_UNAVAILABLE", "verified": False
+        }
+        execution_readiness=self._automatic_demo_execution_readiness(ledger_status)
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
             "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
             "automatic_demo_execution_blockers":execution_readiness["blockers"],
@@ -174,7 +184,7 @@ class AutonomousPaperRuntime:
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
             "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
-            "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else {"active":True,"reason":"DEMO_RISK_LEDGER_UNAVAILABLE"},
+            "risk_kill_switch":ledger_status,
             "global_reconciliation":{"status":"RETIRED"},
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
