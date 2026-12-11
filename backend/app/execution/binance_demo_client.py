@@ -479,7 +479,7 @@ class BinanceDemoClient:
             fetch("/fapi/v1/openAlgoOrders"),
         )
         return (
-            [self._normalize_order(row) for row in regular if isinstance(row, dict)]
+            [dict(row) for row in regular if isinstance(row, dict)]
             + [self._normalize_algo_order(row) for row in algo if isinstance(row, dict)]
         )
 
