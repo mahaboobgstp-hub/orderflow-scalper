@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None, live_execution_callback=None, live_account_provider=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
@@ -18,6 +18,11 @@ class AutonomousPaperRuntime:
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
         self.demo_execution_callback=demo_execution_callback
         self.demo_account_provider=demo_account_provider
+        self.live_execution_callback=live_execution_callback
+        self.live_account_provider=live_account_provider
+        # Live selection remains blocked until the complete shared execution
+        # router, account context, risk gates and market-data switch are wired.
+        self.live_execution_router_ready=False
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         # Deployment facts are injected by main.py; defaults remain fail-closed.
@@ -124,7 +129,7 @@ class AutonomousPaperRuntime:
     def status(self):
         execution_readiness=self._automatic_demo_execution_readiness()
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
+            "mode":"BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":{"enabled":False,"blockers":["LIVE_EXECUTION_ROUTER_NOT_CERTIFIED"]},"automatic_exchange_order_execution":execution_readiness["enabled"],
             "automatic_demo_execution_blockers":execution_readiness["blockers"],
             "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
@@ -211,14 +216,17 @@ class AutonomousPaperRuntime:
             "started_at": datetime.fromtimestamp(self._started_at, timezone.utc).isoformat() if self._started_at else None,
             "expires_at": self._run_expires_at,
             "duration_seconds": int(self._run_duration_seconds),
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": self.config.get("execution_environment", "BINANCE_FUTURES_DEMO"),
         }
 
     async def restore_session(self, session: dict[str, Any]) -> bool:
         """Restore an unexpired operator-started session after exchange reconciliation."""
         if not isinstance(session, dict) or session.get("active") is not True or session.get("state") != "RUNNING":
             return False
-        if session.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
+        expected_mode = self.config.get("execution_environment", "BINANCE_FUTURES_DEMO")
+        if session.get("mode") != expected_mode:
+            return False
+        if expected_mode == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
             return False
         try:
             duration = int(session.get("duration_seconds"))
