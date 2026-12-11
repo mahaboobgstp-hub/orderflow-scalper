@@ -95,7 +95,7 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
     symbol = str(candidate.get("symbol", "")).upper()
     side = str(candidate.get("side", "")).upper()
     if side not in {"BUY", "SELL"} or candidate.get("exchange") != "binance":
-        return {"status": "BLOCKED", "reason": "BINANCE_FUTURES_DEMO_ONLY"}
+        return {"status": "BLOCKED", "reason": f"BINANCE_FUTURES_{selected}_ONLY"}
     lifecycle = CandidateLifecycle(candidate)
     lifecycle.transition("QUEUED")
     try:
@@ -147,7 +147,6 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
         if isinstance(raw_requested_leverage, bool) or not isinstance(raw_requested_leverage, (int, float)) or not float(raw_requested_leverage).is_integer() or not 1 <= float(raw_requested_leverage) <= 125:
             return {"status": "REJECTED", "reason": "INVALID_REQUESTED_LEVERAGE"}
         requested_leverage = int(raw_requested_leverage)
-        risk_engine = app.state.phase6_risk_engine
         stop_pct = float(config.get("initial_stop_loss_pct", 1.0))
         rr = float(config.get("min_risk_reward", 1.5))
         take_pct = min(99.0, stop_pct * rr)
@@ -215,7 +214,7 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
             refreshed_quote, filters, account = await asyncio.wait_for(
                 asyncio.gather(
                     client.get_book_ticker(symbol),
-                    app.state.demo_order_service.get_symbol_filters(symbol),
+                    service.get_symbol_filters(symbol),
                     client.get_account(),
                 ),
                 timeout=timeout_seconds,
@@ -234,7 +233,7 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
             reference_price = float(refreshed["execution_price"])
             equity = float(account.get("totalWalletBalance", 0))
             if not math.isfinite(equity) or equity <= 0:
-                return lifecycle.reject("BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE")
+                return lifecycle.reject(f"BINANCE_{selected}_WALLET_EQUITY_UNAVAILABLE")
             live_candidate = lifecycle.renew_execution_lease(
                 now_ms=refreshed_at_ms,
                 ttl_ms=int(config.get("execution_lease_ttl_ms", 15000)),
@@ -339,7 +338,7 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
     except Exception as exc:
         logger.exception("Autonomous Binance %s execution failed", selected)
         try:
-            app.state.demo_risk_ledger.set_kill_switch(True, f"AUTONOMOUS_{selected}_EXECUTION_FAILURE")
+            risk_ledger.set_kill_switch(True, f"AUTONOMOUS_{selected}_EXECUTION_FAILURE")
         except Exception:
             pass
         if lifecycle is not None:
