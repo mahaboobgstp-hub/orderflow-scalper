@@ -410,6 +410,9 @@ async def lifespan(app: FastAPI):
         try:
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
+            current_runtime=getattr(app.state,"autonomous_paper_runtime",None)
+            if current_runtime is not None:
+                current_runtime.demo_risk_reconciliation=result
             # Stream loss is a global halt only when autonomous execution is
             # running or autonomous state needs reconciliation. Manual-only
             # failures remain unresolved per order and do not set global halt.
@@ -588,6 +591,7 @@ async def lifespan(app: FastAPI):
     ])
     app.state.exchange_manager=manager
     absorption_probe_task=None
+    cooldown_watchdog_task=None
     async def run_absorption_probe():
         # Read-only BTCUSDT probe. This continues even when the decision engine is stopped,
         # allowing us to verify Demo aggTrade ingestion and Layer 2 scoring independently.
@@ -655,6 +659,17 @@ async def lifespan(app: FastAPI):
             # unexpired session; execution remains blocked by independent gates.
 
         runtime.restart_recovery_status = app.state.runtime_recovery
+        async def run_consecutive_loss_cooldown_watchdog():
+            # Run independently of the scanner so a stopped runtime still
+            # releases an expired, verified two-hour loss cooldown.
+            while True:
+                await asyncio.sleep(10)
+                if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
+                    try:
+                        await asyncio.to_thread(runtime._demo_risk_status)
+                    except Exception:
+                        logger.exception("Consecutive-loss cooldown watchdog check failed; persistent lock remains fail-closed")
+        cooldown_watchdog_task=asyncio.create_task(run_consecutive_loss_cooldown_watchdog())
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
         await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
@@ -670,6 +685,10 @@ async def lifespan(app: FastAPI):
         if absorption_probe_task is not None:
             absorption_probe_task.cancel()
             try: await absorption_probe_task
+            except asyncio.CancelledError: pass
+        if cooldown_watchdog_task is not None:
+            cooldown_watchdog_task.cancel()
+            try: await cooldown_watchdog_task
             except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
