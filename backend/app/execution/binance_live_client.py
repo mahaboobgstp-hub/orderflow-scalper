@@ -8,6 +8,7 @@ gate and is never enabled by constructing this client.
 from __future__ import annotations
 
 import inspect
+from urllib.parse import urlparse
 from functools import wraps
 from typing import Any, Callable
 
@@ -35,6 +36,20 @@ class BinanceLiveClient:
         if resolved.environment is not BinanceExecutionEnvironment.LIVE:
             raise BinanceEnvironmentConfigurationError(
                 "BinanceLiveClient requires the Live execution environment."
+            )
+        parsed = urlparse(resolved.base_url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "fapi.binance.com"
+            or parsed.port is not None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in {"", "/"}
+        ):
+            raise BinanceEnvironmentConfigurationError(
+                "Unsafe Binance Live endpoint rejected."
             )
         if not resolved.credentials_configured:
             raise BinanceEnvironmentConfigurationError(
