@@ -1095,8 +1095,9 @@ class DemoOrderService:
                             activate_global_halt(f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
                         except Exception:
                             pass
-                        raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; persistent halt remains active: {close_exc}") from exc
-                    raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed and persistent halt remains active.") from exc
+                        halt_note = "manual order remains isolated for order-specific reconciliation" if execution_mode == "MANUAL_DEMO" else "persistent autonomous halt remains active"
+                    raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; {halt_note}: {close_exc}") from exc
+                    raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed; {halt_note}.") from exc
 
         coverage = self.protection_status(idempotency_key)
         if not coverage.get("protected"):
@@ -1195,13 +1196,17 @@ class DemoOrderService:
                 "exchange_position_flat": True,
             }
         except Exception as exc:
-            try:
-                self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
-            except Exception:
-                pass
+            manual_execution = str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
+            if not manual_execution:
+                try:
+                    self.risk_ledger.set_kill_switch(True, f"DEMO_POSITION_CLOSE_RECONCILIATION_FAILED:{idempotency_key}")
+                except Exception:
+                    pass
             if isinstance(exc, OrderRejected):
                 raise
-            raise OrderRejected("Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
+            if manual_execution:
+                raise OrderRejected("Manual Demo position close outcome is uncertain; this order remains isolated for order-specific reconciliation.") from exc
+            raise OrderRejected("Autonomous Demo position close outcome is uncertain; durable kill switch activated for reconciliation.") from exc
 
     async def _resolve_unknown_if_exchange_confirms_absence(self, row: dict) -> bool:
         """Release an UNKNOWN reservation only after bounded account-wide evidence proves no order/fill exists."""
