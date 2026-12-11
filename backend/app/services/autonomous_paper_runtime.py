@@ -129,7 +129,7 @@ class AutonomousPaperRuntime:
     def status(self):
         execution_readiness=self._automatic_demo_execution_readiness()
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"market_data_environment":getattr(self.feeder,"environment","DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":{"enabled":False,"blockers":["LIVE_EXECUTION_ROUTER_NOT_CERTIFIED"]},"automatic_exchange_order_execution":execution_readiness["enabled"],
+            "mode":"BINANCE_FUTURES_LIVE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"market_data_environment":getattr(self.feeder,"environment","DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":{"enabled":False,"blockers":["LIVE_EXECUTION_ROUTER_NOT_CERTIFIED"]},"automatic_exchange_order_execution":execution_readiness["enabled"],
             "automatic_demo_execution_blockers":execution_readiness["blockers"],
             "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
@@ -494,15 +494,15 @@ class AutonomousPaperRuntime:
                     risk_limit_basis_equity=risk_basis,
                     fee_rate=float(demo_risk_snapshot.get("fee_rate",0.0004)),
                 )
-                risk["mode"]="BINANCE_FUTURES_DEMO_ONLY"
+                risk["mode"]="BINANCE_FUTURES_LIVE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY"
             except Exception as exc:
-                risk={"allowed":False,"blockers":["BINANCE_DEMO_RISK_SNAPSHOT_INVALID",type(exc).__name__],
-                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+                risk={"allowed":False,"blockers":["BINANCE_EXECUTION_RISK_SNAPSHOT_INVALID",type(exc).__name__],
+                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY"}
         elif evidence_snapshot is not None:
             # The autonomous path must never substitute the paper simulator's
             # balance/positions when the authenticated Demo account is unavailable.
-            risk={"allowed":False,"blockers":["BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
-                "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+            risk={"allowed":False,"blockers":["BINANCE_EXECUTION_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
+                "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY"}
         else:
             # Direct unit/diagnostic invocation only; production scan cycles pass
             # an authenticated Binance Demo risk snapshot.
@@ -543,7 +543,8 @@ class AutonomousPaperRuntime:
         # Binance Futures Demo is the only autonomous execution mode.
         # Controlled paper-session gating and simulated paper order submission
         # are intentionally excluded from this runtime.
-        result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Awaiting Demo candidate qualification"}
+        result["execution"]={"status":"NOT_ATTEMPTED","reason":"Awaiting environment candidate qualification","mode":self.config.get("execution_environment","BINANCE_FUTURES_DEMO")}
+        result["live_execution" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "demo_execution"] = result["execution"]
         result["evaluated_at"] = time.time()
         return result
 
@@ -551,7 +552,8 @@ class AutonomousPaperRuntime:
         symbol=result.get("symbol","")
         evidence = result.get("market_evidence") if isinstance(result.get("market_evidence"), dict) else {}
         scan_id = evidence.get("scan_id")
-        signature=(scan_id,result.get("decision"),result.get("side"),result.get("demo_execution",{}).get("status"))
+        execution_outcome = result.get("execution") or result.get("demo_execution") or result.get("live_execution") or {}
+        signature=(scan_id,result.get("decision"),result.get("side"),execution_outcome.get("status"))
         if not self.repository:
             result["decision_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
             result["signal_persistence"]={"status":"NOT_CONFIGURED","record_id":None}
@@ -564,9 +566,9 @@ class AutonomousPaperRuntime:
             return
         try:
             rows=await self.repository.decision(symbol,result.get("decision","HOLD"),score=result.get("score"),
-                layers=result.get("layers",{}),rationale={"reasons":result.get("reasons",[]),"demo_execution":result.get("demo_execution",{})},
+                layers=result.get("layers",{}),rationale={"reasons":result.get("reasons",[]),"execution":execution_outcome},
                 market_context={"exchange":result.get("exchange"),"price":result.get("price"),
-                    "mode":"BINANCE_FUTURES_DEMO_ONLY","scan_id":scan_id,
+                    "mode":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"scan_id":scan_id,
                     "market_evidence":evidence})
             decision_id=rows[0].get("id") if isinstance(rows,list) and rows and isinstance(rows[0],dict) else rows.get("id") if isinstance(rows,dict) else None
             self._logged_signatures[symbol]=signature
@@ -578,9 +580,9 @@ class AutonomousPaperRuntime:
             if result.get("decision") in ("BUY","SELL"):
                 try:
                     signal_rows=await self.repository.signal(symbol,result["side"],"NINE_LAYER_CONSENSUS",
-                        confidence=result.get("consensus_ratio"),status="demo_executed" if result.get("demo_execution",{}).get("status")=="PROTECTED_DEMO_POSITION" else "candidate",
+                        confidence=result.get("consensus_ratio"),status="executed" if execution_outcome.get("status") in {"PROTECTED_DEMO_POSITION","PROTECTED_LIVE_POSITION"} else "candidate",
                         data={"score":result.get("score"),"layer_results":result.get("layers"),
-                            "market_evidence":evidence,"mode":"BINANCE_FUTURES_DEMO_ONLY","demo_only":True},decision_log_id=decision_id)
+                            "market_evidence":evidence,"mode":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"demo_only":self.config.get("execution_environment","BINANCE_FUTURES_DEMO") == "BINANCE_FUTURES_DEMO"},decision_log_id=decision_id)
                     signal_id=signal_rows[0].get("id") if isinstance(signal_rows,list) and signal_rows and isinstance(signal_rows[0],dict) else signal_rows.get("id") if isinstance(signal_rows,dict) else None
                     if signal_id:
                         self._signal_record_ids[symbol]=signal_id
