@@ -92,6 +92,38 @@ def test_runtime_auto_unlocks_only_after_expiry_and_complete_reconciliation():
     assert result["verified"] is True
 
 
+def test_runtime_does_not_auto_unlock_when_private_stream_is_disconnected():
+    now = int(time.time() * 1000)
+
+    class Ledger:
+        released = False
+        def kill_switch_status(self):
+            return {"active": True, "reason": "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED",
+                    "cooldown_until_ms": now - 1}
+        def cooldown_release_readiness(self):
+            return {"ready": True}
+        def release_consecutive_loss_cooldown(self, *, automatic):
+            self.released = True
+
+    class Monitor:
+        connected = False
+
+    ledger = Ledger()
+    runtime = object.__new__(AutonomousPaperRuntime)
+    runtime.demo_risk_ledger = ledger
+    runtime.demo_risk_reconciliation = {
+        "active_state_complete": True,
+        "autonomous_state_complete": True,
+        "autonomous_historical_breach_audit_complete": True,
+        "autonomous_failures": [],
+        "account_state_mismatches": [],
+    }
+    runtime.demo_user_stream_monitor = Monitor()
+    result = runtime._demo_risk_status()
+    assert ledger.released is False
+    assert result["active"] is True
+
+
 def test_runtime_does_not_auto_unlock_when_reconciliation_is_incomplete():
     now = int(time.time() * 1000)
 
