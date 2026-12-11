@@ -7,12 +7,37 @@ begin;
 do $migration$
 declare
   v_definition text;
-  v_old_decl text := '  v_remaining_risk double precision;\nbegin';
-  v_new_decl text := '  v_remaining_risk double precision;\n  v_historical_closed_keys text[] := array[]::text[];\nbegin';
-  v_old_delete text := '  delete from public.execution_risk_exit_allocations a\n    where a.trade_id in (\n      select e.trade_id from public.execution_risk_exit_fill_events e\n      where e.symbol=v_symbol\n    );';
-  v_new_delete text := '  -- Preserve the identities of CLOSED lots that already owned historical\n  -- exits before rebuilding their allocations. Legacy CLOSED rows with no\n  -- exit allocations are deliberately excluded from this replay set.\n  select coalesce(array_agg(distinct a.idempotency_key),array[]::text[])\n    into v_historical_closed_keys\n    from public.execution_risk_exit_allocations a\n    join public.execution_risk_reservations r using (idempotency_key)\n    where r.symbol=v_symbol and r.status=''CLOSED'';\n\n  delete from public.execution_risk_exit_allocations a\n    where a.trade_id in (\n      select e.trade_id from public.execution_risk_exit_fill_events e\n      where e.symbol=v_symbol\n    );';
-  v_old_loop text := '      where r.symbol=v_symbol and r.side=v_entry_side and r.status in (''OPEN'',''PARTIAL'')\n      order by r.created_ms asc,r.idempotency_key asc\n      for update of r';
-  v_new_loop text := '      where r.symbol=v_symbol and r.side=v_entry_side\n        and (r.status in (''OPEN'',''PARTIAL'') or r.idempotency_key=any(v_historical_closed_keys))\n      order by r.created_ms asc,r.idempotency_key asc\n      for update of r';
+  v_old_decl text := $old_decl$  v_remaining_risk double precision;
+begin$old_decl$;
+  v_new_decl text := $new_decl$  v_remaining_risk double precision;
+  v_historical_closed_keys text[] := array[]::text[];
+begin$new_decl$;
+  v_old_delete text := $old_delete$  delete from public.execution_risk_exit_allocations a
+    where a.trade_id in (
+      select e.trade_id from public.execution_risk_exit_fill_events e
+      where e.symbol=v_symbol
+    );$old_delete$;
+  v_new_delete text := $new_delete$  -- Preserve the identities of CLOSED lots that already owned historical
+  -- exits before rebuilding their allocations. Legacy CLOSED rows with no
+  -- exit allocations are deliberately excluded from this replay set.
+  select coalesce(array_agg(distinct a.idempotency_key),array[]::text[])
+    into v_historical_closed_keys
+    from public.execution_risk_exit_allocations a
+    join public.execution_risk_reservations r using (idempotency_key)
+    where r.symbol=v_symbol and r.status='CLOSED';
+
+  delete from public.execution_risk_exit_allocations a
+    where a.trade_id in (
+      select e.trade_id from public.execution_risk_exit_fill_events e
+      where e.symbol=v_symbol
+    );$new_delete$;
+  v_old_loop text := $old_loop$      where r.symbol=v_symbol and r.side=v_entry_side and r.status in ('OPEN','PARTIAL')
+      order by r.created_ms asc,r.idempotency_key asc
+      for update of r$old_loop$;
+  v_new_loop text := $new_loop$      where r.symbol=v_symbol and r.side=v_entry_side
+        and (r.status in ('OPEN','PARTIAL') or r.idempotency_key=any(v_historical_closed_keys))
+      order by r.created_ms asc,r.idempotency_key asc
+      for update of r$new_loop$;
 begin
   select pg_get_functiondef('public.execution_risk_allocate_exit(jsonb)'::regprocedure)
     into v_definition;
