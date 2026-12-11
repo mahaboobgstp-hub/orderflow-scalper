@@ -63,9 +63,9 @@ async def test_private_stream_logs_connection_only_after_rest_reconciliation(mon
 
         async def __anext__(self):
             if self.sent:
+                self.monitor._stop.set()
                 raise StopAsyncIteration
             self.sent = True
-            self.monitor._stop.set()
             return json.dumps({"e": "ACCOUNT_UPDATE", "E": 987654321})
 
     async def fake_reconcile(reason):
