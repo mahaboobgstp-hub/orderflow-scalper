@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
+from app.execution.risk_ledger import RiskLimits
 
 
 def service_role_jwt():
@@ -62,11 +63,14 @@ def test_atomic_reservation_uses_server_side_transactional_rpc():
         stop_loss_price=95000,
         leverage=1,
         equity=12000,
+        limits=RiskLimits(enforce_single_position_notional=False, enforce_total_exposure=False),
     )
     assert result["status"] == "RESERVED"
     assert seen["path"].endswith("/rpc/execution_risk_reserve_entry")
     assert seen["payload"]["p_payload"]["idempotency_key"] == "stage61-test"
     assert seen["payload"]["p_payload"]["max_total_exposure_pct"] == 25.0
+    assert seen["payload"]["p_payload"]["enforce_single_position_notional"] is False
+    assert seen["payload"]["p_payload"]["enforce_total_exposure"] is False
     client.close()
 
 
