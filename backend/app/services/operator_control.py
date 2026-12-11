@@ -388,8 +388,19 @@ async def reset_risk_kill_switch(x_control_token: str | None = Header(default=No
         # consecutive-loss cooldown reason, never another simultaneous halt.
         if current_kill.get("reason") == "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED":
             reconciliation=getattr(runtime,"demo_risk_reconciliation",None) or {}
-            if reconciliation.get("complete") is not True:
-                raise HTTPException(status_code=409,detail="Binance Demo reconciliation is incomplete; consecutive-loss cooldown remains active.")
+            reconciliation_safe=(
+                reconciliation.get("complete") is True
+                or (
+                    reconciliation.get("active_state_complete") is True
+                    and reconciliation.get("autonomous_state_complete") is True
+                    and reconciliation.get("autonomous_historical_breach_audit_complete",
+                                            reconciliation.get("historical_breach_audit_complete")) is True
+                    and not reconciliation.get("autonomous_failures")
+                    and not reconciliation.get("account_state_mismatches")
+                )
+            )
+            if not reconciliation_safe:
+                raise HTTPException(status_code=409,detail="Binance Demo autonomous reconciliation is incomplete; consecutive-loss cooldown remains active.")
             try:
                 readiness=demo_ledger.cooldown_release_readiness()
             except Exception as exc:
