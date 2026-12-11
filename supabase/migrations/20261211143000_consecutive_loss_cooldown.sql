@@ -3,6 +3,21 @@ alter table public.execution_risk_control_state
   add column if not exists cooldown_started_ms bigint,
   add column if not exists cooldown_until_ms bigint;
 
+-- Start the new policy's first two-hour window for any already-active exact
+-- consecutive-loss lock when this migration is installed.
+with activation as (
+  select (extract(epoch from clock_timestamp())*1000)::bigint as now_ms
+)
+update public.execution_risk_control_state c
+set cooldown_started_ms=activation.now_ms,
+    cooldown_until_ms=activation.now_ms+7200000,
+    updated_ms=activation.now_ms
+from activation
+where c.singleton_id=1
+  and c.kill_switch_active is true
+  and c.kill_switch_reason='CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED'
+  and c.cooldown_until_ms is null;
+
 create or replace function public.execution_risk_after_close()
 returns trigger language plpgsql security invoker set search_path=''
 as $$
