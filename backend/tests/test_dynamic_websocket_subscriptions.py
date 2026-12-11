@@ -68,7 +68,9 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                 await self.sent.put(payload)
                 await self.incoming.put(json.dumps({"id": payload["id"], "result": None}))
         socket = FakeSocket()
+        connect_calls = []
         async def fake_connect(*args, **kwargs):
+            connect_calls.append(args[0])
             return socket
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
             await asyncio.Event().wait()
@@ -84,6 +86,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             unsubscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
             self.assertEqual(unsubscribe["method"], "UNSUBSCRIBE")
             self.assertIn(f"{second.lower()}@depth@100ms", unsubscribe["params"])
+            self.assertEqual(len(connect_calls), 1, "membership changes must not reconnect the shared socket")
             await feeder.stop()
 
     async def test_stage3_evaluates_from_per_symbol_synchronized_book_event(self):
