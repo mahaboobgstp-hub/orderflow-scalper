@@ -33,6 +33,18 @@ class BinanceDemoClient:
         self._exchange_info_cached_at = 0.0
         self._exchange_info_cache_ttl_seconds = 60.0
         self._exchange_info_lock = asyncio.Lock()
+        # Reuse TCP/TLS connections across the fill-to-protection critical path.
+        # Creating a new AsyncClient per signed request forced repeated handshakes
+        # and materially increased the time before Binance received both exits.
+        self._http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(20.0, connect=12.0),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=30.0),
+        )
+
+    async def close(self):
+        """Release the pooled HTTP connections during application shutdown."""
+        if not self._http_client.is_closed:
+            await self._http_client.aclose()
 
     def _require_credentials(self):
         if not self.api_key or not self.api_secret:
@@ -56,12 +68,14 @@ class BinanceDemoClient:
             if not force and self._server_time_synced_at and now - self._server_time_synced_at < 300:
                 return self._server_time_offset_ms
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
-                    started_ms = time.time() * 1000
-                    response = await client.get(f"{self.base_url}/fapi/v1/time")
-                    response.raise_for_status()
-                    payload = response.json()
-                    finished_ms = time.time() * 1000
+                started_ms = time.time() * 1000
+                response = await self._http_client.get(
+                    f"{self.base_url}/fapi/v1/time",
+                    timeout=httpx.Timeout(8.0, connect=5.0),
+                )
+                response.raise_for_status()
+                payload = response.json()
+                finished_ms = time.time() * 1000
             except (httpx.HTTPError, httpx.TimeoutException, httpx.RequestError, ValueError) as exc:
                 raise BinanceDemoError(
                     f"Binance Demo server-time synchronization failed: {type(exc).__name__}."
@@ -123,8 +137,10 @@ class BinanceDemoClient:
             ).hexdigest()
             url = f"{self.base_url}{path}?{query}&signature={signature}"
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=12.0)) as client:
-                    response = await client.request(verb, url, headers=headers)
+                response = await self._http_client.request(
+                    verb, url, headers=headers,
+                    timeout=httpx.Timeout(20.0, connect=12.0),
+                )
             except httpx.TimeoutException as exc:
                 last_error = exc
                 network_attempt += 1
@@ -171,8 +187,7 @@ class BinanceDemoClient:
         url = f"{self.base_url}{path}"
 
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.get(url, params=params or {})
+            response = await self._http_client.get(url, params=params or {}, timeout=10)
         except httpx.TimeoutException as exc:
             raise BinanceDemoError("Binance Demo public request timed out.") from exc
         except httpx.RequestError as exc:
@@ -547,7 +562,7 @@ class BinanceDemoClient:
         return result
 
 
-    async def place_protective_order(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
+    async def place_protective_order(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str, position_mode_verified: bool = False) -> dict:
         sym = self._validate_symbol(symbol)
         direction = str(side or "").strip().upper()
         pos_side = str(position_side or "").strip().upper()
@@ -578,9 +593,10 @@ class BinanceDemoClient:
                 raise BinanceDemoError("Short stop-loss trigger must be above entry.")
             if kind == "TAKE_PROFIT_MARKET" and trigger >= entry:
                 raise BinanceDemoError("Short take-profit trigger must be below entry.")
-        mode = await self.get_position_mode()
-        if bool(mode["dualSidePosition"]):
-            raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
+        if not position_mode_verified:
+            mode = await self.get_position_mode()
+            if bool(mode["dualSidePosition"]):
+                raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
         client_id = self._validate_client_order_id(client_order_id)
         params = {
             "algoType": "CONDITIONAL",
@@ -597,11 +613,11 @@ class BinanceDemoClient:
             raise BinanceDemoError("Binance Demo did not acknowledge the protective Algo order ID.")
         return self._normalize_algo_order(result)
 
-    async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
-        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
+    async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str, position_mode_verified: bool = False) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id, position_mode_verified=position_mode_verified)
 
-    async def place_take_profit(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
-        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
+    async def place_take_profit(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str, position_mode_verified: bool = False) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id, position_mode_verified=position_mode_verified)
 
     async def close_position_market_order(self, *, symbol: str, position_side: str, side: str, quantity: float, client_order_id: str) -> dict:
         """Close a verified quantity in one-way mode using reduceOnly; never opens/reverses."""
