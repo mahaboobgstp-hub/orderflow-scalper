@@ -124,24 +124,26 @@ def test_runtime_does_not_auto_unlock_when_private_stream_is_disconnected():
     assert result["active"] is True
 
 
-def test_runtime_does_not_auto_unlock_when_reconciliation_is_incomplete():
+def test_runtime_auto_unlock_does_not_depend_on_retired_global_reconciliation():
     now = int(time.time() * 1000)
 
     class Ledger:
         released = False
         def kill_switch_status(self):
             return {"active": True, "reason": "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED",
-                    "cooldown_until_ms": now - 1}
+                    "cooldown_until_ms": now - 1} if not self.released else {"active": False, "reason": None}
+        def cooldown_release_readiness(self):
+            return {"ready": True}
         def release_consecutive_loss_cooldown(self, *, automatic):
             self.released = True
 
     ledger = Ledger()
     runtime = object.__new__(AutonomousPaperRuntime)
     runtime.demo_risk_ledger = ledger
-    runtime.demo_risk_reconciliation = {"complete": False}
+    runtime.demo_risk_reconciliation = {"complete": False, "failures": ["LEGACY_DIAGNOSTIC"]}
     result = runtime._demo_risk_status()
-    assert ledger.released is False
-    assert result["active"] is True
+    assert ledger.released is True
+    assert result["active"] is False
 
 
 def test_operator_can_early_unlock_only_the_consecutive_loss_cooldown(monkeypatch):
