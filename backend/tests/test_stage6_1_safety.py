@@ -877,3 +877,69 @@ async def test_get_order_rejects_truncated_algo_history(monkeypatch):
 
     with pytest.raises(BinanceDemoError, match="truncated"):
         await client.get_order(symbol="LTCUSDT", client_order_id="protect_stop")
+
+
+
+@pytest.mark.asyncio
+async def test_algo_order_absence_uses_strictly_less_than_seven_day_history(monkeypatch):
+    from app.execution.binance_demo_client import BinanceDemoOrderNotFound
+
+    client = BinanceDemoClient()
+    calls = []
+
+    async def fake_signed(method, path, params):
+        calls.append((method, path, params))
+        if path == "/fapi/v1/order":
+            raise BinanceDemoError("Binance Demo API error for /fapi/v1/order (400): {'code': -2013, 'msg': 'Order does not exist.'}")
+        if path == "/fapi/v1/algoOrder":
+            raise BinanceDemoError("Binance Demo API error for /fapi/v1/algoOrder (400): {'code': -2013, 'msg': 'Order does not exist.'}")
+        if path == "/fapi/v1/allAlgoOrders":
+            assert params["endTime"] - params["startTime"] < 7 * 24 * 60 * 60 * 1000
+            return []
+        raise AssertionError(path)
+
+    monkeypatch.setattr(client, "_signed_request", fake_signed)
+    with pytest.raises(BinanceDemoOrderNotFound):
+        await client.get_order(symbol="TESTUSDT", client_order_id="missing_stop_001")
+
+    assert [item[1] for item in calls] == [
+        "/fapi/v1/order", "/fapi/v1/algoOrder", "/fapi/v1/allAlgoOrders"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_algo_order_lookup_returns_historical_terminal_order(monkeypatch):
+    client = BinanceDemoClient()
+
+    async def fake_signed(method, path, params):
+        if path in {"/fapi/v1/order", "/fapi/v1/algoOrder"}:
+            raise BinanceDemoError(f"Binance Demo API error for {path} (400): {{'code': -2013, 'msg': 'Order does not exist.'}}")
+        if path == "/fapi/v1/allAlgoOrders":
+            return [{
+                "algoId": 77, "clientAlgoId": "known_stop_001",
+                "algoStatus": "TRIGGERED", "orderType": "STOP_MARKET",
+                "symbol": "TESTUSDT", "side": "SELL", "triggerPrice": "99",
+            }]
+        raise AssertionError(path)
+
+    monkeypatch.setattr(client, "_signed_request", fake_signed)
+    result = await client.get_order(symbol="TESTUSDT", client_order_id="known_stop_001")
+    assert result["orderId"] == 77
+    assert result["clientOrderId"] == "known_stop_001"
+    assert result["status"] == "TRIGGERED"
+    assert result["isAlgoOrder"] is True
+
+
+@pytest.mark.asyncio
+async def test_non_not_found_order_api_error_is_not_reclassified_as_absence(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def fake_signed(method, path, params):
+        calls.append(path)
+        raise BinanceDemoError("Binance Demo API error for /fapi/v1/order (429): rate limit")
+
+    monkeypatch.setattr(client, "_signed_request", fake_signed)
+    with pytest.raises(BinanceDemoError, match="429"):
+        await client.get_order(symbol="TESTUSDT", client_order_id="unknown_stop_001")
+    assert calls == ["/fapi/v1/order"]
