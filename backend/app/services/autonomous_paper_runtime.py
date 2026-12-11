@@ -62,27 +62,17 @@ class AutonomousPaperRuntime:
                     and kill.get("reason") == "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED"
                     and isinstance(kill.get("cooldown_until_ms"), int)
                     and int(time.time() * 1000) >= kill["cooldown_until_ms"]):
-                reconciliation = getattr(self, "demo_risk_reconciliation", None) or {}
-                reconciliation_safe = (
-                    reconciliation.get("complete") is True
-                    or (
-                        reconciliation.get("active_state_complete") is True
-                        and reconciliation.get("autonomous_state_complete") is True
-                        and reconciliation.get("autonomous_historical_breach_audit_complete",
-                                               reconciliation.get("historical_breach_audit_complete")) is True
-                        and not reconciliation.get("autonomous_failures")
-                        and not reconciliation.get("account_state_mismatches")
-                    )
-                )
+                # Cooldown expiry depends on the durable reservation/protection
+                # ledger and a connected private stream, never global reconciliation.
                 stream_monitor = getattr(self, "demo_user_stream_monitor", None)
                 stream_ready = stream_monitor is None or getattr(stream_monitor, "connected", False) is True
-                if reconciliation_safe and stream_ready:
+                if stream_ready:
                     readiness = ledger.cooldown_release_readiness()
                     if readiness.get("ready") is True:
                         try:
                             ledger.release_consecutive_loss_cooldown(automatic=True)
                             kill = ledger.kill_switch_status()
-                            logger.info("Automatically released expired consecutive-loss cooldown after verified reconciliation")
+                            logger.info("Automatically released expired consecutive-loss cooldown after durable reservation/protection checks")
                         except Exception as release_exc:
                             # Expiry alone never overrides unresolved orders or missing protection.
                             logger.warning("Consecutive-loss cooldown expiry did not pass release guards: %s", type(release_exc).__name__)
@@ -110,9 +100,9 @@ class AutonomousPaperRuntime:
             blockers.append("PERSISTENT_RISK_LEDGER_UNAVAILABLE")
         if ledger.get("active") is not False:
             blockers.append("PERSISTENT_RISK_KILL_SWITCH_ACTIVE")
-        reconciliation=getattr(self,"demo_risk_reconciliation",None) or {}
-        if reconciliation.get("complete") is not True:
-            blockers.append("BINANCE_DEMO_RECONCILIATION_INCOMPLETE")
+        stream_monitor=getattr(self,"demo_user_stream_monitor",None)
+        if stream_monitor is not None and getattr(stream_monitor,"connected",False) is not True:
+            blockers.append("BINANCE_DEMO_PRIVATE_STREAM_DISCONNECTED")
         try:
             paper_halt=self.risk_engine.kill_switch_status() if self.risk_engine else {"active":True}
             if paper_halt.get("active") is not False:
@@ -150,7 +140,7 @@ class AutonomousPaperRuntime:
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
             "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
             "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else {"active":True,"reason":"DEMO_RISK_LEDGER_UNAVAILABLE"},
-            "demo_risk_reconciliation":getattr(self,"demo_risk_reconciliation",None),
+            "global_reconciliation":{"status":"RETIRED"},
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     def apply_config(self,config):
