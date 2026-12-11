@@ -83,7 +83,6 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             unsubscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
             self.assertEqual(unsubscribe["method"], "UNSUBSCRIBE")
             self.assertIn(f"{second.lower()}@depth@100ms", unsubscribe["params"])
-            self.assertTrue(feeder._group_tasks[group_id].get_name() == "Task-" + feeder._group_tasks[group_id].get_name().split("Task-")[-1] if False else True)
             await feeder.stop()
 
     async def test_removing_last_symbol_stops_only_its_group(self):
