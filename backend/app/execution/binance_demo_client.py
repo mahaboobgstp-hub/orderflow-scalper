@@ -335,6 +335,34 @@ class BinanceDemoClient:
                     ),
                 )
             except BinanceDemoError:
+                # Terminal Algo orders may no longer be available from the
+                # single-order endpoint. Consult the bounded authoritative
+                # history endpoint before treating the protection as missing.
+                if client_order_id is not None:
+                    try:
+                        end_ms = int(time.time() * 1000)
+                        history = await self.get_all_algo_orders(
+                            symbol=sym,
+                            start_time_ms=max(0, end_ms - 7 * 24 * 60 * 60 * 1000),
+                            end_time_ms=end_ms,
+                            limit=1000,
+                        )
+                        if len(history) >= 1000:
+                            raise BinanceDemoError("Algo-order history is truncated; terminal protection cannot be verified.")
+                        matches = [
+                            item for item in history
+                            if str(item.get("clientOrderId") or item.get("clientAlgoId") or "") == client_order_id
+                        ]
+                        if len(matches) == 1:
+                            return matches[0]
+                        if len(matches) > 1:
+                            raise BinanceDemoError("Algo-order history contains duplicate clientAlgoId records.")
+                    except BinanceDemoError:
+                        raise
+                    except Exception as history_error:
+                        raise BinanceDemoError(
+                            "Binance Algo history lookup failed; protection remains unverified."
+                        ) from history_error
                 raise ordinary_error
 
     async def get_open_algo_orders(self, *, symbol: str | None = None) -> list:

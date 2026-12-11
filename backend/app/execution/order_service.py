@@ -1256,7 +1256,20 @@ class DemoOrderService:
         symbol = str(row.get("symbol", "")).upper()
         ts = int(now_ms if now_ms is not None else time.time() * 1000)
         recovery_reader = getattr(self.risk_ledger, "get_exit_recovery_positions", None)
-        candidate_rows = recovery_reader() if callable(recovery_reader) else self.risk_ledger.get_open_positions()
+        candidate_rows = recovery_reader() if callable(recovery_reader) else []
+        # The recovery reader intentionally omits fully allocated OPEN lots.
+        # They still need their terminal protections verified and their status
+        # transitioned to CLOSED after Binance confirms the symbol is flat.
+        open_reader = getattr(self.risk_ledger, "get_open_positions", None)
+        if callable(open_reader):
+            known = {str(item.get("idempotency_key") or "") for item in candidate_rows}
+            for item in open_reader():
+                key = str(item.get("idempotency_key") or "")
+                if (key and key not in known
+                        and str(item.get("symbol") or "").upper() == symbol
+                        and str(item.get("status") or "").upper() in {"OPEN", "PARTIAL"}):
+                    candidate_rows.append(item)
+                    known.add(key)
         active_rows = [
             item for item in candidate_rows
             if str(item.get("symbol") or "").upper() == symbol
@@ -1323,8 +1336,13 @@ class DemoOrderService:
         if not exit_trades or any(trade_side(trade) == entry_side for trade in exit_trades):
             raise OrderRejected("Closing trade evidence is missing or includes unexpected same-direction trades.")
         exit_qty = sum((self._decimal(trade.get("qty"), "closing trade quantity") for trade in exit_trades), Decimal("0"))
-        if abs(exit_qty - aggregate_remaining) > tolerance:
-            raise OrderRejected("Closing trade quantity does not exactly offset aggregate durable remaining exposure.")
+        aggregate_filled = sum((
+            self._decimal(item.get("filled_quantity", 0), "durable filled quantity")
+            for item in active_rows
+        ), Decimal("0"))
+        full_close_tolerance = max(Decimal("1e-10"), aggregate_filled * Decimal("1e-8"))
+        if abs(exit_qty - aggregate_filled) > full_close_tolerance:
+            raise OrderRejected("Closing trade quantity does not exactly offset aggregate durable entry quantity from complete exchange history.")
 
         # Record all exchange exits first. The allocator applies FIFO across every
         # same-direction OPEN/PARTIAL lot and rebases each lot atomically.
@@ -1668,6 +1686,24 @@ class DemoOrderService:
                     if expected is None:
                         raise OrderRejected("MULTIPLE_OPEN_RESERVATIONS_HAVE_CONFLICTING_DIRECTIONS_ON_ONE_WAY_SYMBOL.")
                     tolerance = max(Decimal("1e-10"), abs(expected) * Decimal("1e-8"))
+                    row_remaining = self._decimal(
+                        row.get("remaining_quantity", row.get("filled_quantity", 0)),
+                        "durable remaining quantity",
+                    )
+                    if abs(amount) <= tolerance and abs(expected) <= tolerance and row_remaining <= tolerance:
+                        # Exit fills may already be fully allocated while the
+                        # reservation remains OPEN. Verify terminal protections
+                        # and close the FIFO lots from complete exchange history.
+                        await self._reconcile_external_flattened_position(row)
+                        refreshed = self.risk_ledger.get_reservation(key)
+                        if not refreshed or refreshed.get("status") != "CLOSED" or self._decimal(refreshed.get("remaining_quantity", 0), "closed remaining quantity") > tolerance:
+                            raise OrderRejected("Fully allocated flat reservation did not pass the strict close transition.")
+                        reconciled += 1
+                        if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                            manual_reconciled += 1
+                        else:
+                            autonomous_reconciled += 1
+                        continue
                     if abs(amount - expected) > tolerance:
                         if abs(amount) <= tolerance:
                             same_symbol_rows = open_rows_by_symbol.get(str(symbol).upper(), [])

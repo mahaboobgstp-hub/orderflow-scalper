@@ -824,3 +824,56 @@ async def test_get_order_falls_back_to_algo_service_with_only_client_algo_id(mon
     assert result["status"] == "CANCELED"
     assert calls[0][1] == "/fapi/v1/order"
     assert calls[1] == ("algo", None, "protect_take")
+
+
+@pytest.mark.asyncio
+async def test_get_order_falls_back_to_bounded_algo_history_for_terminal_protection(monkeypatch):
+    client = BinanceDemoClient()
+    async def ordinary(method, endpoint, params):
+        raise BinanceDemoError("ordinary order not found")
+
+    async def single_algo(*, symbol, algo_id=None, client_algo_id=None):
+        raise BinanceDemoError("terminal Algo order is not available by direct lookup")
+
+    history_calls = []
+    async def history(*, symbol, start_time_ms, end_time_ms, limit=1000):
+        history_calls.append((symbol, start_time_ms, end_time_ms, limit))
+        return [{
+            "orderId": "987", "clientOrderId": "protect_stop",
+            "symbol": "LTCUSDT", "side": "BUY",
+            "type": "STOP_MARKET", "stopPrice": "35.86",
+            "status": "TRIGGERED", "isAlgoOrder": True,
+        }]
+
+    monkeypatch.setattr(client, "_signed_request", ordinary)
+    monkeypatch.setattr(client, "get_algo_order", single_algo)
+    monkeypatch.setattr(client, "get_all_algo_orders", history)
+
+    result = await client.get_order(symbol="LTCUSDT", client_order_id="protect_stop")
+
+    assert result["isAlgoOrder"] is True
+    assert result["status"] == "TRIGGERED"
+    assert result["orderId"] == "987"
+    assert len(history_calls) == 1
+    assert history_calls[0][0] == "LTCUSDT"
+    assert history_calls[0][3] == 1000
+
+
+@pytest.mark.asyncio
+async def test_get_order_rejects_truncated_algo_history(monkeypatch):
+    client = BinanceDemoClient()
+    async def ordinary(method, endpoint, params):
+        raise BinanceDemoError("ordinary order not found")
+
+    async def single_algo(**kwargs):
+        raise BinanceDemoError("direct Algo lookup failed")
+
+    async def history(**kwargs):
+        return [{"clientOrderId": f"other-{i}"} for i in range(1000)]
+
+    monkeypatch.setattr(client, "_signed_request", ordinary)
+    monkeypatch.setattr(client, "get_algo_order", single_algo)
+    monkeypatch.setattr(client, "get_all_algo_orders", history)
+
+    with pytest.raises(BinanceDemoError, match="truncated"):
+        await client.get_order(symbol="LTCUSDT", client_order_id="protect_stop")
