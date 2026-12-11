@@ -8,6 +8,22 @@ import websockets
 logger = logging.getLogger("orderflow-scalper.binance-user-stream")
 
 
+def _private_stream_reconciliation_is_safe(result: dict) -> bool:
+    """Ignore manual-only historical audit debt, never active-state or autonomous failures."""
+    if result.get("complete") is True:
+        return True
+    return (
+        result.get("active_state_complete") is True
+        and result.get("manual_state_complete") is True
+        and result.get("autonomous_state_complete") is True
+        and result.get("autonomous_historical_breach_audit_complete",
+                       result.get("historical_breach_audit_complete")) is True
+        and not result.get("manual_failures")
+        and not result.get("autonomous_failures")
+        and not result.get("account_state_mismatches")
+    )
+
+
 class BinanceDemoUserDataMonitor:
     """Demo-only private order event stream; every reconnect forces REST reconciliation."""
 
@@ -42,8 +58,8 @@ class BinanceDemoUserDataMonitor:
     async def _reconcile(self, reason: str):
         try:
             result = await self.on_reconcile(reason)
-            if not isinstance(result, dict) or result.get("complete") is not True:
-                raise RuntimeError("REST exchange reconciliation did not complete")
+            if not isinstance(result, dict) or not _private_stream_reconciliation_is_safe(result):
+                raise RuntimeError("REST active/autonomous exchange reconciliation did not complete")
             self.last_error = None
         except Exception as exc:
             self.last_error = type(exc).__name__

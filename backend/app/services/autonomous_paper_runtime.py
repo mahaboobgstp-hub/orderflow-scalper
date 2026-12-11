@@ -74,7 +74,9 @@ class AutonomousPaperRuntime:
                         and not reconciliation.get("account_state_mismatches")
                     )
                 )
-                if reconciliation_safe:
+                stream_monitor = getattr(self, "demo_user_stream_monitor", None)
+                stream_ready = stream_monitor is None or getattr(stream_monitor, "connected", False) is True
+                if reconciliation_safe and stream_ready:
                     readiness = ledger.cooldown_release_readiness()
                     if readiness.get("ready") is True:
                         try:

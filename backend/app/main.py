@@ -576,6 +576,7 @@ async def lifespan(app: FastAPI):
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
+    runtime.demo_user_stream_monitor=app.state.binance_user_data_monitor
     runtime.demo_risk_storage_ready=app.state.demo_risk_storage_ready
     runtime.demo_execution_server_enabled=bool(settings.execution_enabled)
     runtime.demo_risk_reconciliation=app.state.demo_risk_reconciliation
