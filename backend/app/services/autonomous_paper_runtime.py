@@ -60,14 +60,17 @@ class AutonomousPaperRuntime:
         self._stage2_error = None
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
-        """Avoid tearing down healthy combined sockets on every scanner shortlist change."""
+        """Throttle full combined-stream membership rebuilds until incremental SUBSCRIBE exists."""
         now_monotonic = time.monotonic() if now_monotonic is None else float(now_monotonic)
         desired = tuple(sorted(set(symbols)))
         if desired == self._feed_subscription_symbols:
             return False
-        # Apply membership changes immediately; the feeder retains unchanged
-        # symbol streams and only reconfigures affected WebSocket groups.
-        return True
+        if self._last_feed_subscription_refresh_monotonic is None:
+            return True
+        return (
+            now_monotonic - self._last_feed_subscription_refresh_monotonic
+            >= self._feed_subscription_refresh_seconds
+        )
 
     def _demo_risk_status(self):
         ledger = getattr(self, "demo_risk_ledger", None)
