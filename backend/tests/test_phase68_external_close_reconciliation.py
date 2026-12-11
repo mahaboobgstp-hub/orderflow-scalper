@@ -136,12 +136,14 @@ async def test_reconcile_fully_allocated_open_lot_after_restart(tmp_path):
     )
     # Simulate a crash after the authoritative exit was durably allocated but
     # before the OPEN reservation received its strict CLOSED transition.
+    trade = (await client.get_user_trades(symbol="PORTALUSDT"))[1]
     ledger.record_exit_trade(
-        trade_id="2", symbol="PORTALUSDT", closing_side="SELL",
-        quantity=30000, price=0.01117, realized_pnl=15.0,
-        commission=0.05, trade_time_ms=exit_time_ms,
-        history_complete=True, position_side="BOTH",
-        order_id="manual-close-portal", now_ms=now_ms + 5,
+        trade_id=str(trade["id"]), symbol="PORTALUSDT", closing_side="SELL",
+        quantity=float(trade["qty"]), price=float(trade["price"]),
+        realized_pnl=float(trade["realizedPnl"]), commission=float(trade["commission"]),
+        trade_time_ms=int(trade["time"]), history_complete=True,
+        position_side=trade["positionSide"], order_id=str(trade["orderId"]),
+        now_ms=now_ms + 5,
     )
     row = ledger.get_reservation("fully-allocated-open")
     assert row["status"] == "OPEN"
