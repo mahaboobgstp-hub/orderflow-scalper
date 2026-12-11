@@ -1225,7 +1225,7 @@ class SQLiteRiskLedger:
                 raise ReservationRejected("EXIT_SIDE_POSITION_SIDE_MISMATCH")
             mixed = conn.execute(
                 """SELECT 1 FROM risk_reservations r
-                   WHERE r.symbol=? AND r.status IN ('OPEN','PARTIAL')
+                   WHERE r.symbol=? AND r.status IN ('OPEN','PARTIAL','CLOSED')
                      AND r.side<>? AND r.filled_quantity-
                        COALESCE((SELECT SUM(a.quantity) FROM risk_exit_allocations a
                          WHERE a.idempotency_key=r.idempotency_key),0)>1e-12
@@ -1240,7 +1240,7 @@ class SQLiteRiskLedger:
                    r.filled_quantity-COALESCE((SELECT SUM(a.quantity) FROM risk_exit_allocations a
                      WHERE a.idempotency_key=r.idempotency_key),0) AS remaining_quantity
                    FROM risk_reservations r
-                   WHERE r.symbol=? AND r.side=? AND r.status IN ('OPEN','PARTIAL')
+                   WHERE r.symbol=? AND r.side=? AND r.status IN ('OPEN','PARTIAL','CLOSED')
                    ORDER BY r.created_ms ASC,r.idempotency_key ASC""",
                 (symbol, expected_entry_side),
             ).fetchall()
@@ -1273,7 +1273,7 @@ class SQLiteRiskLedger:
                 (symbol,),
             )
             all_lots = conn.execute(
-                "SELECT * FROM risk_reservations WHERE symbol=? AND side=? AND status IN ('OPEN','PARTIAL') ORDER BY created_ms ASC,idempotency_key ASC",
+                "SELECT * FROM risk_reservations WHERE symbol=? AND side=? AND status IN ('OPEN','PARTIAL','CLOSED') ORDER BY created_ms ASC,idempotency_key ASC",
                 (symbol, expected_entry_side),
             ).fetchall()
             remaining_by_key = {lot["idempotency_key"]: float(lot["filled_quantity"]) for lot in all_lots}
@@ -1492,9 +1492,14 @@ class SQLiteRiskLedger:
                      SELECT idempotency_key,SUM(quantity) AS allocated_quantity
                      FROM risk_exit_allocations GROUP BY idempotency_key
                    ) x ON x.idempotency_key=r.idempotency_key
-                   WHERE r.status IN ('OPEN','PARTIAL','CLOSED')
-                     AND r.filled_quantity-COALESCE(x.allocated_quantity,0)>
-                         MAX(1e-10,r.filled_quantity*1e-8)
+                   WHERE (
+                     (r.status IN ('OPEN','PARTIAL')
+                       AND r.filled_quantity-COALESCE(x.allocated_quantity,0)>
+                           MAX(1e-10,r.filled_quantity*1e-8))
+                     OR (r.status='CLOSED'
+                       AND COALESCE(r.remaining_quantity,0)>
+                           MAX(1e-10,r.filled_quantity*1e-8))
+                   )
                    ORDER BY r.created_ms,r.idempotency_key"""
             ).fetchall()
         return [dict(row) for row in rows]
