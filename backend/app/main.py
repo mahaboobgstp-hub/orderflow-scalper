@@ -385,15 +385,25 @@ async def lifespan(app: FastAPI):
                 app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
-            if result.get("complete") is not True:
+            # Manual Demo reservations are reconciled per order. A manual-only
+            # discrepancy keeps that reservation unresolved and the overall
+            # result incomplete, but must not halt autonomous execution globally.
+            if (result.get("autonomous_state_complete") is False
+                    or result.get("historical_breach_audit_complete") is False):
                 app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
             return result
         except Exception:
             app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_FAILED")
             raise
+    async def process_private_order_event(event: dict):
+        # Private events only wake the service. Entry and reduce-side fills are
+        # reconciled from authoritative Binance Demo REST order/trade history.
+        return await app.state.demo_order_service.process_private_order_event(event)
+
     app.state.binance_user_data_monitor = BinanceDemoUserDataMonitor(
         client=app.state.demo_order_service.client,
         on_reconcile=reconcile_after_private_event,
+        on_event=process_private_order_event,
     )
     app.state.phase6_risk_engine=Phase6RiskEngine(ledger=app.state.demo_risk_ledger)
     # Reconcile exchange-side state only through the strict Binance Demo client.

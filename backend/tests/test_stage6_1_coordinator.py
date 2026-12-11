@@ -277,8 +277,10 @@ async def test_restart_reconciles_manually_closed_demo_position_from_complete_tr
 
         async def get_user_trades(self, **kwargs):
             return [
-                {"orderId": 501, "buyer": True, "qty": "0.01", "realizedPnl": "0", "commission": "0.04"},
-                {"orderId": 502, "buyer": False, "qty": "0.01", "realizedPnl": "1.5", "commission": "0.04"},
+                {"id": 5011, "orderId": 501, "buyer": True, "qty": "0.01", "price": "100000",
+                 "time": now_ms + 2, "positionSide": "BOTH", "realizedPnl": "0", "commission": "0.04"},
+                {"id": 5021, "orderId": 502, "buyer": False, "qty": "0.01", "price": "100150",
+                 "time": now_ms + 10, "positionSide": "BOTH", "realizedPnl": "1.5", "commission": "0.04"},
             ]
 
     ledger = SQLiteRiskLedger(str(tmp_path / "manual-close-reconcile.sqlite3"))
@@ -318,8 +320,10 @@ async def test_restart_does_not_close_external_position_without_exact_offsetting
 
         async def get_user_trades(self, **kwargs):
             return [
-                {"orderId": 501, "buyer": True, "qty": "0.01", "realizedPnl": "0", "commission": "0.04"},
-                {"orderId": 502, "buyer": False, "qty": "0.009", "realizedPnl": "1.5", "commission": "0.04"},
+                {"id": 6011, "orderId": 501, "buyer": True, "qty": "0.01", "price": "100000",
+                 "time": now_ms + 2, "positionSide": "BOTH", "realizedPnl": "0", "commission": "0.04"},
+                {"id": 6021, "orderId": 502, "buyer": False, "qty": "0.009", "price": "100150",
+                 "time": now_ms + 10, "positionSide": "BOTH", "realizedPnl": "1.5", "commission": "0.04"},
             ]
 
     ledger = SQLiteRiskLedger(str(tmp_path / "manual-close-incomplete.sqlite3"))
@@ -1030,3 +1034,30 @@ def test_post_fill_stop_rebase_rechecks_risk_and_halts_on_breach(tmp_path):
     assert reservation["risk_cash"] > reservation["max_risk_per_trade_cash"]
     assert reservation["risk_breach_reason"]
     assert ledger.kill_switch_status()["active"] is True
+
+@pytest.mark.asyncio
+async def test_restart_reconciliation_empty_ledger_and_clean_exchange_is_complete(tmp_path, caplog):
+    class CleanEmptyAccountClient:
+        api_key = "demo-test-key"
+        api_secret = "demo-test-secret"
+
+        async def get_position_risk(self, **kwargs):
+            return []
+
+        async def get_all_open_orders(self):
+            return []
+
+    ledger = SQLiteRiskLedger(str(tmp_path / "empty-clean-account.sqlite3"))
+    service = DemoOrderService(client=CleanEmptyAccountClient(), risk_ledger=ledger)
+    caplog.set_level("INFO")
+
+    result = await service.reconcile_persisted_state()
+
+    assert result["complete"] is True, result
+    assert result["active_positions_or_reservations"] == 0
+    assert result["failures"] == []
+    assert result["autonomous_failures"] == []
+    assert result["historical_breach_read_error"] is None
+    assert result["historical_resolution_read_error"] is None
+    assert "Binance Demo REST reconciliation result" in caplog.text
+

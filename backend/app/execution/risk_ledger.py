@@ -8,6 +8,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 import math
+import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -117,12 +119,12 @@ class SQLiteRiskLedger:
     def _active_totals(row) -> tuple[float, float]:
         status = row["status"]
         if status == "OPEN":
-            return float(row["filled_notional"]), float(row["filled_risk_cash"])
+            return float(row["remaining_notional"]), float(row["remaining_risk_cash"])
         if status in ("PARTIAL", "UNKNOWN") and float(row["filled_quantity"]) > 0:
-            remaining = max(0.0, float(row["quantity"]) - float(row["filled_quantity"]))
-            remaining_notional = remaining * float(row["entry_price"])
-            remaining_risk = remaining * abs(float(row["entry_price"]) - float(row["stop_loss_price"])) + remaining * (float(row["entry_price"]) + float(row["stop_loss_price"])) * float(row["fee_rate"])
-            return float(row["filled_notional"]) + remaining_notional, float(row["filled_risk_cash"]) + remaining_risk
+            unfilled = max(0.0, float(row["quantity"]) - float(row["filled_quantity"]))
+            unfilled_notional = unfilled * float(row["entry_price"])
+            unfilled_risk = unfilled * abs(float(row["entry_price"]) - float(row["stop_loss_price"])) + unfilled * (float(row["entry_price"]) + float(row["stop_loss_price"])) * float(row["fee_rate"])
+            return float(row["remaining_notional"]) + unfilled_notional, float(row["remaining_risk_cash"]) + unfilled_risk
         return float(row["notional"]), float(row["risk_cash"])
 
     def _initialize(self) -> None:
@@ -170,6 +172,34 @@ class SQLiteRiskLedger:
                     notional REAL NOT NULL,
                     risk_cash REAL NOT NULL,
                     created_ms INTEGER NOT NULL,
+                    FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
+                );
+                CREATE TABLE IF NOT EXISTS risk_exit_fill_events (
+                    trade_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    closing_side TEXT NOT NULL CHECK(closing_side IN ('BUY','SELL')),
+                    position_side TEXT NOT NULL,
+                    quantity REAL NOT NULL CHECK(quantity > 0),
+                    price REAL NOT NULL CHECK(price > 0),
+                    realized_pnl REAL NOT NULL,
+                    commission REAL NOT NULL CHECK(commission >= 0),
+                    trade_time_ms INTEGER NOT NULL,
+                    order_id TEXT,
+                    client_order_id TEXT,
+                    payload_hash TEXT NOT NULL,
+                    created_ms INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS risk_exit_allocations (
+                    trade_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    allocation_sequence INTEGER NOT NULL,
+                    quantity REAL NOT NULL CHECK(quantity > 0),
+                    realized_pnl REAL NOT NULL,
+                    commission REAL NOT NULL CHECK(commission >= 0),
+                    created_ms INTEGER NOT NULL,
+                    PRIMARY KEY(trade_id,idempotency_key),
+                    UNIQUE(trade_id,allocation_sequence),
+                    FOREIGN KEY(trade_id) REFERENCES risk_exit_fill_events(trade_id),
                     FOREIGN KEY(idempotency_key) REFERENCES risk_reservations(idempotency_key)
                 );
                 CREATE TABLE IF NOT EXISTS risk_reconciliation_events (
@@ -249,7 +279,7 @@ class SQLiteRiskLedger:
                 if absent:
                     missing[table] = sorted(absent)
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if version > 6:
+            if version > 7:
                 raise RiskLedgerError(f"Risk ledger schema version {version} is newer than this code; fail closed.")
             if missing:
                 conn.execute("UPDATE risk_control_state SET kill_switch_active=1,kill_switch_reason='SCHEMA_MIGRATION_REQUIRED',updated_ms=? WHERE singleton_id=1",(self._now_ms(),))
@@ -265,7 +295,23 @@ class SQLiteRiskLedger:
                 conn.execute("UPDATE risk_reservations SET submission_started=1 WHERE submission_started IS NULL")
             if "submission_started_ms" not in reservation_columns:
                 conn.execute("ALTER TABLE risk_reservations ADD COLUMN submission_started_ms INTEGER")
-            conn.execute("PRAGMA user_version=6")
+            if "remaining_quantity" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN remaining_quantity REAL NOT NULL DEFAULT 0")
+            if "remaining_notional" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN remaining_notional REAL NOT NULL DEFAULT 0")
+            if "remaining_risk_cash" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN remaining_risk_cash REAL NOT NULL DEFAULT 0")
+            # Backfill legacy filled positions exactly once; subsequent exit
+            # allocations update these durable remaining values transactionally.
+            conn.execute("""
+                UPDATE risk_reservations
+                SET remaining_quantity=filled_quantity,
+                    remaining_notional=filled_notional,
+                    remaining_risk_cash=filled_risk_cash
+                WHERE remaining_quantity=0 AND remaining_notional=0 AND remaining_risk_cash=0
+                  AND filled_quantity>0
+            """)
+            conn.execute("PRAGMA user_version=7")
 
     @staticmethod
     def _utc_day_start_ms(now_ms: int) -> int:
@@ -375,11 +421,16 @@ class SQLiteRiskLedger:
             active = conn.execute(
                 "SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
             ).fetchall()
-            if any(row["symbol"] == sym for row in active):
+            same_symbol_active = [row for row in active if row["symbol"] == sym]
+            # One-way exchange positions may be built from multiple entries only
+            # in the same direction. Opposing reservations remain prohibited.
+            if any(row["side"] != direction for row in same_symbol_active):
                 conn.rollback()
-                raise ReservationRejected("DUPLICATE_SYMBOL_ACTIVE_RESERVATION")
+                raise ReservationRejected("CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL")
             cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
-            if cooldown_ms > 0:
+            # Cooldown applies to a new position after the prior one is released/
+            # closed, not to an add-on belonging to the existing same-side net position.
+            if cooldown_ms > 0 and not same_symbol_active:
                 recent_entry = conn.execute(
                     "SELECT MAX(created_ms) FROM risk_reservations WHERE symbol=? AND status!='RELEASED'",
                     (sym,),
@@ -400,13 +451,17 @@ class SQLiteRiskLedger:
             active_notional = sum(self._active_totals(row)[0] for row in active)
             active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
+            same_symbol_notional = sum(self._active_totals(row)[0] for row in same_symbol_active)
+            if same_symbol_notional + exposure > single_notional_limit:
+                conn.rollback()
+                raise ReservationRejected("AGGREGATE_SYMBOL_NOTIONAL_LIMIT_EXCEEDED")
             if active_notional + exposure > total_exposure_limit:
                 conn.rollback()
                 raise ReservationRejected("TOTAL_EXPOSURE_LIMIT_EXCEEDED")
             if active_risk + risk > open_risk_limit:
                 conn.rollback()
                 raise ReservationRejected("TOTAL_OPEN_RISK_LIMIT_EXCEEDED")
-            if len(active_symbols) + 1 > limits.max_open_positions:
+            if len(active_symbols | {sym}) > limits.max_open_positions:
                 conn.rollback()
                 raise ReservationRejected("MAX_OPEN_POSITIONS_REACHED")
 
@@ -588,7 +643,11 @@ class SQLiteRiskLedger:
             conn.execute("INSERT INTO risk_fill_events(fill_id,idempotency_key,quantity,notional,risk_cash,created_ms) VALUES(?,?,?,?,?,?)",(fill_key,key,fill_qty,fill_notional,fill_risk,ts))
             conn.execute(
                 """UPDATE risk_reservations
-                SET filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,updated_ms=?,
+                SET filled_quantity=?,filled_notional=?,filled_risk_cash=?,
+                    remaining_quantity=remaining_quantity+?,
+                    remaining_notional=remaining_notional+?,
+                    remaining_risk_cash=remaining_risk_cash+?,
+                    status=?,updated_ms=?,
                     quantity=CASE WHEN ? THEN ? ELSE quantity END,
                     entry_price=CASE WHEN ? THEN ? ELSE entry_price END,
                     notional=CASE WHEN ? THEN ? ELSE notional END,
@@ -596,7 +655,8 @@ class SQLiteRiskLedger:
                     exchange_order_id=COALESCE(?,exchange_order_id)
                 WHERE idempotency_key=?""",
                 (
-                    total_qty,total_notional,total_risk,new_status,ts,
+                    total_qty,total_notional,total_risk,fill_qty,fill_notional,fill_risk,
+                    new_status,ts,
                     is_complete,total_qty,is_complete,total_notional/total_qty,
                     is_complete,total_notional,is_complete,total_risk,
                     order_id,key,
@@ -1053,7 +1113,7 @@ class SQLiteRiskLedger:
             raise ReservationRejected("A 1-128 character protection reconciliation ID is required.")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}",client_id):
             raise ReservationRejected("A valid protective client order ID is required for reconciliation.")
-        if status not in {"NEW","ACTIVE","WORKING","CANCELED","EXPIRED","REJECTED","FILLED"}:
+        if status not in {"NEW","ACTIVE","WORKING","CANCELED","EXPIRED","REJECTED","FILLED","TRIGGERED"}:
             raise ReservationRejected("PROTECTIVE_RECONCILIATION_REQUIRES_KNOWN_EXCHANGE_STATUS")
         ts=int(now_ms if now_ms is not None else self._now_ms())
         with self._connection() as conn:
@@ -1076,7 +1136,7 @@ class SQLiteRiskLedger:
                 if same:
                     return dict(row)
                 raise ReservationRejected("PROTECTION_RECONCILIATION_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
-            new_state={"NEW":"CONFIRMED","ACTIVE":"CONFIRMED","WORKING":"CONFIRMED","CANCELED":"CANCELED","EXPIRED":"CANCELED","REJECTED":"FAILED","FILLED":"TRIGGERED"}[status]
+            new_state={"NEW":"CONFIRMED","ACTIVE":"CONFIRMED","WORKING":"CONFIRMED","CANCELED":"CANCELED","EXPIRED":"CANCELED","REJECTED":"FAILED","FILLED":"TRIGGERED","TRIGGERED":"TRIGGERED"}[status]
             if row["status"] not in {"PLANNED","SUBMITTED","UNKNOWN","CONFIRMED"}:
                 conn.rollback()
                 raise ReservationRejected("INVALID_PROTECTION_RECONCILIATION_TRANSITION")
@@ -1100,7 +1160,199 @@ class SQLiteRiskLedger:
         protected=by_role.get("STOP_LOSS")=="CONFIRMED" and by_role.get("TAKE_PROFIT")=="CONFIRMED"
         return {"idempotency_key":key,"position_status":row["status"],"protected":protected,"orders":items,"missing_roles":[role for role in ("STOP_LOSS","TAKE_PROFIT") if role not in by_role]}
 
-    def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None) -> dict[str, Any]:
+    def record_exit_trade(self, *, trade_id: str, symbol: str, closing_side: str,
+                          quantity: float, price: float, realized_pnl: float,
+                          commission: float, trade_time_ms: int, history_complete: bool,
+                          position_side: str = "BOTH", order_id: str | None = None,
+                          client_order_id: str | None = None, now_ms: int | None = None) -> dict[str, Any]:
+        """Persist one authoritative reduce-side trade and allocate it FIFO exactly once.
+
+        Callers must set history_complete only after obtaining an untruncated,
+        authoritative exchange trade-history page set for the reconciliation window.
+        """
+        if history_complete is not True:
+            raise ReservationRejected("EXIT_TRADE_HISTORY_INCOMPLETE")
+        trade_id = str(trade_id).strip()
+        symbol = str(symbol).upper().strip()
+        closing_side = str(closing_side).upper().strip()
+        position_side = str(position_side).upper().strip()
+        if not trade_id or len(trade_id) > 128 or not symbol or closing_side not in ("BUY", "SELL"):
+            raise ReservationRejected("INVALID_EXIT_TRADE_IDENTITY")
+        q = _finite_positive(quantity, "exit quantity")
+        px = _finite_positive(price, "exit price")
+        pnl = float(realized_pnl)
+        fee = _finite_positive(commission, "commission", allow_zero=True)
+        if isinstance(realized_pnl, bool) or not math.isfinite(pnl):
+            raise ReservationRejected("exit realized PnL must be finite")
+        ts = int(now_ms if now_ms is not None else self._now_ms())
+        canonical = {
+            "trade_id": trade_id, "symbol": symbol, "closing_side": closing_side,
+            "position_side": position_side, "quantity": q, "price": px,
+            "realized_pnl": pnl, "commission": fee, "trade_time_ms": int(trade_time_ms),
+            "order_id": order_id, "client_order_id": client_order_id,
+        }
+        payload_hash = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("SELECT payload_hash FROM risk_exit_fill_events WHERE trade_id=?", (trade_id,)).fetchone()
+            if existing:
+                if existing["payload_hash"] != payload_hash:
+                    conn.rollback()
+                    raise ReservationRejected("EXIT_TRADE_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
+                allocations = conn.execute("SELECT * FROM risk_exit_allocations WHERE trade_id=? ORDER BY allocation_sequence", (trade_id,)).fetchall()
+                keys = [item["idempotency_key"] for item in allocations]
+                rebased = []
+                if keys:
+                    # Fetch each allocation target with a bound parameter.
+                    # This avoids constructing SQL from even internally generated
+                    # placeholder text and keeps every key parameterized.
+                    for key in keys:
+                        item = conn.execute(
+                            "SELECT idempotency_key,filled_quantity,remaining_quantity,remaining_notional,remaining_risk_cash FROM risk_reservations WHERE idempotency_key=?",
+                            (key,),
+                        ).fetchone()
+                        if item is not None:
+                            rebased.append(dict(item))
+                conn.rollback()
+                return {"trade_id": trade_id, "allocations": [dict(x) for x in allocations],
+                        "rebased_reservations": rebased, "idempotent_replay": True}
+            if position_side not in ("BOTH", "LONG", "SHORT"):
+                conn.rollback()
+                raise ReservationRejected("AMBIGUOUS_EXIT_POSITION_SIDE")
+            expected_entry_side = "BUY" if closing_side == "SELL" else "SELL"
+            if position_side == "LONG" and expected_entry_side != "BUY" or position_side == "SHORT" and expected_entry_side != "SELL":
+                conn.rollback()
+                raise ReservationRejected("EXIT_SIDE_POSITION_SIDE_MISMATCH")
+            mixed = conn.execute(
+                """SELECT 1 FROM risk_reservations r
+                   WHERE r.symbol=? AND r.status IN ('OPEN','PARTIAL','CLOSED')
+                     AND r.side<>? AND r.filled_quantity-
+                       COALESCE((SELECT SUM(a.quantity) FROM risk_exit_allocations a
+                         WHERE a.idempotency_key=r.idempotency_key),0)>1e-12
+                   LIMIT 1""",
+                (symbol, expected_entry_side),
+            ).fetchone()
+            if mixed:
+                conn.rollback()
+                raise ReservationRejected("MIXED_DIRECTION_EXIT_LOTS")
+            lots = conn.execute(
+                """SELECT r.*,
+                   r.filled_quantity-COALESCE((SELECT SUM(a.quantity) FROM risk_exit_allocations a
+                     WHERE a.idempotency_key=r.idempotency_key),0) AS remaining_quantity
+                   FROM risk_reservations r
+                   WHERE r.symbol=? AND r.side=? AND r.status IN ('OPEN','PARTIAL','CLOSED')
+                   ORDER BY r.created_ms ASC,r.idempotency_key ASC""",
+                (symbol, expected_entry_side),
+            ).fetchall()
+            if not lots:
+                conn.rollback()
+                raise ReservationRejected("NO_MATCHING_OPEN_ENTRY_LOTS")
+            if any(float(x["remaining_quantity"]) < -1e-10 for x in lots):
+                conn.rollback()
+                raise ReservationRejected("EXIT_ALLOCATION_LEDGER_OVERALLOCATED")
+            if any(x["side"] != lots[0]["side"] for x in lots):
+                conn.rollback()
+                raise ReservationRejected("MIXED_DIRECTION_EXIT_LOTS")
+            total_remaining = sum(max(0.0, float(x["remaining_quantity"])) for x in lots)
+            tol = max(1e-12, q * 1e-9)
+            if q > total_remaining + tol:
+                conn.rollback()
+                raise ReservationRejected("EXIT_EXCEEDS_REMAINING_ENTRY_QUANTITY")
+            conn.execute(
+                """INSERT INTO risk_exit_fill_events
+                   (trade_id,symbol,closing_side,position_side,quantity,price,realized_pnl,commission,
+                    trade_time_ms,order_id,client_order_id,payload_hash,created_ms)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (trade_id,symbol,closing_side,position_side,q,px,pnl,fee,int(trade_time_ms),
+                 order_id,client_order_id,payload_hash,ts),
+            )
+            # Rebuild the symbol's allocation ledger in exchange trade-time order.
+            # This makes delayed/reordered event delivery converge to one FIFO result.
+            conn.execute(
+                "DELETE FROM risk_exit_allocations WHERE trade_id IN (SELECT trade_id FROM risk_exit_fill_events WHERE symbol=?)",
+                (symbol,),
+            )
+            all_lots = conn.execute(
+                "SELECT * FROM risk_reservations WHERE symbol=? AND side=? AND status IN ('OPEN','PARTIAL','CLOSED') ORDER BY created_ms ASC,idempotency_key ASC",
+                (symbol, expected_entry_side),
+            ).fetchall()
+            remaining_by_key = {lot["idempotency_key"]: float(lot["filled_quantity"]) for lot in all_lots}
+            all_events = conn.execute(
+                "SELECT * FROM risk_exit_fill_events WHERE symbol=? ORDER BY trade_time_ms ASC,trade_id ASC",
+                (symbol,),
+            ).fetchall()
+            for event in all_events:
+                event_remaining = float(event["quantity"])
+                event_allocations = []
+                for lot in all_lots:
+                    key = lot["idempotency_key"]
+                    available = remaining_by_key[key]
+                    if available <= tol or event_remaining <= tol:
+                        continue
+                    take = min(available, event_remaining)
+                    ratio = take / float(event["quantity"])
+                    allocation_pnl = float(event["realized_pnl"]) * ratio
+                    allocation_fee = float(event["commission"]) * ratio
+                    conn.execute(
+                        """INSERT INTO risk_exit_allocations
+                           (trade_id,idempotency_key,allocation_sequence,quantity,realized_pnl,commission,created_ms)
+                           VALUES (?,?,?,?,?,?,?)""",
+                        (event["trade_id"],key,len(event_allocations),take,allocation_pnl,allocation_fee,ts),
+                    )
+                    event_allocations.append({"trade_id":event["trade_id"],"idempotency_key":key,
+                                              "allocation_sequence":len(event_allocations),"quantity":take,
+                                              "realized_pnl":allocation_pnl,"commission":allocation_fee})
+                    remaining_by_key[key] -= take
+                    event_remaining -= take
+                if event_remaining > tol:
+                    raise ReservationRejected("EXIT_ALLOCATION_INCOMPLETE")
+            # Rebase every affected reservation from the rebuilt allocation ledger
+            # in this same transaction. Original fill totals remain immutable.
+            rebased = []
+            for lot in all_lots:
+                key = lot["idempotency_key"]
+                exited = conn.execute(
+                    "SELECT COALESCE(SUM(quantity),0) FROM risk_exit_allocations WHERE idempotency_key=?",
+                    (key,),
+                ).fetchone()[0]
+                remaining_qty = max(0.0, float(lot["filled_quantity"]) - float(exited))
+                entry_px = float(lot["filled_notional"]) / float(lot["filled_quantity"])
+                remaining_notional = remaining_qty * entry_px
+                remaining_risk = (
+                    remaining_qty * abs(entry_px - float(lot["stop_loss_price"]))
+                    + remaining_qty * (entry_px + float(lot["stop_loss_price"])) * float(lot["fee_rate"])
+                )
+                conn.execute(
+                    """UPDATE risk_reservations
+                       SET remaining_quantity=?,remaining_notional=?,remaining_risk_cash=?,updated_ms=?
+                       WHERE idempotency_key=?""",
+                    (remaining_qty, remaining_notional, remaining_risk, ts, key),
+                )
+                rebased.append({
+                    "idempotency_key": key,
+                    "original_filled_quantity": float(lot["filled_quantity"]),
+                    "remaining_quantity": remaining_qty,
+                    "remaining_notional": remaining_notional,
+                    "remaining_risk_cash": remaining_risk,
+                })
+            allocated = conn.execute(
+                "SELECT * FROM risk_exit_allocations WHERE trade_id=? ORDER BY allocation_sequence",
+                (trade_id,),
+            ).fetchall()
+            allocated = [dict(x) for x in allocated]
+            conn.commit()
+            return {"trade_id":trade_id,"allocations":allocated,"rebased_reservations":rebased,
+                    "idempotent_replay":False,"allocated_quantity":sum(x["quantity"] for x in allocated)}
+
+    def get_exit_allocations(self, trade_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connection() as conn:
+            if trade_id is None:
+                rows = conn.execute("SELECT * FROM risk_exit_allocations ORDER BY created_ms,trade_id,allocation_sequence").fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM risk_exit_allocations WHERE trade_id=? ORDER BY allocation_sequence",(trade_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def record_close(self, key: str, *, net_pnl: float, now_ms: int | None = None, require_exit_allocations: bool = False) -> dict[str, Any]:
         try:
             pnl = float(net_pnl)
         except (TypeError, ValueError, OverflowError) as exc:
@@ -1111,9 +1363,44 @@ class SQLiteRiskLedger:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
-            if row is None or row["status"] != "OPEN":
+            if row is None:
+                conn.rollback()
+                raise ReservationRejected("UNKNOWN_RESERVATION_KEY")
+            # Delayed/duplicate exit notifications may replay after the first
+            # confirmed close. Treat an identical close as an idempotent replay;
+            # never insert a second closed-trade row or apply P&L twice.
+            if row["status"] == "CLOSED":
+                previous = conn.execute(
+                    "SELECT net_pnl,closed_ms FROM risk_closed_trades WHERE idempotency_key=?",
+                    (key,),
+                ).fetchone()
+                if previous is not None and math.isclose(float(previous["net_pnl"]), pnl, rel_tol=1e-12, abs_tol=1e-10):
+                    conn.rollback()
+                    return {"idempotency_key": key, "symbol": row["symbol"],
+                            "net_pnl": float(previous["net_pnl"]), "closed_ms": int(previous["closed_ms"]),
+                            "status": "CLOSED", "idempotent_replay": True,
+                            "risk_halt": False, "risk_halt_reasons": []}
+                conn.rollback()
+                raise ReservationRejected("CLOSED_RESERVATION_REPLAY_HAS_DIFFERENT_PNL")
+            if row["status"] != "OPEN":
                 conn.rollback()
                 raise ReservationRejected("ONLY_CONFIRMED_OPEN_RESERVATIONS_CAN_CLOSE")
+            if require_exit_allocations:
+                remaining_qty = float(row["remaining_quantity"] if "remaining_quantity" in row.keys() else row["filled_quantity"])
+                remaining_risk = float(row["remaining_risk_cash"] if "remaining_risk_cash" in row.keys() else row["filled_risk_cash"])
+                tolerance = max(1e-10, float(row["filled_quantity"]) * 1e-8)
+                if remaining_qty > tolerance or remaining_risk > tolerance:
+                    conn.rollback()
+                    raise ReservationRejected("POSITION_CLOSE_REQUIRES_ZERO_REMAINING_QUANTITY_AND_RISK")
+                allocated = conn.execute(
+                    "SELECT COALESCE(SUM(quantity),0) FROM risk_exit_allocations WHERE idempotency_key=?",
+                    (key,),
+                ).fetchone()[0] if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='risk_exit_allocations'"
+                ).fetchone() else 0.0
+                if abs(float(row["filled_quantity"]) - float(allocated)) > tolerance:
+                    conn.rollback()
+                    raise ReservationRejected("POSITION_CLOSE_REQUIRES_COMPLETE_DURABLE_EXIT_ALLOCATIONS")
             active_protection=conn.execute("SELECT role,status FROM risk_protective_orders WHERE idempotency_key=? AND status IN ('PLANNED','SUBMITTED','CONFIRMED','UNKNOWN')",(key,)).fetchall()
             if active_protection:
                 conn.rollback()
@@ -1193,6 +1480,28 @@ class SQLiteRiskLedger:
     def get_open_positions(self) -> list[dict[str, Any]]:
         with self._connection() as conn:
             rows=conn.execute("SELECT * FROM risk_reservations WHERE status='OPEN' ORDER BY created_ms,idempotency_key").fetchall()
+        return [dict(row) for row in rows]
+
+    def get_exit_recovery_positions(self) -> list[dict[str, Any]]:
+        """Return lots with filled quantity not yet represented by durable exit allocations."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT r.*, COALESCE(x.allocated_quantity,0) AS allocated_exit_quantity
+                   FROM risk_reservations r
+                   LEFT JOIN (
+                     SELECT idempotency_key,SUM(quantity) AS allocated_quantity
+                     FROM risk_exit_allocations GROUP BY idempotency_key
+                   ) x ON x.idempotency_key=r.idempotency_key
+                   WHERE (
+                     (r.status IN ('OPEN','PARTIAL')
+                       AND r.filled_quantity-COALESCE(x.allocated_quantity,0)>
+                           MAX(1e-10,r.filled_quantity*1e-8))
+                     OR (r.status='CLOSED'
+                       AND COALESCE(r.remaining_quantity,0)>
+                           MAX(1e-10,r.filled_quantity*1e-8))
+                   )
+                   ORDER BY r.created_ms,r.idempotency_key"""
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def list_historical_risk_breaches(self) -> list[dict[str, Any]]:

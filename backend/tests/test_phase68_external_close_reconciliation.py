@@ -23,11 +23,13 @@ class FlatAfterManualCloseDemoClient:
     async def get_user_trades(self, *, symbol, order_id=None, start_time_ms=None, end_time_ms=None, limit=1000):
         return [
             {
-                "id": 1, "orderId": "entry-portal", "qty": "30000",
+                "id": 1, "orderId": "entry-portal", "qty": "30000", "price": "0.01067",
+                "time": int(time.time() * 1000) + 1, "positionSide": "BOTH",
                 "buyer": True, "realizedPnl": "0", "commission": "0.05",
             },
             {
-                "id": 2, "orderId": "manual-close-portal", "qty": "30000",
+                "id": 2, "orderId": "manual-close-portal", "qty": "30000", "price": "0.01117",
+                "time": int(time.time() * 1000) + 2, "positionSide": "BOTH",
                 "buyer": False, "realizedPnl": "15.00", "commission": "0.05",
             },
         ]

@@ -793,3 +793,34 @@ async def test_unknown_reconciliation_still_blocks_nonflat_v3_position_rows(tmp_
     with pytest.raises(OrderRejected, match="non-flat exchange position"):
         await service._resolve_unknown_if_exchange_confirms_absence(row)
     assert ledger.get_reservation("v3-nonflat-unknown")["status"] == "UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_get_order_falls_back_to_algo_service_with_only_client_algo_id(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def ordinary(method, endpoint, params):
+        calls.append(("ordinary", endpoint, params))
+        raise BinanceDemoError("ordinary order not found")
+
+    async def algo(*, symbol, algo_id=None, client_algo_id=None):
+        calls.append(("algo", algo_id, client_algo_id))
+        assert algo_id is None
+        assert client_algo_id == "protect_take"
+        return client._normalize_algo_order({
+            "algoId": 987, "clientAlgoId": "protect_take",
+            "symbol": "ETHUSDT", "side": "SELL",
+            "orderType": "TAKE_PROFIT_MARKET", "triggerPrice": "1462.68",
+            "algoStatus": "CANCELED",
+        })
+
+    monkeypatch.setattr(client, "_signed_request", ordinary)
+    monkeypatch.setattr(client, "get_algo_order", algo)
+
+    result = await client.get_order(symbol="ETHUSDT", client_order_id="protect_take")
+
+    assert result["isAlgoOrder"] is True
+    assert result["status"] == "CANCELED"
+    assert calls[0][1] == "/fapi/v1/order"
+    assert calls[1] == ("algo", None, "protect_take")

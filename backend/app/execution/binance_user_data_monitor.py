@@ -11,9 +11,10 @@ logger = logging.getLogger("orderflow-scalper.binance-user-stream")
 class BinanceDemoUserDataMonitor:
     """Demo-only private order event stream; every reconnect forces REST reconciliation."""
 
-    def __init__(self, *, client, on_reconcile, reconnect_delay: float = 3.0):
+    def __init__(self, *, client, on_reconcile, on_event=None, reconnect_delay: float = 3.0):
         self.client = client
         self.on_reconcile = on_reconcile
+        self.on_event = on_event
         self.reconnect_delay = max(1.0, min(30.0, float(reconnect_delay)))
         self._stop = asyncio.Event()
         self._task = None
@@ -52,6 +53,24 @@ class BinanceDemoUserDataMonitor:
             finally:
                 raise
 
+    async def _handle_event(self, event: dict):
+        if not isinstance(event, dict):
+            return
+        event_type = str(event.get("e") or "")
+        self.last_event = {"event": event_type, "event_time": event.get("E")}
+        logger.info(
+            "Binance Demo private user-stream event received: event=%s event_time=%s",
+            event_type or "UNKNOWN",
+            event.get("E"),
+        )
+        if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
+            # Process the entry event first. The callback must fetch authoritative
+            # REST order/trade data; the WebSocket message itself is never booked.
+            await self.on_event(event)
+        if event_type in {"ORDER_TRADE_UPDATE", "ALGO_UPDATE", "ACCOUNT_UPDATE",
+                          "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"}:
+            await self._reconcile("USER_STREAM_" + event_type)
+
     async def run(self):
         while not self._stop.is_set():
             try:
@@ -61,8 +80,10 @@ class BinanceDemoUserDataMonitor:
                 parsed = urlparse(url)
                 if parsed.scheme != "wss" or parsed.hostname != "demo-fstream.binance.com":
                     raise RuntimeError("Unsafe Binance Demo user-stream host")
-                self.connected = True
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20, close_timeout=5) as socket:
+                    self.connected = True
+                    self.last_error = None
+                    logger.info("Binance Demo private user stream connected after successful REST reconciliation")
                     keepalive = asyncio.create_task(self._keepalive())
                     try:
                         async for raw in socket:
@@ -71,10 +92,8 @@ class BinanceDemoUserDataMonitor:
                             event = json.loads(raw)
                             if not isinstance(event, dict):
                                 continue
+                            await self._handle_event(event)
                             event_type = str(event.get("e") or "")
-                            self.last_event = {"event": event_type, "event_time": event.get("E")}
-                            if event_type in {"ORDER_TRADE_UPDATE", "ALGO_UPDATE", "ACCOUNT_UPDATE", "CONDITIONAL_ORDER_TRIGGER_REJECT", "listenKeyExpired"}:
-                                await self._reconcile("USER_STREAM_" + event_type)
                             if event_type == "listenKeyExpired":
                                 break
                         if not self._stop.is_set():
@@ -112,4 +131,5 @@ class BinanceDemoUserDataMonitor:
             "last_event": self.last_event,
             "last_error": self.last_error,
             "reconciliation_on_connect_and_events": True,
+            "entry_fill_event_processor": self.on_event is not None,
         }

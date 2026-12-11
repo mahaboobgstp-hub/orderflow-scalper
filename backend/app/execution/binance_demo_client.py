@@ -324,10 +324,15 @@ class BinanceDemoClient:
             # Conditional orders moved to Binance Algo Service; try that
             # namespace only after the ordinary-order lookup misses.
             try:
+                # Algo Service accepts exactly one identifier. Prefer the
+                # stable clientAlgoId when available; otherwise use algoId.
                 return await self.get_algo_order(
                     symbol=sym,
-                    algo_id=order_id,
-                    client_algo_id=client_order_id,
+                    **(
+                        {"client_algo_id": client_order_id}
+                        if client_order_id is not None
+                        else {"algo_id": order_id}
+                    ),
                 )
             except BinanceDemoError:
                 raise ordinary_error

@@ -29,10 +29,14 @@ class PostgresRiskLedger:
         self.key = key if key is not None else (
             os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
         )
+        self.schema = os.getenv("SUPABASE_DB_SCHEMA", "public").strip()
+        if not self.schema or not self.schema.replace("_", "").isalnum() or self.schema[0].isdigit():
+            raise PostgresRiskLedgerError("SUPABASE_DB_SCHEMA must be a simple PostgreSQL schema identifier.")
         self.timeout = timeout
         if not self.url or not self._is_server_credential(self.key):
             raise PostgresRiskLedgerError("A verified server-side Supabase service-role credential is required.")
-        self._headers = {"apikey": self.key, "Content-Type": "application/json"}
+        self._headers = {"apikey": self.key, "Content-Type": "application/json",
+                         "Accept-Profile": self.schema, "Content-Profile": self.schema}
         if not self.key.startswith("sb_secret_"):
             self._headers["Authorization"] = f"Bearer {self.key}"
         self._client = client or httpx.Client(timeout=timeout, headers=self._headers)
@@ -225,6 +229,36 @@ class PostgresRiskLedger:
     def protection_status(self, key):
         return self._transition("protection_status", key=key)
 
+    def record_exit_trade(self, *, trade_id, symbol, closing_side, quantity, price,
+                          realized_pnl, commission, trade_time_ms, history_complete,
+                          position_side="BOTH", order_id=None, client_order_id=None, now_ms=None):
+        """Atomically persist and FIFO-allocate one authoritative Binance exit trade."""
+        payload = {
+            "action": "record_exit_trade", "trade_id": str(trade_id),
+            "symbol": str(symbol).upper(), "closing_side": str(closing_side).upper(),
+            "quantity": quantity, "price": price, "realized_pnl": realized_pnl,
+            "commission": commission, "trade_time_ms": trade_time_ms,
+            "history_complete": history_complete, "position_side": position_side,
+            "order_id": order_id, "client_order_id": client_order_id, "now_ms": now_ms,
+        }
+        try:
+            return self._rpc("execution_risk_allocate_exit", payload)
+        except PostgresRiskLedgerError as exc:
+            if any(token in str(exc) for token in (
+                "EXIT_", "AMBIGUOUS_", "MIXED_", "INVALID_", "MISMATCH",
+            )):
+                raise ReservationRejected(str(exc)) from exc
+            raise
+
+    def get_exit_allocations(self, trade_id=None):
+        params = {"select": "*", "order": "created_ms.asc,trade_id.asc,allocation_sequence.asc"}
+        if trade_id is not None:
+            params["trade_id"] = f"eq.{trade_id}"
+        rows = self._request("GET", "execution_risk_exit_allocations", params=params)
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Could not read durable exit allocations.")
+        return rows
+
     def record_close(self, key, *, net_pnl, now_ms=None):
         return self._transition("record_close", key=key, net_pnl=net_pnl, now_ms=now_ms)
 
@@ -239,6 +273,30 @@ class PostgresRiskLedger:
         if not isinstance(rows, list):
             raise PostgresRiskLedgerError("Could not read active reservations.")
         return rows
+
+    def get_exit_recovery_positions(self):
+        """Read open and closed lots that still lack durable exit allocations."""
+        rows = self._request("GET", "execution_risk_reservations", params={
+            "select": "*", "status": "in.(OPEN,PARTIAL,CLOSED)",
+            "order": "created_ms.asc",
+        })
+        if not isinstance(rows, list):
+            raise PostgresRiskLedgerError("Could not read exit-recovery reservations.")
+        allocations = self.get_exit_allocations()
+        allocated = {}
+        for item in allocations:
+            key = str(item.get("idempotency_key") or "")
+            allocated[key] = allocated.get(key, 0.0) + float(item.get("quantity") or 0)
+        result = []
+        for row in rows:
+            filled = float(row.get("filled_quantity") or 0)
+            exited = allocated.get(str(row.get("idempotency_key") or ""), 0.0)
+            tolerance = max(1e-10, filled * 1e-8)
+            status = str(row.get("status") or "").upper()
+            remaining = float(row.get("remaining_quantity") or 0)
+            if (status in {"OPEN", "PARTIAL"} and filled - exited > tolerance) or (status == "CLOSED" and remaining > tolerance):
+                result.append({**row, "allocated_exit_quantity": exited})
+        return result
 
     def list_historical_risk_breaches(self):
         """Return closed/released reservations that retain a post-fill breach marker."""
