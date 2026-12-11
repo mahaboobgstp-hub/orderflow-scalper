@@ -182,3 +182,46 @@ def test_operator_can_early_unlock_only_the_consecutive_loss_cooldown(monkeypatc
         assert response.json()["persisted"] is True
     finally:
         operator_control.set_runtime(None)
+
+
+
+def test_operator_cannot_early_unlock_when_private_stream_is_disconnected(monkeypatch):
+    class Ledger:
+        def kill_switch_status(self):
+            return {"active": True, "reason": "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED"}
+        def cooldown_release_readiness(self):
+            raise AssertionError("readiness must not be checked while private stream is disconnected")
+
+    class Monitor:
+        connected = False
+
+    class Runtime:
+        demo_risk_ledger = Ledger()
+        demo_user_stream_monitor = Monitor()
+        demo_risk_storage_ready = True
+        demo_risk_reconciliation = {
+            "complete": False,
+            "active_state_complete": True,
+            "manual_state_complete": True,
+            "autonomous_state_complete": True,
+            "autonomous_historical_breach_audit_complete": True,
+            "manual_failures": [],
+            "autonomous_failures": [],
+            "account_state_mismatches": [],
+        }
+        def status(self):
+            return {"state": "RUNNING"}
+
+    monkeypatch.setenv("CONTROL_API_TOKEN", "cooldown-stream-test-token")
+    operator_control.set_runtime(Runtime())
+    app = FastAPI()
+    app.include_router(operator_control.router)
+    try:
+        response = TestClient(app).post(
+            "/api/control/risk/kill-switch/reset",
+            headers={"X-Control-Token": "cooldown-stream-test-token"},
+        )
+        assert response.status_code == 409
+        assert "private user stream is not connected" in response.json()["detail"]
+    finally:
+        operator_control.set_runtime(None)
