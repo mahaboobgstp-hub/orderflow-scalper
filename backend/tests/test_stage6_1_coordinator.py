@@ -427,7 +427,7 @@ async def test_demo_execution_rejects_hedge_mode_before_reserving(tmp_path):
 async def test_demo_execution_rejects_existing_position_and_open_orders(tmp_path):
     service, ledger, client = _service(tmp_path)
     client.position_amount = "0.01"
-    with pytest.raises(OrderRejected, match="flat"):
+    with pytest.raises(OrderRejected, match="DUPLICATE_SAME_DIRECTION_POSITION"):
         await service.execute_protected_demo_order(
             idempotency_key="coordinator-existing-position",
             client_order_id="entry_existing",
