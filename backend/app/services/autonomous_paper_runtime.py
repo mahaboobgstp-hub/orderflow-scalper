@@ -866,7 +866,7 @@ class AutonomousPaperRuntime:
                     self._last_scan={"scan_id":scan_id,"scan_started_at_ms":scan_started_at_ms,"market_snapshot_at_ms":market_snapshot_at_ms,
                         "scan_duration_seconds":self._last_scan_duration_seconds,
                         "scan_completed_at_ms":int(self._last_scan_time * 1000),
-                        "demo_risk_snapshot_status":demo_risk_snapshot_status,
+                        "execution_risk_snapshot_status":demo_risk_snapshot_status,"execution_environment":selected_environment,
                         "evidence_captured_at_ms":cycle_evidence["captured_at_ms"],"evidence_rejected":cycle_evidence["rejected"],
                         "scanned":scan.get("total_symbols_scanned",0),"universe_size":scan.get("total_symbols_scanned",len(markets)),
                          "scan_attempted":len(feed_readiness.get("ready",[])),"scan_completed":len(decision_rows),
@@ -878,15 +878,15 @@ class AutonomousPaperRuntime:
                             "waiting":len(feed_readiness["waiting"]),"waiting_symbols":feed_readiness["waiting"][:30]},
                         "watchlist_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in watched],
                         "top_candidates":[{"symbol":m.get("symbol"),"score":m.get("suitability_score"),"price":m.get("last_price")} for m in filtered[:10]],
-                        "entry_status":"Nine-layer Demo candidates are routed only through the guarded Binance Futures Demo coordinator; server-side feature flag, PostgreSQL risk ledger and persistent kill switch remain mandatory",
+                        "entry_status":f"Nine-layer candidates use the selected {execution_label} environment coordinator; environment-specific feature flag, isolated PostgreSQL risk ledger and persistent kill switch remain mandatory",
                         "decision_summary":{"evaluated":len(decision_rows),"buy":sum(x["decision"]=="BUY" for x in decision_rows),"sell":sum(x["decision"]=="SELL" for x in decision_rows),"hold":sum(x["decision"]=="HOLD" for x in decision_rows),"reject":sum(x["decision"]=="REJECT" for x in decision_rows)}}
                     ds=self._last_scan["decision_summary"]
                     qualified=[d for d in decision_rows if ((d.get("signal_to_trade") or {}).get("candidate") or {}).get("status")=="ELIGIBLE_DEMO_CANDIDATE"]
-                    statuses=[str((d.get("demo_execution") or {}).get("status","NOT_ATTEMPTED")).upper() for d in decision_rows]
+                    statuses=[str((d.get("execution") or d.get("demo_execution") or d.get("live_execution") or {}).get("status","NOT_ATTEMPTED")).upper() for d in decision_rows]
                     risk_layers=[(d.get("layers") or {}).get("risk_execution") or {} for d in decision_rows]
                     blocked=sum(1 for layer in risk_layers if str((layer.get("data") or {}).get("gate_status","")).upper()=="BLOCK")
                     attempted=sum(1 for status in statuses if status not in {"NOT_ATTEMPTED","COOLDOWN"})
-                    filled=sum(1 for status in statuses if status=="PROTECTED_DEMO_POSITION")
+                    filled=sum(1 for status in statuses if status in {"PROTECTED_DEMO_POSITION","PROTECTED_LIVE_POSITION"})
                     rejected=sum(1 for status in statuses if status in {"REJECTED","BLOCKED","HALTED","ERROR"})
                     scan_at=datetime.fromtimestamp(self._last_scan_time,timezone.utc).isoformat()
                     scanned=int(scan.get("total_symbols_scanned",len(markets)) or 0)
@@ -896,7 +896,7 @@ class AutonomousPaperRuntime:
                         "nine_layer":{"evaluated":len(decision_rows),"buy":ds["buy"],"sell":ds["sell"],"hold":ds["hold"],"reject":ds["reject"]},
                         "opportunity":{"qualified":len(qualified),"not_qualified":max(0,len(decision_rows)-len(qualified))},
                         "risk_gate":{"blocked":blocked,"not_blocked":max(0,len(qualified)-blocked)},
-                        "demo_execution":{"attempted":attempted,"filled":filled,"rejected_or_halted":rejected}}
+                        "execution":{"attempted":attempted,"filled":filled,"rejected_or_halted":rejected}}
                     self._last_scan["scan_count"]=self._scan_count
                     self._last_scan["last_scan_at"]=scan_at
                     self._last_scan["persistence_status"]="PERSISTED" if self.repository else "NOT_CONFIGURED"
