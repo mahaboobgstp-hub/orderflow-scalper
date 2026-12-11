@@ -703,6 +703,11 @@ async def lifespan(app: FastAPI):
             if hasattr(app.state.demo_risk_ledger,"close"):
                 app.state.demo_risk_ledger.close()
         except Exception: logger.exception("Demo risk ledger shutdown error")
+        try:
+            demo_client = getattr(getattr(app.state, "demo_order_service", None), "client", None)
+            if demo_client is not None and hasattr(demo_client, "close"):
+                await demo_client.close()
+        except Exception: logger.exception("Binance Demo HTTP client shutdown error")
         try: await database.close()
         except Exception: logger.exception('Supabase client shutdown error')
         try: await runtime.stop()

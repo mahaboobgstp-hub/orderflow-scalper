@@ -330,10 +330,22 @@ class DemoOrderService:
         if not symbol:
             raise OrderRejected("Binance order event omitted symbol.")
 
+        recovery_reader = getattr(self.risk_ledger, "get_exit_recovery_positions", None)
+        rows = recovery_reader() if callable(recovery_reader) else []
+        open_reader = getattr(self.risk_ledger, "get_open_positions", None)
+        if callable(open_reader):
+            known_keys = {str(item.get("idempotency_key") or "") for item in rows}
+            for item in open_reader():
+                key = str(item.get("idempotency_key") or "")
+                if (key and key not in known_keys
+                        and str(item.get("symbol") or "").upper() == symbol
+                        and str(item.get("status") or "").upper() in {"OPEN", "PARTIAL"}):
+                    rows.append(item)
+                    known_keys.add(key)
         rows = [
-            row for row in self.risk_ledger.get_open_positions()
+            row for row in rows
             if str(row.get("symbol") or "").upper() == symbol
-            and str(row.get("status") or "").upper() == "OPEN"
+            and str(row.get("status") or "").upper() in {"OPEN", "PARTIAL", "CLOSED"}
             and self._decimal(row.get("filled_quantity", 0), "durable filled quantity") > 0
         ]
         if not rows:
@@ -351,7 +363,9 @@ class DemoOrderService:
             sum((self._decimal(row.get("filled_quantity", 0), "filled quantity") for row in rows), Decimal("0")) * Decimal("1e-8"),
         )
         if abs(exchange_amount) <= flat_tolerance:
-            return {"status": "DEFERRED_TO_FLAT_CLOSE_RECONCILIATION", "symbol": symbol}
+            closure = await self._reconcile_external_flattened_position(rows[0], now_ms=int(time.time() * 1000))
+            return {"status": "CLOSED", "symbol": symbol, "close_reconciliation": closure,
+                    "source": "BINANCE_DEMO_PRIVATE_EXIT_EVENT"}
 
         now_ms = int(time.time() * 1000)
         oldest_created = min(int(row.get("created_ms") or 0) for row in rows)
@@ -427,14 +441,16 @@ class DemoOrderService:
         if any(item["position_side"] not in {"BOTH", expected_position_side} for item in exits):
             raise OrderRejected("Exit history positionSide does not match the durable entry direction.")
 
-        total_remaining = sum((
-            self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)), "remaining quantity")
+        total_filled = sum((
+            self._decimal(row.get("filled_quantity", 0), "filled quantity")
             for row in rows
         ), Decimal("0"))
         total_exit = sum((item["quantity"] for item in exits), Decimal("0"))
-        tolerance = max(Decimal("1e-10"), total_remaining * Decimal("1e-8"))
-        if total_exit > total_remaining + tolerance:
-            raise OrderRejected("Binance exit history exceeds the aggregate remaining reservation quantity.")
+        tolerance = max(Decimal("1e-10"), total_filled * Decimal("1e-8"))
+        # Binance user-trade history is cumulative and includes prior partial
+        # exits. Compare it with original fills, not the current residual size.
+        if total_exit > total_filled + tolerance:
+            raise OrderRejected("Binance exit history exceeds the aggregate durable entry quantity.")
 
         allocations = []
         for item in sorted(exits, key=lambda value: (value["trade_time_ms"], value["trade_id"])):
@@ -917,6 +933,7 @@ class DemoOrderService:
         try:
             filled_qty = self._decimal(final_order.get("executedQty", "0"), "executed quantity")
             filled_quote = self._decimal(final_order.get("cumQuote", "0"), "cumulative quote")
+            fill_confirmed_monotonic = time.monotonic() if filled_qty > 0 else None
             if filled_qty > 0:
                 if filled_quote <= 0:
                     avg = self._decimal(final_order.get("avgPrice", "0"), "average fill price")
@@ -947,7 +964,8 @@ class DemoOrderService:
 
         if filled_qty <= 0:
             return {"status": status, "filled_quantity": 0, "reservation": self.risk_ledger.get_reservation(idempotency_key)}
-
+        # The timestamp above is captured immediately after the authoritative
+        # Binance order snapshot, before durable fill writes and risk rebasing.
         # A canceled partial order is promoted to OPEN by release_entry_confirmed.
         position = self.risk_ledger.get_reservation(idempotency_key)
         if not position or position.get("status") != "OPEN":
@@ -1012,94 +1030,167 @@ class DemoOrderService:
             ("STOP_LOSS", float(stop), "STOP"),
             ("TAKE_PROFIT", float(take), "TAKE"),
         )
+        # Both protection plans are durable before either network mutation.
+        # Submit and verify the closePosition Algo orders concurrently; preflight
+        # already checked one-way mode, so per-order mode reads add only latency.
+        protection_started = fill_confirmed_monotonic
         for role, trigger, suffix in protection_specs:
             protection_id = f"{client_order_id[:30]}_{suffix}"
             self.register_protection(
                 idempotency_key, role=role, side=exit_side,
                 trigger_price=trigger, client_order_id=protection_id,
             )
-            try:
-                if role == "STOP_LOSS":
-                    result = await self.client.place_stop_loss(
-                        symbol=sym, side=exit_side, position_side=position_side,
-                        entry_price=actual_entry, stop_price=trigger,
-                        client_order_id=protection_id,
-                    )
-                else:
-                    result = await self.client.place_take_profit(
-                        symbol=sym, side=exit_side, position_side=position_side,
-                        entry_price=actual_entry, stop_price=trigger,
-                        client_order_id=protection_id,
-                    )
-                protection_order_id = result.get("orderId")
-                if protection_order_id is None or str(result.get("status", "")).upper() not in {"NEW", "ACTIVE", "WORKING"}:
-                    self.mark_protection_unknown(f"{idempotency_key}:{role}")
-                    raise OrderRejected(f"{role} acknowledgement is not an active confirmed order.")
-                self.mark_protection_submitted(f"{idempotency_key}:{role}", str(protection_order_id))
-                order_type = "STOP_MARKET" if role == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
-                verified = await self.client.verify_protective_algo_order(
-                    symbol=sym, algo_id=str(protection_order_id),
-                    client_algo_id=protection_id, expected_side=exit_side,
-                    expected_type=order_type, expected_trigger=trigger,
+
+        async def submit_protection(role, trigger, suffix):
+            protection_id = f"{client_order_id[:30]}_{suffix}"
+            if role == "STOP_LOSS":
+                result = await self.client.place_stop_loss(
+                    symbol=sym, side=exit_side, position_side=position_side,
+                    entry_price=actual_entry, stop_price=trigger,
+                    client_order_id=protection_id, position_mode_verified=True,
                 )
+            else:
+                result = await self.client.place_take_profit(
+                    symbol=sym, side=exit_side, position_side=position_side,
+                    entry_price=actual_entry, stop_price=trigger,
+                    client_order_id=protection_id, position_mode_verified=True,
+                )
+            order_id = result.get("orderId")
+            status = str(result.get("status", "")).upper()
+            if order_id is None or status not in {"NEW", "ACTIVE", "WORKING"}:
+                raise OrderRejected(f"{role} acknowledgement is not an active confirmed order: {result!r}")
+            return {"role": role, "trigger": trigger, "client_order_id": protection_id,
+                    "order_id": str(order_id), "result": result}
+
+        async def recover_protection_failure(role, exc):
+            error_text = " ".join(str(exc).split())[:500]
+            error_class = "TRIGGER_PRICE_ALREADY_CROSSED" if "-2021" in error_text else "PROTECTIVE_ORDER_SUBMISSION_OR_VERIFICATION_FAILED"
+            halt_note = (
+                "manual order remains isolated for order-specific reconciliation"
+                if execution_mode == "MANUAL_DEMO" else "persistent autonomous halt remains active"
+            )
+            logger.error(
+                "Binance Demo protective order failure: class=%s symbol=%s role=%s trigger=%s entry=%s fill_to_failure_ms=%d error=%s",
+                error_class, sym, role, next((t for r,t,_ in protection_specs if r == role), None),
+                actual_entry, int((time.monotonic() - protection_started) * 1000), error_text,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+            orders = []
+            try:
+                current = self.risk_ledger.protection_status(idempotency_key)
+                orders = current.get("orders", [])
+                for item in orders:
+                    if item.get("status") in {"PLANNED", "SUBMITTED"}:
+                        try:
+                            self.mark_protection_unknown(item["protection_id"])
+                        except Exception:
+                            logger.exception("Could not persist unknown protection state: %s", item.get("protection_id"))
+            except Exception:
+                logger.exception("Could not read protective-order ledger during recovery")
+            try:
+                activate_global_halt(f"PROTECTION_FAILURE:{idempotency_key}:{role}")
+                live = await self.client.get_position_risk(symbol=sym)
+                matches = [p for p in live if str(p.get("symbol", "")).upper() == sym]
+                if len(matches) != 1:
+                    raise OrderRejected("Emergency close could not establish a unique exchange position.")
+                amount = self._decimal(matches[0].get("positionAmt", 0), "emergency position amount")
+                expected_amount = self._decimal(position.get("filled_quantity", 0), "filled quantity")
+                tolerance = max(Decimal("1e-10"), expected_amount * Decimal("1e-8"))
+                if (abs(amount) > expected_amount + tolerance
+                        or (direction == "BUY" and amount < -tolerance)
+                        or (direction == "SELL" and amount > tolerance)):
+                    raise OrderRejected("Emergency close found a position that exceeds or opposes the durable filled exposure.")
+                if abs(amount) > tolerance:
+                    emergency = await self.client.close_position_market_order(
+                        symbol=sym, position_side=position_side, side=exit_side,
+                        quantity=float(abs(amount)),
+                        client_order_id=f"{client_order_id[:24]}_EMERGENCY",
+                    )
+                    emergency_id = emergency.get("orderId")
+                    executed = self._decimal(emergency.get("executedQty", 0), "emergency close quantity")
+                    if emergency_id is None or str(emergency.get("status", "")).upper() != "FILLED" or executed + tolerance < abs(amount):
+                        raise OrderRejected("Emergency reduce-only close was not fully acknowledged.")
+                after = await self.client.get_position_risk(symbol=sym)
+                after_matches = [p for p in after if str(p.get("symbol", "")).upper() == sym]
+                if len(after_matches) != 1 or abs(self._decimal(after_matches[0].get("positionAmt", 0), "post-emergency position")) > tolerance:
+                    raise OrderRejected("Binance did not confirm a flat position after emergency close.")
+                # A timed-out POST can still have been accepted. Cancel by its
+                # stable clientAlgoId even if the acknowledgement omitted algoId.
+                for item in orders:
+                    try:
+                        if item.get("exchange_order_id"):
+                            await self.client.cancel_algo_order(symbol=sym, algo_id=item["exchange_order_id"])
+                        else:
+                            await self.client.cancel_algo_order(symbol=sym, client_algo_id=item["client_order_id"])
+                    except Exception:
+                        pass
+            except Exception as close_exc:
+                try:
+                    activate_global_halt(f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
+                except Exception:
+                    pass
+                raise OrderRejected(
+                    f"{role} protection failed ({error_text}) and emergency close is unconfirmed; {halt_note}: {close_exc}"
+                ) from exc
+            raise OrderRejected(
+                f"{role} protection failed ({error_text}); emergency reduce-only close was confirmed; {halt_note}."
+            ) from exc
+
+        submit_results = await asyncio.gather(
+            *(submit_protection(*spec) for spec in protection_specs),
+            return_exceptions=True,
+        )
+        submitted_orders = []
+        submit_failures = []
+        for spec, result in zip(protection_specs, submit_results):
+            role = spec[0]
+            if isinstance(result, BaseException):
+                submit_failures.append((role, result))
+                continue
+            try:
+                self.mark_protection_submitted(f"{idempotency_key}:{role}", result["order_id"])
+                submitted_orders.append(result)
+            except Exception as exc:
+                submit_failures.append((role, exc))
+        submission_elapsed_ms = int((time.monotonic() - protection_started) * 1000)
+        if submit_failures:
+            role, failure = submit_failures[0]
+            await recover_protection_failure(role, failure)
+
+        async def verify_protection(item):
+            order_type = "STOP_MARKET" if item["role"] == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+            return await self.client.verify_protective_algo_order(
+                symbol=sym, algo_id=item["order_id"],
+                client_algo_id=item["client_order_id"], expected_side=exit_side,
+                expected_type=order_type, expected_trigger=item["trigger"],
+            )
+
+        verify_results = await asyncio.gather(
+            *(verify_protection(item) for item in submitted_orders),
+            return_exceptions=True,
+        )
+        verify_failures = []
+        for item, verified in zip(submitted_orders, verify_results):
+            if isinstance(verified, BaseException):
+                verify_failures.append((item["role"], verified))
+                continue
+            try:
                 self.confirm_protection(
-                    f"{idempotency_key}:{role}",
-                    exchange_order_id=str(protection_order_id),
+                    f"{idempotency_key}:{item['role']}",
+                    exchange_order_id=item["order_id"],
                     exchange_status=str(verified["status"]),
                     verified_values=verified["verified_values"],
                     position_quantity=float(position.get("filled_quantity", 0)),
                 )
             except Exception as exc:
-                try:
-                    current = self.risk_ledger.protection_status(idempotency_key)
-                    row = next((p for p in current["orders"] if p["role"] == role), None)
-                    if row and row["status"] in {"PLANNED", "SUBMITTED"}:
-                        self.mark_protection_unknown(f"{idempotency_key}:{role}")
-                finally:
-                    # Fail closed for autonomous execution, then attempt a verified
-                    # reduce-only emergency close. Manual failures remain order-scoped.
-                    halt_note = "manual order remains isolated for order-specific reconciliation" if execution_mode == "MANUAL_DEMO" else "persistent autonomous halt remains active"
-                    try:
-                        activate_global_halt(f"PROTECTION_FAILURE:{idempotency_key}:{role}")
-                        live = await self.client.get_position_risk(symbol=sym)
-                        matches = [p for p in live if str(p.get("symbol", "")).upper() == sym]
-                        if len(matches) != 1:
-                            raise OrderRejected("Emergency close could not establish a unique exchange position.")
-                        amount = self._decimal(matches[0].get("positionAmt", 0), "emergency position amount")
-                        expected_amount = self._decimal(position.get("filled_quantity", 0), "filled quantity")
-                        signed_expected = expected_amount if direction == "BUY" else -expected_amount
-                        tolerance = max(Decimal("1e-10"), abs(signed_expected) * Decimal("1e-8"))
-                        if abs(amount - signed_expected) > tolerance:
-                            raise OrderRejected("Emergency close position does not match the durable filled quantity.")
-                        if abs(amount) > tolerance:
-                            emergency = await self.client.close_position_market_order(
-                                symbol=sym, position_side=position_side, side=exit_side,
-                                quantity=float(abs(amount)),
-                                client_order_id=f"{client_order_id[:24]}_EMERGENCY",
-                            )
-                            emergency_id = emergency.get("orderId")
-                            executed = self._decimal(emergency.get("executedQty", 0), "emergency close quantity")
-                            if emergency_id is None or str(emergency.get("status", "")).upper() != "FILLED" or executed + tolerance < abs(amount):
-                                raise OrderRejected("Emergency reduce-only close was not fully acknowledged.")
-                            after = await self.client.get_position_risk(symbol=sym)
-                            after_matches = [p for p in after if str(p.get("symbol", "")).upper() == sym]
-                            if len(after_matches) != 1 or abs(self._decimal(after_matches[0].get("positionAmt", 0), "post-emergency position")) > tolerance:
-                                raise OrderRejected("Binance did not confirm a flat position after emergency close.")
-                        # Cancel any protective orders already accepted for this position.
-                        for item in self.risk_ledger.protection_status(idempotency_key).get("orders", []):
-                            if item.get("exchange_order_id"):
-                                try:
-                                    await self.client.cancel_algo_order(symbol=sym, algo_id=item["exchange_order_id"])
-                                except Exception:
-                                    pass
-                    except Exception as close_exc:
-                        try:
-                            activate_global_halt(f"EMERGENCY_CLOSE_UNCONFIRMED:{idempotency_key}")
-                        except Exception:
-                            pass
-                        raise OrderRejected(f"{role} verification failed and emergency close is unconfirmed; {halt_note}: {close_exc}") from exc
-                    raise OrderRejected(f"{role} verification failed; emergency reduce-only close was confirmed; {halt_note}.") from exc
-
+                verify_failures.append((item["role"], exc))
+        if verify_failures:
+            role, failure = verify_failures[0]
+            await recover_protection_failure(role, failure)
+        logger.info(
+            "Binance Demo protection timing: symbol=%s fill_to_both_submissions_ms=%d fill_to_both_verified_ms=%d",
+            sym, submission_elapsed_ms, int((time.monotonic() - protection_started) * 1000),
+        )
         coverage = self.protection_status(idempotency_key)
         if not coverage.get("protected"):
             self.mark_entry_unknown(idempotency_key)
@@ -1314,9 +1405,23 @@ class DemoOrderService:
         tolerance = max(Decimal("1e-10"), aggregate_remaining * Decimal("1e-8"))
         if abs(amount) > tolerance:
             raise OrderRejected("External-close reconciliation requires Binance to confirm a flat aggregate position.")
+        protection_by_key = {}
+        known_protection_client_ids = set()
+        for lot in active_rows:
+            key = str(lot["idempotency_key"])
+            protection = self.risk_ledger.protection_status(key)
+            protection_by_key[key] = protection
+            known_protection_client_ids.update(
+                str(item.get("client_order_id") or "")
+                for item in protection.get("orders", []) if item.get("client_order_id")
+            )
         open_orders = await self.client.get_open_orders(symbol=symbol)
-        if open_orders:
-            raise OrderRejected("External-close reconciliation found outstanding symbol orders; protection/order state must be resolved first.")
+        unmanaged_open_orders = [
+            item for item in open_orders
+            if str(item.get("clientOrderId") or item.get("clientAlgoId") or "") not in known_protection_client_ids
+        ]
+        if unmanaged_open_orders:
+            raise OrderRejected("External-close reconciliation found unmanaged symbol orders; protection/order state must be resolved first.")
 
         trades = await self.client.get_user_trades(
             symbol=symbol, start_time_ms=max(0, oldest_created - 1000), end_time_ms=ts, limit=1000
@@ -1467,12 +1572,27 @@ class DemoOrderService:
         # order lookup, then close each lot only after all its protections are terminal.
         for lot in active_rows:
             key = str(lot["idempotency_key"])
-            protection = self.risk_ledger.protection_status(key)
+            protection = protection_by_key.get(key) or {"orders": []}
             for item in protection.get("orders", []):
                 try:
                     exchange_order = await self.client.get_order(
                         symbol=symbol, client_order_id=item["client_order_id"]
                     )
+                    status = str(exchange_order.get("status") or "").upper()
+                    if status in {"NEW", "ACTIVE", "WORKING", "PENDING_NEW"}:
+                        # The sibling closePosition order can remain open after
+                        # the other exit flattens the net one-way position.
+                        try:
+                            await self.client.cancel_algo_order(
+                                symbol=symbol, client_algo_id=item["client_order_id"]
+                            )
+                        except Exception:
+                            # A trigger/cancel race is resolved by the fresh
+                            # exchange lookup below, never by assuming success.
+                            pass
+                        exchange_order = await self.client.get_order(
+                            symbol=symbol, client_order_id=item["client_order_id"]
+                        )
                 except BinanceDemoOrderNotFound as missing_order:
                     # Absence is actionable only after the caller has already
                     # proven a flat symbol, zero standard+Algo open orders, and
@@ -1720,6 +1840,19 @@ class DemoOrderService:
                 row = self.risk_ledger.get_reservation(key)
                 if row is None:
                     raise OrderRejected("Persisted reservation disappeared during reconciliation.")
+                if str(row.get("status") or "").upper() == "CLOSED":
+                    closed_remaining = self._decimal(row.get("remaining_quantity", 0), "closed remaining quantity")
+                    closed_tolerance = max(Decimal("1e-10"), self._decimal(row.get("filled_quantity", 0), "closed filled quantity") * Decimal("1e-8"))
+                    if closed_remaining <= closed_tolerance:
+                        # The private-stream fast path may have completed the
+                        # authoritative exit allocation and close transition just
+                        # before this restart-recovery loop reaches the same lot.
+                        reconciled += 1
+                        if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                            manual_reconciled += 1
+                        else:
+                            autonomous_reconciled += 1
+                        continue
                 if str(row.get("status") or "").upper() == "CLOSED" and self._decimal(row.get("remaining_quantity", 0), "closed remaining quantity") > max(Decimal("1e-10"), self._decimal(row.get("filled_quantity", 0), "closed filled quantity") * Decimal("1e-8")):
                     recovery = await self._reconcile_external_flattened_position(row)
                     refreshed = self.risk_ledger.get_reservation(key)
