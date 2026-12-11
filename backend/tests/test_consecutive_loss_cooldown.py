@@ -78,7 +78,14 @@ def test_runtime_auto_unlocks_only_after_expiry_and_complete_reconciliation():
     ledger.kill_switch_status = status
     runtime = object.__new__(AutonomousPaperRuntime)
     runtime.demo_risk_ledger = ledger
-    runtime.demo_risk_reconciliation = {"complete": True}
+    runtime.demo_risk_reconciliation = {
+        "complete": False,
+        "active_state_complete": True,
+        "autonomous_state_complete": True,
+        "autonomous_historical_breach_audit_complete": True,
+        "autonomous_failures": [],
+        "account_state_mismatches": [],
+    }
     result = runtime._demo_risk_status()
     assert ledger.released == [True]
     assert result["active"] is False
