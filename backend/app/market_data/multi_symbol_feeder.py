@@ -40,6 +40,12 @@ class MultiSymbolOrderBookFeeder:
         self._group_stop_events: dict[int, asyncio.Event] = {}
         self._group_update_queues: dict[int, asyncio.Queue] = {}
         self._book_update_queue: asyncio.Queue = asyncio.Queue(maxsize=2048)
+        self._subscription_command_count = 0
+        self._subscription_ack_count = 0
+        self._subscription_error_count = 0
+        self._subscription_timeout_count = 0
+        self._last_subscription_update_at = None
+        self._last_subscription_error = None
         self._lock = asyncio.Lock()
 
     @staticmethod
@@ -524,6 +530,12 @@ class MultiSymbolOrderBookFeeder:
             "max_symbols": self.max_symbols,
             "max_concurrent_handshakes": self.max_concurrent_handshakes,
             "subscription_architecture": "BINANCE_COMBINED_STREAMS_DYNAMIC_SUBSCRIBE_UNSUBSCRIBE",
+            "subscription_commands": self._subscription_command_count,
+            "subscription_acknowledgements": self._subscription_ack_count,
+            "subscription_errors": self._subscription_error_count,
+            "subscription_ack_timeouts": self._subscription_timeout_count,
+            "last_subscription_update_at": self._last_subscription_update_at,
+            "last_subscription_error": self._last_subscription_error,
             "stage3_book_update_queue_depth": self._book_update_queue.qsize(),
             "stage3_book_update_queue_capacity": self._book_update_queue.maxsize,
             "websocket_group_count": len(self._group_tasks),
