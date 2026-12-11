@@ -119,12 +119,12 @@ class SQLiteRiskLedger:
     def _active_totals(row) -> tuple[float, float]:
         status = row["status"]
         if status == "OPEN":
-            return float(row["filled_notional"]), float(row["filled_risk_cash"])
+            return float(row["remaining_notional"]), float(row["remaining_risk_cash"])
         if status in ("PARTIAL", "UNKNOWN") and float(row["filled_quantity"]) > 0:
-            remaining = max(0.0, float(row["quantity"]) - float(row["filled_quantity"]))
-            remaining_notional = remaining * float(row["entry_price"])
-            remaining_risk = remaining * abs(float(row["entry_price"]) - float(row["stop_loss_price"])) + remaining * (float(row["entry_price"]) + float(row["stop_loss_price"])) * float(row["fee_rate"])
-            return float(row["filled_notional"]) + remaining_notional, float(row["filled_risk_cash"]) + remaining_risk
+            unfilled = max(0.0, float(row["quantity"]) - float(row["filled_quantity"]))
+            unfilled_notional = unfilled * float(row["entry_price"])
+            unfilled_risk = unfilled * abs(float(row["entry_price"]) - float(row["stop_loss_price"])) + unfilled * (float(row["entry_price"]) + float(row["stop_loss_price"])) * float(row["fee_rate"])
+            return float(row["remaining_notional"]) + unfilled_notional, float(row["remaining_risk_cash"]) + unfilled_risk
         return float(row["notional"]), float(row["risk_cash"])
 
     def _initialize(self) -> None:
@@ -295,7 +295,23 @@ class SQLiteRiskLedger:
                 conn.execute("UPDATE risk_reservations SET submission_started=1 WHERE submission_started IS NULL")
             if "submission_started_ms" not in reservation_columns:
                 conn.execute("ALTER TABLE risk_reservations ADD COLUMN submission_started_ms INTEGER")
-            conn.execute("PRAGMA user_version=6")
+            if "remaining_quantity" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN remaining_quantity REAL NOT NULL DEFAULT 0")
+            if "remaining_notional" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN remaining_notional REAL NOT NULL DEFAULT 0")
+            if "remaining_risk_cash" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN remaining_risk_cash REAL NOT NULL DEFAULT 0")
+            # Backfill legacy filled positions exactly once; subsequent exit
+            # allocations update these durable remaining values transactionally.
+            conn.execute("""
+                UPDATE risk_reservations
+                SET remaining_quantity=filled_quantity,
+                    remaining_notional=filled_notional,
+                    remaining_risk_cash=filled_risk_cash
+                WHERE remaining_quantity=0 AND remaining_notional=0 AND remaining_risk_cash=0
+                  AND filled_quantity>0
+            """)
+            conn.execute("PRAGMA user_version=7")
 
     @staticmethod
     def _utc_day_start_ms(now_ms: int) -> int:
@@ -627,7 +643,11 @@ class SQLiteRiskLedger:
             conn.execute("INSERT INTO risk_fill_events(fill_id,idempotency_key,quantity,notional,risk_cash,created_ms) VALUES(?,?,?,?,?,?)",(fill_key,key,fill_qty,fill_notional,fill_risk,ts))
             conn.execute(
                 """UPDATE risk_reservations
-                SET filled_quantity=?,filled_notional=?,filled_risk_cash=?,status=?,updated_ms=?,
+                SET filled_quantity=?,filled_notional=?,filled_risk_cash=?,
+                    remaining_quantity=remaining_quantity+?,
+                    remaining_notional=remaining_notional+?,
+                    remaining_risk_cash=remaining_risk_cash+?,
+                    status=?,updated_ms=?,
                     quantity=CASE WHEN ? THEN ? ELSE quantity END,
                     entry_price=CASE WHEN ? THEN ? ELSE entry_price END,
                     notional=CASE WHEN ? THEN ? ELSE notional END,
@@ -635,7 +655,8 @@ class SQLiteRiskLedger:
                     exchange_order_id=COALESCE(?,exchange_order_id)
                 WHERE idempotency_key=?""",
                 (
-                    total_qty,total_notional,total_risk,new_status,ts,
+                    total_qty,total_notional,total_risk,fill_qty,fill_notional,fill_risk,
+                    new_status,ts,
                     is_complete,total_qty,is_complete,total_notional/total_qty,
                     is_complete,total_notional,is_complete,total_risk,
                     order_id,key,
@@ -1179,8 +1200,18 @@ class SQLiteRiskLedger:
                     conn.rollback()
                     raise ReservationRejected("EXIT_TRADE_ID_REUSED_WITH_DIFFERENT_PAYLOAD")
                 allocations = conn.execute("SELECT * FROM risk_exit_allocations WHERE trade_id=? ORDER BY allocation_sequence", (trade_id,)).fetchall()
+                keys = [item["idempotency_key"] for item in allocations]
+                rebased = []
+                if keys:
+                    placeholders = ",".join("?" for _ in keys)
+                    rows = conn.execute(
+                        f"SELECT idempotency_key,filled_quantity,remaining_quantity,remaining_notional,remaining_risk_cash FROM risk_reservations WHERE idempotency_key IN ({placeholders})",
+                        keys,
+                    ).fetchall()
+                    rebased = [dict(item) for item in rows]
                 conn.rollback()
-                return {"trade_id": trade_id, "allocations": [dict(x) for x in allocations], "idempotent_replay": True}
+                return {"trade_id": trade_id, "allocations": [dict(x) for x in allocations],
+                        "rebased_reservations": rebased, "idempotent_replay": True}
             if position_side not in ("BOTH", "LONG", "SHORT"):
                 conn.rollback()
                 raise ReservationRejected("AMBIGUOUS_EXIT_POSITION_SIDE")
@@ -1271,14 +1302,43 @@ class SQLiteRiskLedger:
                     event_remaining -= take
                 if event_remaining > tol:
                     raise ReservationRejected("EXIT_ALLOCATION_INCOMPLETE")
+            # Rebase every affected reservation from the rebuilt allocation ledger
+            # in this same transaction. Original fill totals remain immutable.
+            rebased = []
+            for lot in all_lots:
+                key = lot["idempotency_key"]
+                exited = conn.execute(
+                    "SELECT COALESCE(SUM(quantity),0) FROM risk_exit_allocations WHERE idempotency_key=?",
+                    (key,),
+                ).fetchone()[0]
+                remaining_qty = max(0.0, float(lot["filled_quantity"]) - float(exited))
+                entry_px = float(lot["filled_notional"]) / float(lot["filled_quantity"])
+                remaining_notional = remaining_qty * entry_px
+                remaining_risk = (
+                    remaining_qty * abs(entry_px - float(lot["stop_loss_price"]))
+                    + remaining_qty * (entry_px + float(lot["stop_loss_price"])) * float(lot["fee_rate"])
+                )
+                conn.execute(
+                    """UPDATE risk_reservations
+                       SET remaining_quantity=?,remaining_notional=?,remaining_risk_cash=?,updated_ms=?
+                       WHERE idempotency_key=?""",
+                    (remaining_qty, remaining_notional, remaining_risk, ts, key),
+                )
+                rebased.append({
+                    "idempotency_key": key,
+                    "original_filled_quantity": float(lot["filled_quantity"]),
+                    "remaining_quantity": remaining_qty,
+                    "remaining_notional": remaining_notional,
+                    "remaining_risk_cash": remaining_risk,
+                })
             allocated = conn.execute(
                 "SELECT * FROM risk_exit_allocations WHERE trade_id=? ORDER BY allocation_sequence",
                 (trade_id,),
             ).fetchall()
             allocated = [dict(x) for x in allocated]
             conn.commit()
-            return {"trade_id":trade_id,"allocations":allocated,"idempotent_replay":False,
-                    "allocated_quantity":sum(x["quantity"] for x in allocated)}
+            return {"trade_id":trade_id,"allocations":allocated,"rebased_reservations":rebased,
+                    "idempotent_replay":False,"allocated_quantity":sum(x["quantity"] for x in allocated)}
 
     def get_exit_allocations(self, trade_id: str | None = None) -> list[dict[str, Any]]:
         with self._connection() as conn:
