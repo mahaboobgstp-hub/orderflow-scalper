@@ -94,6 +94,54 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(connect_calls), 1, "membership changes must not reconnect the shared socket")
             await feeder.stop()
 
+    async def test_rapid_remove_and_readd_replaces_stale_symbol_consumer(self):
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        first = "BTCUSDT"
+        group_id = feeder._group_for_symbol(first)
+        second = next(f"COIN{i}USDT" for i in range(10000) if feeder._group_for_symbol(f"COIN{i}USDT") == group_id)
+        class FakeSocket:
+            def __init__(self):
+                self.incoming = asyncio.Queue()
+                self.sent = asyncio.Queue()
+                self.connected = asyncio.Event()
+            async def __aenter__(self):
+                self.connected.set()
+                return self
+            async def __aexit__(self, *args):
+                return False
+            def __aiter__(self):
+                return self
+            async def __anext__(self):
+                item = await self.incoming.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+            async def send(self, message):
+                import json
+                payload = json.loads(message)
+                await self.sent.put(payload)
+                await self.incoming.put(json.dumps({"id": payload["id"], "result": None}))
+        socket = FakeSocket()
+        async def fake_connect(*args, **kwargs):
+            return socket
+        async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            await asyncio.Event().wait()
+        with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
+            await feeder.set_symbols([first, second])
+            await asyncio.wait_for(socket.connected.wait(), timeout=1)
+            old_stream = feeder.streams[second]
+            await feeder.set_symbols([first])
+            await feeder.set_symbols([first, second])
+            new_stream = feeder.streams[second]
+            self.assertIsNot(old_stream, new_stream)
+            methods = []
+            for _ in range(2):
+                command = await asyncio.wait_for(socket.sent.get(), timeout=1)
+                methods.append(command["method"])
+            self.assertEqual(methods, ["UNSUBSCRIBE", "SUBSCRIBE"])
+            self.assertIn(second, feeder.streams)
+            await feeder.stop()
+
     async def test_reconnect_restores_latest_dynamic_membership(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         first = "BTCUSDT"
