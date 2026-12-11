@@ -379,21 +379,45 @@ async def lifespan(app: FastAPI):
         logger.exception("Durable demo risk recovery failed; refusing startup")
         raise
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    def autonomous_execution_requires_global_halt(result: dict | None = None) -> bool:
+        # A manual-only reconciliation failure must not mutate the autonomous
+        # persistent kill switch. A running autonomous engine or unresolved
+        # autonomous reservation still requires the global safety halt.
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        if runtime is not None:
+            try:
+                if runtime.status().get("state") != "STOPPED":
+                    return True
+            except Exception:
+                return True
+        if isinstance(result, dict):
+            if (result.get("autonomous_state_complete") is False
+                    or result.get("historical_breach_audit_complete") is False
+                    or int(result.get("autonomous_reservation_count", 0) or 0) > 0):
+                return True
+            return False
+        try:
+            recovery = app.state.demo_risk_ledger.recover_after_restart()
+            return bool(recovery.get("requires_reconciliation"))
+        except Exception:
+            return True
+
     async def reconcile_after_private_event(reason: str):
         try:
-            if reason == "USER_STREAM_DISCONNECTED":
-                app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             result = await app.state.demo_order_service.reconcile_persisted_state()
             app.state.demo_risk_reconciliation = result
-            # Manual Demo reservations are reconciled per order. A manual-only
-            # discrepancy keeps that reservation unresolved and the overall
-            # result incomplete, but must not halt autonomous execution globally.
+            # Stream loss is a global halt only when autonomous execution is
+            # running or autonomous state needs reconciliation. Manual-only
+            # failures remain unresolved per order and do not set global halt.
+            if reason == "USER_STREAM_DISCONNECTED" and autonomous_execution_requires_global_halt(result):
+                app.state.demo_risk_ledger.set_kill_switch(True, "BINANCE_USER_STREAM_DISCONNECTED")
             if (result.get("autonomous_state_complete") is False
                     or result.get("historical_breach_audit_complete") is False):
                 app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_INCOMPLETE")
             return result
         except Exception:
-            app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_FAILED")
+            if autonomous_execution_requires_global_halt():
+                app.state.demo_risk_ledger.set_kill_switch(True, "USER_STREAM_RECONCILIATION_FAILED")
             raise
     async def process_private_order_event(event: dict):
         # Private events only wake the service. Entry and reduce-side fills are
