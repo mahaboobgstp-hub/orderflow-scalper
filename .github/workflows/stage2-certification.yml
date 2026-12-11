@@ -8,6 +8,7 @@ on:
       - "backend/app/execution/postgres_risk_ledger.py"
       - "backend/tests/test_stage2_*.py"
       - "backend/tests/test_durable_exit_trade_allocations.py"
+      - "backend/tests/test_private_exit_trade_dispatch.py"
       - "supabase/migrations/*stage2*"
       - ".github/workflows/stage2-certification.yml"
   push:
@@ -48,5 +49,7 @@ jobs:
         run: python -m pytest -q tests/test_stage2_private_event_dispatch.py
       - name: Run Stage 2 schema-routing tests
         run: python -m pytest -q tests/test_stage2_schema_routing.py
-      - name: Run durable exit allocation tests
+      - name: Run durable exit allocation and remaining-risk rebase tests
         run: python -m pytest -q tests/test_durable_exit_trade_allocations.py
+      - name: Run private-stream exit service integration tests
+        run: python -m pytest -q tests/test_private_exit_trade_dispatch.py
