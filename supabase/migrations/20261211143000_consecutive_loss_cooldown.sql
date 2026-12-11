@@ -9,6 +9,7 @@ as $$
 declare
  v_day_start bigint; v_daily_net float8; v_active_risk float8; v_consecutive int:=0;
  v_max_loss float8; v_max_consecutive int; v_reason text[]:=array[]::text[];
+ v_existing_active boolean; v_existing_reason text;
 begin
  v_day_start:=(extract(epoch from (date_trunc('day',to_timestamp(new.closed_ms/1000.0) at time zone 'UTC') at time zone 'UTC'))*1000)::bigint;
  select coalesce(sum(net_pnl),0) into v_daily_net from public.execution_risk_closed_trades
@@ -30,11 +31,18 @@ begin
  if greatest(0,-v_daily_net)+v_active_risk>v_max_loss then v_reason:=array_append(v_reason,'DAILY_LOSS_PLUS_OPEN_RISK_LIMIT_REACHED'); end if;
  if v_consecutive>=v_max_consecutive then v_reason:=array_append(v_reason,'MAX_CONSECUTIVE_LOSSES_REACHED'); end if;
  if cardinality(v_reason)>0 then
-  update public.execution_risk_control_state set kill_switch_active=true,
-   kill_switch_reason=left('CLOSED_TRADE_RISK_HALT:'||array_to_string(v_reason,','),160),
-   cooldown_started_ms=case when cardinality(v_reason)=1 and v_reason[1]='MAX_CONSECUTIVE_LOSSES_REACHED' then new.closed_ms else null end,
-   cooldown_until_ms=case when cardinality(v_reason)=1 and v_reason[1]='MAX_CONSECUTIVE_LOSSES_REACHED' then new.closed_ms+7200000 else null end,
-   updated_ms=new.closed_ms where singleton_id=1;
+  select kill_switch_active,kill_switch_reason into v_existing_active,v_existing_reason
+   from public.execution_risk_control_state where singleton_id=1 for update;
+  -- A close event must never replace an operator, reconciliation, exposure,
+  -- or other non-loss halt with a timed consecutive-loss lock.
+  if coalesce(v_existing_active,false) is false
+     or v_existing_reason like 'CLOSED_TRADE_RISK_HALT:%' then
+   update public.execution_risk_control_state set kill_switch_active=true,
+    kill_switch_reason=left('CLOSED_TRADE_RISK_HALT:'||array_to_string(v_reason,','),160),
+    cooldown_started_ms=case when cardinality(v_reason)=1 and v_reason[1]='MAX_CONSECUTIVE_LOSSES_REACHED' then new.closed_ms else null end,
+    cooldown_until_ms=case when cardinality(v_reason)=1 and v_reason[1]='MAX_CONSECUTIVE_LOSSES_REACHED' then new.closed_ms+7200000 else null end,
+    updated_ms=new.closed_ms where singleton_id=1;
+  end if;
  end if;
  return new;
 end; $$;
