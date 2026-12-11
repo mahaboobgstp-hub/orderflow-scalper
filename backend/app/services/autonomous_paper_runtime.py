@@ -126,12 +126,61 @@ class AutonomousPaperRuntime:
             blockers.append("RISK_ENGINE_STATUS_UNAVAILABLE")
         return {"enabled":not blockers,"blockers":blockers}
 
+    def _live_risk_status(self):
+        ledger = getattr(self, "live_risk_ledger", None)
+        if ledger is None or getattr(self, "live_risk_storage_ready", False) is not True:
+            return {"active": True, "reason": "LIVE_RISK_LEDGER_UNAVAILABLE", "verified": False}
+        try:
+            kill = ledger.kill_switch_status()
+            return {
+                "active": kill.get("active") is not False,
+                "reason": kill.get("reason"),
+                "verified": True,
+                "cooldown_until_ms": kill.get("cooldown_until_ms"),
+            }
+        except Exception:
+            return {"active": True, "reason": "LIVE_RISK_LEDGER_UNAVAILABLE", "verified": False}
+
+    def _automatic_live_execution_readiness(self):
+        blockers = []
+        if not self._running or self._paused:
+            blockers.append("AUTONOMOUS_RUNTIME_NOT_RUNNING")
+        if self.config.get("live_auto_execution_enabled") is not True or self.config.get("entry_mode") != "AUTONOMOUS_LIVE":
+            blockers.append("OPERATOR_LIVE_EXECUTION_SWITCH_OFF")
+        if self.config.get("exchange_enabled", {}).get("binance", True) is not True:
+            blockers.append("BINANCE_LIVE_MARKET_FEED_DISABLED")
+        if getattr(self, "live_execution_server_enabled", False) is not True:
+            blockers.append("SERVER_LIVE_EXECUTION_FEATURE_FLAG_OFF")
+        if self.live_execution_callback is None:
+            blockers.append("LIVE_EXECUTION_COORDINATOR_NOT_CONFIGURED")
+        if self.live_execution_router_ready is not True:
+            blockers.append("LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if getattr(self, "live_risk_storage_ready", False) is not True:
+            blockers.append("VERIFIED_LIVE_RISK_LEDGER_REQUIRED")
+        ledger = self._live_risk_status()
+        if ledger.get("verified") is not True:
+            blockers.append("LIVE_RISK_LEDGER_UNAVAILABLE")
+        if ledger.get("active") is not False:
+            blockers.append("LIVE_PERSISTENT_KILL_SWITCH_ACTIVE")
+        reconciliation = getattr(self, "live_risk_reconciliation", None) or {}
+        if reconciliation.get("complete") is not True:
+            blockers.append("BINANCE_LIVE_RECONCILIATION_INCOMPLETE")
+        stream = getattr(self, "live_user_stream_monitor", None)
+        if stream is None or getattr(stream, "connected", False) is not True:
+            blockers.append("BINANCE_LIVE_PRIVATE_STREAM_DISCONNECTED")
+        return {"enabled": not blockers, "blockers": blockers}
+
     def status(self):
-        execution_readiness=self._automatic_demo_execution_readiness()
+        selected_live = self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE"
+        execution_readiness = (
+            self._automatic_live_execution_readiness()
+            if selected_live else self._automatic_demo_execution_readiness()
+        )
+        live_readiness = self._automatic_live_execution_readiness()
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_LIVE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"market_data_environment":getattr(self.feeder,"environment","DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":{"enabled":False,"blockers":["LIVE_EXECUTION_ROUTER_NOT_CERTIFIED"]},"automatic_exchange_order_execution":execution_readiness["enabled"],
-            "automatic_demo_execution_blockers":execution_readiness["blockers"],
-            "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
+            "mode":"BINANCE_FUTURES_LIVE" if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"market_data_environment":getattr(self.feeder,"environment","DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":live_readiness,"automatic_exchange_order_execution":execution_readiness["enabled"],
+            "automatic_demo_execution_blockers":self._automatic_demo_execution_readiness()["blockers"],"automatic_live_execution_blockers":live_readiness["blockers"],
+            "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"live_auto_execution_requested":bool(self.config.get("live_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_LIVE"),"live_execution_callback_configured":self.live_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
             "last_scan_started_at":self._scan_started_at,
             "last_scan_age_seconds":max(0.0,time.time()-self._last_scan_time) if self._last_scan_time else None,
