@@ -443,7 +443,6 @@ class AutonomousPaperRuntime:
                 result = self._evaluate_symbol(market, broader, evidence_snapshot, demo_risk_snapshot=demo_risk_snapshot)
                 if not result:
                     return
-                result["market_evidence"]["scan_id"] = scan_id if isinstance(result.get("market_evidence"), dict) else scan_id
                 result["demo_execution"] = {"status": "PENDING", "reason": "Stage 3 WebSocket event qualified; Stage 4 handoff pending"}
                 self._last_decisions_by_symbol[symbol] = result
                 self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
@@ -463,6 +462,7 @@ class AutonomousPaperRuntime:
                 continue
             try:
                 update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=30.0)
+                self.feeder._book_update_queue.task_done()
                 latest = {str(update.get("symbol", "")).upper(): update}
                 # Drain pending notifications and retain only the newest update per symbol.
                 while True:
