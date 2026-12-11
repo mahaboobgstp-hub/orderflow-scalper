@@ -23,7 +23,7 @@ begin
   v_def := replace(v_def,v_old,v_new);
 
   v_old := '  if v_mode <> ''MANUAL_DEMO'' then' || E'\n    if v_active_notional+v_notional>v_total_limit then raise exception ''TOTAL_EXPOSURE_LIMIT_EXCEEDED''; end if;' || E'\n    if v_active_risk+v_risk>v_open_limit then raise exception ''TOTAL_OPEN_RISK_LIMIT_EXCEEDED''; end if;';
-  v_new := '  if (v_mode <> ''MANUAL_DEMO'' or v_enforce_total_exposure) and v_active_notional+v_notional>v_total_limit then raise exception ''TOTAL_EXPOSURE_LIMIT_EXCEEDED''; end if;' || E'\n  if v_mode <> ''MANUAL_DEMO'' then' || E'\n    if v_active_risk+v_risk>v_open_limit then raise exception ''TOTAL_OPEN_RISK_LIMIT_EXCEEDED''; end if;';
+  v_new := '  if (v_mode <> ''MANUAL_DEMO'' or v_enforce_total_exposure or exists(select 1 from public.execution_risk_reservations where status in (''RESERVED'',''SUBMITTED'',''UNKNOWN'',''PARTIAL'',''OPEN'') and enforce_total_exposure)) and v_active_notional+v_notional>least(v_total_limit,coalesce((select min(max_total_exposure_cash) from public.execution_risk_reservations where status in (''RESERVED'',''SUBMITTED'',''UNKNOWN'',''PARTIAL'',''OPEN'') and enforce_total_exposure),v_total_limit)) then raise exception ''TOTAL_EXPOSURE_LIMIT_EXCEEDED''; end if;' || E'\n  if v_mode <> ''MANUAL_DEMO'' then' || E'\n    if v_active_risk+v_risk>v_open_limit then raise exception ''TOTAL_OPEN_RISK_LIMIT_EXCEEDED''; end if;';
   if position(v_old in v_def)=0 then raise exception 'RESERVE_TOTAL_LIMIT_PATCH_NOT_FOUND'; end if;
   v_def := replace(v_def,v_old,v_new);
 
@@ -55,7 +55,7 @@ begin
   -- Manual-only breaches are recorded on the reservation but never flip the autonomous global halt.
   v_def := pg_get_functiondef('public.execution_risk_after_reservation_update()'::regprocedure);
   v_old := ' if v_exposure>new.max_total_exposure_cash then v_reason:=array_append(v_reason,''TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL''); end if;';
-  v_new := ' if new.enforce_total_exposure and v_exposure>new.max_total_exposure_cash then v_reason:=array_append(v_reason,''TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL''); end if;';
+  v_new := ' if exists(select 1 from public.execution_risk_reservations where status in (''RESERVED'',''SUBMITTED'',''UNKNOWN'',''PARTIAL'',''OPEN'') and enforce_total_exposure) and v_exposure>(select min(max_total_exposure_cash) from public.execution_risk_reservations where status in (''RESERVED'',''SUBMITTED'',''UNKNOWN'',''PARTIAL'',''OPEN'') and enforce_total_exposure) then v_reason:=array_append(v_reason,''TOTAL_EXPOSURE_LIMIT_BREACHED_AFTER_FILL''); end if;';
   if position(v_old in v_def)=0 then raise exception 'TRIGGER_EXPOSURE_PATCH_NOT_FOUND'; end if;
   v_def := replace(v_def,v_old,v_new);
   v_old := '  update public.execution_risk_control_state set kill_switch_active=true,';
