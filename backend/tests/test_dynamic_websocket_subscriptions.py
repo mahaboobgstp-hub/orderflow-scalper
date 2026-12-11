@@ -418,31 +418,27 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_symbol_emits_readiness_only_after_snapshot_bridge(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         stream = BinanceOrderBookStream("BTCUSDT", on_book=feeder._handle_book_update)
-        async def snapshot():
-            return {
-                "lastUpdateId": 100,
-                "bids": [["100", "2"]],
-                "asks": [["101", "3"]],
-            }
         stream._record_subscription_success()
-        events = asyncio.Queue()
-        await events.put({
+        stream._load_snapshot({
+            "lastUpdateId": 100,
+            "bids": [["100", "2"]],
+            "asks": [["101", "3"]],
+        })
+        # A new subscription is connected but must not be ready from REST
+        # snapshot alone; only a valid WebSocket bridge publishes readiness.
+        self.assertFalse(stream.synchronized)
+        self.assertTrue(stream.connected)
+        self.assertTrue(stream._apply_snapshot_bridge({
             "e": "depthUpdate", "E": 1, "s": "BTCUSDT",
             "U": 100, "u": 101, "pu": 100,
             "b": [["100", "2.5"]], "a": [],
-        })
-        with patch.object(BinanceOrderBookStream, "_fetch_snapshot", snapshot):
-            consumer = asyncio.create_task(stream.consume_external_events(events))
-            try:
-                update = await asyncio.wait_for(feeder.next_book_update(), timeout=1)
-                self.assertEqual(update["symbol"], "BTCUSDT")
-                self.assertEqual(update["last_update_id"], 101)
-                self.assertTrue(stream.synchronized)
-                self.assertEqual(stream.last_update_id, 101)
-            finally:
-                consumer.cancel()
-                await asyncio.gather(consumer, return_exceptions=True)
-                await feeder.stop()
+        }))
+        update = await asyncio.wait_for(feeder.next_book_update(), timeout=1)
+        self.assertEqual(update["symbol"], "BTCUSDT")
+        self.assertEqual(update["last_update_id"], 101)
+        self.assertTrue(stream.synchronized)
+        self.assertEqual(stream.last_update_id, 101)
+        await feeder.stop()
 
     async def test_stage3_evaluates_from_per_symbol_synchronized_book_event(self):
         class EmptyScanner:
