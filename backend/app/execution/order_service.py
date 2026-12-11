@@ -933,6 +933,7 @@ class DemoOrderService:
         try:
             filled_qty = self._decimal(final_order.get("executedQty", "0"), "executed quantity")
             filled_quote = self._decimal(final_order.get("cumQuote", "0"), "cumulative quote")
+            fill_confirmed_monotonic = time.monotonic() if filled_qty > 0 else None
             if filled_qty > 0:
                 if filled_quote <= 0:
                     avg = self._decimal(final_order.get("avgPrice", "0"), "average fill price")
@@ -963,8 +964,8 @@ class DemoOrderService:
 
         if filled_qty <= 0:
             return {"status": status, "filled_quantity": 0, "reservation": self.risk_ledger.get_reservation(idempotency_key)}
-        fill_confirmed_monotonic = time.monotonic()
-
+        # The timestamp above is captured immediately after the authoritative
+        # Binance order snapshot, before durable fill writes and risk rebasing.
         # A canceled partial order is promoted to OPEN by release_entry_confirmed.
         position = self.risk_ledger.get_reservation(idempotency_key)
         if not position or position.get("status") != "OPEN":
