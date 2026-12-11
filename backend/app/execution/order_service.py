@@ -1389,7 +1389,8 @@ class DemoOrderService:
                     pass
                 else:
                     raise OrderRejected(
-                        "Unattributed same-direction Binance entry overlaps an existing one-way position; "
+                        "Unattributed same-direction Binance entry "
+                        f"order_id={order_id} overlaps an existing one-way position; "
                         "safe lot ownership cannot be proven."
                     )
                 isolated_external_orders.add(order_id)
@@ -1411,7 +1412,15 @@ class DemoOrderService:
                 segment_kind = None
                 segment_order_id = None
         if net_quantity != 0 or segment_kind is not None:
-            raise OrderRejected("Complete Binance chronology leaves an unmatched one-way position segment.")
+            if segment_kind == "external":
+                raise OrderRejected(
+                    "Unattributed same-direction Binance entry remains unmatched; "
+                    f"order_id={segment_order_id}."
+                )
+            raise OrderRejected(
+                "Closing trade quantity does not exactly offset aggregate durable entry quantity "
+                "from complete exchange history."
+            )
         exit_trades = durable_exit_trades
         if not exit_trades:
             raise OrderRejected("Closing trade evidence for the durable reservation is missing.")
