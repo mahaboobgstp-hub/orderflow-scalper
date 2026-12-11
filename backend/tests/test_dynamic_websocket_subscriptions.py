@@ -84,6 +84,10 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(subscribe["method"], "SUBSCRIBE")
             self.assertIn(f"{second.lower()}@depth@100ms", subscribe["params"])
             self.assertIn(f"{second.lower()}@aggTrade", subscribe["params"])
+            for _ in range(100):
+                if feeder.streams[second].connected:
+                    break
+                await asyncio.sleep(0.01)
             self.assertTrue(feeder.streams[second].connected)
             self.assertFalse(feeder.streams[second].synchronized)
             self.assertIsNone(await feeder.streams[second].get_order_book())
@@ -424,7 +428,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         events = asyncio.Queue()
         await events.put({
             "e": "depthUpdate", "E": 1, "s": "BTCUSDT",
-            "U": 100, "u": 101, "pu": 99,
+            "U": 100, "u": 101, "pu": 100,
             "b": [["100", "2.5"]], "a": [],
         })
         with patch.object(BinanceOrderBookStream, "_fetch_snapshot", snapshot):
