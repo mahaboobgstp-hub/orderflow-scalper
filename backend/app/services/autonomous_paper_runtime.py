@@ -394,6 +394,20 @@ class AutonomousPaperRuntime:
                     if not isinstance(eligibility, dict) or not isinstance(eligibility.get("markets"), list):
                         raise RuntimeError("Stage 2 returned an invalid eligibility snapshot")
                     self._stage2_snapshot = eligibility
+                    # Apply Stage 2 membership immediately. Changed eligibility is
+                    # sent to the feeder now; unchanged books stay synchronized.
+                    if self.feeder:
+                        min_score = float(self.config.get("min_suitability_score", 70))
+                        eligible_for_feed = [
+                            row for row in eligibility["markets"]
+                            if isinstance(row, dict) and float(row.get("suitability_score", 0) or 0) >= min_score
+                        ]
+                        feed_symbols = self._select_order_book_feed_symbols(eligible_for_feed)
+                        desired_membership = tuple(sorted(set(feed_symbols)))
+                        if desired_membership != self._feed_subscription_symbols:
+                            await self.feeder.set_symbols(feed_symbols)
+                            self._feed_subscription_symbols = desired_membership
+                            self._last_feed_subscription_refresh_monotonic = time.monotonic()
                     self._stage2_last_success_at = time.time()
                     self._stage2_next_due_monotonic = time.monotonic() + self._stage2_interval_seconds
                     self._stage2_last_duration_seconds = round(time.monotonic() - started, 3)
