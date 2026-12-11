@@ -1594,8 +1594,11 @@ async def phase6_recovery_reconcile(x_control_token: str | None = Header(default
         app.state.demo_risk_reconciliation=result
         if getattr(app.state,"autonomous_paper_runtime",None) is not None:
             app.state.autonomous_paper_runtime.demo_risk_reconciliation=result
-        if not result.get("complete"):
-            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_MANUAL_RECONCILIATION_INCOMPLETE")
+        # A manual-only discrepancy keeps its own reservation unresolved;
+        # it must not activate the autonomous engine's persistent global halt.
+        if (result.get("autonomous_state_complete") is False
+                or result.get("historical_breach_audit_complete") is False):
+            app.state.demo_risk_ledger.set_kill_switch(True,"PHASE68_AUTONOMOUS_RECONCILIATION_INCOMPLETE")
         return {**result,"stage":"6.8","new_order_submission":False,"live_execution_enabled":False}
     except Exception as exc:
         try:
