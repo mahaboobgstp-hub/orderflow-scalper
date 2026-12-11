@@ -201,6 +201,107 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(second, feeder.streams)
             await feeder.stop()
 
+    async def test_subscription_rejection_forces_group_reconnect(self):
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        symbol = "BTCUSDT"
+        group_id = feeder._group_for_symbol(symbol)
+
+        class RejectingSocket:
+            def __init__(self):
+                self.incoming = asyncio.Queue()
+                self.connected = asyncio.Event()
+            async def __aenter__(self):
+                self.connected.set()
+                return self
+            async def __aexit__(self, *args):
+                return False
+            def __aiter__(self):
+                return self
+            async def __anext__(self):
+                item = await self.incoming.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+            async def send(self, message):
+                import json
+                payload = json.loads(message)
+                await self.incoming.put(json.dumps({
+                    "id": payload["id"], "code": 400, "msg": "test subscription rejection"
+                }))
+
+        sockets = [RejectingSocket(), RejectingSocket()]
+        connect_urls = []
+        async def fake_connect(url, **kwargs):
+            connect_urls.append(url)
+            return sockets[min(len(connect_urls) - 1, 1)]
+        async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            await asyncio.Event().wait()
+
+        with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
+            await feeder.set_symbols([symbol])
+            await asyncio.wait_for(sockets[0].connected.wait(), timeout=1)
+            second = next(f"COIN{i}USDT" for i in range(10000) if feeder._group_for_symbol(f"COIN{i}USDT") == group_id)
+            await feeder.set_symbols([symbol, second])
+            for _ in range(300):
+                if len(connect_urls) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertGreaterEqual(len(connect_urls), 2, "rejected subscription must not be treated as active")
+            self.assertIn(f"{second.lower()}@depth@100ms", connect_urls[1])
+            await feeder.stop()
+
+    async def test_depth_events_are_demultiplexed_to_the_matching_symbol_consumer(self):
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        first = "BTCUSDT"
+        group_id = feeder._group_for_symbol(first)
+        second = next(f"COIN{i}USDT" for i in range(10000) if feeder._group_for_symbol(f"COIN{i}USDT") == group_id)
+
+        class FakeSocket:
+            def __init__(self):
+                self.incoming = asyncio.Queue()
+                self.connected = asyncio.Event()
+            async def __aenter__(self):
+                self.connected.set()
+                return self
+            async def __aexit__(self, *args):
+                return False
+            def __aiter__(self):
+                return self
+            async def __anext__(self):
+                item = await self.incoming.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+            async def send(self, message):
+                import json
+                payload = json.loads(message)
+                await self.incoming.put(json.dumps({"id": payload["id"], "result": None}))
+
+        socket = FakeSocket()
+        received = {}
+        ready = asyncio.Event()
+        async def fake_connect(*args, **kwargs):
+            return socket
+        async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            event = await event_queue.get()
+            received[self.symbol] = event
+            if len(received) == 2:
+                ready.set()
+            await asyncio.Event().wait()
+
+        with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
+            await feeder.set_symbols([first])
+            await asyncio.wait_for(socket.connected.wait(), timeout=1)
+            await feeder.set_symbols([first, second])
+            await asyncio.sleep(0.02)
+            import json
+            await socket.incoming.put(json.dumps({"stream": f"{first.lower()}@depth@100ms", "data": {"s": first, "U": 10, "u": 11}}))
+            await socket.incoming.put(json.dumps({"stream": f"{second.lower()}@depth@100ms", "data": {"s": second, "U": 20, "u": 21}}))
+            await asyncio.wait_for(ready.wait(), timeout=1)
+            self.assertEqual(received[first]["u"], 11)
+            self.assertEqual(received[second]["u"], 21)
+            await feeder.stop()
+
     async def test_reconnect_restores_latest_dynamic_membership(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         first = "BTCUSDT"
