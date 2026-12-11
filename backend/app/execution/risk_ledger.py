@@ -426,12 +426,11 @@ class SQLiteRiskLedger:
                 "SELECT * FROM risk_reservations WHERE status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN')"
             ).fetchall()
             same_symbol_active = [row for row in active if row["symbol"] == sym]
-            # One-way exchange mode has one net position per symbol. Reject
-            # any active same-symbol reservation before creating another one.
-            if same_symbol_active:
+            # Autonomous execution may add same-direction entries to the
+            # exchange's net one-way position; opposing entries remain blocked.
+            if any(row["side"] != direction for row in same_symbol_active):
                 conn.rollback()
-                reason = "DUPLICATE_SYMBOL_ACTIVE_RESERVATION" if any(row["side"] == direction for row in same_symbol_active) else "CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL"
-                raise ReservationRejected(reason)
+                raise ReservationRejected("CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL")
             cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
             # Cooldown applies to a new position after the prior one is released/
             # closed, not to an add-on belonging to the existing same-side net position.
