@@ -448,7 +448,7 @@ export default function App() {
         {stat("Account",selectedLive?(livePreflight.account_can_trade?"CONNECTED":"NOT CHECKED"):(readiness.account||"NOT CHECKED"),selectedLive?"Live Futures account permission":"Authenticated Demo account")}
         {stat("Risk Ledger",selectedLive?(live.risk_storage_ready?"VERIFIED":"UNAVAILABLE"):(ledger.status||"UNAVAILABLE"),"Isolated PostgreSQL risk storage")}
       </div>
-      <div className="panel"><div className="panel-title"><h2>{selectedLive?"Binance Futures Live Connection":"Binance Futures Demo Connection"}</h2><button className="btn small secondary" onClick={refreshAll} disabled={busy||refreshingEvidence}>{refreshingEvidence?"Refreshing…":"Refresh Demo Checks"}</button></div>
+      <div className="panel"><div className="panel-title"><h2>{selectedLive?"Binance Futures Live Connection":"Binance Futures Demo Connection"}</h2><button className="btn small secondary" onClick={refreshAll} disabled={busy||refreshingEvidence}>{refreshingEvidence?"Refreshing…":selectedLive?"Refresh Live Checks":"Refresh Demo Checks"}</button></div>
         <div className="list-row"><b>Exchange mode</b><span>{selectedLive?"BINANCE FUTURES LIVE":"BINANCE FUTURES DEMO ONLY"}</span></div>
         <div className="list-row"><b>API endpoint</b><span>{selectedLive?"https://fapi.binance.com":demoStatus?.demo_base_url||"--"}</span></div>
         <div className="list-row"><b>New-entry feature flag</b><span>{selectedLive?(live.server_execution_enabled?"ENABLED":"DISABLED"):(demoStatus?.demo_execution_feature_flag?"ENABLED":"DISABLED")}</span></div>
@@ -477,7 +477,7 @@ export default function App() {
           <p className="subtle">Unchecked means that specific notional limit is not applied to this manual entry. Per-trade loss sizing, exchange limits, available margin, leverage ceiling, and mandatory SL/TP verification remain active.</p>
         </div>
         <div className="notice info">
-          <b>Live Binance contract checks</b>
+          <b>{selectedLive?"Live Binance contract checks":"Demo Binance contract checks"}</b>
           {manualContractLoading?<p>Checking symbol, minimum/maximum filters and leverage tier…</p>:!manualContractRules?<p>Enter a symbol and authenticate Control API to load selected Binance environment rules.</p>:<>
             <p><b>{manualContractRules.symbol}</b> · {manualContractRules.tradable===true?"TRADABLE":manualContractRules.tradable===false?"NOT TRADABLE":"UNAVAILABLE"}</p>
             {manualContractRules.reference_price&&<p>Reference price {manualContractRules.reference_price} · rounded estimated notional {Number(manualContractRules.estimated_notional||0).toFixed(4)} USDT</p>}
