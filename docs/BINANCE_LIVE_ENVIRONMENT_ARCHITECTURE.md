@@ -31,8 +31,9 @@ Configure secrets only in Render environment variables.
 | `BINANCE_LIVE_BASE_URL` | `https://fapi.binance.com` | Strictly validated Live REST host |
 | `BINANCE_LIVE_EXECUTION_ENABLED` | `false` | Server-side request to permit new Live entries |
 | `BINANCE_LIVE_ROUTER_CERTIFIED` | `false` | Independent code-certification gate |
+| `BINANCE_LIVE_SCHEMA_ISOLATION_CERTIFIED` | `false` | Explicit database trigger/function isolation certification after corrective migration and independent audit |
 
-The Live client permits new market entries and leverage changes only when both server flags are true. Protective-order placement, verified cancellation and reduce-only closes remain available as safety actions after new entries are disabled. A persistent Live kill switch and an explicit arm action are additional independent gates.
+The Live client permits new market entries and leverage changes only when all three server flags are true. The schema-isolation flag must remain false until the corrective migration has been applied and the actual database has been independently re-audited. Live reconciliation, private-stream connection, app-managed close and other Live ledger writes are also blocked until that flag is true. After schema isolation is certified, protective-order placement, verified cancellation and reduce-only closes remain available as safety actions even when new entries are disarmed. A persistent Live kill switch and an explicit arm action are additional independent gates.
 
 ## 4. Database isolation verified read-only
 
@@ -52,11 +53,11 @@ The existing Supabase project already contains the Live isolation schema. No new
 | Demo reservations at inspection | 75 |
 | Live control-state row | 1, persistent halt active |
 
-The Live control-state reason observed during inspection was `LIVE_NOT_ARMED`. If Live had previously been explicitly armed, startup performs a read-only account check, durable-ledger reconciliation and private-stream recovery. It preserves the prior armed state only if every recovery check succeeds; any uncertainty persists a Live-only halt. If Live was disarmed, startup does not auto-arm it. The `live_trade_audit.idempotency_key` has a unique constraint. Runtime access uses `PostgresRiskLedger(schema="public", object_prefix="live_")`, which prefixes both table and RPC paths.\n\n**Isolation audit correction:** the current database has three Live-table triggers still calling Demo trigger functions, and two Live function bodies still contain unprefixed Demo object references. Therefore, despite the isolated tables, RLS and foreign keys, Live function/trigger isolation is **not certified**. The Live reservation table also retained the cloned `AUTONOMOUS_DEMO` column default despite its Live-only mode constraint. A corrective migration (`20261212070000_repair_live_risk_function_and_trigger_isolation.sql`) now schema-qualifies unqualified function references for the empty function search path, recreates the three triggers against Live functions, sets the reservation default to `AUTONOMOUS_LIVE`, and raises exceptions if any isolation check fails. It has been added to the development branch but has **not** been applied to Supabase.
+The Live control-state reason observed during inspection was `LIVE_NOT_ARMED`. If Live had previously been explicitly armed, startup performs a read-only account check, durable-ledger reconciliation and private-stream recovery. It preserves the prior armed state only if every recovery check succeeds; any uncertainty persists a Live-only halt. If Live was disarmed, startup does not auto-arm it. The `live_trade_audit.idempotency_key` has a unique constraint. Runtime access uses `PostgresRiskLedger(schema="public", object_prefix="live_")`, which prefixes both table and RPC paths.\n\n**Isolation audit correction:** the current database has three Live-table triggers still calling Demo trigger functions, and two Live function bodies still contain unprefixed Demo object references. Therefore, despite the isolated tables, RLS and foreign keys, Live function/trigger isolation is **not certified**. The Live reservation table also retained the cloned `AUTONOMOUS_DEMO` column default despite its Live-only mode constraint. A corrective migration (`20261212070000_repair_live_risk_function_and_trigger_isolation.sql`) now schema-qualifies unqualified function references for the empty function search path, recreates the three triggers against Live functions, sets the reservation default to `AUTONOMOUS_LIVE`, and raises exceptions if any isolation check fails. It has been added to the mainline integration branch but has **not** been applied to Supabase. The new `BINANCE_LIVE_SCHEMA_ISOLATION_CERTIFIED` flag defaults false and independently blocks Live reconciliation, private-stream connection, ledger-mutating routes and all new order execution until the migration and read-only audit pass.
 
 ## 5. Backend integration
 
-The current development branch contains:
+The current mainline integration branch contains:
 
 - Separate Live environment configuration and a Live REST adapter.
 - A private wrapper around the shared Binance client; API key/secret values are redacted from adapter attribute access.
@@ -70,8 +71,8 @@ The current development branch contains:
 - A read-only Live account preflight endpoint.
 - An explicit Live reconcile/connect workflow. It reconciles first, then starts the private stream; it does not submit orders.
 - Private order/account/Algo/account-configuration events trigger Live reservation reconciliation. The monitor reconciles on connect/reconnect and after relevant private events. Every Live entry rechecks one-way position mode; an account-mode change or stream disconnect persists a Live-only halt.
-- Explicit Live arm/disarm endpoints. Arming requires the selected Live environment, both server flags, certified router, successful read-only preflight, connected private stream, completed reconciliation, one-way mode, flat positions, no open orders and terminal reservations.
-- A shared manual route and autonomous callback, both blocked until all Live gates pass. The frontend Control, Test Center and Positions views use the selected environment, expose explicit preflight/connect/arm/disarm controls, and show protected reservation lots with reduce-only close actions.
+- Explicit Live arm/disarm endpoints. Arming requires the selected Live environment, all three server flags, certified router, successful read-only preflight, connected private stream, completed reconciliation, one-way mode, flat positions, no open orders and terminal reservations.
+- A shared manual route and autonomous callback, both blocked until all Live gates pass. The frontend Control and Test Center use the selected environment, expose read-only preflight and gated connect/arm/disarm controls, and keep manual Live entries explicitly confirmed and capped at 5x. The approved Live/Positions layout from PR #171 is preserved; selected-environment positions and history are displayed without changing that layout.
 
 ## 6. Current safety state
 
