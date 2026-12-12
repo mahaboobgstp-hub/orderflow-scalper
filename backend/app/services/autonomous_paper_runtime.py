@@ -714,7 +714,7 @@ class AutonomousPaperRuntime:
             selected_live = self._selected_execution_is_live()
             selected_callback = self._selected_execution_callback()
             selected_enabled = self.config.get("live_auto_execution_enabled") is True if selected_live else self.config.get("demo_auto_execution_enabled") is True
-            live_ready = (not selected_live) or self.live_execution_router_ready is True
+            live_ready = (not selected_live) or self._automatic_live_execution_readiness().get("enabled") is True
             if (selected_callback and selected_enabled and live_ready
                     and isinstance(candidate, dict)
                     and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
@@ -1323,7 +1323,7 @@ class AutonomousPaperRuntime:
                             selected_live = self._selected_execution_is_live()
                             selected_callback = self._selected_execution_callback()
                             selected_enabled = self.config.get("live_auto_execution_enabled") is True if selected_live else self.config.get("demo_auto_execution_enabled") is True
-                            live_ready = (not selected_live) or self.live_execution_router_ready is True
+                            live_ready = (not selected_live) or self._automatic_live_execution_readiness().get("enabled") is True
                             if (selected_callback and selected_enabled and live_ready
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                                 self._enqueue_stage4_execution(candidate, result)
