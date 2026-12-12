@@ -450,9 +450,14 @@ class AutonomousPaperRuntime:
 
     def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None, demo_risk_snapshot=None):
         symbol = str(market.get("symbol", "")).upper()
-        if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine:
-            return None
         cfg = self.config
+        active_risk_engine = (
+            self.live_risk_engine
+            if cfg.get("execution_environment") == "BINANCE_FUTURES_LIVE"
+            else self.risk_engine
+        )
+        if not symbol or not self.market_data or not self.decision_engine or not active_risk_engine:
+            return None
         book = None
         trades = []
         exchange = None
@@ -531,7 +536,6 @@ class AutonomousPaperRuntime:
                 inputs["zones"]=None
             if enabled.get("trade_flow_momentum",True):
                 inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
-        cfg=self.config
         if isinstance(demo_risk_snapshot, dict):
             try:
                 equity=float(demo_risk_snapshot["account_equity"])
@@ -569,7 +573,7 @@ class AutonomousPaperRuntime:
             account=self.paper_engine.account()
             equity=float(account.get("equity",0))
             risk_basis=float(account.get("initial_equity",equity))
-            risk=self.risk_engine.evaluate_runtime_gate(
+            risk=active_risk_engine.evaluate_runtime_gate(
                 account_equity=equity,closed_trades=self.paper_engine.closed_trades,
                 orders=self.paper_engine.orders,positions=self.paper_engine.positions,
                 symbol=symbol,config=cfg,synchronized_book=bool(book),
