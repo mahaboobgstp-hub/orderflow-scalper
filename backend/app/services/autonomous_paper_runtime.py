@@ -464,8 +464,7 @@ class AutonomousPaperRuntime:
             now = time.monotonic()
             desired_symbols = tuple(sorted(set((self._stage1_universe or {}).get("symbols", []))))
             if self._stage1_universe is not None and (
-                self._stage2_snapshot is None
-                or stage1_changed
+                stage1_changed
                 or (self._stage2_next_due_monotonic is not None and now >= self._stage2_next_due_monotonic)
             ):
                 started = time.monotonic()
