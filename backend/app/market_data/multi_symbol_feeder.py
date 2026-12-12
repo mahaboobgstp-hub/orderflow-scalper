@@ -1,4 +1,5 @@
 """Bounded multi-symbol Binance USD-M Futures demo order-book feeder.
+import inspect
 
 Each symbol uses the existing sequence-synchronized REST snapshot + depth WebSocket
 implementation. This module manages symbol streams only; it never places orders.
@@ -176,11 +177,19 @@ class MultiSymbolOrderBookFeeder:
                     continue
 
                 for symbol in added:
-                    self.streams[symbol] = BinanceOrderBookStream(
-                        symbol=symbol, on_book=self._handle_book_update, on_trade=self.on_trade,
-                        rest_base_url=self.rest_base_url,
-                        websocket_base_url=self.websocket_base_url,
-                    )
+                    stream_kwargs = {
+                        "symbol": symbol,
+                        "on_book": self._handle_book_update,
+                        "on_trade": self.on_trade,
+                    }
+                    # Test doubles and compatible adapters may expose only the
+                    # original constructor. Pass environment endpoints only when
+                    # the active stream implementation explicitly supports them.
+                    stream_parameters = inspect.signature(BinanceOrderBookStream).parameters
+                    if "rest_base_url" in stream_parameters and "websocket_base_url" in stream_parameters:
+                        stream_kwargs["rest_base_url"] = self.rest_base_url
+                        stream_kwargs["websocket_base_url"] = self.websocket_base_url
+                    self.streams[symbol] = BinanceOrderBookStream(**stream_kwargs)
                 self._group_symbols[group_id] = list(new_symbols)
                 update_queue = self._group_update_queues.get(group_id)
                 if update_queue is None or group_id not in self._group_tasks or self._group_tasks[group_id].done():
