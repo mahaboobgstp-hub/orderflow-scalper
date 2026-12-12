@@ -410,31 +410,35 @@ export default function App() {
     const decisions=decisionStatus?.runtime?.recent_decisions || [];
     const last=decisions.length ? decisions[decisions.length-1] : null;
     const layerEntries=last?.layers ? Object.entries(last.layers) : [];
-    const ready=readiness.book_ticker==="CONNECTED" && readiness.account==="CONNECTED"
+    const live=executionEnvironmentStatus?.live||{};
+    const livePreflight=live.last_read_only_preflight||{};
+    const demoReady=readiness.book_ticker==="CONNECTED" && readiness.account==="CONNECTED"
       && readiness.exchange_filters==="VALID" && ledger.status==="VERIFIED";
+    const liveReady=live.credentials_configured===true&&live.risk_storage_ready===true&&live.execution_router_ready===true&&livePreflight.read_only_preflight_passed===true&&live.private_stream?.connected===true&&live.reconciliation?.complete===true;
+    const ready=selectedLive?liveReady:demoReady;
     return <>
-      {header("Binance Demo Test Center","Verify the actual Binance Futures Demo connection, account, market evidence and protected execution readiness")}
-      <div className="status-strip"><span className="status-chip">BINANCE FUTURES DEMO ONLY</span><span className={"status-chip "+(ready?"good":"negative")}>{ready?"DEMO CONNECTION CHECKS PASSED":"DEMO CONNECTION NOT READY"}</span><span className="subtle">Live trading is disabled.</span></div>
+      {header(selectedLive?"Binance Live Test Center":"Binance Demo Test Center",selectedLive?"Verify the isolated Binance Futures Live account, private stream, reconciliation and guarded protected execution readiness":"Verify the actual Binance Futures Demo connection, account, market evidence and protected execution readiness")}
+      <div className="status-strip"><span className="status-chip">{selectedLive?"BINANCE FUTURES LIVE":"BINANCE FUTURES DEMO ONLY"}</span><span className={"status-chip "+(ready?"good":"negative")}>{ready?(selectedLive?"LIVE READINESS CHECKS PASSED":"DEMO CONNECTION CHECKS PASSED"):(selectedLive?"LIVE CONNECTION NOT READY":"DEMO CONNECTION NOT READY")}</span><span className="subtle">{selectedLive?"Live entries remain subject to explicit arm and server flags.":"Live trading remains locked until router certification."}</span></div>
       <div className="stats-grid">
-        {stat("Demo Credentials",demoStatus?.demo_credentials_configured?"CONFIGURED":"MISSING","Binance Demo API credentials")}
-        {stat("Demo Market Read",readiness.book_ticker||"NOT CHECKED","Demo REST market endpoint")}
-        {stat("Demo Account",readiness.account||"NOT CHECKED","Authenticated Demo account")}
-        {stat("Symbol Filters",readiness.exchange_filters||"NOT CHECKED","Demo exchange filters")}
+        {stat(selectedLive?"Live Credentials":"Demo Credentials",(selectedLive?live.credentials_configured:demoStatus?.demo_credentials_configured)?"CONFIGURED":"MISSING",selectedLive?"Separate Live API credentials":"Binance Demo API credentials")}
+        {stat("Market Read",selectedLive?(livePreflight.endpoint_verified?"CONNECTED":"NOT CHECKED"):(readiness.book_ticker||"NOT CHECKED"),selectedLive?"Read-only Live REST endpoint":"Demo REST market endpoint")}
+        {stat("Account",selectedLive?(livePreflight.account_can_trade?"CONNECTED":"NOT CHECKED"):(readiness.account||"NOT CHECKED"),selectedLive?"Live Futures account permission":"Authenticated Demo account")}
+        {stat("Risk Ledger",selectedLive?(live.risk_storage_ready?"VERIFIED":"UNAVAILABLE"):(ledger.status||"UNAVAILABLE"),"Isolated PostgreSQL risk storage")}
       </div>
-      <div className="panel"><div className="panel-title"><h2>Binance Futures Demo Connection</h2><button className="btn small secondary" onClick={refreshAll} disabled={busy||refreshingEvidence}>{refreshingEvidence?"Refreshing…":"Refresh Demo Checks"}</button></div>
-        <div className="list-row"><b>Exchange mode</b><span>BINANCE FUTURES DEMO ONLY</span></div>
-        <div className="list-row"><b>Demo API endpoint</b><span>{demoStatus?.demo_base_url||"--"}</span></div>
-        <div className="list-row"><b>Demo execution feature flag</b><span>{demoStatus?.demo_execution_feature_flag?"ENABLED":"DISABLED"}</span></div>
-        <div className="list-row"><b>Persistent risk ledger</b><span>{ledger.status||"UNAVAILABLE"}</span></div>
-        <div className="list-row"><b>Persistent kill switch</b><span>{ledger.kill_switch_active===false?"CLEAR":"ACTIVE / UNVERIFIED"}</span></div>
-        <div className="list-row"><b>Protected execution route</b><span>{demoStatus?.execution_route_enabled?"READY":"BLOCKED"}</span></div>
-        <div className="notice warning">This connection monitor is read-only. Use the separate Manual Binance Demo Protection Test panel below to submit a guarded Demo test order.</div>
-        <pre className="diagnostic">{JSON.stringify(demoStatus||{},null,2)}</pre>
+      <div className="panel"><div className="panel-title"><h2>{selectedLive?"Binance Futures Live Connection":"Binance Futures Demo Connection"}</h2><button className="btn small secondary" onClick={refreshAll} disabled={busy||refreshingEvidence}>{refreshingEvidence?"Refreshing…":"Refresh Demo Checks"}</button></div>
+        <div className="list-row"><b>Exchange mode</b><span>{selectedLive?"BINANCE FUTURES LIVE":"BINANCE FUTURES DEMO ONLY"}</span></div>
+        <div className="list-row"><b>API endpoint</b><span>{selectedLive?"https://fapi.binance.com":demoStatus?.demo_base_url||"--"}</span></div>
+        <div className="list-row"><b>New-entry feature flag</b><span>{selectedLive?(live.server_execution_enabled?"ENABLED":"DISABLED"):(demoStatus?.demo_execution_feature_flag?"ENABLED":"DISABLED")}</span></div>
+        <div className="list-row"><b>Persistent risk ledger</b><span>{selectedLive?(live.risk_storage_ready?"VERIFIED":"UNAVAILABLE"):(ledger.status||"UNAVAILABLE")}</span></div>
+        <div className="list-row"><b>Persistent kill switch</b><span>{selectedLive?(live.kill_switch?.active===false?"CLEAR":"ACTIVE / UNVERIFIED"):(ledger.kill_switch_active===false?"CLEAR":"ACTIVE / UNVERIFIED")}</span></div>
+        <div className="list-row"><b>Protected execution route</b><span>{selectedLive?(live.execution_armed?"ARMED":"BLOCKED"):(demoStatus?.execution_route_enabled?"READY":"BLOCKED")}</span></div>
+        <div className="notice warning">{selectedLive?"Live connection checks are read-only. Manual Live entries remain blocked until router certification, preflight, private stream, reconciliation, server flags and explicit arm all pass.":"This connection monitor is read-only. Use the separate Manual Binance Demo Protection Test panel below to submit a guarded Demo test order."}</div>
+        <pre className="diagnostic">{JSON.stringify(selectedLive?live:demoStatus||{},null,2)}</pre>
       </div>
       <div className="panel manual-demo-panel">
-        <div className="panel-title"><h2>Manual Binance Demo Protection Test</h2><span className="status-chip">DEMO ONLY</span></div>
-        <p className="subtle">This independent test path bypasses the scanner and nine-layer signal engine. It requires authenticated operator access, verified PostgreSQL risk storage, Binance account checks, exchange filters, per-trade risk sizing, no active one-way position on the same symbol, and independently verified stop-loss / take-profit Algo orders. It is independent of the autonomous persistent kill switch.</p>
-        <div className="notice info">Binance Demo balance: Wallet {demoAccount?.account?.total_wallet_balance != null ? Number(demoAccount.account.total_wallet_balance).toFixed(2) + " USDT" : "unavailable"} · Available {demoAccount?.account?.available_balance != null ? Number(demoAccount.account.available_balance).toFixed(2) + " USDT" : "unavailable"}. Amount is your margin budget; leverage determines approximate position notional. The server checks current available balance and may reduce size through the risk engine.</div>
+        <div className="panel-title"><h2>Manual Binance {selectedLive?"Live":"Demo"} Protection Test</h2><span className="status-chip">{selectedLive?"LIVE ONLY":"DEMO ONLY"}</span></div>
+        <p className="subtle">This manual path bypasses the scanner and nine-layer signal engine. It still requires authenticated operator access, isolated PostgreSQL risk storage, exchange filters, per-trade risk sizing and independently verified stop-loss / take-profit Algo orders. Live additionally requires the certified router, successful read-only preflight, connected private stream, completed reconciliation and cleared Live persistent kill switch.</p>
+        <div className="notice info">{selectedLive?"Last read-only Live preflight balance: Wallet "+(livePreflight.wallet_balance_usdt!=null?Number(livePreflight.wallet_balance_usdt).toFixed(2)+" USDT":"unavailable")+" · Available "+(livePreflight.available_balance_usdt!=null?Number(livePreflight.available_balance_usdt).toFixed(2)+" USDT":"unavailable"):"Binance Demo balance: Wallet "+(demoAccount?.account?.total_wallet_balance!=null?Number(demoAccount.account.total_wallet_balance).toFixed(2)+" USDT":"unavailable")+" · Available "+(demoAccount?.account?.available_balance!=null?Number(demoAccount.account.available_balance).toFixed(2)+" USDT":"unavailable")}. Amount is your margin budget; leverage determines approximate position notional. The server checks current available balance and may reduce size through the risk engine.</div>
         <div className="settings-grid">
           <label>Binance Futures symbol<input value={manualDemo.symbol} onChange={e=>setManualDemo(p=>({...p,symbol:e.target.value.toUpperCase()}))} placeholder="ETHUSDT"/></label>
           <label>Direction<select value={manualDemo.side} onChange={e=>setManualDemo(p=>({...p,side:e.target.value}))}><option value="BUY">LONG / BUY</option><option value="SELL">SHORT / SELL</option></select></label>
@@ -442,7 +446,7 @@ export default function App() {
           <label>Entry type<input value="MARKET" readOnly/></label>
           <label>Stop-loss (%)<input type="number" min="0.01" max="50" step="0.01" value={manualDemo.stop_loss_pct} onChange={e=>setManualDemo(p=>({...p,stop_loss_pct:e.target.value}))} placeholder="e.g. 1.00"/></label>
           <label>Take-profit (%)<input type="number" min="0.01" max="100" step="0.01" value={manualDemo.take_profit_pct} onChange={e=>setManualDemo(p=>({...p,take_profit_pct:e.target.value}))} placeholder="e.g. 2.00"/></label>
-          <label>Requested leverage<input type="number" min="1" max="20" step="1" value={manualDemo.leverage} onChange={e=>setManualDemo(p=>({...p,leverage:e.target.value}))}/></label>
+          <label>Requested leverage<input type="number" min="1" max={selectedLive?5:20} step="1" value={manualDemo.leverage} onChange={e=>setManualDemo(p=>({...p,leverage:e.target.value}))}/></label>
         </div>
         <div className="risk-option-list">
           <label className="toggle-row"><span>Apply single-position notional limit</span><input type="checkbox" checked={manualDemo.enforce_single_position_notional} onChange={e=>setManualDemo(p=>({...p,enforce_single_position_notional:e.target.checked}))}/></label>
@@ -451,7 +455,7 @@ export default function App() {
         </div>
         <div className="notice info">
           <b>Live Binance contract checks</b>
-          {manualContractLoading?<p>Checking symbol, minimum/maximum filters and leverage tier…</p>:!manualContractRules?<p>Enter a symbol and authenticate Control API to load Binance Demo rules.</p>:<>
+          {manualContractLoading?<p>Checking symbol, minimum/maximum filters and leverage tier…</p>:!manualContractRules?<p>Enter a symbol and authenticate Control API to load selected Binance environment rules.</p>:<>
             <p><b>{manualContractRules.symbol}</b> · {manualContractRules.tradable===true?"TRADABLE":manualContractRules.tradable===false?"NOT TRADABLE":"UNAVAILABLE"}</p>
             {manualContractRules.reference_price&&<p>Reference price {manualContractRules.reference_price} · rounded estimated notional {Number(manualContractRules.estimated_notional||0).toFixed(4)} USDT</p>}
             {manualContractRules.min_notional>0&&<p>Minimum notional {manualContractRules.min_notional} USDT {manualContractRules.max_notional>0?"· maximum "+manualContractRules.max_notional+" USDT":""}</p>}
@@ -460,11 +464,11 @@ export default function App() {
             {manualContractRules.valid&&<p className="positive">Contract filters currently satisfied. Final server-side risk and protection checks still apply.</p>}
           </>}
         </div>
-        <label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a real Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>
+        {selectedLive?<label className="toggle-row"><span>I explicitly confirm this is a Binance Futures Live order and may open a real-money position.</span><input type="checkbox" checked={manualDemo.confirm_live} onChange={e=>setManualDemo(p=>({...p,confirm_live:e.target.checked}))}/></label>:<label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>}
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
-        <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0||manualContractLoading||manualContractRules?.valid!==true}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
+        <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||(selectedLive?!manualDemo.confirm_live:!manualDemo.confirm_demo_only)||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0||manualContractLoading||manualContractRules?.valid!==true}>{manualDemoBusy?"Submitting & verifying protections…":`Execute Manual ${selectedLive?"Live":"Demo"} Protection Test`}</button>
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
-        {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?"Both protective orders are confirmed by Binance Demo.":manualDemoResult.error||"Review the execution result; protection is not certified."}</div><pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
+        {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?`Both protective orders are confirmed by Binance ${selectedLive?"Live":"Demo"}.`:manualDemoResult.error||"Review the execution result; protection is not certified."}</div><pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
       </div>
       <div className="panel"><div className="panel-title"><h2>Nine-Layer Decision Trace</h2><span className="subtle">Latest autonomous runtime decision</span></div>
         {!last?<div className="empty-state">No runtime decision trace is available yet.</div>:<>
