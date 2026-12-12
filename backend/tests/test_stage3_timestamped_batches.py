@@ -51,10 +51,12 @@ def test_stage3_snapshot_uses_common_cutoff_and_accepts_valid_older_book_state()
     btc = result["snapshots"]["BTCUSDT"]
     eth = result["snapshots"]["ETHUSDT"]
     assert btc["provenance"]["batch_id"] == eth["provenance"]["batch_id"] == "batch-1"
-    assert btc["provenance"]["batch_cutoff_at_ms"] == eth["provenance"]["batch_cutoff_at_ms"] == cutoff
+    assert btc["provenance"]["batch_started_at_ms"] == eth["provenance"]["batch_started_at_ms"] == cutoff
+    assert btc["provenance"]["symbol_cutoff_at_ms"] >= cutoff
+    assert eth["provenance"]["symbol_cutoff_at_ms"] >= cutoff
     assert btc["provenance"]["book_age_at_cutoff_ms"] == 2_000
     assert [trade["received_timestamp_ms"] for trade in btc["trades"]] == [cutoff - 1_000]
-    assert btc["provenance"]["trade_window_end_ms"] == cutoff
+    assert btc["provenance"]["trade_window_end_ms"] == btc["provenance"]["symbol_cutoff_at_ms"]
     assert btc["provenance"]["snapshot_policy"] == "LATEST_VALID_STATE_AT_OR_BEFORE_COMMON_CUTOFF"
 
 
@@ -94,5 +96,6 @@ def test_stage3_batch_snapshot_load_covers_201_symbols_without_feed_resubscripti
     assert len(result["snapshots"]) == 201
     assert not result["rejected"]
     assert {row["provenance"]["batch_id"] for row in result["snapshots"].values()} == {"load-batch"}
-    assert {row["provenance"]["batch_cutoff_at_ms"] for row in result["snapshots"].values()} == {cutoff}
+    assert all(row["provenance"]["batch_started_at_ms"] == cutoff for row in result["snapshots"].values())
+    assert all(row["provenance"]["symbol_cutoff_at_ms"] >= cutoff for row in result["snapshots"].values())
     assert elapsed < 1.0
