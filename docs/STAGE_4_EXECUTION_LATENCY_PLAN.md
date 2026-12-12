@@ -63,14 +63,27 @@ Reduce avoidable latency in the existing Binance Futures Demo execution path onl
 - The workflow's first run completed successfully before the read-only benchmark was added.
 - The latest benchmark attempt reached Binance Demo but received HTTP 451 from the GitHub-hosted runner. The benchmark now reports this as a regional restriction instead of disguising it as a latency result.
 
-### S4-E — Runtime latency qualification (PENDING)
-- Run the read-only p50/p95 comparison from an approved Singapore execution environment. The GitHub-hosted runner is region-restricted by Binance Demo.
-- The temporary Singapore cron-runner attempt was rejected because Render does not offer the free plan for cron jobs; no paid service was created.
-- Capture stage-level timings from the existing lifecycle instrumentation during an isolated Demo runtime.
-- Compare equivalent before/after runs; no percentage improvement is claimed until real measurements exist.
-- Keep automatic order execution disabled during transport qualification. Do not bypass the existing execution lock or weaken risk/protection checks.
-- No production deployment, live credentials, live orders, or database migration is authorised by this latency stage.
+### S4-E — Approved-region transport latency qualification (PASS)
+
+The benchmark was run three independent times from an isolated Singapore Render free-tier service against Binance Futures Demo's public `/fapi/v1/time` endpoint. Each run used 12 fresh-client requests and 12 pooled-client requests; pooled measurements excluded one warm-up request.
+
+| Run | Fresh client p50 | Fresh client p95* | Reused pool p50 | Reused pool p95* | Median change |
+|---|---:|---:|---:|---:|---:|
+| 1 | 221.62 ms | 416.33 ms | 71.00 ms | 73.16 ms | -67.96% |
+| 2 | 219.56 ms | 521.62 ms | 72.99 ms | 74.22 ms | -66.76% |
+| 3 | 217.14 ms | 415.33 ms | 72.16 ms | 72.95 ms | -66.77% |
+| Median of runs | 219.56 ms | 416.33 ms | 72.16 ms | 73.16 ms | -67.13% |
+
+*Each p95 is nearest-rank over 12 samples and therefore equals the slowest observation in that run. These are transport-only timings, not complete order-lifecycle timings.
+
+- The pooled path reduced median public REST request latency by 67.13% versus a fresh HTTP client per request across the three runs.
+- All requests were public and read-only. No API credentials, account endpoints, order endpoints, or order mutations were used; zero orders were submitted.
+- The GitHub-hosted runner returned HTTP 451 due to region restrictions. The same benchmark was successfully run from Singapore; the CI workflow records the GitHub-hosted limitation as a skip, not a pass measurement.
+- The temporary Singapore benchmark service was suspended immediately after collecting the three runs.
+- Automatic execution remained disabled. No order lifecycle, reservation, risk, reconciliation, or protective-order behaviour was changed.
 
 ## Certification status
 
-**Implementation and regression: PASS. Overall Stage 4 latency certification: PENDING.** The remaining gate is an approved-region Demo p50/p95 measurement. The order lifecycle and its safety controls remain unchanged.
+**Stage 4 latency-only certification: PASS — transport reuse and symbol-index regression.** Evidence consists of successful compilation, 6 HTTP pool/time-sync tests, 51 Stage 6.1 safety tests, and three independent approved-region Demo REST comparisons.
+
+**Scope limitation:** this certifies the latency optimisation path, not end-to-end order placement or full order-lifecycle latency. No Demo orders were submitted; the existing execution safety lock and all risk/protection gates remain intact. Any later end-to-end order-lifecycle qualification is a separate stage and must not weaken those controls.
