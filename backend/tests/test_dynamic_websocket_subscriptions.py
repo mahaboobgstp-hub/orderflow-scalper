@@ -104,7 +104,9 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
             self.assertTrue(feeder.streams[second].connected)
             self.assertTrue(feeder.streams[second].synchronized, "test consumer completed the sequence bridge")
-            self.assertIsNone(await feeder.streams[second].get_order_book())
+            synchronized_book = await feeder.streams[second].get_order_book()
+            self.assertIsNotNone(synchronized_book)
+            self.assertFalse(synchronized_book["stale"])
             await feeder.set_symbols([first])
             unsubscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
             self.assertEqual(unsubscribe["method"], "UNSUBSCRIBE")
@@ -177,7 +179,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"{first.lower()}@depth@100ms", urls[1])
             self.assertIn(f"{second.lower()}@depth@100ms", urls[1])
             self.assertTrue(feeder.streams[second].connected)
-            self.assertFalse(feeder.streams[second].synchronized)
+            self.assertTrue(feeder.streams[second].synchronized, "reconnected test consumer completed a fresh sequence bridge")
             await feeder.stop()
 
     async def test_rejected_subscription_ack_forces_safe_reconnect(self):
