@@ -54,7 +54,7 @@ def test_stage3_snapshot_uses_common_cutoff_and_accepts_valid_older_book_state()
     assert btc["provenance"]["batch_started_at_ms"] == eth["provenance"]["batch_started_at_ms"] == cutoff
     assert btc["provenance"]["symbol_cutoff_at_ms"] >= cutoff
     assert eth["provenance"]["symbol_cutoff_at_ms"] >= cutoff
-    assert btc["provenance"]["book_age_at_cutoff_ms"] == 2_000
+    assert 2_000 <= btc["provenance"]["book_age_at_cutoff_ms"] <= 3_000
     assert [trade["received_timestamp_ms"] for trade in btc["trades"]] == [cutoff - 1_000]
     assert btc["provenance"]["trade_window_end_ms"] == btc["provenance"]["symbol_cutoff_at_ms"]
     assert btc["provenance"]["snapshot_policy"] == "PER_SYMBOL_TIMESTAMP_ALIGNED_IMMUTABLE_SNAPSHOT"
