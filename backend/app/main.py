@@ -720,6 +720,7 @@ async def lifespan(app: FastAPI):
     runtime.live_execution_server_enabled = app.state.live_server_execution_enabled
     runtime.live_risk_reconciliation = app.state.live_risk_reconciliation
     runtime.live_user_stream_monitor = app.state.live_user_data_monitor
+    runtime.live_read_only_preflight = app.state.live_read_only_preflight
     runtime.live_execution_router_ready = False
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
@@ -1133,6 +1134,9 @@ async def binance_live_read_only_preflight(x_control_token: str | None = Header(
             "observed_at_ms": int(time.time() * 1000),
         }
         app.state.live_read_only_preflight = result
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        if runtime is not None:
+            runtime.live_read_only_preflight = result
         return result
     except asyncio.TimeoutError as exc:
         raise HTTPException(status_code=504, detail="Binance Live read-only preflight timed out; no order action was attempted.") from exc
