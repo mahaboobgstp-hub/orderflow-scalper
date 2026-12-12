@@ -618,7 +618,10 @@ class AutonomousPaperRuntime:
                 self._last_error = "STAGE3_PENDING_SYMBOL_QUEUE_CAPACITY_REACHED"
 
         async def run_worker():
-            while self._running and not self._paused:
+            while self._running:
+                if self._paused:
+                    await asyncio.sleep(0.1)
+                    continue
                 symbol = await event_queue.get()
                 queued_symbols.discard(symbol)
                 update = pending_by_symbol.pop(symbol, None)
