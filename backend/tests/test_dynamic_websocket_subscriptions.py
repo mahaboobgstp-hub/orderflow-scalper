@@ -444,20 +444,17 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             "bids": [["100", "2"]],
             "asks": [["101", "3"]],
         })
-        # The bridge can race the control acknowledgement. The book may be
-        # synchronized internally, but it must not be published as ready until
-        # the subscription is acknowledged by Binance.
+        # A newly added stream is acknowledged before its consumer starts;
+        # only the later sequence-valid snapshot bridge makes it ready.
+        stream._record_subscription_success()
+        self.assertTrue(stream.connected)
         self.assertFalse(stream.synchronized)
-        self.assertFalse(stream.connected)
         self.assertTrue(stream._apply_snapshot_bridge({
             "e": "depthUpdate", "E": 1, "s": "BTCUSDT",
             "U": 100, "u": 101, "pu": 100,
             "b": [["100", "2.5"]], "a": [],
         }))
         self.assertTrue(stream.synchronized)
-        self.assertTrue(feeder._book_update_queue.empty())
-        stream._record_subscription_success()
-        stream._emit_book_snapshot()
         update = await asyncio.wait_for(feeder.next_book_update(), timeout=1)
         self.assertEqual(update["symbol"], "BTCUSDT")
         self.assertEqual(update["last_update_id"], 101)
