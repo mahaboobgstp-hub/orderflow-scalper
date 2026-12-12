@@ -58,6 +58,7 @@ export default function App() {
   const [executionEnvironmentStatus, setExecutionEnvironmentStatus] = useState(null);
   const [liveActionResult, setLiveActionResult] = useState(null);
   const [liveActionBusy, setLiveActionBusy] = useState(false);
+  const [positionCloseBusyKey, setPositionCloseBusyKey] = useState("");
   const [control, setControl] = useState(null);
   const selectedLive = control?.config?.execution_environment === "BINANCE_FUTURES_LIVE";
   const [events, setEvents] = useState([]);
@@ -365,6 +366,27 @@ export default function App() {
       setNotice(error?.message||"Live disarm failed");
       await refreshAll();
     } finally { setLiveActionBusy(false); }
+  }
+
+  async function closeSelectedPosition(idempotencyKey, symbol) {
+    if (!idempotencyKey) return;
+    const environment = selectedLive ? "Binance Futures Live" : "Binance Futures Demo";
+    const warning = selectedLive
+      ? `REAL-MONEY ACTION: Close the protected ${symbol} ${environment} position using a reduce-only order?`
+      : `Close the protected ${symbol} ${environment} position?`;
+    if (!window.confirm(warning)) return;
+    setPositionCloseBusyKey(idempotencyKey); setNotice("");
+    try {
+      const result = await api("/api/execution/close-position", {
+        method:"POST",
+        body:JSON.stringify({idempotency_key:idempotencyKey,confirm_live:selectedLive})
+      });
+      setNotice(result?.status ? `${environment} close result: ${result.status}` : `${environment} close request completed.`);
+      await refreshAll();
+    } catch (error) {
+      setNotice(error?.message||`${environment} close failed; verify the exchange position before retrying.`);
+      await refreshAll();
+    } finally { setPositionCloseBusyKey(""); }
   }
 
   async function saveConfig() {
@@ -733,7 +755,8 @@ export default function App() {
     </>;
   }
   function renderPositions() {
-    return <>{header("Positions & Trades",`Binance Futures ${selectedLive?"Live":"Demo"} account positions and trade history`)}<div className="panel"><div className="panel-title"><h2>Open Binance {selectedLive?"Live":"Demo"} Positions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open Binance {selectedLive?"Live":"Demo"} positions.</div>:openPositions.map(p=><div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="position-grid"><span>Entry<b>{value(p.entryPrice)}</b></span><span>Mark<b>{value(p.markPrice)}</b></span><span>Quantity<b>{value(p.positionAmt)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div>)}</div><div className="panel"><h2>Closed Trade History</h2>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="list-row" key={t.idempotency_key||i}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>{selectedLive?"Live":"Demo"} trade · {timeText(t.closed_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small></div></div>)}</div></>;
+    const activeReservations=demoAccount?.active_reservations||[];
+    return <>{header("Positions & Trades",`Binance Futures ${selectedLive?"Live":"Demo"} account positions and trade history`)}<div className="panel"><div className="panel-title"><h2>Open Binance {selectedLive?"Live":"Demo"} Positions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open Binance {selectedLive?"Live":"Demo"} positions.</div>:openPositions.map(p=>{const lots=activeReservations.filter(r=>String(r.symbol||"").toUpperCase()===String(p.symbol||"").toUpperCase());return <div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="position-grid"><span>Entry<b>{value(p.entryPrice)}</b></span><span>Mark<b>{value(p.markPrice)}</b></span><span>Quantity<b>{value(p.positionAmt)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div><div className="reservation-list">{lots.length===0?<small>No matching app-managed reservation. Reconcile or manage this position directly in Binance.</small>:lots.map(lot=><div className="list-row" key={lot.idempotency_key}><div><b>{String(lot.side||"").toUpperCase()} · {lot.status}</b><small>SL {value(lot.stop_loss_price)} · TP {value(lot.take_profit_price)} · {lot.execution_mode||"managed"}</small></div><button className="btn danger small" onClick={()=>closeSelectedPosition(lot.idempotency_key,p.symbol)} disabled={!lot.idempotency_key||lot.status!=="OPEN"||positionCloseBusyKey===lot.idempotency_key}>{positionCloseBusyKey===lot.idempotency_key?"Closing…":"Close protected lot"}</button></div>)}</div></div>})}</div><div className="panel"><h2>Closed Trade History</h2>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="list-row" key={t.idempotency_key||i}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>{selectedLive?"Live":"Demo"} trade · {timeText(t.closed_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small></div></div>)}</div></>;
   }
   function renderWatchlist() {
     const list=control?.watchlist||[];
