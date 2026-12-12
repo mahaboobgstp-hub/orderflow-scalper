@@ -431,11 +431,25 @@ class MultiSymbolOrderBookFeeder:
                                             group_id, len(subscribed), len(members), len(self._group_symbols.get(group_id, [])),
                                         )
 
+                    # The URL bootstrap symbol is the first member of this group.
+                    # Do not admit any additional symbols until its REST snapshot and
+                    # buffered depth stream have produced a sequence-verified book.
+                    # The reader must already be running so depth events can reach the
+                    # consumer while this readiness barrier is awaited.
                     reader_task = asyncio.create_task(dispatch_events())
+                    await asyncio.gather(*(
+                        streams[symbol].wait_until_synchronized(timeout=60.0)
+                        for symbol in symbols
+                    ))
+                    logger.info(
+                        "BINANCE_DEMO_BOOTSTRAP_INITIAL_READY group=%s ready=%s group_total=%s",
+                        group_id, len(symbols), len(all_symbols),
+                    )
                     update_task = asyncio.create_task(apply_membership_updates())
                     if len(all_symbols) > len(members):
-                        # Kick off the staged initial bootstrap; the update worker
-                        # owns all SUBSCRIBE acknowledgements and queue lifecycle.
+                        # Only after the initial URL batch is synchronized may the
+                        # worker subscribe the remaining symbols in acknowledged,
+                        # sequence-verified batches.
                         await update_queue.put(list(self._group_symbols.get(group_id, all_symbols)))
                     failure_waiter = asyncio.create_task(consumer_failure.wait())
                     try:
