@@ -137,15 +137,15 @@ export default function App() {
       return;
     }
     setRefreshingEvidence(true);
-    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Selected Binance positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness", "Execution environment status"];
+    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Selected Binance positions", "Control status", "Control event log", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness", "Execution environment status"];
     try {
       const results = await Promise.allSettled([
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
         api("/api/execution/positions"), api("/api/control/status"), api("/api/control/events"),
-        api("/api/phase6-demo/positions"), api("/api/monitoring/events?limit=100"),
+        api("/api/monitoring/events?limit=100"),
         api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT"), api("/api/execution-environments/status")
       ]);
-      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,persist,risk,feed,demo,environmentStatus] = results;
+      const [h,d,x,p,controlStatus,controlLog,monitorLog,decision,persist,risk,feed,demo,environmentStatus] = results;
       if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
@@ -162,7 +162,7 @@ export default function App() {
       const controlEvents=controlLog.status==="fulfilled" ? controlLog.value.events || [] : [];
       const monitoringEvents=monitorLog.status==="fulfilled" ? (monitorLog.value.events || []).filter(evt=>evt.event!=="http_request") : [];
       setEvents([...controlEvents,...monitoringEvents].sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)).slice(0,100));
-      setHistory(tradeHistory.status==="fulfilled" ? tradeHistory.value : null);
+      setHistory(p.status==="fulfilled" ? {closed_trades:p.value.closed_trades||[]} : null);
       setDecisionStatus(decision.status==="fulfilled" ? decision.value : null);
       setPersistenceStatus(persist.status==="fulfilled" ? persist.value : null);
       setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
@@ -179,7 +179,7 @@ export default function App() {
       }
       const failed = results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null).filter(Boolean);
       setEvidenceLastUpdated(new Date());
-      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 15 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
+      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 13 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
     } catch (error) {
       setEvidenceLastUpdated(new Date());
       setEvidenceRefreshSummary({ ok: false, message: "Refresh failed: " + (error?.message || "unexpected error"), errors: [error?.message || "Unexpected error"] });
