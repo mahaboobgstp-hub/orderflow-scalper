@@ -773,7 +773,7 @@ export default function App() {
     const livePreflight=live.last_read_only_preflight||{};
     const liveRouterReady=live.execution_router_ready===true;
     const liveKillActive=live.kill_switch?.active!==false;
-    const liveCanArm=liveRouterReady&&live.schema_isolation_certified_flag===true&&live.risk_storage_ready===true&&live.credentials_configured===true&&live.server_execution_enabled===true&&live.router_certified_flag===true&&livePreflight.read_only_preflight_passed===true&&livePreflight.position_mode==="ONE_WAY"&&Number(livePreflight.open_position_count||0)===0&&Number(livePreflight.open_order_count||0)===0&&Number(livePreflight.active_reservation_count||0)===0&&live.private_stream?.connected===true&&live.reconciliation?.complete===true&&liveKillActive&&selectedLive;
+    const liveCanArm=liveRouterReady&&live.schema_isolation_certified_flag===true&&live.risk_storage_ready===true&&live.credentials_configured===true&&live.server_execution_enabled===true&&live.router_certified_flag===true&&livePreflight.read_only_preflight_passed===true&&livePreflight.position_mode==="ONE_WAY"&&livePreflight.arm_eligible===true&&live.private_stream?.connected===true&&live.reconciliation?.complete===true&&liveKillActive&&selectedLive;
     const liveCanPreflight=live.risk_storage_ready===true&&live.credentials_configured===true;
     const liveCanConnect=liveRouterReady&&live.schema_isolation_certified_flag===true&&selectedLive&&liveCanPreflight&&livePreflight.read_only_preflight_passed===true&&livePreflight.position_mode==="ONE_WAY";
     return <>{header("Controls & Settings","Operator decisions sent to and validated by the backend")}
@@ -792,8 +792,8 @@ export default function App() {
           <div className="stat-card"><span>Database isolation</span><strong>{live.schema_isolation_certified_flag?"Certified":"Not certified"}</strong></div>
           <div className="stat-card"><span>Read-only preflight</span><strong>{livePreflight.read_only_preflight_passed?"Passed":"Pending / failed"}</strong></div>
           <div className="stat-card"><span>Position mode</span><strong>{livePreflight.position_mode||"Not checked"}</strong></div>
-          <div className="stat-card"><span>Open orders</span><strong>{livePreflight.open_order_count??"Not checked"}</strong></div>
-          <div className="stat-card"><span>Active reservations</span><strong>{livePreflight.active_reservation_count??"Not checked"}</strong></div>
+          <div className="stat-card"><span>Open orders</span><strong>{livePreflight.open_orders??"Not checked"}</strong></div>
+          <div className="stat-card"><span>Active reservations</span><strong>{livePreflight.active_reservations??"Not checked"}</strong></div>
           <div className="stat-card"><span>Private stream</span><strong>{live.private_stream?.connected?"Connected":"Disconnected"}</strong></div>
           <div className="stat-card"><span>Reconciliation</span><strong>{live.reconciliation?.complete?"Complete":"Incomplete"}</strong></div>
           <div className="stat-card"><span>Startup recovery</span><strong>{live.startup_recovery?.complete?"Recovered":live.startup_recovery?.attempted?"Failed / blocked":"Not armed"}</strong></div>
