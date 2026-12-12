@@ -153,6 +153,9 @@ def test_binance_stream_subscription_resets_previous_readiness():
     assert not stream.synchronized
     assert not stream._synchronized_event.is_set()
     assert stream.last_book_update_at is None
+    assert stream.last_event_at is None
+    assert stream.last_depth_event_at is None
+    assert stream.last_depth_final_update_id is None
     # A SUBSCRIBE acknowledgement does not represent a new WebSocket connection.
     assert stream.successful_connection_count == connection_count
     assert stream.reconnect_count == reconnect_count
