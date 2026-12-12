@@ -40,7 +40,7 @@ def test_l9_pass_requires_explicit_permission_and_no_blockers(risk):
 def test_l9_blocks_missing_denied_or_malformed_risk_permission(risk):
     result, layer = l9(risk)
     assert layer["available"] is True
-    assert layer["direction"] == "NEUTRAL"
+    assert layer["direction"] == "BLOCK"
     assert layer["score"] == 0
     assert layer["confidence"] > 0
     assert layer["data"]["gate_status"] == "BLOCK"
@@ -62,7 +62,7 @@ def test_l9_blocks_missing_denied_or_malformed_risk_permission(risk):
 ])
 def test_l9_each_known_blocker_rejects(blocker):
     result, layer = l9({"allowed": True, "blockers": [blocker]})
-    assert layer["direction"] == "NEUTRAL"
+    assert layer["direction"] == "BLOCK"
     assert layer["score"] == 0
     assert layer["data"]["gate_status"] == "BLOCK"
     assert result["decision"] == "REJECT"
@@ -76,7 +76,8 @@ def test_l9_each_known_blocker_rejects(blocker):
 ])
 def test_l9_does_not_ignore_present_blocker_entries(risk):
     result, layer = l9(risk)
-    assert layer["direction"] == "NEUTRAL"
+    # Any present blocker entry, including malformed/empty values, fails closed.
+    assert layer["direction"] == "BLOCK"
     assert layer["score"] == 0
     assert layer["data"]["gate_status"] == "BLOCK"
     assert result["decision"] == "REJECT"
@@ -85,7 +86,7 @@ def test_l9_does_not_ignore_present_blocker_entries(risk):
 def test_l9_risk_gate_never_becomes_directional_signal():
     for risk in ({"allowed": True, "blockers": []}, {"allowed": False, "blockers": ["risk"]}):
         _, layer = l9(risk)
-        assert layer["direction"] == "NEUTRAL"
+        assert layer["direction"] == ("NEUTRAL" if risk["allowed"] is True else "BLOCK")
         assert layer["score"] == 0
         assert layer["data"]["gate_status"] == ("PASS" if risk["allowed"] is True else "BLOCK")
 

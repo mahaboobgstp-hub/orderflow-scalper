@@ -23,8 +23,8 @@ def evaluate_context(context, config=None):
 
 
 @pytest.mark.parametrize(("score", "direction"), [
-    (15, "BUY"), (100, "BUY"), (14.99, "NEUTRAL"),
-    (0, "NEUTRAL"), (-14.99, "NEUTRAL"), (-15, "SELL"), (-100, "SELL"),
+    (10, "BUY"), (100, "BUY"), (14.99, "BUY"), (9.99, "NEUTRAL"),
+    (0, "NEUTRAL"), (-9.99, "NEUTRAL"), (-10, "SELL"), (-14.99, "SELL"), (-100, "SELL"),
 ])
 def test_l8_composite_direction_threshold_and_clamping(score, direction):
     layer = evaluate_context(context_for_score(score))
@@ -108,3 +108,13 @@ def test_l8_requires_positive_market_coverage():
     layer = evaluate_context(context)
     assert layer["available"] is False
     assert layer["score"] is None
+
+
+def test_l8_configurable_direction_threshold_defaults_to_ten():
+    assert evaluate_context(context_for_score(10))["direction"] == "BUY"
+    assert evaluate_context(context_for_score(-10))["direction"] == "SELL"
+
+
+def test_l8_custom_direction_threshold_is_respected():
+    assert evaluate_context(context_for_score(14), {"broader_context_direction_threshold": 15})["direction"] == "NEUTRAL"
+    assert evaluate_context(context_for_score(15), {"broader_context_direction_threshold": 15})["direction"] == "BUY"
