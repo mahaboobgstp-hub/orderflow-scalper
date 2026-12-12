@@ -1054,17 +1054,21 @@ class AutonomousPaperRuntime:
             risk={"allowed":False,"blockers":[("BINANCE_LIVE_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE" if self._selected_execution_is_live() else "BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE")],
                 "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"}
         else:
-            # Direct unit/diagnostic invocation only; production scan cycles pass
-            # an authenticated account risk snapshot.
-            account=self.paper_engine.account()
-            equity=float(account.get("equity",0))
-            risk_basis=float(account.get("initial_equity",equity))
-            risk=self.risk_engine.evaluate_runtime_gate(
-                account_equity=equity,closed_trades=self.paper_engine.closed_trades,
-                orders=self.paper_engine.orders,positions=self.paper_engine.positions,
-                symbol=symbol,config=cfg,synchronized_book=bool(book),
-                proposed_trade_risk_cash=0.0,proposed_notional=0.0,proposed_leverage=1.0,
-                risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
+            if self._selected_execution_is_live():
+                risk={"allowed":False,"blockers":["BINANCE_LIVE_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
+                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE"}
+            else:
+                # Direct Demo unit/diagnostic invocation only; production scan cycles pass
+                # an authenticated Demo account risk snapshot.
+                account=self.paper_engine.account()
+                equity=float(account.get("equity",0))
+                risk_basis=float(account.get("initial_equity",equity))
+                risk=self.risk_engine.evaluate_runtime_gate(
+                    account_equity=equity,closed_trades=self.paper_engine.closed_trades,
+                    orders=self.paper_engine.orders,positions=self.paper_engine.positions,
+                    symbol=symbol,config=cfg,synchronized_book=bool(book),
+                    proposed_trade_risk_cash=0.0,proposed_notional=0.0,proposed_leverage=1.0,
+                    risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
         risk_blockers=risk["blockers"]
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
