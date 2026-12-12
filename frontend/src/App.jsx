@@ -573,7 +573,11 @@ export default function App() {
     const universeCount=stage2.universe_count??stage1.count??"--";
     const stage2Count=stage2.count??"--";
     const stage3Count=scan.order_book_readiness?.requested??scan.shortlist_count??stage2Count;
-    const stage3Done=scan.decision_summary?.evaluated??runtime.decision_count??"--";
+    const stage3BatchEvaluations=runtime.pipeline?.stage3_batch_evaluations??0;
+    const stage3UniqueEvaluated=runtime.pipeline?.stage3_unique_symbols_evaluated??scan.decision_summary?.evaluated??runtime.decision_count??"--";
+    const stage3Pending=runtime.pipeline?.stage3_pending_symbols??scan.scan_remaining??0;
+    const stage3Stale=runtime.pipeline?.stage3_stale_symbols??0;
+    const stage3Done=stage3UniqueEvaluated;
     const identifiedDecisions=decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase()));
     const stage3OpportunityCount=identifiedDecisions.length;
     const longOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
@@ -629,8 +633,8 @@ export default function App() {
           </div>
           <div className="approved-stage-detail">
             <div className="approved-stage-detail-head"><span>03</span><div><b>Stage 3 · Nine-Layer Engine</b><small>Signal evaluation and opportunity detection</small></div><strong>{stage3Done}</strong></div>
-            <div className="approved-stage-detail-grid"><div><small>Eligible pairs monitored</small><b>{stage3Count}</b></div><div><small>Pairs evaluated</small><b>{stage3Done}</b></div><div><small>Opportunities identified</small><b>{stage3OpportunityCount}</b></div><div><small>Long / Short signals</small><b>{longOpportunityCount} / {shortOpportunityCount}</b></div></div>
-            <div className="approved-stage-result"><span className={"dot "+(isLiveFeed?"green":"red")}/> Market feed · {isLiveFeed?"Connected":"Not ready"} · Live refresh time is shown below Live Opportunities.</div>
+            <div className="approved-stage-detail-grid"><div><small>Eligible pairs monitored</small><b>{stage3Count}</b></div><div><small>Unique pairs evaluated</small><b>{stage3Done}</b></div><div><small>Opportunities identified</small><b>{stage3OpportunityCount}</b></div><div><small>Long / Short signals</small><b>{longOpportunityCount} / {shortOpportunityCount}</b></div></div>
+            <div className="approved-stage-result"><span className={"dot "+(isLiveFeed?"green":"red")}/> Continuous market feed · {isLiveFeed?"Connected":"Not ready"} · 5-second batches · {stage3BatchEvaluations} batch evaluations · {stage3Pending} pending · {stage3Stale} stale</div>
           </div>
           <div className="approved-stage-detail">
             <div className="approved-stage-detail-head"><span>04</span><div><b>Stage 4 · Order Lifecycle</b><small>Qualified signals handed to guarded execution</small></div><strong>Immediate</strong></div>
@@ -640,7 +644,7 @@ export default function App() {
         </> : <>
           {stageRow("01","Stage 1 · Universe",universeCount+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
           {stageRow("02","Stage 2 · Eligibility",stage2Count+" eligible","Market filtering &amp; qualification", "Every 3 minutes",!!stage2.last_success_at)}
-          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",stage3OpportunityCount+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"Every 30 sec",isLiveFeed)}
+          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",stage3OpportunityCount+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"5-sec batches",isLiveFeed)}
           {stageRow("04","Stage 4 · Order Lifecycle",executedPositionCount+" positions executed",openPositions.length+" active · "+closed.length+" closed","Immediate",true)}
         </>}
         <div className="approved-pipeline-footer"><span>Pipeline flow</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluations → {executedPositionCount} executed positions ({openPositions.length} active)</b></div>
