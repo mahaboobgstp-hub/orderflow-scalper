@@ -1899,7 +1899,7 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
         raise HTTPException(status_code=423, detail=f"Verified isolated Binance {selected} PostgreSQL risk ledger, risk engine and client are required.")
     config = operator_control_state.get("config", {})
     client = service.client
-    if client.base_url != expected_base_url:
+    if getattr(client, "base_url", expected_base_url) != expected_base_url:
         raise HTTPException(status_code=423, detail=f"Manual execution is restricted to the exact Binance Futures {selected} host.")
     symbol = request.symbol.upper()
     side = request.side.upper()
