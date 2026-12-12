@@ -37,7 +37,9 @@ class MultiSymbolOrderBookFeeder:
         # Snapshot capacity alone is not enough: consumers waiting for a REST
         # slot still buffer live depth events. Admit at most four symbols across
         # all eight groups into bootstrap until each has a verified sequence bridge.
-        self.bootstrap_semaphore = asyncio.Semaphore(4)
+        self.bootstrap_capacity = 4
+        self._bootstrap_in_use = 0
+        self._bootstrap_condition = asyncio.Condition()
         self.streams: dict[str, BinanceOrderBookStream] = {}
         self._group_symbols: dict[int, list[str]] = {}
         self._group_tasks: dict[int, asyncio.Task] = {}
@@ -75,6 +77,28 @@ class MultiSymbolOrderBookFeeder:
         ordered = sorted(set(symbols))
         for offset in range(0, len(ordered), size):
             yield ordered[offset:offset + size]
+
+    async def _acquire_bootstrap_slots(self, count: int) -> None:
+        """Atomically reserve capacity for a complete symbol bootstrap batch."""
+        requested = max(1, int(count))
+        if requested > self.bootstrap_capacity:
+            raise ValueError(
+                f"Bootstrap batch of {requested} exceeds global capacity {self.bootstrap_capacity}"
+            )
+        async with self._bootstrap_condition:
+            await self._bootstrap_condition.wait_for(
+                lambda: self._bootstrap_in_use + requested <= self.bootstrap_capacity
+            )
+            self._bootstrap_in_use += requested
+
+    async def _release_bootstrap_slots(self, count: int) -> None:
+        """Release a previously acquired bootstrap batch and wake waiting groups."""
+        released = max(1, int(count))
+        async with self._bootstrap_condition:
+            if released > self._bootstrap_in_use:
+                raise RuntimeError("Bootstrap admission slot release exceeds active reservations")
+            self._bootstrap_in_use -= released
+            self._bootstrap_condition.notify_all()
 
     async def _stop_group(self, group_id: int):
         stop_event = self._group_stop_events.pop(group_id, None)
@@ -256,14 +280,14 @@ class MultiSymbolOrderBookFeeder:
                 # depth events and can overflow their per-symbol queues.
                 initial_bootstrap_slots = 0
                 logger.info(
-                    "BINANCE_DEMO_BOOTSTRAP_SLOT_WAIT group=%s phase=initial available=%s",
-                    group_id, self.bootstrap_semaphore._value,
+                    "BINANCE_DEMO_BOOTSTRAP_SLOT_WAIT group=%s phase=initial requested=1 in_use=%s",
+                    group_id, self._bootstrap_in_use,
                 )
-                await self.bootstrap_semaphore.acquire()
+                await self._acquire_bootstrap_slots(1)
                 initial_bootstrap_slots = 1
                 logger.info(
-                    "BINANCE_DEMO_BOOTSTRAP_SLOT_GRANTED group=%s phase=initial available=%s",
-                    group_id, self.bootstrap_semaphore._value,
+                    "BINANCE_DEMO_BOOTSTRAP_SLOT_GRANTED group=%s phase=initial in_use=%s",
+                    group_id, self._bootstrap_in_use,
                 )
                 async with self.connection_semaphore:
                     websocket_connection = await websockets.connect(
@@ -423,31 +447,31 @@ class MultiSymbolOrderBookFeeder:
                                 # synchronization simultaneously. Wait for a valid
                                 # sequence bridge before admitting the next batch.
                                 for batch in self._bootstrap_batches(additions, bootstrap_batch_size):
-                                    subscribed = []
+                                    subscribed = [
+                                        symbol for symbol in batch if self.streams.get(symbol) is not None
+                                    ]
+                                    requested_slots = len(subscribed)
                                     admitted_slots = 0
                                     try:
-                                        # This semaphore is shared by every group. It
-                                        # bounds queued depth events as well as REST
-                                        # concurrency, preventing inactive consumers
-                                        # from overflowing while waiting for snapshots.
-                                        for symbol in batch:
-                                            stream = self.streams.get(symbol)
-                                            if stream is None:
-                                                continue
+                                        if requested_slots:
+                                            # Reserve the entire batch atomically. Never
+                                            # let groups hold partial capacity while each
+                                            # waits for another slot to finish its batch.
                                             logger.info(
-                                                "BINANCE_DEMO_BOOTSTRAP_SLOT_WAIT group=%s phase=dynamic symbol=%s available=%s",
-                                                group_id, symbol, self.bootstrap_semaphore._value,
+                                                "BINANCE_DEMO_BOOTSTRAP_SLOT_WAIT group=%s phase=dynamic requested=%s in_use=%s",
+                                                group_id, requested_slots, self._bootstrap_in_use,
                                             )
-                                            await self.bootstrap_semaphore.acquire()
-                                            admitted_slots += 1
+                                            await self._acquire_bootstrap_slots(requested_slots)
+                                            admitted_slots = requested_slots
                                             logger.info(
-                                                "BINANCE_DEMO_BOOTSTRAP_SLOT_GRANTED group=%s phase=dynamic symbol=%s available=%s",
-                                                group_id, symbol, self.bootstrap_semaphore._value,
+                                                "BINANCE_DEMO_BOOTSTRAP_SLOT_GRANTED group=%s phase=dynamic requested=%s in_use=%s",
+                                                group_id, requested_slots, self._bootstrap_in_use,
                                             )
-                                            streams[symbol] = stream
-                                            queues[symbol] = asyncio.Queue(maxsize=128)
-                                            self._depth_queues[symbol] = queues[symbol]
-                                            subscribed.append(symbol)
+                                            for symbol in subscribed:
+                                                stream = self.streams[symbol]
+                                                streams[symbol] = stream
+                                                queues[symbol] = asyncio.Queue(maxsize=128)
+                                                self._depth_queues[symbol] = queues[symbol]
                                         params = []
                                         for symbol in subscribed:
                                             lower = symbol.lower()
@@ -469,8 +493,8 @@ class MultiSymbolOrderBookFeeder:
                                                 group_id, len(subscribed), len(members), len(self._group_symbols.get(group_id, [])),
                                             )
                                     finally:
-                                        for _ in range(admitted_slots):
-                                            self.bootstrap_semaphore.release()
+                                        if admitted_slots:
+                                            await self._release_bootstrap_slots(admitted_slots)
 
                     # The URL bootstrap symbol is the first member of this group.
                     # Do not admit any additional symbols until its REST snapshot and
@@ -485,11 +509,11 @@ class MultiSymbolOrderBookFeeder:
                         ))
                     finally:
                         for _ in range(initial_bootstrap_slots):
-                            self.bootstrap_semaphore.release()
+                            await self._release_bootstrap_slots(1)
                         initial_bootstrap_slots = 0
                         logger.info(
-                            "BINANCE_DEMO_BOOTSTRAP_SLOT_RELEASED group=%s phase=initial available=%s",
-                            group_id, self.bootstrap_semaphore._value,
+                            "BINANCE_DEMO_BOOTSTRAP_SLOT_RELEASED group=%s phase=initial in_use=%s",
+                            group_id, self._bootstrap_in_use,
                         )
                     logger.info(
                         "BINANCE_DEMO_BOOTSTRAP_INITIAL_READY group=%s ready=%s group_total=%s",
@@ -532,8 +556,8 @@ class MultiSymbolOrderBookFeeder:
                     stream.last_error = str(exc)[:240]
                     stream._record_disconnect(str(exc)[:240])
             finally:
-                for _ in range(initial_bootstrap_slots):
-                    self.bootstrap_semaphore.release()
+                if initial_bootstrap_slots:
+                    await self._release_bootstrap_slots(initial_bootstrap_slots)
                 initial_bootstrap_slots = 0
                 for task in (reader_task, update_task, *consumers.values()):
                     if task and not task.done():
@@ -736,10 +760,11 @@ class MultiSymbolOrderBookFeeder:
             "max_symbols": self.max_symbols,
             "max_concurrent_handshakes": self.max_concurrent_handshakes,
             "bootstrap_admission": {
-                "capacity": 4,
-                "available_slots": self.bootstrap_semaphore._value,
+                "capacity": self.bootstrap_capacity,
+                "in_use": self._bootstrap_in_use,
+                "available_slots": max(0, self.bootstrap_capacity - self._bootstrap_in_use),
                 "waiting_groups_or_symbols": sum(
-                    1 for waiter in (self.bootstrap_semaphore._waiters or ())
+                    1 for waiter in (self._bootstrap_condition._waiters or ())
                     if not waiter.done()
                 ),
             },
