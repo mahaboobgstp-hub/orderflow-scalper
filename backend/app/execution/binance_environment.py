@@ -31,6 +31,7 @@ class BinanceEnvironmentConfig:
     execution_enabled: bool
     server_execution_requested: bool = False
     router_certified: bool = False
+    schema_isolation_certified: bool = False
 
     @property
     def is_live(self) -> bool:
@@ -114,7 +115,9 @@ def load_binance_environment(
         execution_enabled=(
             _as_bool(os.getenv("BINANCE_LIVE_EXECUTION_ENABLED"), False)
             and _as_bool(os.getenv("BINANCE_LIVE_ROUTER_CERTIFIED"), False)
+            and _as_bool(os.getenv("BINANCE_LIVE_SCHEMA_ISOLATION_CERTIFIED"), False)
         ),
         server_execution_requested=_as_bool(os.getenv("BINANCE_LIVE_EXECUTION_ENABLED"), False),
         router_certified=_as_bool(os.getenv("BINANCE_LIVE_ROUTER_CERTIFIED"), False),
+        schema_isolation_certified=_as_bool(os.getenv("BINANCE_LIVE_SCHEMA_ISOLATION_CERTIFIED"), False),
     )
