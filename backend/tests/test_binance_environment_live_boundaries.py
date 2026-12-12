@@ -35,6 +35,9 @@ def config(enabled=False):
         api_key="live-key",
         api_secret="live-secret",
         execution_enabled=enabled,
+        server_execution_requested=enabled,
+        router_certified=enabled,
+        schema_isolation_certified=enabled,
     )
 
 
@@ -185,3 +188,17 @@ def test_shared_order_service_reports_live_environment_for_live_adapter():
     client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
     service = DemoOrderService(client=client, risk_ledger=object())
     assert service.mode_label == "BINANCE_FUTURES_LIVE"
+
+
+def test_direct_live_config_cannot_bypass_schema_isolation_flag():
+    live_config = BinanceEnvironmentConfig(
+        environment=BinanceExecutionEnvironment.LIVE,
+        base_url="https://fapi.binance.com",
+        api_key="live-key",
+        api_secret="live-secret",
+        execution_enabled=True,
+        server_execution_requested=True,
+        router_certified=True,
+        schema_isolation_certified=False,
+    )
+    assert live_config.execution_enabled is False
