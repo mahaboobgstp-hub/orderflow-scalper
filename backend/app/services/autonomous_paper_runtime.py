@@ -44,6 +44,7 @@ class AutonomousPaperRuntime:
         self._pending_persistence_by_symbol={}
         self._execution_queue=asyncio.Queue(maxsize=100)
         self._execution_worker_task=None
+        self._stage3_event_task=None
         self._execution_symbols_inflight=set()
         self._persistence_task=None
         self._scan_progress=None
