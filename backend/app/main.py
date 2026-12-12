@@ -1274,7 +1274,9 @@ async def arm_binance_live_execution(request: LiveArmRequest, x_control_token: s
         if not isinstance(orders, list) or orders:
             raise HTTPException(status_code=423, detail="Resolve all Live standard and Algo open orders before arming.")
         ledger_state = await asyncio.to_thread(ledger.status)
-        reservations = ledger_state.get("reservations", []) if isinstance(ledger_state, dict) else []
+        if not isinstance(ledger_state, dict) or not isinstance(ledger_state.get("reservations"), list):
+            raise HTTPException(status_code=423, detail="Live reservation ledger state is malformed; arming fails closed.")
+        reservations = ledger_state["reservations"]
         terminal = {"CLOSED", "CANCELLED", "RELEASED", "EXPIRED", "REJECTED"}
         if any(isinstance(row, dict) and str(row.get("status", "")).upper() not in terminal for row in reservations):
             raise HTTPException(status_code=423, detail="Resolve all Live risk reservations before arming.")
@@ -2289,6 +2291,8 @@ async def close_selected_execution_position(request: Phase6DemoCloseRequest, x_c
             raise HTTPException(status_code=423, detail="Live close route is not certified.")
         if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
             raise HTTPException(status_code=423, detail="Live private stream and reconciliation are not verified.")
+        if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
+            raise HTTPException(status_code=423, detail="A successful Live read-only preflight is required before closing through the app.")
     close_id = request.close_client_order_id or ("close_" + hashlib.sha256(request.idempotency_key.encode()).hexdigest()[:24])
     try:
         # A persistent entry halt does not block a verified protective exit.
