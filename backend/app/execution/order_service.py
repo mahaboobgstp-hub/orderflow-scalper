@@ -1637,7 +1637,7 @@ class DemoOrderService:
                 except Exception:
                     pass
             diagnostic = {"attempted": False, "complete": False, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
-            logger.warning("Binance %s REST reconciliation result: %s", diagnostic)
+            logger.warning("Binance REST reconciliation result: %s", diagnostic)
             return {"attempted": False, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
         try:
             account_positions = await self.client.get_position_risk()
