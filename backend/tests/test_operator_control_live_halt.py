@@ -1,4 +1,5 @@
 import pytest
+from fastapi import HTTPException
 
 from app.services import operator_control
 
@@ -94,11 +95,12 @@ async def test_live_emergency_halt_fails_closed_if_schema_isolation_is_not_certi
     monkeypatch.setattr(operator_control, "runtime", runtime)
     monkeypatch.setenv("CONTROL_API_TOKEN", "test-token")
 
-    with pytest.raises(Exception, match="LIVE_PERSISTENT_KILL_SWITCH_UNAVAILABLE_OR_SCHEMA_UNCERTIFIED"):
+    with pytest.raises(HTTPException) as exc:
         await operator_control.engine_command(
             operator_control.EngineCommandRequest(command="EMERGENCY_HALT"),
             x_control_token="test-token",
         )
 
+    assert exc.value.detail == "LIVE_PERSISTENT_KILL_SWITCH_UNAVAILABLE_OR_SCHEMA_UNCERTIFIED"
     assert runtime.live_risk_ledger.calls == []
     assert runtime.risk_engine.calls == []
