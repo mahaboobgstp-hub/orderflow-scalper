@@ -157,9 +157,9 @@ def test_one_scan_uses_one_frozen_binance_demo_book_and_trade_window_for_decisio
     evidence = decision["market_evidence"]
     assert evidence["scan_id"] == runtime._last_scan["scan_id"]
     assert evidence["book_update_id"] == 777
-    assert evidence["book_received_at_ms"] <= runtime._last_scan["market_snapshot_at_ms"]
-    assert evidence["batch_cutoff_at_ms"] == runtime._last_scan["market_snapshot_at_ms"]
-    assert evidence["trade_window_start_ms"] == runtime._last_scan["market_snapshot_at_ms"] - 30_000
+    assert evidence["book_received_at_ms"] <= evidence["symbol_cutoff_at_ms"]
+    assert evidence["batch_started_at_ms"] == runtime._last_scan["market_snapshot_at_ms"]
+    assert evidence["trade_window_start_ms"] == evidence["symbol_cutoff_at_ms"] - 30_000
     assert evidence["trade_count"] == 20
     assert decision["signal_to_trade"]["candidate"]["scan_id"] == evidence["scan_id"] if decision["signal_to_trade"].get("candidate") else True
     assert market_data.book_reads == 2
