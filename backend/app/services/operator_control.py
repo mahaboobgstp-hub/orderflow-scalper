@@ -51,12 +51,16 @@ async def load_persisted_config():
         state["config"].clear()
         state["config"].update(merged)
         # Legacy configs default safely to Demo. A saved Live selection is
-        # retained only after the runtime's separate Live router is certified.
+        # retained only after both the Live router and schema isolation are certified.
         if state["config"].get("entry_mode") not in {"AUTONOMOUS_DEMO", "AUTONOMOUS_LIVE"}:
             state["config"]["entry_mode"] = "AUTONOMOUS_DEMO"
         if state["config"].get("execution_environment", "BINANCE_FUTURES_DEMO") == "BINANCE_FUTURES_LIVE":
-            if runtime is not None and getattr(runtime, "live_execution_router_ready", False) is not True:
+            if runtime is not None and (
+                getattr(runtime, "live_execution_router_ready", False) is not True
+                or getattr(runtime, "live_schema_isolation_certified", False) is not True
+            ):
                 state["config"].update({"execution_environment":"BINANCE_FUTURES_DEMO", "entry_mode":"AUTONOMOUS_DEMO", "live_auto_execution_enabled":False})
+        state["mode"] = "BINANCE_FUTURES_LIVE" if state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY"
         state["config"]["exchange_enabled"] = {**state["config"].get("exchange_enabled", {}), "binance": True, "bybit": False, "delta": False}
         config_version = int(row["version"])
     else:
@@ -155,6 +159,7 @@ def control_status():
         # Runtime status is authoritative: time-based expiry can stop the loop
         # without a separate operator command.
         state["engine_state"] = runtime_status.get("state", "STOPPED")
+        state["mode"] = runtime_status.get("mode", state["mode"])
     return {k: state[k] for k in ("engine_state", "mode", "config", "watchlist", "updated_at", "autonomous_engine_integrated")} | {"config_version": config_version, "config_persisted": config_version is not None, "runtime": runtime_status}
 
 @router.get("/auth-check")
@@ -187,12 +192,18 @@ async def engine_command(request: EngineCommandRequest, x_control_token: str | N
             runtime.resume()
             state["engine_state"] = "RUNNING"
         elif command == "EMERGENCY_HALT":
-            risk_engine=getattr(runtime,"risk_engine",None)
-            result=risk_engine.set_kill_switch(True,"OPERATOR_EMERGENCY_HALT") if risk_engine else {"active":True,"reason":"OPERATOR_EMERGENCY_HALT"}
+            if runtime._selected_execution_is_live():
+                live_ledger = getattr(runtime, "live_risk_ledger", None)
+                if live_ledger is None or getattr(runtime, "live_schema_isolation_certified", False) is not True:
+                    raise RuntimeError("LIVE_PERSISTENT_KILL_SWITCH_UNAVAILABLE_OR_SCHEMA_UNCERTIFIED")
+                result = live_ledger.set_kill_switch(True, "OPERATOR_EMERGENCY_HALT")
+            else:
+                risk_engine = getattr(runtime, "risk_engine", None)
+                result = risk_engine.set_kill_switch(True, "OPERATOR_EMERGENCY_HALT") if risk_engine else {"active":True,"reason":"OPERATOR_EMERGENCY_HALT"}
             repository=getattr(runtime,"repository",None)
             persisted=False
             if repository and hasattr(repository,"engine_state"):
-                try: persisted=await repository.engine_state(status=str(runtime.status().get("state","STOPPED")).lower(),execution_enabled=False,state={"risk_kill_switch":result})
+                try: persisted=await repository.engine_state(mode=state["mode"],status=str(runtime.status().get("state","STOPPED")).lower(),execution_enabled=False,state={"risk_kill_switch":result,"mode":state["mode"]})
                 except Exception: persisted=False
             # Keep the scan/mark loop alive so existing paper positions continue
             # to receive simulated price updates and exit management. New entries are blocked.
@@ -328,6 +339,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             })
             state["config"].clear()
             state["config"].update(next_config)
+            state["mode"] = "BINANCE_FUTURES_LIVE" if next_config.get("execution_environment") == "BINANCE_FUTURES_LIVE" else "BINANCE_FUTURES_DEMO_ONLY"
             config_version = next_version
             # Deactivation is cleanup only: version.desc makes the newly inserted
             # record authoritative even if an older-row PATCH fails.
@@ -360,7 +372,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
                 except Exception:
                     logger.exception("Could not refresh persisted session expiry after configuration update")
     _event("configuration_updated", {"version": config_version, "fields": sorted(request.config.keys())})
-    return {"accepted": True, "config": state["config"], "config_version": config_version, "persisted": True, "message": "Configuration version saved to Supabase and applied to the running decision runtime. Binance Futures Demo remains subject to its separate execution and risk gates."}
+    return {"accepted": True, "config": state["config"], "config_version": config_version, "persisted": True, "message": "Configuration version saved to Supabase and applied to the running decision runtime. The selected Binance environment remains subject to its independent execution and risk gates."}
 
 @router.put("/risk/kill-switch/enabled")
 async def set_persistent_kill_switch_enabled(request: KillSwitchEnableRequest, x_control_token: str | None = Header(default=None)):
