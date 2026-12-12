@@ -498,11 +498,10 @@ async def lifespan(app: FastAPI):
     app.state.live_router_certified_flag = False
     app.state.live_risk_reconciliation = {"attempted":False,"complete":False,"reason":"LIVE_RECONCILIATION_NOT_CERTIFIED"}
     app.state.live_read_only_preflight = None
+    app.state.live_startup_recovery = {"attempted":False,"complete":False,"reason":"NOT_ATTEMPTED"}
     try:
         live_ledger = PostgresRiskLedger(schema="public", object_prefix="live_")
-        live_kill_state = live_ledger.kill_switch_status()
-        if live_kill_state.get("active") is False:
-            live_ledger.set_kill_switch(True, "LIVE_PROCESS_RESTART_RECOVERY_REQUIRED")
+        live_ledger.kill_switch_status()
         live_ledger.status()
         app.state.live_risk_ledger = live_ledger
         app.state.live_risk_storage_ready = True
