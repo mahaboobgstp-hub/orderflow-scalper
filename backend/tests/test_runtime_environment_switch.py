@@ -144,3 +144,17 @@ def test_live_autonomous_readiness_blocks_when_environment_risk_engine_missing()
     result = runtime._automatic_live_execution_readiness()
     assert result["enabled"] is False
     assert "LIVE_RISK_ENGINE_NOT_CONFIGURED" in result["blockers"]
+
+
+
+@pytest.mark.asyncio
+async def test_switching_from_live_to_demo_persistently_disarms_live():
+    runtime = build_live_ready_runtime()
+    runtime.config["execution_environment"] = "BINANCE_FUTURES_LIVE"
+    calls = []
+    runtime.live_risk_ledger = type("Ledger", (), {
+        "set_kill_switch": lambda self, active, reason: calls.append((active, reason))
+    })()
+    result = await runtime.switch_market_data_environment("BINANCE_FUTURES_DEMO")
+    assert result["environment"] == "BINANCE_FUTURES_DEMO"
+    assert calls == [(True, "LIVE_ENVIRONMENT_DESELECTED")]
