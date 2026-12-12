@@ -167,10 +167,21 @@ async def test_live_private_stream_dispatches_order_events_then_reconciles():
     await monitor._handle_event({"e": "ORDER_TRADE_UPDATE", "E": 123})
     await monitor._handle_event({"e": "ACCOUNT_UPDATE", "E": 124})
     await monitor._handle_event({"e": "ALGO_UPDATE", "E": 125})
+    await monitor._handle_event({"e": "ACCOUNT_CONFIG_UPDATE", "E": 126})
 
     assert events == ["ORDER_TRADE_UPDATE"]
     assert reconciliations == [
         "LIVE_PRIVATE_ORDER_TRADE_UPDATE",
         "LIVE_PRIVATE_ACCOUNT_UPDATE",
         "LIVE_PRIVATE_ALGO_UPDATE",
+        "LIVE_PRIVATE_ACCOUNT_CONFIG_UPDATE",
     ]
+
+
+
+def test_shared_order_service_reports_live_environment_for_live_adapter():
+    from app.execution.order_service import DemoOrderService
+
+    client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
+    service = DemoOrderService(client=client, risk_ledger=object())
+    assert service.mode_label == "BINANCE_FUTURES_LIVE"
