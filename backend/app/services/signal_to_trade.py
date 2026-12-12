@@ -32,7 +32,7 @@ class SignalToTradeEngine:
     def __init__(self, config: dict[str, Any] | None = None):
         self.config = dict(config or {})
         ttl = _finite(self.config.get("candidate_ttl_ms", 30000))
-        self.candidate_ttl_ms = int(max(250, min(30000, ttl if ttl is not None else 5000)))
+        self.candidate_ttl_ms = int(max(250, min(30000, ttl if ttl is not None else 30000)))
         self.min_score = _finite(self.config.get("minimum_score", 55.0))
         self.min_score = max(0.0, min(100.0, self.min_score if self.min_score is not None else 55.0))
         self.min_consensus = _finite(self.config.get("minimum_consensus_ratio", 0.65))
