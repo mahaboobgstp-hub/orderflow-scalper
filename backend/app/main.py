@@ -569,7 +569,8 @@ async def lifespan(app: FastAPI):
             except ValueError as exc:
                 logger.info("L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=False reason=%s buffered_trades=%s",str(exc),len(probe_trades))
     try:
-        await feeder.start(operator_control_state["watchlist"]); await manager.start()
+        # Stage 2 subscriptions are created only after Stage 1 publishes eligible symbols.
+        await manager.start()
         if app.state.demo_risk_storage_ready and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
             await app.state.binance_user_data_monitor.start()
 
