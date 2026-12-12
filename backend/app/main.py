@@ -2523,6 +2523,14 @@ async def close_selected_execution_position(request: Phase6DemoCloseRequest, x_c
             raise HTTPException(status_code=423, detail="Live private stream and reconciliation are not verified.")
         if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
             raise HTTPException(status_code=423, detail="A successful Live read-only preflight is required before closing through the app.")
+        try:
+            position_mode = await service.client.get_position_mode()
+        except Exception as exc:
+            ledger.set_kill_switch(True, "LIVE_POSITION_MODE_CHECK_FAILED")
+            raise HTTPException(status_code=503, detail="Live position mode could not be verified; use Binance directly for a safe close.") from exc
+        if not isinstance(position_mode, dict) or position_mode.get("dualSidePosition") is not False:
+            ledger.set_kill_switch(True, "LIVE_POSITION_MODE_NOT_ONE_WAY")
+            raise HTTPException(status_code=423, detail="Live account is not in one-way position mode; close the position directly in Binance.")
     close_id = request.close_client_order_id or ("close_" + hashlib.sha256(request.idempotency_key.encode()).hexdigest()[:24])
     try:
         # A persistent entry halt does not block a verified protective exit.
