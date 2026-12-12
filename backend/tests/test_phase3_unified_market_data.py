@@ -196,3 +196,51 @@ def test_set_symbols_preserves_full_742_symbol_universe_and_queues_membership_de
         await feeder.stop()
 
     asyncio.run(scenario())
+
+
+
+def test_external_depth_consumer_bridges_snapshot_before_publishing_fresh_book():
+    from app.market_data.backend_stream import BinanceOrderBookStream
+
+    async def scenario():
+        published = []
+        stream = BinanceOrderBookStream(symbol="BTCUSDT", on_book=published.append)
+        stream._record_connection_success()
+        async def snapshot():
+            return {
+                "lastUpdateId": 100,
+                "bids": [["100", "2"]],
+                "asks": [["101", "3"]],
+            }
+        stream._fetch_snapshot = snapshot
+        queue = asyncio.Queue(maxsize=8)
+        # The first event overlaps the REST snapshot and advances its sequence.
+        queue.put_nowait({
+            "U": 99, "u": 101, "pu": 100,
+            "b": [["100", "4"]], "a": [],
+        })
+        consumer = asyncio.create_task(stream.consume_external_events(queue))
+        try:
+            await asyncio.wait_for(stream._synchronized_event.wait(), timeout=1.0)
+            assert stream.synchronized
+            assert stream.last_update_id == 101
+            assert published
+            assert published[-1]["last_update_id"] == 101
+
+            # Subsequent events must preserve Binance pu continuity.
+            queue.put_nowait({
+                "U": 102, "u": 102, "pu": 101,
+                "b": [["99", "5"]], "a": [],
+            })
+            for _ in range(20):
+                if stream.last_update_id == 102:
+                    break
+                await asyncio.sleep(0)
+            assert stream.last_update_id == 102
+            assert stream.bids[99.0] == 5.0
+        finally:
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+            await stream.stop()
+
+    asyncio.run(scenario())
