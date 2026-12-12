@@ -58,17 +58,18 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
     if selected not in {"DEMO", "LIVE"}:
         return {"status": "BLOCKED", "reason": "UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT"}
     is_live = selected == "LIVE"
-    mode_label = "BINANCE_FUTURES_LIVE" if is_live else mode_label
+    mode_label = "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"
     execution_mode = "AUTONOMOUS_LIVE" if is_live else "AUTONOMOUS_DEMO"
     service = app.state.live_order_service if is_live else app.state.demo_order_service
     risk_ledger = app.state.live_risk_ledger if is_live else app.state.demo_risk_ledger
-    risk_engine = app.state.live_phase6_risk_engine if is_live else risk_engine
+    risk_engine = app.state.live_phase6_risk_engine if is_live else app.state.phase6_risk_engine
     storage_ready = app.state.live_risk_storage_ready if is_live else app.state.demo_risk_storage_ready
     storage_provider = app.state.live_risk_storage_provider if is_live else app.state.demo_risk_storage_provider
     expected_provider = "supabase_live_prefixed_postgres" if is_live else "supabase_postgres"
     feature_enabled = app.state.live_server_execution_enabled if is_live else settings.execution_enabled
     expected_base_url = "https://fapi.binance.com" if is_live else "https://demo-fapi.binance.com"
-    if config.get("live_auto_execution_enabled") is not True or config.get("entry_mode") != "AUTONOMOUS_LIVE" if is_live else config.get("demo_auto_execution_enabled") is not True or config.get("entry_mode") != "AUTONOMOUS_DEMO":
+    execution_requested = (config.get("live_auto_execution_enabled") is True and config.get("entry_mode") == "AUTONOMOUS_LIVE") if is_live else (config.get("demo_auto_execution_enabled") is True and config.get("entry_mode") == "AUTONOMOUS_DEMO")
+    if not execution_requested:
         return {"status": "BLOCKED", "reason": f"OPERATOR_{selected}_EXECUTION_SWITCH_OFF"}
     if not feature_enabled:
         return {"status": "BLOCKED", "reason": f"SERVER_{selected}_EXECUTION_FEATURE_FLAG_OFF"}
@@ -96,7 +97,7 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
     symbol = str(candidate.get("symbol", "")).upper()
     side = str(candidate.get("side", "")).upper()
     if side not in {"BUY", "SELL"} or candidate.get("exchange") != "binance":
-        return {"status": "BLOCKED", "reason": mode_label}
+        return {"status": "BLOCKED", "reason": f"BINANCE_FUTURES_{selected}_ONLY"}
     lifecycle = CandidateLifecycle(candidate)
     lifecycle.transition("QUEUED")
     try:
@@ -319,7 +320,7 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
         if execution.get("status") == "PROTECTED":
             lifecycle.transition("PROTECTED")
         else:
-            return lifecycle.reject(execution.get("status") or "DEMO_EXECUTION_NOT_PROTECTED")
+            return lifecycle.reject(execution.get("status") or f"{selected}_EXECUTION_NOT_PROTECTED")
         return {
             "status": ("PROTECTED_LIVE_POSITION" if is_live else "PROTECTED_DEMO_POSITION") if execution.get("status") == "PROTECTED" else execution.get("status"),
             "mode": mode_label, "candidate_id": candidate.get("candidate_id"),
