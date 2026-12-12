@@ -83,6 +83,8 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
             return {"status": "BLOCKED", "reason": "LIVE_EXECUTION_ROUTER_NOT_CERTIFIED"}
         if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
             return {"status": "BLOCKED", "reason": "LIVE_PRIVATE_STREAM_OR_RECONCILIATION_NOT_READY"}
+        if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
+            return {"status": "BLOCKED", "reason": "LIVE_READ_ONLY_PREFLIGHT_NOT_PASSED"}
     try:
         if service.client.base_url != expected_base_url:
             return {"status": "BLOCKED", "reason": f"BINANCE_{selected}_HOST_MISMATCH"}
@@ -1030,7 +1032,7 @@ async def execution_environments_status():
             "private_stream": monitor.status() if monitor is not None else {"connected": False, "mode": "BINANCE_FUTURES_LIVE"},
             "reconciliation": getattr(app.state, "live_risk_reconciliation", None),
             "execution_router_ready": bool(getattr(runtime, "live_execution_router_ready", False)),
-            "execution_armed": live_kill.get("active") is False and bool(getattr(app.state, "live_server_execution_enabled", False)) and bool(getattr(runtime, "live_execution_router_ready", False)) and (getattr(app.state, "live_risk_reconciliation", {}) or {}).get("complete") is True,
+            "execution_armed": live_kill.get("active") is False and bool(getattr(app.state, "live_server_execution_enabled", False)) and bool(getattr(runtime, "live_execution_router_ready", False)) and (getattr(app.state, "live_risk_reconciliation", {}) or {}).get("complete") is True and bool(monitor and monitor.connected) and (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is True,
             "last_read_only_preflight": getattr(app.state, "live_read_only_preflight", None),
         },
     }
@@ -1134,6 +1136,8 @@ async def arm_binance_live_execution(request: LiveArmRequest, x_control_token: s
         raise HTTPException(status_code=503, detail="Isolated Live client and risk ledger are unavailable.")
     if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
         raise HTTPException(status_code=423, detail="Live private stream and exchange reconciliation are not verified.")
+    if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
+        raise HTTPException(status_code=423, detail="A successful read-only Live account preflight is required before arming.")
     try:
         account, mode, positions, orders = await asyncio.wait_for(
             asyncio.gather(
@@ -1681,6 +1685,8 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
             raise HTTPException(status_code=423, detail="Binance Live execution router is not certified.")
         if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
             raise HTTPException(status_code=423, detail="Binance Live private stream and reconciliation must be verified.")
+        if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
+            raise HTTPException(status_code=423, detail="A successful read-only Binance Live account preflight is required.")
         try:
             if risk_ledger.kill_switch_status().get("active") is not False:
                 raise HTTPException(status_code=423, detail="Live persistent kill switch is active; manual Live execution is blocked.")
