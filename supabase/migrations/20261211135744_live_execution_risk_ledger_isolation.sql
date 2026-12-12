@@ -84,6 +84,14 @@ begin
       '\1public.live_execution_risk_',
       'g'
     );
+    v_definition := replace(
+      v_definition,
+      'insert into public.live_execution_risk_protective_orders(',
+      'insert into public.live_execution_risk_protective_orders as live_protection('
+    );
+    v_definition := replace(v_definition, 'public.live_execution_risk_protective_orders.client_order_id', 'live_protection.client_order_id');
+    v_definition := replace(v_definition, 'public.live_execution_risk_protective_orders.side', 'live_protection.side');
+    v_definition := replace(v_definition, 'public.live_execution_risk_protective_orders.trigger_price', 'live_protection.trigger_price');
     v_definition := replace(v_definition, '7319061201', '7319061202');
     execute v_definition;
   end loop;
