@@ -18,6 +18,10 @@ class OrderRejected(ValueError):
 
 
 class DemoOrderService:
+    @property
+    def mode_label(self) -> str:
+        return "BINANCE_FUTURES_LIVE" if getattr(self.client, "base_url", "") == "https://fapi.binance.com" else "BINANCE_FUTURES_DEMO_ONLY"
+
     def __init__(self, *, client=None, risk_ledger=None):
         self.client = client or BinanceDemoClient()
         self.risk_ledger = risk_ledger or SQLiteRiskLedger()
@@ -1132,7 +1136,7 @@ class DemoOrderService:
             raise OrderRejected("Both protective orders are not exchange-confirmed; execution halted.")
         return {
             "status": "PROTECTED",
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": self.mode_label,
             "order": final_order,
             "reservation": self.risk_ledger.get_reservation(idempotency_key),
             "protection": coverage,
@@ -1633,7 +1637,7 @@ class DemoOrderService:
                 except Exception:
                     pass
             diagnostic = {"attempted": False, "complete": False, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
-            logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
+            logger.warning("Binance %s REST reconciliation result: %s", diagnostic)
             return {"attempted": False, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
         try:
             account_positions = await self.client.get_position_risk()
