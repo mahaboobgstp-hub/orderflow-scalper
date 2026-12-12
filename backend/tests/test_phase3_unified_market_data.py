@@ -77,3 +77,21 @@ def test_depth_event_queue_overflow_fails_closed_for_resynchronization():
         feeder._enqueue_depth_event(queue, {"u": 2}, "BTCUSDT")
     assert queue.qsize() == 1
     assert queue.get_nowait() == {"u": 1}
+    assert feeder._depth_queue_overflow_count == 1
+    assert feeder._last_depth_queue_overflow["symbol"] == "BTCUSDT"
+    assert feeder._last_depth_queue_overflow["queue_depth"] == 1
+    assert feeder._last_depth_queue_overflow["queue_capacity"] == 1
+
+
+def test_status_reports_active_depth_queue_pressure():
+    feeder = MultiSymbolOrderBookFeeder(on_book=lambda _book: None)
+    queue = asyncio.Queue(maxsize=128)
+    queue.put_nowait({"u": 1})
+    feeder._depth_queues["BTCUSDT"] = queue
+
+    diagnostics = feeder.status()["depth_queue_diagnostics"]
+    assert diagnostics["active_queue_count"] == 1
+    assert diagnostics["total_depth"] == 1
+    assert diagnostics["total_capacity"] == 128
+    assert diagnostics["max_queue_depth"] == 1
+    assert diagnostics["overflow_count"] == 0
