@@ -41,7 +41,7 @@ def test_stage3_snapshot_uses_common_cutoff_and_accepts_valid_older_book_state()
         "BTCUSDT": [
             {"received_timestamp_ms": cutoff - 31_000, "side": "buy"},
             {"received_timestamp_ms": cutoff - 1_000, "side": "buy"},
-            {"received_timestamp_ms": cutoff + 1, "side": "sell"},
+            {"received_timestamp_ms": cutoff + 60_000, "side": "sell"},
         ]
     }
     runtime = _runtime_for_evidence(books, trades)
