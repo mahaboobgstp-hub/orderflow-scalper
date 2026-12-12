@@ -2468,6 +2468,13 @@ async def selected_execution_positions(x_control_token: str | None = Header(defa
             if abs(amount) > 1e-12:
                 positions.append(row)
         ledger_state = await asyncio.to_thread(ledger.status)
+        if not isinstance(ledger_state, dict) or not isinstance(ledger_state.get("reservations"), list):
+            raise RuntimeError("Malformed selected-environment risk ledger response.")
+        active_reservations = [
+            {key: row.get(key) for key in ("idempotency_key","symbol","side","status","quantity","entry_price","stop_loss_price","take_profit_price","notional","execution_mode","created_ms")}
+            for row in ledger_state["reservations"]
+            if isinstance(row, dict) and str(row.get("status", "")).upper() in {"OPEN","PARTIAL"}
+        ]
         return {
             "mode": "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY",
             "account": {
@@ -2478,6 +2485,7 @@ async def selected_execution_positions(x_control_token: str | None = Header(defa
             },
             "positions": positions,
             "position_count": len(positions),
+            "active_reservations": active_reservations,
             "closed_trades": (ledger_state.get("closed_trades", [])[-50:] if isinstance(ledger_state, dict) and isinstance(ledger_state.get("closed_trades"), list) else []),
             "realized_pnl": sum(float(row.get("net_pnl") or 0) for row in ledger_state.get("closed_trades", []) if isinstance(row, dict)) if isinstance(ledger_state, dict) else 0.0,
             "unrealized_pnl": account.get("totalUnrealizedProfit", 0),
