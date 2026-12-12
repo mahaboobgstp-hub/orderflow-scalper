@@ -24,6 +24,7 @@ class AutonomousPaperRuntime:
         # Certification gate: Live routing remains disabled until the complete
         # router, reconciliation and protective-order suite is independently proven.
         self.live_execution_router_ready=False
+        self.environment_switch_guard=None
         self.live_execution_server_enabled=False
         self.live_risk_storage_ready=False
         self.live_risk_reconciliation={"attempted":False,"complete":False,"reason":"LIVE_ROUTER_NOT_CERTIFIED"}
@@ -295,6 +296,10 @@ class AutonomousPaperRuntime:
             raise RuntimeError("STOP_AUTONOMOUS_RUNTIME_BEFORE_ENVIRONMENT_SWITCH")
         if selected == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
             raise RuntimeError("BINANCE_LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if callable(self.environment_switch_guard):
+            guard_result = await self.environment_switch_guard(selected)
+            if guard_result is not True:
+                raise RuntimeError("BINANCE_ENVIRONMENT_SWITCH_PREFLIGHT_FAILED")
         if self.feeder is None or self.scanner is None:
             raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
         feeder_environment, scanner_base_url = endpoints[selected]
