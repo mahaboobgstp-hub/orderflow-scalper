@@ -110,6 +110,7 @@ def build_live_ready_runtime():
     runtime.live_risk_storage_ready = True
     runtime.live_risk_ledger = FakeLiveLedger(active=False)
     runtime.live_risk_reconciliation = {"complete": True}
+    runtime.live_read_only_preflight = {"read_only_preflight_passed": True}
     runtime.live_user_stream_monitor = FakeStreamMonitor()
     return runtime
 
