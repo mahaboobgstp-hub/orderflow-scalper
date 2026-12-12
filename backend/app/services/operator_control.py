@@ -292,6 +292,10 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         raise HTTPException(status_code=422, detail="Autonomous Demo execution requires the Demo environment and AUTONOMOUS_DEMO entry mode.")
     if next_config.get("live_auto_execution_enabled") is True and (next_config.get("entry_mode") != "AUTONOMOUS_LIVE" or next_config.get("execution_environment") != "BINANCE_FUTURES_LIVE"):
         raise HTTPException(status_code=422, detail="Autonomous Live execution requires the Live environment and AUTONOMOUS_LIVE entry mode.")
+    if next_config.get("entry_mode") == "AUTONOMOUS_LIVE" and next_config.get("execution_environment") != "BINANCE_FUTURES_LIVE":
+        raise HTTPException(status_code=422, detail="AUTONOMOUS_LIVE requires the Binance Futures Live environment.")
+    if next_config.get("entry_mode") == "AUTONOMOUS_DEMO" and next_config.get("execution_environment") != "BINANCE_FUTURES_DEMO":
+        raise HTTPException(status_code=422, detail="AUTONOMOUS_DEMO requires the Binance Futures Demo environment.")
     if next_config.get("execution_environment") == "BINANCE_FUTURES_LIVE":
         if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
             raise HTTPException(status_code=423, detail="Binance Live environment selection is locked until the Live execution router is certified.")
