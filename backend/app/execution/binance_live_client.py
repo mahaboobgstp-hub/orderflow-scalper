@@ -86,9 +86,21 @@ class BinanceLiveClient:
         return BinanceLiveError(message or "Binance Live request failed.")
 
     def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
         target = getattr(self._client, name)
         if not callable(target):
             return target
+
+        order_mutations = {
+            "cancel_algo_order", "cancel_order", "set_leverage",
+            "place_protective_order", "place_stop_loss", "place_take_profit",
+            "close_position_market_order", "place_market_order",
+        }
+        if name in order_mutations and not self.execution_enabled:
+            async def blocked(*args, **kwargs):
+                raise BinanceLiveError("Binance Live order execution is disabled by the server.")
+            return blocked
 
         if inspect.iscoroutinefunction(target):
             @wraps(target)
