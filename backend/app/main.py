@@ -88,6 +88,11 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
     try:
         if getattr(service.client, "base_url", expected_base_url) != expected_base_url:
             return {"status": "BLOCKED", "reason": f"BINANCE_{selected}_HOST_MISMATCH"}
+        if is_live:
+            position_mode = await service.client.get_position_mode()
+            if not isinstance(position_mode, dict) or position_mode.get("dualSidePosition") is not False:
+                risk_ledger.set_kill_switch(True, "LIVE_POSITION_MODE_NOT_ONE_WAY")
+                return {"status":"BLOCKED","reason":"LIVE_POSITION_MODE_NOT_ONE_WAY"}
         kill = risk_ledger.kill_switch_status()
         if kill.get("active") is not False:
             return {"status": "BLOCKED", "reason": f"PERSISTENT_{selected}_RISK_KILL_SWITCH_ACTIVE"}
@@ -2027,6 +2032,15 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
     client = service.client
     if getattr(client, "base_url", expected_base_url) != expected_base_url:
         raise HTTPException(status_code=423, detail=f"Manual execution is restricted to the exact Binance Futures {selected} host.")
+    if is_live:
+        try:
+            position_mode = await client.get_position_mode()
+        except Exception as exc:
+            risk_ledger.set_kill_switch(True, "LIVE_POSITION_MODE_CHECK_FAILED")
+            raise HTTPException(status_code=503, detail="Live position mode could not be verified; Live remains halted.") from exc
+        if not isinstance(position_mode, dict) or position_mode.get("dualSidePosition") is not False:
+            risk_ledger.set_kill_switch(True, "LIVE_POSITION_MODE_NOT_ONE_WAY")
+            raise HTTPException(status_code=423, detail="Binance Live account must remain in one-way position mode.")
     symbol = request.symbol.upper()
     side = request.side.upper()
     try:
