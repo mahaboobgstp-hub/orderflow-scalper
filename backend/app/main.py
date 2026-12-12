@@ -1451,6 +1451,8 @@ async def arm_binance_live_execution(request: LiveArmRequest, x_control_token: s
 async def disarm_binance_live_execution(x_control_token: str | None = Header(default=None)):
     """Persistently halt all new Live entries without disabling protective exits."""
     control_auth(x_control_token)
+    if not getattr(app.state, "live_schema_isolation_certified_flag", False):
+        raise HTTPException(status_code=423, detail="Live database trigger/function isolation is not certified; Live ledger writes remain blocked.")
     ledger = getattr(app.state, "live_risk_ledger", None)
     if ledger is None:
         raise HTTPException(status_code=503, detail="Isolated Live risk ledger is unavailable.")
@@ -2520,6 +2522,8 @@ async def close_selected_execution_position(request: Phase6DemoCloseRequest, x_c
     if not storage_ready or service is None or ledger is None:
         raise HTTPException(status_code=423, detail=f"Verified isolated Binance {selected} risk ledger and client are required.")
     if is_live:
+        if not getattr(app.state, "live_schema_isolation_certified_flag", False):
+            raise HTTPException(status_code=423, detail="Live database trigger/function isolation is not certified; app-managed Live closes remain blocked.")
         if request.confirm_live is not True:
             raise HTTPException(status_code=422, detail="Explicit Live close confirmation is required.")
         runtime = getattr(app.state, "autonomous_paper_runtime", None)
@@ -2574,6 +2578,8 @@ async def reconcile_selected_execution_risk_ledger(confirm_live: bool = Query(de
     control_auth(x_control_token)
     is_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
     selected = "LIVE" if is_live else "DEMO"
+    if is_live and not getattr(app.state, "live_schema_isolation_certified_flag", False):
+        raise HTTPException(status_code=423, detail="Live database trigger/function isolation is not certified; Live reconciliation writes remain blocked.")
     if is_live and confirm_live is not True:
         raise HTTPException(status_code=422, detail="Explicit Live reconciliation confirmation is required; this operation may cancel stale exchange orders.")
     service = getattr(app.state, "live_order_service" if is_live else "demo_order_service", None)
