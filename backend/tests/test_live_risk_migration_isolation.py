@@ -12,6 +12,7 @@ def test_initial_live_clone_rewrites_unqualified_function_table_and_trigger_refe
     assert sql.count("regexp_replace(") >= 3
     assert "'\\1public.live_execution_risk_'" in sql
     assert "pg_get_triggerdef" in sql
+    assert "EXECUTE FUNCTION public.live_execution_risk_" in sql
 
 
 def test_live_reservations_default_to_a_live_execution_mode():
