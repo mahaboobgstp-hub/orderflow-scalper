@@ -479,8 +479,15 @@ class AutonomousPaperRuntime:
                 return False
             expires_epoch = expires_at.timestamp()
             started_epoch = started_at.timestamp()
-            remaining = expires_epoch - time.time()
-            if remaining <= 0 or remaining > duration:
+            now_epoch = time.time()
+            remaining = expires_epoch - now_epoch
+            if (
+                started_epoch > now_epoch + 60
+                or expires_epoch <= started_epoch
+                or expires_epoch - started_epoch > duration + 60
+                or remaining <= 0
+                or remaining > duration
+            ):
                 return False
         except (TypeError, ValueError, OverflowError):
             return False
