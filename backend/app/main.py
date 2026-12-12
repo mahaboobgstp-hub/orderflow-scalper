@@ -536,6 +536,16 @@ async def lifespan(app: FastAPI):
 
             async def reconcile_live_after_private_event(reason: str):
                 try:
+                    if reason == "LIVE_PRIVATE_ACCOUNT_CONFIG_UPDATE":
+                        mode = await app.state.live_order_service.client.get_position_mode()
+                        if not isinstance(mode, dict) or mode.get("dualSidePosition") is not False:
+                            app.state.live_risk_ledger.set_kill_switch(True, "LIVE_POSITION_MODE_CHANGED")
+                            result = {"attempted":True,"complete":False,"reason":"LIVE_POSITION_MODE_CHANGED"}
+                            app.state.live_risk_reconciliation = result
+                            runtime = getattr(app.state, "autonomous_paper_runtime", None)
+                            if runtime is not None:
+                                runtime.live_risk_reconciliation = result
+                            return result
                     result = await app.state.live_order_service.reconcile_persisted_state()
                     app.state.live_risk_reconciliation = result
                     runtime = getattr(app.state, "autonomous_paper_runtime", None)
