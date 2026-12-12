@@ -52,12 +52,17 @@ def test_stage3_snapshot_uses_common_cutoff_and_accepts_valid_older_book_state()
     eth = result["snapshots"]["ETHUSDT"]
     assert btc["provenance"]["batch_id"] == eth["provenance"]["batch_id"] == "batch-1"
     assert btc["provenance"]["batch_started_at_ms"] == eth["provenance"]["batch_started_at_ms"] == cutoff
-    assert btc["provenance"]["symbol_cutoff_at_ms"] >= cutoff
-    assert eth["provenance"]["symbol_cutoff_at_ms"] >= cutoff
-    assert 2_000 <= btc["provenance"]["book_age_at_cutoff_ms"] <= 3_000
+    assert btc["provenance"]["symbol_cutoff_at_ms"] == cutoff
+    assert eth["provenance"]["symbol_cutoff_at_ms"] == cutoff
+    assert btc["provenance"]["captured_at_ms"] == eth["provenance"]["captured_at_ms"] == cutoff
+    assert btc["provenance"]["trade_window_end_ms"] == eth["provenance"]["trade_window_end_ms"] == cutoff
+    assert btc["provenance"]["book_age_at_cutoff_ms"] == 2_000
     assert [trade["received_timestamp_ms"] for trade in btc["trades"]] == [cutoff - 1_000]
     assert btc["provenance"]["trade_window_end_ms"] == btc["provenance"]["symbol_cutoff_at_ms"]
-    assert btc["provenance"]["snapshot_policy"] == "PER_SYMBOL_TIMESTAMP_ALIGNED_IMMUTABLE_SNAPSHOT"
+    assert btc["provenance"]["snapshot_policy"] == "COMMON_BATCH_CUTOFF_IMMUTABLE_SNAPSHOT"
+    # Snapshot data must remain frozen if the live feed mutates after capture.
+    books["BTCUSDT"]["bids"][0][1] = 999
+    assert btc["book"]["bids"][0][1] == 2
 
 
 def test_stage3_snapshot_rejects_stale_future_and_unsynchronized_books():
@@ -74,7 +79,7 @@ def test_stage3_snapshot_rejects_stale_future_and_unsynchronized_books():
     result = runtime._capture_cycle_evidence(list(books), "batch-2", cutoff)
     assert result["snapshots"] == {}
     assert result["rejected"]["STALEUSDT"] == "BOOK_EXCEEDS_BATCH_FRESHNESS_LIMIT"
-    assert result["rejected"]["FUTUREUSDT"] == "BOOK_TIMESTAMP_IN_FUTURE"
+    assert result["rejected"]["FUTUREUSDT"] == "BOOK_TIMESTAMP_AFTER_BATCH_CUTOFF"
     assert result["rejected"]["UNSYNCUSDT"] == "BOOK_NOT_SYNCHRONIZED_FRESH"
 
 
