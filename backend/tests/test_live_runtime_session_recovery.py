@@ -231,3 +231,34 @@ async def test_live_session_restore_rejects_expiry_beyond_declared_duration(monk
     assert restored is False
     assert runtime._running is False
     assert created == []
+
+
+@pytest.mark.asyncio
+async def test_demo_session_restore_remains_supported(monkeypatch):
+    runtime = AutonomousPaperRuntime(
+        scanner=object(),
+        paper_engine=object(),
+        config={
+            "execution_environment": "BINANCE_FUTURES_DEMO",
+            "entry_mode": "AUTONOMOUS_DEMO",
+            "demo_auto_execution_enabled": True,
+        },
+        watchlist=[],
+    )
+    now = datetime.now(timezone.utc)
+    session = {
+        "active": True,
+        "state": "RUNNING",
+        "started_at": (now - timedelta(minutes=2)).isoformat(),
+        "expires_at": (now + timedelta(minutes=30)).isoformat(),
+        "duration_seconds": 3600,
+        "mode": "BINANCE_FUTURES_DEMO_ONLY",
+    }
+    created = fake_task_scheduler(monkeypatch)
+
+    restored = await runtime.restore_session(session)
+
+    assert restored is True
+    assert runtime._running is True
+    assert len(created) == 4
+    assert runtime.session_snapshot()["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
