@@ -60,8 +60,8 @@ All default to false. Do not use the flags as substitutes for the evidence descr
 - [ ] Confirm no unexpected open positions, standard orders, Algo orders or active reservations.
 - [ ] Select Live only after schema isolation is certified.
 - [ ] Connect the private user stream and complete authoritative reconciliation.
-- [ ] Test stream disconnect/reconnect and backend restart recovery.
-- [ ] Verify an unexpired Live autonomous session resumes only when its saved mode is Live, autonomous execution remains enabled, the Live kill switch was previously clear, and account preflight, private stream, ledger reconciliation, schema certification and router gates all pass.
+- [ ] Test stream disconnect/reconnect and backend restart recovery. Private-stream and ledger recovery may run with the Live entry flag disabled so existing positions remain observable and reconcilable; this does not authorize new entries.
+- [ ] Verify an unexpired Live autonomous session resumes only when its saved mode is Live, autonomous execution remains enabled, the Live kill switch was previously clear, and account preflight, private stream, ledger reconciliation, schema certification, router certification and the Live entry flag all pass.
 - [ ] Verify an expired, disarmed, mismatched-environment or incompletely recovered Live session stays stopped and cannot submit entries.
 - [ ] Confirm no order is submitted during read-only readiness and recovery checks.
 - [ ] Set `BINANCE_LIVE_ROUTER_CERTIFIED=true` only after code and runtime evidence pass.
