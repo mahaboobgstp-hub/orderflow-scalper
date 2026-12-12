@@ -94,7 +94,11 @@ class BinanceLiveClient:
     def __getattr__(self, name: str):
         if name.startswith("_"):
             raise AttributeError(name)
-        target = getattr(object.__getattribute__(self, "_BinanceLiveClient__client"), name)
+        wrapped = object.__getattribute__(self, "_BinanceLiveClient__client")
+        if name in {"api_key", "api_secret"}:
+            # Internal lifecycle code only needs a configured/not-configured signal.
+            return "CONFIGURED" if getattr(wrapped, name, None) else None
+        target = getattr(wrapped, name)
         if not callable(target):
             return target
 
