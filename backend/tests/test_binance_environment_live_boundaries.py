@@ -137,6 +137,8 @@ def test_live_adapter_does_not_expose_private_signing_primitive():
         getattr(client, "_signed_request")
     with pytest.raises(AttributeError):
         getattr(client, "_client")
+    assert client.api_key == "CONFIGURED"
+    assert client.api_secret == "CONFIGURED"
 
 
 
