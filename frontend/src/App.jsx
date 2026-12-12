@@ -73,7 +73,7 @@ export default function App() {
   const [symbolInput, setSymbolInput] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false,enforce_single_position_notional:false,enforce_total_exposure:false});
+  const [manualDemo, setManualDemo] = useState({symbol:"ETHUSDT",side:"BUY",amount_usdt:"100",stop_loss_pct:"0.25",take_profit_pct:"0.5",leverage:"20",confirm_demo_only:false,confirm_live:false,enforce_single_position_notional:false,enforce_total_exposure:false});
   const [manualDemoResult, setManualDemoResult] = useState(null);
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
   const [manualContractRules, setManualContractRules] = useState(null);
@@ -251,14 +251,14 @@ export default function App() {
     const timer=setTimeout(async()=>{
       setManualContractLoading(true);
       try {
-        const result=await api("/api/demo/contract-rules?symbol="+encodeURIComponent(symbol)+"&amount_usdt="+encodeURIComponent(amount)+"&leverage="+encodeURIComponent(leverage));
+        const result=await api("/api/execution/contract-rules?symbol="+encodeURIComponent(symbol)+"&amount_usdt="+encodeURIComponent(amount)+"&leverage="+encodeURIComponent(leverage));
         if(!cancelled) setManualContractRules(result);
       } catch(error) {
         if(!cancelled) setManualContractRules({symbol,valid:false,issues:[{code:"RULES_UNAVAILABLE",message:error.message||"Binance contract rules unavailable."}]});
       } finally { if(!cancelled) setManualContractLoading(false); }
     },400);
     return ()=>{cancelled=true;clearTimeout(timer);};
-  },[manualDemo.symbol,manualDemo.amount_usdt,manualDemo.leverage,base,token,controlAuthStatus]);
+  },[manualDemo.symbol,manualDemo.amount_usdt,manualDemo.leverage,base,token,controlAuthStatus,selectedLive]);
 
   async function submitManualDemo() {
     setManualDemoBusy(true); setManualDemoResult(null); setNotice("");
@@ -272,12 +272,13 @@ export default function App() {
         take_profit_pct:Number(manualDemo.take_profit_pct),
         leverage:Number(manualDemo.leverage),
         confirm_demo_only:manualDemo.confirm_demo_only === true,
+        confirm_live:manualDemo.confirm_live === true,
         enforce_single_position_notional:manualDemo.enforce_single_position_notional === true,
         enforce_total_exposure:manualDemo.enforce_total_exposure === true
       };
-      const result = await api("/api/demo/manual-execution",{method:"POST",body:JSON.stringify(payload)});
+      const result = await api("/api/execution/manual",{method:"POST",body:JSON.stringify(payload)});
       setManualDemoResult(result);
-      setNotice(result.protection_verified ? "Manual Demo position opened and both Binance Algo protections independently verified." : "Execution response received, but protection verification is not confirmed.");
+      setNotice(result.protection_verified ? `Manual ${selectedLive?"Live":"Demo"} position opened and both Binance Algo protections independently verified.` : "Execution response received, but protection verification is not confirmed.");
       await refreshAll();
     } catch (error) {
       setManualDemoResult({status:"FAILED_OR_BLOCKED",error:error?.message||"Manual Demo request failed"});
@@ -391,6 +392,7 @@ export default function App() {
   const closed = history?.closed_trades || [];
   const totalPnl = Number(demoAccount?.realized_pnl || 0) + Number(demoAccount?.unrealized_pnl || 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
+  const selectedLive = control?.config?.execution_environment === "BINANCE_FUTURES_LIVE";
   const demoStreamRows = Object.values(marketObs?.primary_binance_demo_stream?.symbol_status || {});
   const isLiveFeed = demoStreamRows.some(x=>x.connected && x.synchronized && !x.stale && x.book_valid);
   const opportunities = scanner?.markets || scanner?.coins || scanner?.results || scanner?.data || [];
