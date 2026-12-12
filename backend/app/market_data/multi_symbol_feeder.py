@@ -26,7 +26,7 @@ class MultiSymbolOrderBookFeeder:
         on_book: Callable[[dict[str, Any]], None],
         on_trade: Callable[[dict[str, Any]], None] | None = None,
         max_symbols: int | None = None,
-        max_concurrent_handshakes: int = 12,
+        max_concurrent_handshakes: int = 4,
     ):
         self.on_book = on_book
         self.on_trade = on_trade
@@ -494,7 +494,9 @@ class MultiSymbolOrderBookFeeder:
                     if self._depth_queues.get(symbol) is queue:
                         self._depth_queues.pop(symbol, None)
             if not stop_event.is_set():
-                await asyncio.sleep(2.0)
+                # Stagger group reconnects to avoid eight simultaneous TLS
+                # handshakes after a shared exchange/network interruption.
+                await asyncio.sleep(2.0 + (group_id * 0.25))
                 # A membership change may have arrived during reconnect backoff.
                 latest = self._group_symbols.get(group_id, [])
                 symbols = list(latest)
