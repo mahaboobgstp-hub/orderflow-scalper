@@ -1216,7 +1216,7 @@ class DemoOrderService:
             result = self.close_position_confirmed(idempotency_key, net_pnl=float(net_pnl), now_ms=now_ms)
             return {
                 "status": "CLOSED",
-                "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                "mode": self.mode_label,
                 "symbol": symbol,
                 "position_side": position_side,
                 "closed_quantity": float(executed),
@@ -1685,7 +1685,7 @@ class DemoOrderService:
                 return {
                     "attempted": True, "complete": False, "reconciled": 0,
                     "failures": [orphan_failure], "kill_switch_cleared": False,
-                    "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                    "mode": self.mode_label,
                 }
             # Do not return early: historical CLOSED reservations with breach
             # markers must still be audited when there are no active reservations.
@@ -2283,7 +2283,7 @@ class DemoOrderService:
             "historical_resolution_read_error": historical_resolution_read_error,
             "failures": failures,
             "kill_switch_cleared": kill_switch_cleared,
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": self.mode_label,
         }
         # Emit only bounded, non-secret reconciliation evidence. Keep account
         # mismatches explicit so operators can distinguish position/order drift
@@ -2361,7 +2361,7 @@ class DemoOrderService:
             raise OrderRejected("Historical breach cannot be resolved while active conditional orders remain.")
 
         snapshot = {
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": self.mode_label,
             "verified_at_ms": now_ms,
             "symbol": symbol,
             "reservation_status": str(row["status"]),
