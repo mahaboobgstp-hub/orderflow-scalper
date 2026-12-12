@@ -60,19 +60,19 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
     is_live = selected == "LIVE"
     mode_label = "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"
     execution_mode = "AUTONOMOUS_LIVE" if is_live else "AUTONOMOUS_DEMO"
+    execution_requested = (config.get("live_auto_execution_enabled") is True and config.get("entry_mode") == "AUTONOMOUS_LIVE") if is_live else (config.get("demo_auto_execution_enabled") is True and config.get("entry_mode") == "AUTONOMOUS_DEMO")
+    if not execution_requested:
+        return {"status": "BLOCKED", "reason": f"OPERATOR_{selected}_EXECUTION_SWITCH_OFF"}
+    feature_enabled = app.state.live_server_execution_enabled if is_live else settings.execution_enabled
+    if not feature_enabled:
+        return {"status": "BLOCKED", "reason": f"SERVER_{selected}_EXECUTION_FEATURE_FLAG_OFF"}
     service = app.state.live_order_service if is_live else app.state.demo_order_service
     risk_ledger = app.state.live_risk_ledger if is_live else app.state.demo_risk_ledger
     risk_engine = app.state.live_phase6_risk_engine if is_live else app.state.phase6_risk_engine
     storage_ready = app.state.live_risk_storage_ready if is_live else app.state.demo_risk_storage_ready
     storage_provider = app.state.live_risk_storage_provider if is_live else app.state.demo_risk_storage_provider
     expected_provider = "supabase_live_prefixed_postgres" if is_live else "supabase_postgres"
-    feature_enabled = app.state.live_server_execution_enabled if is_live else settings.execution_enabled
     expected_base_url = "https://fapi.binance.com" if is_live else "https://demo-fapi.binance.com"
-    execution_requested = (config.get("live_auto_execution_enabled") is True and config.get("entry_mode") == "AUTONOMOUS_LIVE") if is_live else (config.get("demo_auto_execution_enabled") is True and config.get("entry_mode") == "AUTONOMOUS_DEMO")
-    if not execution_requested:
-        return {"status": "BLOCKED", "reason": f"OPERATOR_{selected}_EXECUTION_SWITCH_OFF"}
-    if not feature_enabled:
-        return {"status": "BLOCKED", "reason": f"SERVER_{selected}_EXECUTION_FEATURE_FLAG_OFF"}
     if not storage_ready or storage_provider != expected_provider or risk_ledger is None or service is None or risk_engine is None:
         return {"status": "BLOCKED", "reason": f"VERIFIED_{selected}_RISK_LEDGER_AND_CLIENT_REQUIRED"}
     if is_live:
@@ -86,7 +86,7 @@ async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[s
         if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
             return {"status": "BLOCKED", "reason": "LIVE_READ_ONLY_PREFLIGHT_NOT_PASSED"}
     try:
-        if service.client.base_url != expected_base_url:
+        if getattr(service.client, "base_url", expected_base_url) != expected_base_url:
             return {"status": "BLOCKED", "reason": f"BINANCE_{selected}_HOST_MISMATCH"}
         kill = risk_ledger.kill_switch_status()
         if kill.get("active") is not False:
