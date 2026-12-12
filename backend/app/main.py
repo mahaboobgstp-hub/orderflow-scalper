@@ -1368,7 +1368,12 @@ async def market_data_observability(symbols: str | None = None, include_probe: b
     is_live=selected_environment=="BINANCE_FUTURES_LIVE"
     mode_label="BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"
     market_data_mode="BINANCE_FUTURES_LIVE_PUBLIC_READ_ONLY" if is_live else "BINANCE_FUTURES_DEMO_PUBLIC_READ_ONLY"
-    live_execution_armed=bool(is_live and getattr(app.state,"live_server_execution_enabled",False) and getattr(getattr(app.state,"autonomous_paper_runtime",None),"live_execution_router_ready",False) and (getattr(app.state,"live_risk_reconciliation",{}) or {}).get("complete") is True and getattr(app.state,"live_user_data_monitor",None) is not None and app.state.live_user_data_monitor.connected and (getattr(app.state,"live_read_only_preflight",None) or {}).get("read_only_preflight_passed") is True and app.state.live_risk_ledger.kill_switch_status().get("active") is False)
+    live_execution_armed=False
+    if is_live:
+        try:
+            live_execution_armed=bool(getattr(app.state,"live_server_execution_enabled",False) and getattr(getattr(app.state,"autonomous_paper_runtime",None),"live_execution_router_ready",False) and (getattr(app.state,"live_risk_reconciliation",{}) or {}).get("complete") is True and getattr(app.state,"live_user_data_monitor",None) is not None and app.state.live_user_data_monitor.connected and (getattr(app.state,"live_read_only_preflight",None) or {}).get("read_only_preflight_passed") is True and app.state.live_risk_ledger is not None and app.state.live_risk_ledger.kill_switch_status().get("active") is False)
+        except Exception:
+            live_execution_armed=False
     return {"timestamp":time.time(),"mode":mode_label,"market_data_mode":market_data_mode,
         "market_data_venue":"BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO","live_execution_enabled":live_execution_armed,
         "primary_binance_stream":primary,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
