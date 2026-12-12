@@ -776,7 +776,7 @@ export default function App() {
           <button className="btn secondary" onClick={runLivePreflight} disabled={!connected||!liveCanPreflight||liveActionBusy}>{liveActionBusy?"Working…":"Run read-only preflight"}</button>
           <button className="btn secondary" onClick={connectLivePrivateStream} disabled={!connected||!liveCanConnect||liveActionBusy}>Reconcile & connect private stream</button>
           <button className="btn primary" onClick={armLiveExecution} disabled={!connected||!liveCanArm||liveActionBusy}>Arm Live</button>
-          <button className="btn danger" onClick={disarmLiveExecution} disabled={!connected||!live.risk_storage_ready||liveKillActive||liveActionBusy}>Disarm Live</button>
+          <button className="btn danger" onClick={disarmLiveExecution} disabled={!connected||live.schema_isolation_certified_flag!==true||!live.risk_storage_ready||liveKillActive||liveActionBusy}>Disarm Live</button>
         </div>
         {liveActionResult&&<pre className="diagnostic">{JSON.stringify(liveActionResult,null,2)}</pre>}
         {!executionEnvironmentStatus&&<div className="empty-state">Live environment diagnostics are not available from the current backend deployment.</div>}
