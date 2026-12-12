@@ -1605,6 +1605,7 @@ class DemoOrderService:
                     self._reconciliation_active = True
                 finally:
                     self._reconciliation_waiters = max(0, self._reconciliation_waiters - 1)
+                    self._lifecycle_condition.notify_all()
             try:
                 return await self._reconcile_persisted_state_locked()
             finally:
