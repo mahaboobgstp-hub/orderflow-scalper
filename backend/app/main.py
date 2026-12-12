@@ -1364,16 +1364,22 @@ async def market_data_observability(symbols: str | None = None, include_probe: b
     primary_symbols=primary.get("symbol_status",{})
     healthy_primary=sum(1 for s in primary_symbols.values() if s.get("healthy") is True and s.get("book_valid", True))
     primary_errors=sum(1 for s in primary_symbols.values() if s.get("error"))
-    return {"timestamp":time.time(),"mode":"BINANCE_FUTURES_DEMO_ONLY","market_data_mode":"BINANCE_FUTURES_DEMO_PUBLIC_READ_ONLY",
-        "market_data_venue":"BINANCE_FUTURES_DEMO","live_execution_enabled":False,
-        "primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
-        "unified_market_data":unified,"exchange_connections":{"mode":"BINANCE_FUTURES_DEMO_ONLY","exchanges":[]},
+    selected_environment=operator_control_state["config"].get("execution_environment","BINANCE_FUTURES_DEMO")
+    is_live=selected_environment=="BINANCE_FUTURES_LIVE"
+    mode_label="BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"
+    market_data_mode="BINANCE_FUTURES_LIVE_PUBLIC_READ_ONLY" if is_live else "BINANCE_FUTURES_DEMO_PUBLIC_READ_ONLY"
+    live_execution_armed=bool(is_live and getattr(app.state,"live_server_execution_enabled",False) and getattr(getattr(app.state,"autonomous_paper_runtime",None),"live_execution_router_ready",False) and (getattr(app.state,"live_risk_reconciliation",{}) or {}).get("complete") is True and getattr(app.state,"live_user_data_monitor",None) is not None and app.state.live_user_data_monitor.connected and (getattr(app.state,"live_read_only_preflight",None) or {}).get("read_only_preflight_passed") is True and app.state.live_risk_ledger.kill_switch_status().get("active") is False)
+    return {"timestamp":time.time(),"mode":mode_label,"market_data_mode":market_data_mode,
+        "market_data_venue":"BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO","live_execution_enabled":live_execution_armed,
+        "primary_binance_stream":primary,"primary_binance_demo_stream":primary,"primary_binance_demo_feeder":primary,
+        "unified_market_data":unified,"exchange_connections":{"mode":mode_label,"exchanges":[]},
         "absorption_live_probe":absorption_probe,
         "summary":{"exchange_adapter_count":0,"unified_book_count":len(unified.get("books",{})),
           "synchronized_book_count":healthy_primary,"healthy_feed_count":healthy_primary,
-          "feed_errors":primary_errors,"active_demo_stream_count":len(primary_symbols),
-          "unhealthy_demo_stream_count":max(0,len(primary_symbols)-healthy_primary),
-          "safety":"BINANCE_FUTURES_DEMO_ONLY; LIVE_EXECUTION_DISABLED; OTHER_EXCHANGE_FEEDS_DISABLED; DEMO_ORDERS_REQUIRE_SERVER_GATES"}}
+          "feed_errors":primary_errors,"active_stream_count":len(primary_symbols),
+          "active_demo_stream_count":0 if is_live else len(primary_symbols),
+          "unhealthy_demo_stream_count":0 if is_live else max(0,len(primary_symbols)-healthy_primary),
+          "safety":mode_label+"; LIVE_ENTRIES_REQUIRE_EXPLICIT_ARM_AND_ALL_SERVER_GATES; OTHER_EXCHANGE_FEEDS_DISABLED"}}
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()
