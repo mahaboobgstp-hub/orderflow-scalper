@@ -43,12 +43,15 @@ Reduce avoidable latency in the existing Binance Futures Demo execution coordina
 - Explicit application shutdown.
 - Regression test for pool reuse and close.
 
-### S4-B — Execution timing instrumentation (next)
-Capture monotonic elapsed milliseconds for each execution boundary: preflight, reservation, leverage acknowledgement, entry submission, authoritative fill lookup, fill persistence/risk rebase, position verification, stop placement, take-profit placement, and final verification. Emit structured logs with symbol, mode, outcome, and request correlation ID. Do not log credentials or signed URLs.
+### S4-B — Execution timing instrumentation (implemented; CI pending)
+- Structured monotonic timing logs for total order lifecycle, preflight stages, individual Binance REST calls, and synchronous risk-ledger operations.
+- Request logs include HTTP method, endpoint path, status, and duration only; signed URLs, credentials, query parameters and order payloads are not logged.
+- The logs will expose which network or ledger operation dominates p50/p95 latency during the Demo measurement run.
 
-### S4-C — Safe algorithmic reductions (after timing evidence)
-- Reuse already-fetched validated exchange metadata and symbol filters.
-- Remove duplicate local symbol/filter traversal where correctness can be preserved.
+### S4-C — Safe algorithmic reductions (partially implemented; CI pending)
+- Build a symbol-to-exchangeInfo index once per 60-second metadata refresh, replacing repeated linear symbol scans with constant-time lookups.
+- Reuse the same indexed metadata snapshot for quantity validation and protective-price tick lookup.
+- Further changes will be selected only after timing evidence.
 - Keep independent read-only calls concurrent.
 - Move only proven blocking synchronous ledger calls off the event loop; preserve transaction ordering and failure semantics.
 - Do not parallelise dependent state transitions or protective-order confirmation.
