@@ -1117,8 +1117,7 @@ class AutonomousPaperRuntime:
                     scan_id = uuid.uuid4().hex
                     self._stage3_batch_count += 1
                     scan_started_at_ms = int(self._scan_started_at * 1000)
-                    market_snapshot_at_ms = int(time.time() * 1000)
-                    self._stage3_last_batch_cutoff_ms = market_snapshot_at_ms
+                    market_snapshot_at_ms = None
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     if isinstance(self._scan_progress, dict):
                         self._scan_progress.update({
@@ -1144,6 +1143,10 @@ class AutonomousPaperRuntime:
                     # Wait briefly for sequence synchronization before evaluating
                     # directional layers; never score a symbol from an unready book.
                     feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=0.0, scan_started_at_ms=None)
+                    # Freeze the common evidence boundary only after the current
+                    # subscription/readiness inspection has completed.
+                    market_snapshot_at_ms = int(time.time() * 1000)
+                    self._stage3_last_batch_cutoff_ms = market_snapshot_at_ms
                     cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, market_snapshot_at_ms)
                     ready_symbols = set(cycle_evidence["snapshots"])
                     demo_risk_snapshot = None
