@@ -1015,16 +1015,16 @@ class AutonomousPaperRuntime:
                 )
                 risk["mode"]="BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"
             except Exception as exc:
-                risk={"allowed":False,"blockers":["BINANCE_EXECUTION_RISK_SNAPSHOT_INVALID",type(exc).__name__],
+                risk={"allowed":False,"blockers":[("BINANCE_LIVE_RISK_SNAPSHOT_INVALID" if self._selected_execution_is_live() else "BINANCE_DEMO_RISK_SNAPSHOT_INVALID"),type(exc).__name__],
                     "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"}
         elif evidence_snapshot is not None:
             # The autonomous path must never substitute the paper simulator's
             # balance/positions when the authenticated Demo account is unavailable.
-            risk={"allowed":False,"blockers":["BINANCE_EXECUTION_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
-                "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+            risk={"allowed":False,"blockers":[("BINANCE_LIVE_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE" if self._selected_execution_is_live() else "BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE")],
+                "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"}
         else:
             # Direct unit/diagnostic invocation only; production scan cycles pass
-            # an authenticated Binance Demo risk snapshot.
+            # an authenticated account risk snapshot.
             account=self.paper_engine.account()
             equity=float(account.get("equity",0))
             risk_basis=float(account.get("initial_equity",equity))
