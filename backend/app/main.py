@@ -533,9 +533,25 @@ async def lifespan(app: FastAPI):
                 except Exception:
                     logger.exception("Could not persist Live private-stream disconnect halt")
 
+            async def reconcile_live_after_private_event(reason: str):
+                try:
+                    result = await app.state.live_order_service.reconcile_persisted_state()
+                    app.state.live_risk_reconciliation = result
+                    runtime = getattr(app.state, "autonomous_paper_runtime", None)
+                    if runtime is not None:
+                        runtime.live_risk_reconciliation = result
+                    if result.get("complete") is not True:
+                        app.state.live_risk_ledger.set_kill_switch(True, "LIVE_PRIVATE_EVENT_RECONCILIATION_INCOMPLETE")
+                    return result
+                except Exception:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_PRIVATE_EVENT_RECONCILIATION_FAILED")
+                    app.state.live_risk_reconciliation = {"attempted":True,"complete":False,"reason":reason}
+                    raise
+
             app.state.live_user_data_monitor = BinanceLiveUserDataMonitor(
                 client=live_client, on_event=process_live_private_order_event,
                 on_disconnect=handle_live_private_stream_disconnect,
+                on_reconcile=reconcile_live_after_private_event,
             )
     except Exception as exc:
         app.state.live_credentials_configured = False
