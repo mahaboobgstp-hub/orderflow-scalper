@@ -466,7 +466,6 @@ class AutonomousPaperRuntime:
             if self._stage1_universe is not None and (
                 self._stage2_snapshot is None
                 or stage1_changed
-                or desired_symbols != self._feed_subscription_symbols
                 or now >= self._stage2_next_due_monotonic
             ):
                 started = time.monotonic()
