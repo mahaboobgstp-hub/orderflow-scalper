@@ -1056,9 +1056,7 @@ async def lifespan(app: FastAPI):
                     and operator_control_state["config"].get("entry_mode") == "AUTONOMOUS_LIVE"
                 ),
                 "live_execution_enabled": bool(
-                    app.state.live_server_execution_enabled
-                    and operator_control_state["config"].get("live_auto_execution_enabled") is True
-                    and operator_control_state["config"].get("entry_mode") == "AUTONOMOUS_LIVE"
+                    selected_live and selected_runtime_status.get("automatic_exchange_order_execution") is True
                 ),
                 "runtime_recovery": app.state.runtime_recovery,
             },
