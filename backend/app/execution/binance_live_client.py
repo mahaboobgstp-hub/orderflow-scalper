@@ -1,0 +1,113 @@
+"""Live USDⓈ-M Futures adapter sharing the certified Binance REST implementation.
+
+The adapter composes the existing client implementation rather than copying
+order/signing logic. It injects only the independently validated Live endpoint
+and Live credentials. Live execution authorization remains a separate backend
+gate and is never enabled by constructing this client.
+"""
+from __future__ import annotations
+
+import inspect
+from urllib.parse import urlparse
+from functools import wraps
+from typing import Any, Callable
+
+from app.execution.binance_demo_client import (
+    BinanceDemoClient, BinanceDemoError, BinanceDemoOrderNotFound,
+)
+from app.execution.binance_environment import (
+    BinanceEnvironmentConfigurationError,
+    BinanceEnvironmentConfig,
+    BinanceExecutionEnvironment,
+    load_binance_environment,
+)
+
+
+class BinanceLiveError(BinanceDemoError):
+    """Live exchange request or validation failed."""
+
+
+class BinanceLiveOrderNotFound(BinanceDemoOrderNotFound, BinanceLiveError):
+    """A complete Live standard/Algo history lookup proved an order absent."""
+
+
+def _new_shared_client():
+    # Do not inherit a user-overridden Demo URL when constructing the Live adapter.
+    return BinanceDemoClient(base_url="https://demo-fapi.binance.com")
+
+
+class BinanceLiveClient:
+    def __init__(
+        self,
+        *,
+        config: BinanceEnvironmentConfig | None = None,
+        client_factory: Callable[[], Any] = _new_shared_client,
+    ):
+        resolved = config or load_binance_environment(BinanceExecutionEnvironment.LIVE)
+        if resolved.environment is not BinanceExecutionEnvironment.LIVE:
+            raise BinanceEnvironmentConfigurationError(
+                "BinanceLiveClient requires the Live execution environment."
+            )
+        parsed = urlparse(resolved.base_url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "fapi.binance.com"
+            or parsed.port is not None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in {"", "/"}
+        ):
+            raise BinanceEnvironmentConfigurationError(
+                "Unsafe Binance Live endpoint rejected."
+            )
+        if not resolved.credentials_configured:
+            raise BinanceEnvironmentConfigurationError(
+                "Binance Live API credentials are not configured."
+            )
+
+        # The wrapped client supplies the shared, Demo-regression-tested signing,
+        # timestamp, precision, order, Algo-order and reconciliation methods.
+        # Its constructor is deliberately invoked with its own safe Demo
+        # default; the endpoint and credentials are then replaced atomically
+        # from the independently validated Live configuration before use.
+        self._client = client_factory()
+        self._client.base_url = resolved.base_url
+        self._client.api_key = resolved.api_key
+        self._client.api_secret = resolved.api_secret
+        self.environment = BinanceExecutionEnvironment.LIVE
+        self.execution_enabled = resolved.execution_enabled
+
+    def _translate_error(self, exc: Exception) -> BinanceLiveError:
+        message = " ".join(str(exc).split()).replace("Binance Demo", "Binance Live")
+        if isinstance(exc, BinanceDemoOrderNotFound):
+            return BinanceLiveOrderNotFound(message or "Binance Live order not found.")
+        return BinanceLiveError(message or "Binance Live request failed.")
+
+    def __getattr__(self, name: str):
+        target = getattr(self._client, name)
+        if not callable(target):
+            return target
+
+        if inspect.iscoroutinefunction(target):
+            @wraps(target)
+            async def async_call(*args, **kwargs):
+                try:
+                    return await target(*args, **kwargs)
+                except BinanceDemoError as exc:
+                    raise self._translate_error(exc) from exc
+            return async_call
+
+        @wraps(target)
+        def sync_call(*args, **kwargs):
+            try:
+                return target(*args, **kwargs)
+            except BinanceDemoError as exc:
+                raise self._translate_error(exc) from exc
+        return sync_call
+
+    async def close(self) -> None:
+        close = getattr(self._client, "close", None)
+        if callable(close):
+            await close()

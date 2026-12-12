@@ -50,8 +50,16 @@ async def load_persisted_config():
             merged[nested_key] = {**defaults, **saved}
         state["config"].clear()
         state["config"].update(merged)
-        # Migrate legacy saved Paper/Manual modes to the sole supported mode.
-        state["config"]["entry_mode"] = "AUTONOMOUS_DEMO"
+        # Legacy configurations are always migrated to Demo unless an explicit,
+        # validated Live environment was already persisted by a fully integrated build.
+        selected_environment = state["config"].get("execution_environment", "BINANCE_FUTURES_DEMO")
+        if selected_environment not in {"BINANCE_FUTURES_DEMO", "BINANCE_FUTURES_LIVE"}:
+            selected_environment = "BINANCE_FUTURES_DEMO"
+        state["config"]["execution_environment"] = selected_environment
+        state["config"]["entry_mode"] = (
+            "AUTONOMOUS_LIVE" if selected_environment == "BINANCE_FUTURES_LIVE"
+            else "AUTONOMOUS_DEMO"
+        )
         state["config"]["exchange_enabled"] = {**state["config"].get("exchange_enabled", {}), "binance": True, "bybit": False, "delta": False}
         config_version = int(row["version"])
     else:
@@ -93,8 +101,10 @@ state: dict[str, Any] = {
         "trailing_take_profit_pct": 0.5,
         "break_even_enabled": True,
         "trading_direction": "BOTH",
+        "execution_environment": "BINANCE_FUTURES_DEMO",
         "entry_mode": "AUTONOMOUS_DEMO",
         "demo_auto_execution_enabled": False,
+        "live_auto_execution_enabled": False,
         "min_opportunity_score": 70,
         "min_liquidity_usd": 50000,
         "min_24h_volume_usd": 10000000,
@@ -238,7 +248,8 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
     }
     enum_choices = {
         "trading_direction": {"LONG", "SHORT", "BOTH"},
-        "entry_mode": {"AUTONOMOUS_DEMO"},
+        "entry_mode": {"AUTONOMOUS_DEMO", "AUTONOMOUS_LIVE"},
+        "execution_environment": {"BINANCE_FUTURES_DEMO", "BINANCE_FUTURES_LIVE"},
     }
     for key, value in request.config.items():
         if key not in allowed:
@@ -279,12 +290,33 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
     # unless a newer client explicitly sends requested_leverage.
     if "max_leverage" in request.config and "requested_leverage" not in request.config:
         next_config["requested_leverage"] = int(request.config["max_leverage"])
-    if next_config.get("demo_auto_execution_enabled") is True and next_config.get("entry_mode") != "AUTONOMOUS_DEMO":
-        raise HTTPException(status_code=422, detail="Autonomous Demo execution can only be enabled in AUTONOMOUS_DEMO entry mode.")
-    if next_config.get("entry_mode") == "AUTONOMOUS_DEMO" and next_config.get("exchange_enabled", {}).get("binance") is not True:
-        raise HTTPException(status_code=422, detail="Binance feed must remain enabled in AUTONOMOUS_DEMO entry mode.")
+    selected_environment = next_config.get("execution_environment", "BINANCE_FUTURES_DEMO")
+    expected_entry_mode = "AUTONOMOUS_LIVE" if selected_environment == "BINANCE_FUTURES_LIVE" else "AUTONOMOUS_DEMO"
+    if next_config.get("entry_mode") != expected_entry_mode:
+        raise HTTPException(status_code=422, detail=f"{selected_environment} requires {expected_entry_mode} entry mode.")
+    if selected_environment == "BINANCE_FUTURES_LIVE":
+        if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+            raise HTTPException(status_code=409, detail="Binance Live routing is not certified yet; Demo remains the only selectable execution environment.")
+        if runtime.status().get("state") != "STOPPED":
+            raise HTTPException(status_code=409, detail="Stop the autonomous runtime before changing execution environment.")
+        if next_config.get("live_auto_execution_enabled") is True and next_config.get("exchange_enabled", {}).get("binance") is not True:
+            raise HTTPException(status_code=422, detail="Binance feed must remain enabled for Live autonomous execution.")
+    else:
+        if next_config.get("demo_auto_execution_enabled") is True and next_config.get("entry_mode") != "AUTONOMOUS_DEMO":
+            raise HTTPException(status_code=422, detail="Autonomous Demo execution can only be enabled in AUTONOMOUS_DEMO entry mode.")
+        if next_config.get("entry_mode") == "AUTONOMOUS_DEMO" and next_config.get("exchange_enabled", {}).get("binance") is not True:
+            raise HTTPException(status_code=422, detail="Binance feed must remain enabled in AUTONOMOUS_DEMO entry mode.")
     if config_store is None:
         raise HTTPException(status_code=503, detail="Supabase operator configuration storage is unavailable; settings were not changed.")
+    previous_environment = state["config"].get("execution_environment", "BINANCE_FUTURES_DEMO")
+    environment_changed = selected_environment != previous_environment
+    if environment_changed:
+        if runtime is None or not callable(getattr(runtime, "switch_market_data_environment", None)):
+            raise HTTPException(status_code=409, detail="Execution environment switching is unavailable.")
+        try:
+            await runtime.switch_market_data_environment(selected_environment)
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"Execution environment switch blocked by safety preflight ({str(exc)[:180]}).") from exc
     async with _config_lock:
         try:
             rows = await config_store.select(
@@ -312,6 +344,11 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
                     except Exception as cleanup_exc:
                         logger.warning("Could not deactivate older config version %s: %s", row.get("version"), type(cleanup_exc).__name__)
         except Exception as exc:
+            if environment_changed and runtime is not None:
+                try:
+                    await runtime.switch_market_data_environment(previous_environment)
+                except Exception:
+                    logger.exception("Could not roll back market-data environment after configuration persistence failure")
             raise HTTPException(status_code=503, detail=f"Could not persist operator configuration; settings were not applied ({type(exc).__name__}).") from exc
     if runtime is not None:
         runtime.apply_config(state["config"])
