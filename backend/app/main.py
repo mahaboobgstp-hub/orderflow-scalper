@@ -1535,7 +1535,7 @@ async def market_data_observability(symbols: str | None = None, include_probe: b
     live_execution_armed=False
     if is_live:
         try:
-            live_execution_armed=bool(getattr(app.state,"live_server_execution_enabled",False) and getattr(getattr(app.state,"autonomous_paper_runtime",None),"live_execution_router_ready",False) and (getattr(app.state,"live_risk_reconciliation",{}) or {}).get("complete") is True and getattr(app.state,"live_user_data_monitor",None) is not None and app.state.live_user_data_monitor.connected and (getattr(app.state,"live_read_only_preflight",None) or {}).get("read_only_preflight_passed") is True and app.state.live_risk_ledger is not None and app.state.live_risk_ledger.kill_switch_status().get("active") is False)
+            live_execution_armed=bool(getattr(app.state,"live_server_execution_enabled",False) and getattr(app.state,"live_schema_isolation_certified_flag",False) and getattr(getattr(app.state,"autonomous_paper_runtime",None),"live_execution_router_ready",False) and (getattr(app.state,"live_risk_reconciliation",{}) or {}).get("complete") is True and getattr(app.state,"live_user_data_monitor",None) is not None and app.state.live_user_data_monitor.connected and (getattr(app.state,"live_read_only_preflight",None) or {}).get("read_only_preflight_passed") is True and (getattr(app.state,"live_read_only_preflight",None) or {}).get("position_mode") == "ONE_WAY" and app.state.live_risk_ledger is not None and app.state.live_risk_ledger.kill_switch_status().get("active") is False)
         except Exception:
             live_execution_armed=False
     return {"timestamp":time.time(),"mode":mode_label,"market_data_mode":market_data_mode,
