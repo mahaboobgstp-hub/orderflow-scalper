@@ -1222,7 +1222,7 @@ class AutonomousPaperRuntime:
                                 for layer_result in (result.get("layers") or {}).values():
                                     if isinstance(layer_result, dict):
                                         layer_result["evidence_batch_id"] = scan_id
-                                        layer_result["evidence_cutoff_at_ms"] = market_snapshot_at_ms
+                                        layer_result["evidence_cutoff_at_ms"] = evidence_snapshot.get("provenance", {}).get("symbol_cutoff_at_ms")
                                         layer_result["eligibility_epoch_id"] = self._stage3_epoch_id
                         if result:
                             # Publish the decision as soon as nine-layer evaluation
