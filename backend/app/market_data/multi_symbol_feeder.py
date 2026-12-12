@@ -6,6 +6,7 @@ implementation. This module manages symbol streams only; it never places orders.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import hashlib
 import json
 import logging
@@ -40,6 +41,7 @@ class MultiSymbolOrderBookFeeder:
         self.bootstrap_capacity = 4
         self._bootstrap_in_use = 0
         self._bootstrap_condition = asyncio.Condition()
+        self._bootstrap_waiters = deque()
         self.streams: dict[str, BinanceOrderBookStream] = {}
         self._group_symbols: dict[int, list[str]] = {}
         self._group_tasks: dict[int, asyncio.Task] = {}
@@ -85,11 +87,26 @@ class MultiSymbolOrderBookFeeder:
             raise ValueError(
                 f"Bootstrap batch of {requested} exceeds global capacity {self.bootstrap_capacity}"
             )
+        ticket = object()
         async with self._bootstrap_condition:
-            await self._bootstrap_condition.wait_for(
-                lambda: self._bootstrap_in_use + requested <= self.bootstrap_capacity
-            )
-            self._bootstrap_in_use += requested
+            self._bootstrap_waiters.append((ticket, requested))
+            try:
+                await self._bootstrap_condition.wait_for(
+                    lambda: (
+                        bool(self._bootstrap_waiters)
+                        and self._bootstrap_waiters[0][0] is ticket
+                        and self._bootstrap_in_use + requested <= self.bootstrap_capacity
+                    )
+                )
+                self._bootstrap_waiters.popleft()
+                self._bootstrap_in_use += requested
+                self._bootstrap_condition.notify_all()
+            except BaseException:
+                self._bootstrap_waiters = deque(
+                    entry for entry in self._bootstrap_waiters if entry[0] is not ticket
+                )
+                self._bootstrap_condition.notify_all()
+                raise
 
     async def _release_bootstrap_slots(self, count: int) -> None:
         """Release a previously acquired bootstrap batch and wake waiting groups."""
@@ -763,10 +780,7 @@ class MultiSymbolOrderBookFeeder:
                 "capacity": self.bootstrap_capacity,
                 "in_use": self._bootstrap_in_use,
                 "available_slots": max(0, self.bootstrap_capacity - self._bootstrap_in_use),
-                "waiting_groups_or_symbols": sum(
-                    1 for waiter in (self._bootstrap_condition._waiters or ())
-                    if not waiter.done()
-                ),
+                "waiting_groups_or_symbols": len(self._bootstrap_waiters),
             },
             "subscription_architecture": "BINANCE_COMBINED_STREAMS_DYNAMIC_SUBSCRIBE_UNSUBSCRIBE",
             "subscription_commands": self._subscription_command_count,
