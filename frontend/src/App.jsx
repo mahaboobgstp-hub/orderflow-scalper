@@ -253,7 +253,7 @@ export default function App() {
     } catch (e) { setNotice(e.message); }
     finally { setBusy(false); }
   }
-  useEffect(() => { setManualDemo(prev=>({...prev,confirm_demo_only:false,confirm_live:false,leverage:selectedLive?String(Math.min(5,Math.max(1,Number(prev.leverage)||5))):prev.leverage})); },[selectedLive]);
+  useEffect(() => { setManualDemo(prev=>({...prev,confirm_demo_only:false,confirm_live:false,amount_usdt:selectedLive?"5":"100",leverage:selectedLive?"1":"20"})); setManualDemoResult(null); },[selectedLive]);
 
   useEffect(() => {
     const symbol=String(manualDemo.symbol||"").trim().toUpperCase();
