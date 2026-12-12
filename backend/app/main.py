@@ -824,6 +824,10 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        try:
+            if app.state.live_user_data_monitor is not None:
+                await app.state.live_user_data_monitor.stop()
+        except Exception: logger.exception("Binance Live User Data Stream shutdown error")
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
         if absorption_probe_task is not None:
@@ -850,6 +854,14 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception('Supabase client shutdown error')
         try: await runtime.stop()
         except Exception: logger.exception("Autonomous runtime shutdown error")
+        try:
+            if app.state.live_binance_client is not None:
+                await app.state.live_binance_client.aclose()
+        except Exception: logger.exception("Binance Live HTTP connection-pool shutdown error")
+        try:
+            if app.state.live_risk_ledger is not None:
+                app.state.live_risk_ledger.close()
+        except Exception: logger.exception("Live risk ledger shutdown error")
         try:
             await app.state.demo_order_service.client.aclose()
         except Exception: logger.exception("Binance Demo HTTP connection-pool shutdown error")
@@ -1129,6 +1141,48 @@ async def binance_live_read_only_preflight(x_control_token: str | None = Header(
         result = {"attempted": True, "read_only_preflight_passed": False, "reason": type(exc).__name__, "orders_submitted": 0, "orders_cancelled": 0}
         app.state.live_read_only_preflight = result
         raise HTTPException(status_code=502, detail=result) from exc
+
+
+@app.post("/api/execution/live/connect")
+async def connect_binance_live_private_stream(confirm_live: bool = Query(default=False), x_control_token: str | None = Header(default=None)):
+    """Reconcile the isolated Live account, then connect its private stream. No orders are submitted."""
+    control_auth(x_control_token)
+    if confirm_live is not True:
+        raise HTTPException(status_code=422, detail="Explicit Live reconciliation and private-stream connection confirmation is required.")
+    if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
+        raise HTTPException(status_code=423, detail="Run and pass the read-only Live account preflight first.")
+    service = getattr(app.state, "live_order_service", None)
+    ledger = getattr(app.state, "live_risk_ledger", None)
+    monitor = getattr(app.state, "live_user_data_monitor", None)
+    if service is None or ledger is None or monitor is None or not getattr(app.state, "live_risk_storage_ready", False):
+        raise HTTPException(status_code=503, detail="Live client, private stream monitor or isolated risk ledger is unavailable.")
+    try:
+        result = await service.reconcile_persisted_state()
+        app.state.live_risk_reconciliation = result
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        if runtime is not None:
+            runtime.live_risk_reconciliation = result
+        if result.get("complete") is not True:
+            ledger.set_kill_switch(True, "LIVE_CONNECT_RECONCILIATION_INCOMPLETE")
+            return {"connected": False, "reconciliation": result, "kill_switch_active": True, "orders_submitted": 0}
+        await monitor.start()
+        for _ in range(30):
+            if monitor.connected:
+                break
+            await asyncio.sleep(0.1)
+        return {
+            "connected": bool(monitor.connected),
+            "private_stream": monitor.status(),
+            "reconciliation": result,
+            "kill_switch_active": ledger.kill_switch_status().get("active") is not False,
+            "orders_submitted": 0,
+        }
+    except Exception as exc:
+        try:
+            ledger.set_kill_switch(True, "LIVE_CONNECT_OR_RECONCILIATION_FAILED")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503, detail="Live reconciliation or private-stream connection failed; Live remains halted.") from exc
 
 
 @app.post("/api/execution/live/arm")
