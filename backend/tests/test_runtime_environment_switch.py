@@ -23,6 +23,7 @@ def build_runtime():
     runtime = object.__new__(AutonomousPaperRuntime)
     runtime._running = False
     runtime.live_execution_router_ready = True
+    runtime.live_schema_isolation_certified = True
     runtime.feeder = FakeFeeder()
     runtime.scanner = FakeScanner()
     runtime.config = {"execution_environment": "BINANCE_FUTURES_DEMO"}
@@ -84,9 +85,14 @@ async def test_environment_switch_is_blocked_while_runtime_running():
 class FakeLiveLedger:
     def __init__(self, active=False):
         self.active = active
+        self.kill_switch_calls = []
 
     def kill_switch_status(self):
         return {"active": self.active, "reason": "LIVE_NOT_ARMED" if self.active else None}
+
+    def set_kill_switch(self, active, reason):
+        self.kill_switch_calls.append((active, reason))
+        self.active = active
 
 
 class FakeStreamMonitor:
@@ -178,3 +184,34 @@ async def test_restart_restores_persisted_live_feed_even_when_positions_need_man
     assert result["restored_after_restart"] is True
     assert result["environment"] == "BINANCE_FUTURES_LIVE"
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_live_environment_switch_requires_schema_isolation_certification():
+    runtime = build_runtime()
+    runtime.live_schema_isolation_certified = False
+
+    with pytest.raises(RuntimeError, match="BINANCE_LIVE_SCHEMA_ISOLATION_NOT_CERTIFIED"):
+        await runtime.switch_market_data_environment("BINANCE_FUTURES_LIVE")
+
+
+@pytest.mark.asyncio
+async def test_persisted_live_environment_restore_requires_schema_isolation_certification():
+    runtime = build_runtime()
+    runtime.live_schema_isolation_certified = False
+
+    with pytest.raises(RuntimeError, match="BINANCE_LIVE_SCHEMA_ISOLATION_NOT_CERTIFIED"):
+        await runtime.restore_market_data_environment("BINANCE_FUTURES_LIVE")
+
+
+@pytest.mark.asyncio
+async def test_switching_back_to_demo_does_not_write_live_ledger_before_schema_certification():
+    runtime = build_live_ready_runtime()
+    runtime._running = False
+    runtime.config["execution_environment"] = "BINANCE_FUTURES_LIVE"
+    runtime.live_schema_isolation_certified = False
+
+    result = await runtime.switch_market_data_environment("BINANCE_FUTURES_DEMO")
+
+    assert result["environment"] == "BINANCE_FUTURES_DEMO"
+    assert runtime.live_risk_ledger.kill_switch_calls == []
