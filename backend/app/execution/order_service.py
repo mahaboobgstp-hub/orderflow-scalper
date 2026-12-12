@@ -21,10 +21,15 @@ class DemoOrderService:
     def __init__(self, *, client=None, risk_ledger=None):
         self.client = client or BinanceDemoClient()
         self.risk_ledger = risk_ledger or SQLiteRiskLedger()
-        # Serialize account-wide reconciliation against the entry-to-protection
-        # critical section. A private-stream reconnect must never inspect a
-        # freshly filled position between its fill and durable SL/TP confirmation.
-        self._exchange_state_lock = asyncio.Lock()
+        # Reconciliation is exclusive with entry-to-protection lifecycles,
+        # while independent symbols may execute concurrently. Same-symbol work
+        # remains serialized to prevent conflicting one-way positions.
+        self._reconciliation_lock = asyncio.Lock()
+        self._lifecycle_condition = asyncio.Condition()
+        self._active_lifecycles = 0
+        self._reconciliation_active = False
+        self._reconciliation_waiters = 0
+        self._symbol_locks = {}
 
     def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO") -> dict:
         """Atomic service-level reservation; this does not submit an exchange order."""
@@ -659,10 +664,18 @@ class DemoOrderService:
         submission_deadline_ms: int | None = None,
         execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict:
-        """Run the full entry/fill/SL/TP lifecycle under the shared state lock."""
+        """Run protected execution with per-symbol exclusion and reconciliation fencing."""
         lifecycle_started = time.perf_counter()
         outcome = "ERROR"
-        async with self._exchange_state_lock:
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            raise OrderRejected("A valid symbol is required for execution.")
+        symbol_lock = self._symbol_locks.setdefault(sym, asyncio.Lock())
+        async with symbol_lock:
+            async with self._lifecycle_condition:
+                while self._reconciliation_active or self._reconciliation_waiters:
+                    await self._lifecycle_condition.wait()
+                self._active_lifecycles += 1
             try:
                 result = await self._execute_protected_demo_order_locked(
                     idempotency_key=idempotency_key,
@@ -686,9 +699,12 @@ class DemoOrderService:
                 outcome = str(result.get("status", "UNKNOWN")) if isinstance(result, dict) else "UNKNOWN"
                 return result
             finally:
+                async with self._lifecycle_condition:
+                    self._active_lifecycles = max(0, self._active_lifecycles - 1)
+                    self._lifecycle_condition.notify_all()
                 logger.info(
                     "DEMO_ORDER_LIFECYCLE symbol=%s mode=%s outcome=%s elapsed_ms=%.2f",
-                    str(symbol or "").upper(), execution_mode, outcome,
+                    sym, execution_mode, outcome,
                     (time.perf_counter() - lifecycle_started) * 1000,
                 )
 
@@ -1579,9 +1595,22 @@ class DemoOrderService:
         }
 
     async def reconcile_persisted_state(self) -> dict:
-        """Serialize REST reconciliation against in-flight protected entries."""
-        async with self._exchange_state_lock:
-            return await self._reconcile_persisted_state_locked()
+        """Run account-wide reconciliation only when no protected entry is in flight."""
+        async with self._reconciliation_lock:
+            async with self._lifecycle_condition:
+                self._reconciliation_waiters += 1
+                try:
+                    while self._active_lifecycles or self._reconciliation_active:
+                        await self._lifecycle_condition.wait()
+                    self._reconciliation_active = True
+                finally:
+                    self._reconciliation_waiters = max(0, self._reconciliation_waiters - 1)
+            try:
+                return await self._reconcile_persisted_state_locked()
+            finally:
+                async with self._lifecycle_condition:
+                    self._reconciliation_active = False
+                    self._lifecycle_condition.notify_all()
 
     async def _reconcile_persisted_state_locked(self) -> dict:
         """Reconcile durable reservations and protections against Binance Demo.
