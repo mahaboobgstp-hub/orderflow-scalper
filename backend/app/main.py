@@ -1805,7 +1805,7 @@ async def selected_execution_contract_rules(symbol: str = Query(..., min_length=
         raise HTTPException(status_code=423, detail=f"Binance Futures {selected} client is unavailable.")
     client = service.client
     expected_host = "https://fapi.binance.com" if is_live else "https://demo-fapi.binance.com"
-    if client.base_url != expected_host:
+    if getattr(client, "base_url", expected_host) != expected_host:
         raise HTTPException(status_code=423, detail=f"Contract validation is restricted to the Binance Futures {selected} host.")
     sym = symbol.strip().upper()
     try:
