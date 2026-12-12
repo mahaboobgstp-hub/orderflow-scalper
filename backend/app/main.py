@@ -1336,10 +1336,12 @@ async def connect_binance_live_private_stream(confirm_live: bool = Query(default
             if monitor.connected:
                 break
             await asyncio.sleep(0.1)
+        latest_reconciliation = getattr(app.state, "live_risk_reconciliation", None) or result
         return {
-            "connected": bool(monitor.connected),
+            "connected": bool(monitor.connected and latest_reconciliation.get("complete") is True),
+            "private_stream_connected": bool(monitor.connected),
             "private_stream": monitor.status(),
-            "reconciliation": result,
+            "reconciliation": latest_reconciliation,
             "kill_switch_active": ledger.kill_switch_status().get("active") is not False,
             "orders_submitted": 0,
         }
