@@ -77,3 +77,173 @@ def test_depth_event_queue_overflow_fails_closed_for_resynchronization():
         feeder._enqueue_depth_event(queue, {"u": 2}, "BTCUSDT")
     assert queue.qsize() == 1
     assert queue.get_nowait() == {"u": 1}
+    assert feeder._depth_queue_overflow_count == 1
+    assert feeder._last_depth_queue_overflow["symbol"] == "BTCUSDT"
+    assert feeder._last_depth_queue_overflow["queue_depth"] == 1
+    assert feeder._last_depth_queue_overflow["queue_capacity"] == 1
+
+
+def test_status_reports_active_depth_queue_pressure():
+    feeder = MultiSymbolOrderBookFeeder(on_book=lambda _book: None)
+    queue = asyncio.Queue(maxsize=128)
+    queue.put_nowait({"u": 1})
+    feeder._depth_queues["BTCUSDT"] = queue
+
+    diagnostics = feeder.status()["depth_queue_diagnostics"]
+    assert diagnostics["active_queue_count"] == 1
+    assert diagnostics["total_depth"] == 1
+    assert diagnostics["total_capacity"] == 128
+    assert diagnostics["max_queue_depth"] == 1
+    assert diagnostics["overflow_count"] == 0
+
+
+def test_binance_stream_exposes_sequence_verified_readiness_event():
+    from app.market_data.backend_stream import BinanceOrderBookStream
+
+    stream = BinanceOrderBookStream(symbol="BTCUSDT")
+    assert not stream._synchronized_event.is_set()
+
+    stream._record_connection_success()
+    # The readiness waiter validates that a real REST snapshot supplied an ID.
+    stream.last_update_id = 100
+    stream._record_synchronized()
+    assert stream._synchronized_event.is_set()
+
+    async def wait_for_ready():
+        await stream.wait_until_synchronized(timeout=0.1)
+
+    asyncio.run(wait_for_ready())
+    stream._record_disconnect("test_disconnect")
+    assert not stream._synchronized_event.is_set()
+
+    async def wait_after_disconnect():
+        with pytest.raises(asyncio.TimeoutError):
+            await stream.wait_until_synchronized(timeout=0.01)
+
+    asyncio.run(wait_after_disconnect())
+
+
+def test_binance_stream_readiness_rejects_missing_snapshot_update_id():
+    from app.market_data.backend_stream import BinanceOrderBookStream
+
+    stream = BinanceOrderBookStream(symbol="XRPUSDT")
+    stream._record_connection_success()
+    stream._record_synchronized()
+    assert stream._synchronized_event.is_set()
+
+    async def wait_for_invalid_ready_state():
+        with pytest.raises(RuntimeError, match="lost synchronization during bootstrap"):
+            await stream.wait_until_synchronized(timeout=0.1)
+
+    asyncio.run(wait_for_invalid_ready_state())
+
+
+def test_binance_stream_subscription_resets_previous_readiness():
+    from app.market_data.backend_stream import BinanceOrderBookStream
+
+    stream = BinanceOrderBookStream(symbol="ETHUSDT")
+    stream._record_connection_success()
+    stream._record_synchronized()
+    assert stream._synchronized_event.is_set()
+
+    connection_count = stream.successful_connection_count
+    reconnect_count = stream.reconnect_count
+    stream._record_subscription_success()
+    assert stream.connected
+    assert not stream.synchronized
+    assert not stream._synchronized_event.is_set()
+    assert stream.last_book_update_at is None
+    assert stream.last_event_at is None
+    assert stream.last_depth_event_at is None
+    assert stream.last_depth_final_update_id is None
+    # A SUBSCRIBE acknowledgement does not represent a new WebSocket connection.
+    assert stream.successful_connection_count == connection_count
+    assert stream.reconnect_count == reconnect_count
+
+
+def test_bootstrap_batches_are_sorted_unique_and_bounded():
+    symbols = ["XRPUSDT", "BTCUSDT", "ETHUSDT", "BTCUSDT", "SOLUSDT"]
+    batches = list(MultiSymbolOrderBookFeeder._bootstrap_batches(symbols, batch_size=1))
+    assert batches == [["BTCUSDT"], ["ETHUSDT"], ["SOLUSDT"], ["XRPUSDT"]]
+    assert all(len(batch) == 1 for batch in batches)
+    assert list(MultiSymbolOrderBookFeeder._bootstrap_batches(symbols, batch_size=2)) == [
+        ["BTCUSDT", "ETHUSDT"], ["SOLUSDT", "XRPUSDT"]
+    ]
+    assert list(MultiSymbolOrderBookFeeder._bootstrap_batches(symbols)) == [
+        ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"]
+    ]
+
+
+def test_set_symbols_preserves_full_742_symbol_universe_and_queues_membership_delta():
+    async def scenario():
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda _book: None)
+
+        async def hold_group(_group_id, _symbols, stop_event, _update_queue):
+            await stop_event.wait()
+
+        feeder._run_group_forever = hold_group
+        symbols = [f"COIN{i:03d}USDT" for i in range(742)]
+
+        first = await feeder.set_symbols(symbols)
+        assert len(first["requested"]) == 742
+        assert len(first["active"]) == 742
+        assert feeder.max_symbols is None
+        assert len(feeder.streams) == 742
+
+        reduced = symbols[:-1]
+        second = await feeder.set_symbols(reduced)
+        assert len(second["requested"]) == 741
+        assert symbols[-1] in second["stopped"]
+        assert symbols[-1] not in feeder.streams
+
+        await feeder.stop()
+
+    asyncio.run(scenario())
+
+
+
+def test_external_depth_consumer_bridges_snapshot_before_publishing_fresh_book():
+    from app.market_data.backend_stream import BinanceOrderBookStream
+
+    async def scenario():
+        published = []
+        stream = BinanceOrderBookStream(symbol="BTCUSDT", on_book=published.append)
+        stream._record_connection_success()
+        async def snapshot():
+            return {
+                "lastUpdateId": 100,
+                "bids": [["100", "2"]],
+                "asks": [["101", "3"]],
+            }
+        stream._fetch_snapshot = snapshot
+        queue = asyncio.Queue(maxsize=8)
+        # The first event overlaps the REST snapshot and advances its sequence.
+        queue.put_nowait({
+            "U": 99, "u": 101, "pu": 100,
+            "b": [["100", "4"]], "a": [],
+        })
+        consumer = asyncio.create_task(stream.consume_external_events(queue))
+        try:
+            await asyncio.wait_for(stream._synchronized_event.wait(), timeout=1.0)
+            assert stream.synchronized
+            assert stream.last_update_id == 101
+            assert published
+            assert published[-1]["last_update_id"] == 101
+
+            # Subsequent events must preserve Binance pu continuity.
+            queue.put_nowait({
+                "U": 102, "u": 102, "pu": 101,
+                "b": [["99", "5"]], "a": [],
+            })
+            for _ in range(20):
+                if stream.last_update_id == 102:
+                    break
+                await asyncio.sleep(0)
+            assert stream.last_update_id == 102
+            assert stream.bids[99.0] == 5.0
+        finally:
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+            await stream.stop()
+
+    asyncio.run(scenario())

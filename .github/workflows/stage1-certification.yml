@@ -1,0 +1,33 @@
+name: Stage 1 Live Demo Certification
+on:
+  pull_request:
+    paths:
+      - "backend/app/services/coin_scanner.py"
+      - "backend/app/services/autonomous_paper_runtime.py"
+      - "backend/scripts/certify_stage1_demo.py"
+      - ".github/workflows/stage1-certification.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stage1-live-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Certify Stage 1 against Binance Futures Demo public REST in Singapore
+        env:
+          STAGE1_CERT_URL: "https://orderflow-stage1-cert-sg.onrender.com/result"
+        run: python scripts/certify_stage1_demo.py

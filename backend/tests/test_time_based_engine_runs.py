@@ -111,7 +111,12 @@ def test_runtime_supervises_unexpected_scan_loop_exit():
         runtime._loop = flaky_loop
         runtime._supervisor_restart_delay_seconds = 0.001
         await runtime.start()
-        await asyncio.sleep(0.02)
+        # Startup now schedules independent Stage 1/2 and Stage 3 tasks as
+        # well as the supervisor. Wait for the supervisor's second pass rather
+        # than assuming all tasks run within one fixed 20ms scheduling window.
+        deadline = time.monotonic() + 1.0
+        while calls["count"] < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
         status = runtime.status()
         assert calls["count"] >= 2
         assert status["runtime_task_alive"] is True
@@ -248,7 +253,7 @@ def test_runtime_does_not_restore_expired_session():
     asyncio.run(run())
 
 
-def test_feed_subscriptions_are_not_rebuilt_for_every_scanner_shortlist_change():
+def test_feed_subscription_membership_changes_are_applied_immediately():
     runtime = AutonomousPaperRuntime(
         scanner=EmptyScanner(),
         paper_engine=EmptyPaperEngine(),
@@ -259,5 +264,4 @@ def test_feed_subscriptions_are_not_rebuilt_for_every_scanner_shortlist_change()
     runtime._feed_subscription_symbols = ("BTCUSDT", "ETHUSDT")
     runtime._last_feed_subscription_refresh_monotonic = 100.0
     assert not runtime._feed_subscription_refresh_due(["BTCUSDT", "ETHUSDT"], 101.0)
-    assert not runtime._feed_subscription_refresh_due(["BTCUSDT", "SOLUSDT"], 101.0)
-    assert runtime._feed_subscription_refresh_due(["BTCUSDT", "SOLUSDT"], 1000.0)
+    assert runtime._feed_subscription_refresh_due(["BTCUSDT", "SOLUSDT"], 101.0)

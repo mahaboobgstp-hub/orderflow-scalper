@@ -23,7 +23,7 @@ class AutonomousPaperRuntime:
         # Deployment facts are injected by main.py; defaults remain fail-closed.
         self.demo_execution_server_enabled=False
         self.demo_risk_storage_ready=False
-        self._task=None; self._running=False; self._paused=False
+        self._task=None; self._stage_task=None; self._running=False; self._paused=False
         self._runtime_task_restart_count=0
         self._supervisor_restart_delay_seconds=1.0
         self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
@@ -32,25 +32,45 @@ class AutonomousPaperRuntime:
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None; self._scan_started_at=None
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
         self._pending_persistence_by_symbol={}
+        self._execution_queue=asyncio.Queue(maxsize=100)
+        self._execution_worker_task=None
+        self._execution_symbols_inflight=set()
         self._persistence_task=None
         self._scan_progress=None
         self._scan_duration_seconds=None
         self._last_scan_duration_seconds=None
-        # Combined-stream subscriptions are expensive to rebuild. Refresh the live
-        # depth subscription set on a slow cadence, not on every scanner cycle.
-        # Newly qualified symbols without a synchronized book remain fail-closed.
+        # Stage 2 eligibility changes are applied immediately through dynamic
+        # SUBSCRIBE/UNSUBSCRIBE; unchanged symbols keep their existing socket.
         self._feed_subscription_refresh_seconds=900.0
         self._last_feed_subscription_refresh_monotonic=None
         self._feed_subscription_symbols=()
+        # Independent stage clocks: a slow Stage 3 cycle never shifts Stage 1/2 deadlines.
+        self._stage1_interval_seconds = 3 * 60 * 60
+        self._stage2_interval_seconds = 0  # event-driven: Stage 1 membership changes only
+        self._stage1_universe = None
+        self._stage2_snapshot = None
+        self._stage1_last_success_at = None
+        self._stage2_last_success_at = None
+        self._stage1_next_due_monotonic = 0.0
+        self._stage2_next_due_monotonic = 0.0
+        self._stage1_last_duration_seconds = None
+        self._stage2_last_duration_seconds = None
+        self._stage1_error = None
+        self._stage2_error = None
+        self._stage3_symbol_locks = {}
+        self._stage3_evaluated_event_count = 0
+        self._stage3_last_event_at = None
+        self._stage3_last_evaluated_update_by_symbol = {}
+        self._stage3_last_evaluated_at_by_symbol = {}
+        self._stage3_demo_risk_snapshot = None
+        self._stage3_demo_risk_snapshot_at_monotonic = 0.0
+        self._stage3_worker_count = 0
+        self._stage3_worker_limit = max(1, min(32, int(self.config.get("stage3_max_concurrent_symbols", 8))))
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
-        """Avoid tearing down healthy combined sockets on every scanner shortlist change."""
-        now_monotonic = time.monotonic() if now_monotonic is None else float(now_monotonic)
+        """Return true immediately when Stage 2 eligibility changes."""
         desired = tuple(sorted(set(symbols)))
-        if desired == self._feed_subscription_symbols:
-            return False
-        last_refresh = self._last_feed_subscription_refresh_monotonic
-        return last_refresh is None or now_monotonic - last_refresh >= self._feed_subscription_refresh_seconds
+        return desired != self._feed_subscription_symbols
 
     def _demo_risk_status(self):
         ledger = getattr(self, "demo_risk_ledger", None)
@@ -80,8 +100,13 @@ class AutonomousPaperRuntime:
         except Exception:
             return {"active": True, "reason": "PERSISTENT_RISK_LEDGER_UNAVAILABLE", "verified": False}
 
-    def _automatic_demo_execution_readiness(self):
-        """Report the same fail-closed gates used by the Demo entry callback."""
+    def _automatic_demo_execution_readiness(self, ledger_status=None):
+        """Report the same fail-closed gates used by the Demo entry callback.
+
+        Callers that already fetched the durable ledger snapshot may pass it in,
+        avoiding a second round of identical PostgREST reads in one status request.
+        Entry-time callers omit it and always perform a fresh safety check.
+        """
         blockers=[]
         if not self._running or self._paused:
             blockers.append("AUTONOMOUS_RUNTIME_NOT_RUNNING")
@@ -95,7 +120,7 @@ class AutonomousPaperRuntime:
             blockers.append("DEMO_EXECUTION_COORDINATOR_NOT_CONFIGURED")
         if self.demo_risk_storage_ready is not True:
             blockers.append("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
-        ledger=self._demo_risk_status()
+        ledger=ledger_status if ledger_status is not None else self._demo_risk_status()
         if ledger.get("verified") is not True:
             blockers.append("PERSISTENT_RISK_LEDGER_UNAVAILABLE")
         if ledger.get("active") is not False:
@@ -112,7 +137,45 @@ class AutonomousPaperRuntime:
         return {"enabled":not blockers,"blockers":blockers}
 
     def status(self):
-        execution_readiness=self._automatic_demo_execution_readiness()
+        # Reuse one durable snapshot within this response. Never share this
+        # snapshot across requests or entry attempts; risk gates stay fresh.
+        ledger_status = self._demo_risk_status() if getattr(self, "demo_risk_ledger", None) else {
+            "active": True, "reason": "DEMO_RISK_LEDGER_UNAVAILABLE", "verified": False
+        }
+        execution_readiness=self._automatic_demo_execution_readiness(ledger_status)
+        closed_trades = []
+        performance_query_status = "UNAVAILABLE"
+        ledger = getattr(self, "demo_risk_ledger", None)
+        if ledger is not None and hasattr(ledger, "closed_trades_today"):
+            try:
+                closed_trades = ledger.closed_trades_today()
+                performance_query_status = "AVAILABLE"
+            except Exception as exc:
+                logger.warning("Demo closed-trade performance query unavailable: %s", type(exc).__name__)
+        valid_pnls = []
+        for trade in closed_trades if isinstance(closed_trades, list) else []:
+            try:
+                pnl = float(trade.get("net_pnl"))
+                if math.isfinite(pnl):
+                    valid_pnls.append(pnl)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                continue
+        wins = sum(1 for pnl in valid_pnls if pnl > 0)
+        losses = sum(1 for pnl in valid_pnls if pnl < 0)
+        breakeven = sum(1 for pnl in valid_pnls if pnl == 0)
+        trade_performance = {
+            "source": "POSTGRES_CLOSED_TRADES_UTC_DAY" if performance_query_status == "AVAILABLE" else "UNAVAILABLE",
+            "query_status": performance_query_status,
+            "period": "UTC_DAY_TO_DATE",
+            "closed_trades": len(valid_pnls),
+            "winning_trades": wins,
+            "losing_trades": losses,
+            "breakeven_trades": breakeven,
+            "win_rate_percent": round((wins / len(valid_pnls)) * 100, 2) if valid_pnls else None,
+            "realized_net_pnl": round(sum(valid_pnls), 8),
+            "gross_profit_and_loss": None,
+            "gross_profit_and_loss_note": "Not available from net_pnl-only ledger projection",
+        }
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
             "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
             "automatic_demo_execution_blockers":execution_readiness["blockers"],
@@ -123,13 +186,31 @@ class AutonomousPaperRuntime:
             "scan_progress":dict(self._scan_progress) if isinstance(self._scan_progress,dict) else None,
             "scan_duration_seconds":self._scan_duration_seconds,
             "last_scan_duration_seconds":self._last_scan_duration_seconds,
-            "scanner_interval_seconds":max(5,int(self.config.get("scanner_interval_seconds",30))),
+            "scanner_interval_seconds":30,
+            "pipeline": {
+                "stage1_universe": {"interval_seconds": self._stage1_interval_seconds,
+                    "count": int((self._stage1_universe or {}).get("count", 0)),
+                    "last_success_at": self._stage1_last_success_at,
+                    "next_scan_at": (time.time() + max(0.0, self._stage1_next_due_monotonic - time.monotonic())) if self._stage1_last_success_at else None,
+                    "duration_seconds": self._stage1_last_duration_seconds, "error": self._stage1_error},
+                "stage2_eligibility": {"interval_seconds": self._stage2_interval_seconds,
+                    "count": len((self._stage2_snapshot or {}).get("markets", [])),
+                    "universe_count": int((self._stage2_snapshot or {}).get("universe_count", 0)),
+                    "refresh_mode": "STAGE1_MEMBERSHIP_EVENTS_ONLY",
+                    "last_success_at": self._stage2_last_success_at,
+                    "next_scan_at": (time.time() + max(0.0, self._stage2_next_due_monotonic - time.monotonic())) if self._stage2_last_success_at and self._stage2_next_due_monotonic is not None else None,
+                    "duration_seconds": self._stage2_last_duration_seconds, "error": self._stage2_error},
+                "stage3_decision_interval_seconds": 30, "stage3_trigger_mode": "SYNCHRONIZED_PER_SYMBOL_WEBSOCKET_EVENTS_WITH_30S_FALLBACK", "stage3_events_evaluated": self._stage3_evaluated_event_count, "stage3_last_event_at": self._stage3_last_event_at,
+                "stage4_execution": "IMMEDIATE_EVENT_HANDOFF",
+            },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
+            "stage4_queue_depth":self._execution_queue.qsize(),
+            "stage4_symbols_inflight":sorted(self._execution_symbols_inflight),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
             "configured_run_duration_seconds":int(self.config.get("run_duration_seconds",self._run_duration_seconds)),
@@ -139,7 +220,8 @@ class AutonomousPaperRuntime:
             "run_remaining_seconds":max(0,int(self._run_deadline_monotonic-time.monotonic())) if self._running and not self._paused and self._run_deadline_monotonic is not None else max(0,int(self._run_remaining_seconds)) if self._running else 0,
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
             "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
-            "risk_kill_switch":self._demo_risk_status() if getattr(self,"demo_risk_ledger",None) else {"active":True,"reason":"DEMO_RISK_LEDGER_UNAVAILABLE"},
+            "risk_kill_switch":ledger_status,
+            "demo_trade_performance":trade_performance,
             "global_reconciliation":{"status":"RETIRED"},
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
@@ -189,7 +271,11 @@ class AutonomousPaperRuntime:
         self._run_deadline_monotonic=time.monotonic()+duration
         self._run_expires_at=datetime.fromtimestamp(time.time()+duration,timezone.utc).isoformat()
         self._stop_reason=None
+        self._discard_pending_stage4("New operator session started; old in-memory signals are not replayed")
         self._running=True; self._paused=False; self._started_at=time.time()
+        self._stage_task=asyncio.create_task(self._stage_refresh_loop())
+        self._stage3_event_task=asyncio.create_task(self._stage3_event_loop())
+        self._execution_worker_task=asyncio.create_task(self._execution_worker())
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
         """Return durable operator session intent; never persist monotonic clock values."""
@@ -232,9 +318,386 @@ class AutonomousPaperRuntime:
         self._run_deadline_monotonic = time.monotonic() + remaining
         self._run_expires_at = expires_at.astimezone(timezone.utc).isoformat()
         self._stop_reason = None
+        self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
+        self._stage_task = asyncio.create_task(self._stage_refresh_loop())
+        self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
+        self._execution_worker_task = asyncio.create_task(self._execution_worker())
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
         return True
+
+
+
+    async def _execution_worker(self):
+        """Stage 4 worker: consume qualified signals independently of Stage 3 evaluation."""
+        while self._running:
+            item = await self._execution_queue.get()
+            symbol = item["symbol"]
+            result = item["result"]
+            try:
+                if not self._running:
+                    continue
+                execution = await self.demo_execution_callback(item["candidate"], self.config)
+                result["demo_execution"] = execution if isinstance(execution, dict) else {
+                    "status": "ERROR", "reason": "Execution coordinator returned an invalid response"
+                }
+                if not isinstance(execution, dict) or str(execution.get("status", "")).upper() != "BLOCKED":
+                    self._last_demo_attempt_by_symbol[symbol] = time.time()
+            except asyncio.CancelledError:
+                # The coordinator may have reached the exchange before cancellation.
+                # Mark the outcome unknown and never blindly replay this candidate.
+                result["demo_execution"] = {
+                    "status": "INTERRUPTED_UNKNOWN",
+                    "reason": "Worker cancelled during execution; reservation-scoped verification is required",
+                }
+                self._last_demo_attempt_by_symbol[symbol] = time.time()
+                raise
+            except Exception as exc:
+                self._last_demo_attempt_by_symbol[symbol] = time.time()
+                result["demo_execution"] = {"status": "ERROR", "reason": type(exc).__name__}
+                self._last_error = f"Demo execution: {type(exc).__name__}"
+                logger.exception("Stage 4 execution handoff failed for %s", symbol)
+            finally:
+                self._execution_symbols_inflight.discard(symbol)
+                self._execution_queue.task_done()
+                self._last_decisions_by_symbol[symbol] = result
+                self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
+                self._queue_decision_persistence([result])
+
+    def _discard_pending_stage4(self, reason):
+        """Discard only queued signals that have not begun execution."""
+        while True:
+            try:
+                item = self._execution_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            try:
+                item["result"]["demo_execution"] = {
+                    "status": "CANCELLED_NOT_SUBMITTED", "reason": reason,
+                }
+                self._execution_symbols_inflight.discard(item["symbol"])
+                self._last_decisions_by_symbol[item["symbol"]] = item["result"]
+                self._queue_decision_persistence([item["result"]])
+            finally:
+                self._execution_queue.task_done()
+        self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
+
+    def _enqueue_stage4_execution(self, candidate, result):
+        """Bounded, idempotent per-symbol handoff; never blocks Stage 3."""
+        symbol = str(candidate.get("symbol", "")).upper()
+        if not symbol:
+            result["demo_execution"] = {"status": "BLOCKED", "reason": "Missing candidate symbol"}
+            return False
+        if symbol in self._execution_symbols_inflight:
+            result["demo_execution"] = {"status": "ALREADY_QUEUED_OR_IN_PROGRESS", "reason": "Same-symbol execution is already queued or in progress; no duplicate was added"}
+            return False
+        cooldown = max(0, int(self.config.get("same_symbol_cooldown_seconds", 120)))
+        last = self._last_demo_attempt_by_symbol.get(symbol, 0)
+        now = time.time()
+        if now - last < cooldown:
+            result["demo_execution"] = {"status": "COOLDOWN", "retry_after_seconds": max(0, int(cooldown - (now - last)))}
+            return False
+        try:
+            self._execution_queue.put_nowait({"symbol": symbol, "candidate": candidate, "result": result})
+        except asyncio.QueueFull:
+            result["demo_execution"] = {"status": "DEFERRED", "reason": "Stage 4 queue is full; no order was submitted"}
+            return False
+        self._execution_symbols_inflight.add(symbol)
+        result["demo_execution"] = {"status": "PENDING", "reason": "Queued for guarded Stage 4 execution"}
+        return True
+
+    async def _stage_refresh_loop(self):
+        """Stage 1 discovers eligible symbols; Stage 2 only acquires their live feed."""
+        while self._running:
+            if self._finish_if_expired():
+                return
+            now = time.monotonic()
+            stage1_changed = False
+            if self._stage1_universe is None or now >= self._stage1_next_due_monotonic:
+                started = time.monotonic()
+                try:
+                    if hasattr(self.scanner, "min_quote_volume_usdt"):
+                        self.scanner.min_quote_volume_usdt = max(
+                            0.0, float(self.config.get("min_24h_volume_usd", 1_000_000))
+                        )
+                    discovered = await self.scanner.discover_universe()
+                    if (not isinstance(discovered, dict)
+                            or not isinstance(discovered.get("symbols"), list)
+                            or not isinstance(discovered.get("markets"), list)
+                            or int(discovered.get("universe_count", 0) or 0) <= 0):
+                        raise RuntimeError("Stage 1 returned an invalid contract-universe snapshot")
+
+                    # The operator's minimum score is part of Stage 1 eligibility,
+                    # not a Stage 2 market-data operation.
+                    min_score = float(self.config.get("min_suitability_score", 70))
+                    eligible_markets = [
+                        row for row in discovered["markets"]
+                        if isinstance(row, dict)
+                        and float(row.get("suitability_score", 0) or 0) >= min_score
+                    ]
+                    eligible_symbols = sorted({
+                        str(row["symbol"]).upper() for row in eligible_markets
+                        if isinstance(row.get("symbol"), str) and row.get("symbol")
+                    })
+                    universe = {
+                        **discovered,
+                        "symbols": eligible_symbols,
+                        "count": len(eligible_symbols),
+                        "candidate_count": len(eligible_symbols),
+                        "selected_count": len(eligible_symbols),
+                        "markets": eligible_markets,
+                        "eligible_count": len(eligible_symbols),
+                    }
+                    self._stage1_universe = universe
+                    self._stage1_last_success_at = time.time()
+                    self._stage1_next_due_monotonic = time.monotonic() + self._stage1_interval_seconds
+                    self._stage1_last_duration_seconds = round(time.monotonic() - started, 3)
+                    self._stage1_error = None
+                    stage1_changed = True
+                    logger.info(
+                        "Stage 1 eligible universe refreshed: %s/%s symbols in %.3fs",
+                        len(eligible_symbols), universe.get("universe_count", 0),
+                        self._stage1_last_duration_seconds,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._stage1_error = type(exc).__name__ + ": " + str(exc)[:180]
+                    logger.exception("Stage 1 refresh failed; retaining last-known-good eligible universe")
+
+            now = time.monotonic()
+            desired_symbols = tuple(sorted(set((self._stage1_universe or {}).get("symbols", []))))
+            if self._stage1_universe is not None and (
+                stage1_changed
+                or (self._stage2_next_due_monotonic is not None and now >= self._stage2_next_due_monotonic)
+            ):
+                started = time.monotonic()
+                try:
+                    feed_symbols = list(desired_symbols)
+                    # Stage 2 performs no discovery or ticker filtering. It receives
+                    # the final Stage 1 symbol list and manages only live market data.
+                    if self.feeder and desired_symbols != self._feed_subscription_symbols:
+                        await self.feeder.set_symbols(feed_symbols)
+                        self._feed_subscription_symbols = desired_symbols
+                        self._last_feed_subscription_refresh_monotonic = time.monotonic()
+
+                    # Stage 3 consumes Stage 1's eligibility metadata alongside
+                    # synchronized live books/trades supplied by the Stage 2 feeder.
+                    self._stage2_snapshot = {
+                        **self._stage1_universe,
+                        "markets": list(self._stage1_universe.get("markets", [])),
+                        "universe_count": self._stage1_universe.get("universe_count", 0),
+                    }
+                    self._stage2_last_success_at = time.time()
+                    self._stage2_next_due_monotonic = None
+                    self._stage2_last_duration_seconds = round(time.monotonic() - started, 3)
+                    self._stage2_error = None
+                    logger.info(
+                        "Stage 2 feed membership accepted: %s eligible symbols handed to live market data",
+                        len(feed_symbols),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._stage2_error = type(exc).__name__ + ": " + str(exc)[:180]
+                    self._stage2_next_due_monotonic = time.monotonic() + 15.0
+                    logger.exception("Stage 2 feed handoff failed; retaining last-known-good snapshot")
+            await asyncio.sleep(15.0 if self._stage1_error or self._stage2_error else 2.0)
+
+    async def _stage3_event_loop(self):
+        """Evaluate synchronized per-symbol book events with a fixed worker pool.
+
+        Pending notifications are coalesced by symbol (latest wins). A symbol is
+        either queued or in flight, never both, so a slow symbol cannot create an
+        unbounded number of asyncio tasks or concurrent evaluations for itself.
+        """
+        worker_count = max(1, min(32, int(self.config.get("stage3_max_concurrent_symbols", 8))))
+        queue_capacity = max(416, int(self.config.get("stage3_pending_symbol_capacity", 1024)))
+        event_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=queue_capacity)
+        pending_by_symbol: dict[str, dict[str, Any]] = {}
+        queued_symbols: set[str] = set()
+        inflight_symbols: set[str] = set()
+        semaphore = asyncio.Semaphore(worker_count)
+        workers: list[asyncio.Task] = []
+
+        async def evaluate_update(update, shared_demo_risk_snapshot=None):
+            symbol = str(update.get("symbol", "")).upper()
+            if not symbol or not self._running or self._paused:
+                return
+            async with semaphore:
+                # The periodic fallback and WebSocket event path share this
+                # per-symbol lock so one book sequence is never evaluated twice.
+                symbol_lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
+                async with symbol_lock:
+                    await _evaluate_locked(update, symbol, shared_demo_risk_snapshot)
+
+        async def _evaluate_locked(update, symbol, shared_demo_risk_snapshot):
+            snapshot = self._stage2_snapshot
+            if not isinstance(snapshot, dict):
+                return
+            market = next((row for row in snapshot.get("markets", [])
+                           if str(row.get("symbol", "")).upper() == symbol), None)
+            if not isinstance(market, dict):
+                return
+            book = self.market_data.get_book("binance", symbol) if self.market_data else None
+            if (not isinstance(book, dict) or book.get("synchronized") is not True
+                    or book.get("stale") is not False or book.get("integrity_error")):
+                return
+            # Notifications are wake-up hints; the normalized latest book is
+            # authoritative. A delayed notification may safely wake a newer book.
+            received_ms = book.get("received_timestamp_ms")
+            if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
+                return
+            scan_id = uuid.uuid4().hex
+            trade_window_ms = max(1000, int(float(self.config.get("stage3_trade_window_seconds", 30)) * 1000))
+            evidence = self._capture_cycle_evidence(
+                [symbol], scan_id, max(0, int(time.time() * 1000) - trade_window_ms)
+            )
+            evidence_snapshot = evidence["snapshots"].get(symbol)
+            if (not evidence_snapshot
+                    or evidence_snapshot.get("provenance", {}).get("book_update_id") != book.get("sequence")):
+                return
+            if self._stage3_last_evaluated_update_by_symbol.get(symbol) == book.get("sequence"):
+                return
+            min_interval = max(0, int(self.config.get("stage3_symbol_min_interval_ms", 250))) / 1000.0
+            last_evaluated_at = self._stage3_last_evaluated_at_by_symbol.get(symbol, 0.0)
+            wait_seconds = min_interval - (time.monotonic() - last_evaluated_at)
+            if wait_seconds > 0:
+                await asyncio.sleep(wait_seconds)
+                # Re-read after the cadence wait; never evaluate the old snapshot
+                # if a newer synchronized sequence arrived while waiting.
+                newest = self.market_data.get_book("binance", symbol) if self.market_data else None
+                if (not isinstance(newest, dict) or newest.get("synchronized") is not True
+                        or newest.get("stale") is not False or newest.get("integrity_error")):
+                    return
+                if newest.get("sequence") != book.get("sequence"):
+                    return
+            breadth = snapshot.get("market_breadth")
+            broader = ({**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"}
+                       if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None)
+            result = self._evaluate_symbol(
+                market, broader, evidence_snapshot, demo_risk_snapshot=shared_demo_risk_snapshot
+            )
+            if not result:
+                return
+            # Consume the sequence only after a complete, valid decision result.
+            self._stage3_last_evaluated_update_by_symbol[symbol] = book.get("sequence")
+            self._stage3_last_evaluated_at_by_symbol[symbol] = time.monotonic()
+            result["demo_execution"] = {
+                "status": "PENDING", "reason": "Stage 3 WebSocket event qualified; Stage 4 handoff pending"
+            }
+            self._last_decisions_by_symbol[symbol] = result
+            self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
+            candidate = (result.get("signal_to_trade") or {}).get("candidate")
+            if (self.demo_execution_callback and self.config.get("demo_auto_execution_enabled") is True
+                    and isinstance(candidate, dict)
+                    and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
+                self._enqueue_stage4_execution(candidate, result)
+            else:
+                result["demo_execution"] = {
+                    "status": "NOT_ATTEMPTED",
+                    "reason": "Demo auto-execution is not enabled or candidate is not eligible",
+                }
+            self._stage3_evaluated_event_count += 1
+            self._stage3_last_event_at = time.time()
+            self._queue_decision_persistence([result])
+
+        def schedule_update(update):
+            symbol = str(update.get("symbol", "")).upper()
+            if not symbol:
+                return
+            # Overwrite an older pending event for this symbol. If the symbol is
+            # already queued/in-flight, its worker will consume the newest value.
+            pending_by_symbol[symbol] = update
+            if symbol in queued_symbols or symbol in inflight_symbols:
+                return
+            try:
+                event_queue.put_nowait(symbol)
+                queued_symbols.add(symbol)
+            except asyncio.QueueFull:
+                # Capacity is deliberately at least the certified Stage 1 universe
+                # size. Keep the newest event pending; a later wake-up can retry it.
+                self._last_error = "STAGE3_PENDING_SYMBOL_QUEUE_CAPACITY_REACHED"
+
+        async def run_worker():
+            while self._running:
+                if self._paused:
+                    await asyncio.sleep(0.1)
+                    continue
+                symbol = await event_queue.get()
+                queued_symbols.discard(symbol)
+                update = pending_by_symbol.pop(symbol, None)
+                if update is None:
+                    event_queue.task_done()
+                    continue
+                inflight_symbols.add(symbol)
+                try:
+                    shared_risk_snapshot = None
+                    if self.demo_account_provider is not None:
+                        try:
+                            now_monotonic = time.monotonic()
+                            if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
+                                self._stage3_demo_risk_snapshot = await self.demo_account_provider()
+                                self._stage3_demo_risk_snapshot_at_monotonic = now_monotonic
+                            shared_risk_snapshot = self._stage3_demo_risk_snapshot
+                        except Exception as exc:
+                            # Fail closed for this update. A later book event will
+                            # retry with a fresh account/risk snapshot.
+                            self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
+                            continue
+                    await evaluate_update(update, shared_risk_snapshot)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._last_error = f"Stage 3 worker: {type(exc).__name__}: {str(exc)[:160]}"
+                    logger.exception("Stage 3 bounded worker failed for %s", symbol)
+                finally:
+                    inflight_symbols.discard(symbol)
+                    # Events arriving during evaluation were coalesced into the
+                    # pending map. Re-queue exactly one latest update for this symbol.
+                    if (self._running and not self._paused and symbol in pending_by_symbol
+                            and symbol not in queued_symbols):
+                        try:
+                            event_queue.put_nowait(symbol)
+                            queued_symbols.add(symbol)
+                        except asyncio.QueueFull:
+                            self._last_error = "STAGE3_PENDING_SYMBOL_QUEUE_CAPACITY_REACHED"
+                    event_queue.task_done()
+
+        workers = [asyncio.create_task(run_worker()) for _ in range(worker_count)]
+        self._stage3_worker_limit = worker_count
+        self._stage3_worker_count = len(workers)
+        try:
+            while self._running:
+                if not self.feeder or not hasattr(self.feeder, "next_book_update"):
+                    await asyncio.sleep(1.0)
+                    continue
+                try:
+                    update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=30.0)
+                    self.feeder._book_update_queue.task_done()
+                    latest = {str(update.get("symbol", "")).upper(): update}
+                    while True:
+                        try:
+                            queued = self.feeder._book_update_queue.get_nowait()
+                            latest[str(queued.get("symbol", "")).upper()] = queued
+                            self.feeder._book_update_queue.task_done()
+                        except asyncio.QueueEmpty:
+                            break
+                    for symbol, item in latest.items():
+                        if symbol:
+                            schedule_update(item)
+                except asyncio.TimeoutError:
+                    continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._last_error = f"Stage 3 event evaluation: {type(exc).__name__}: {str(exc)[:160]}"
+                    logger.exception("Stage 3 event dispatch failed")
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            self._stage3_worker_count = 0
 
     async def _supervise_loop(self):
         """Keep the selected session alive if a scan-cycle task exits unexpectedly."""
@@ -266,11 +729,14 @@ class AutonomousPaperRuntime:
         self._running=False; self._paused=False
         self._run_deadline_monotonic=None; self._run_expires_at=None
         self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
-        task=self._task; self._task=None
-        if task and task is not asyncio.current_task():
-            task.cancel()
-            try: await task
-            except asyncio.CancelledError: pass
+        tasks=[self._task,self._stage_task,self._stage3_event_task,self._execution_worker_task]
+        self._task=None; self._stage_task=None; self._stage3_event_task=None; self._execution_worker_task=None
+        for task in tasks:
+            if task and task is not asyncio.current_task():
+                task.cancel()
+                try: await task
+                except asyncio.CancelledError: pass
+        self._discard_pending_stage4("Operator stopped the session before this signal began execution")
 
     def _detect(self, detector, book, trades, *args):
         if detector is None: return None
@@ -627,7 +1093,11 @@ class AutonomousPaperRuntime:
                 try:
                     if hasattr(self.scanner,"min_quote_volume_usdt"):
                         self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
-                    scan=await self.scanner.scan(limit=None,include_rejected=False)
+                    if self._stage2_snapshot is None:
+                        await asyncio.sleep(0.25)
+                        continue
+                    scan = dict(self._stage2_snapshot)
+                    scan["scanned_at_ms"] = int((self._stage2_last_success_at or time.time()) * 1000)
                     scan_id = uuid.uuid4().hex
                     scan_started_at_ms = int(self._scan_started_at * 1000)
                     market_snapshot_at_ms = int(time.time() * 1000)
@@ -689,11 +1159,19 @@ class AutonomousPaperRuntime:
                     for market in filtered:
                         if str(market.get("symbol", "")).upper() not in ready_symbols:
                             continue
-                        result=self._evaluate_symbol(
-                            market,broader,
-                            cycle_evidence["snapshots"].get(str(market.get("symbol","")).upper()),
-                            demo_risk_snapshot=demo_risk_snapshot,
-                        )
+                        symbol = str(market.get("symbol", "")).upper()
+                        evidence_snapshot = cycle_evidence["snapshots"].get(symbol)
+                        lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
+                        async with lock:
+                            current_sequence = evidence_snapshot.get("provenance", {}).get("book_update_id") if isinstance(evidence_snapshot, dict) else None
+                            if self._stage3_last_evaluated_update_by_symbol.get(symbol) == current_sequence:
+                                continue
+                            result=self._evaluate_symbol(
+                                market,broader,evidence_snapshot,
+                                demo_risk_snapshot=demo_risk_snapshot,
+                            )
+                            if result:
+                                self._stage3_last_evaluated_update_by_symbol[symbol] = current_sequence
                         if result:
                             # Publish the decision as soon as nine-layer evaluation
                             # finishes; execution is a separate, potentially slower stage.
@@ -716,25 +1194,10 @@ class AutonomousPaperRuntime:
                             if (self.demo_execution_callback
                                 and self.config.get("demo_auto_execution_enabled") is True
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
-                                symbol=str(candidate.get("symbol","")).upper()
-                                now=time.time()
-                                cooldown=max(0,int(self.config.get("same_symbol_cooldown_seconds",120)))
-                                last=self._last_demo_attempt_by_symbol.get(symbol,0)
-                                if now-last >= cooldown:
-                                    try:
-                                        demo_result=await self.demo_execution_callback(candidate,self.config)
-                                        result["demo_execution"]=demo_result
-                                        if not isinstance(demo_result,dict) or demo_result.get("status") != "BLOCKED":
-                                            self._last_demo_attempt_by_symbol[symbol]=now
-                                    except Exception as demo_exc:
-                                        self._last_demo_attempt_by_symbol[symbol]=now
-                                        result["demo_execution"]={"status":"ERROR","reason":type(demo_exc).__name__}
-                                        self._last_error=f"Demo execution: {type(demo_exc).__name__}"
-                                else:
-                                    result["demo_execution"]={"status":"COOLDOWN","retry_after_seconds":max(0,int(cooldown-(now-last)))}
+                                self._enqueue_stage4_execution(candidate, result)
                             else:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
-                            # Update the already-published row with the final execution outcome.
+                            # Stage 3 publishes immediately; Stage 4 updates this row asynchronously.
                             self._decisions=list(decision_rows)
                     self._decisions=list(decision_rows)
                     # Publish scan freshness as soon as market evaluation completes;
@@ -770,9 +1233,13 @@ class AutonomousPaperRuntime:
                     statuses=[str((d.get("demo_execution") or {}).get("status","NOT_ATTEMPTED")).upper() for d in decision_rows]
                     risk_layers=[(d.get("layers") or {}).get("risk_execution") or {} for d in decision_rows]
                     blocked=sum(1 for layer in risk_layers if str((layer.get("data") or {}).get("gate_status","")).upper()=="BLOCK")
-                    attempted=sum(1 for status in statuses if status not in {"NOT_ATTEMPTED","COOLDOWN"})
-                    filled=sum(1 for status in statuses if status=="PROTECTED_DEMO_POSITION")
-                    rejected=sum(1 for status in statuses if status in {"REJECTED","BLOCKED","HALTED","ERROR"})
+                    queued=sum(1 for status in statuses if status in {"PENDING","ALREADY_QUEUED_OR_IN_PROGRESS"})
+                    not_submitted=sum(1 for status in statuses if status in {
+                        "NOT_ATTEMPTED","COOLDOWN","DEFERRED","CANCELLED_NOT_SUBMITTED"
+                    })
+                    handoff_blocked=sum(1 for status in statuses if status in {
+                        "BLOCKED","HALTED","REJECTED","ERROR","INTERRUPTED_UNKNOWN"
+                    })
                     scan_at=datetime.fromtimestamp(self._last_scan_time,timezone.utc).isoformat()
                     scanned=int(scan.get("total_symbols_scanned",len(markets)) or 0)
                     self._last_scan["funnel"]={
@@ -781,7 +1248,14 @@ class AutonomousPaperRuntime:
                         "nine_layer":{"evaluated":len(decision_rows),"buy":ds["buy"],"sell":ds["sell"],"hold":ds["hold"],"reject":ds["reject"]},
                         "opportunity":{"qualified":len(qualified),"not_qualified":max(0,len(decision_rows)-len(qualified))},
                         "risk_gate":{"blocked":blocked,"not_blocked":max(0,len(qualified)-blocked)},
-                        "demo_execution":{"attempted":attempted,"filled":filled,"rejected_or_halted":rejected}}
+                        "demo_execution_handoff":{
+                            "queued_or_in_progress":queued,
+                            "not_submitted_or_deferred":not_submitted,
+                            "blocked_or_failed_before_confirmed_fill":handoff_blocked,
+                            "exchange_order_attempts":"REQUIRES_STAGE4_EXECUTION_AUDIT",
+                            "confirmed_fills":"REQUIRES_EXCHANGE_FILL_RECONCILIATION",
+                            "closed_trade_outcomes":"SEE_DEMO_TRADE_PERFORMANCE_FROM_POSTGRES_LEDGER"
+                        }}
                     self._last_scan["scan_count"]=self._scan_count
                     self._last_scan["last_scan_at"]=scan_at
                     self._last_scan["persistence_status"]="PERSISTED" if self.repository else "NOT_CONFIGURED"

@@ -103,6 +103,10 @@ class BinanceOrderBookStream:
 
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
+        # Explicit readiness signal for staged multiplexed-stream bootstrap.
+        # It is set only after the REST snapshot has been bridged by a valid
+        # Binance depth event, and cleared on every disconnect/reconnect.
+        self._synchronized_event = asyncio.Event()
         self._lock = asyncio.Lock()
 
     # --------------------------------------------------
@@ -150,8 +154,32 @@ class BinanceOrderBookStream:
             self.reconnect_count += 1
             self.last_reconnect_at = now
         self.synchronized = False
+        self._synchronized_event.clear()
         self.synchronized_since = None
         self.last_event_at = None
+        self.last_book_update_at = None
+        self.last_error = None
+
+    def _record_subscription_success(self, now: float | None = None):
+        """Mark a symbol active after Binance acknowledges its subscription.
+
+        This is a per-symbol subscription event on an already-open shared
+        WebSocket, not a new socket connection. Keep connection/reconnect
+        counters owned by _record_connection_success().
+        """
+        now = time.time() if now is None else now
+        self.connected = True
+        self.connected_at = now
+        # A new acknowledged subscription is not ready until its own snapshot
+        # has been bridged; never reuse a previous connection's readiness.
+        self.synchronized = False
+        self._synchronized_event.clear()
+        self.synchronized_since = None
+        self.last_event_at = None
+        self.last_depth_event_at = None
+        self.last_depth_first_update_id = None
+        self.last_depth_final_update_id = None
+        self.last_depth_previous_final_id = None
         self.last_book_update_at = None
         self.last_error = None
 
@@ -159,6 +187,7 @@ class BinanceOrderBookStream:
         now = time.time()
         self.connected = False
         self.synchronized = False
+        self._synchronized_event.clear()
         self.synchronized_since = None
         self.last_disconnect_at = now
         self.last_disconnect_reason = reason
@@ -166,11 +195,18 @@ class BinanceOrderBookStream:
     def _record_synchronized(self, now: float | None = None):
         now = time.time() if now is None else now
         self.synchronized = True
+        self._synchronized_event.set()
         self.last_sync_at = now
         self.synchronized_since = now
         if self.successful_connection_count > 1:
             self.recovery_count += 1
             self.last_recovery_at = now
+
+    async def wait_until_synchronized(self, timeout: float = 30.0) -> None:
+        """Wait for a verified REST/WebSocket sequence bridge or fail closed."""
+        await asyncio.wait_for(self._synchronized_event.wait(), timeout=max(0.1, float(timeout)))
+        if not self.connected or not self.synchronized or self.last_update_id is None:
+            raise RuntimeError(f"{self.symbol} lost synchronization during bootstrap")
 
     def _apply_snapshot_bridge(self, event: dict[str, Any]) -> bool:
         """Apply the first event bridging the REST snapshot before marking the book synced."""
@@ -487,7 +523,7 @@ class BinanceOrderBookStream:
 
     def _emit_book_snapshot(self):
         """Publish only a synchronized snapshot to the normalized engine."""
-        if not self.on_book or not self.synchronized or self.last_update_id is None:
+        if not self.on_book or not self.connected or not self.synchronized or self.last_update_id is None:
             return
         try:
             self.on_book({

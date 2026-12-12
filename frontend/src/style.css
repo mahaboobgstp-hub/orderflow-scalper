@@ -42,3 +42,14 @@
 
 /* Compact, expandable Live Activity decision rows */
 .decision-details{margin-top:10px;border-top:1px solid #29394f;padding-top:9px}.decision-details>summary{cursor:pointer;color:#a9c4e8;font-size:11px;font-weight:600;padding:5px 0}.decision-head .status-chip{flex-shrink:0}
+
+
+/* Four-stage mobile-first Live pipeline */
+.pipeline-overview{border-color:#29445d}
+.pipeline-stage-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.pipeline-stage{display:flex;flex-direction:column;gap:6px;min-width:0;padding:12px;border:1px solid #2a4058;border-radius:12px;background:#0d1b2c}
+.pipeline-stage b{font-size:12px;color:#dce9f8}
+.pipeline-stage strong{font-size:19px;color:#f3f7ff}
+.pipeline-stage small{font-size:11px;line-height:1.4;color:#9aacc3;overflow-wrap:anywhere}
+.pipeline-stage .btn{align-self:flex-start;margin-top:3px}
+@media(max-width:520px){.pipeline-stage-grid{grid-template-columns:1fr}.pipeline-stage{padding:11px}.pipeline-stage strong{font-size:18px}}

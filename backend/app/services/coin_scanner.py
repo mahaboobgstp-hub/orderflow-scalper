@@ -82,6 +82,201 @@ class CoinMarketScanner:
     def _clamp(x, lo=0, hi=100):
         return max(lo, min(hi, x))
 
+
+    async def discover_universe(self):
+        """Stage 1: discover tradable USDT perpetuals and apply bulk 24h eligibility filters.
+
+        This stage intentionally uses only exchange metadata and 24h ticker statistics.
+        It never requests bookTicker, depth snapshots, klines, trades, or WebSockets.
+        """
+        async with httpx.AsyncClient(timeout=self.request_timeout) as client:
+            info, tickers = await asyncio.gather(
+                self._get(client, "/fapi/v1/exchangeInfo"),
+                self._get(client, "/fapi/v1/ticker/24hr"),
+            )
+        if not isinstance(info, dict) or not isinstance(info.get("symbols"), list):
+            raise ValueError("Invalid exchangeInfo payload: expected symbols list")
+        if not isinstance(tickers, list):
+            raise ValueError("Invalid 24h ticker payload: expected a list")
+
+        universe_symbols = sorted({
+            item["symbol"] for item in info["symbols"]
+            if isinstance(item, dict)
+            and isinstance(item.get("symbol"), str)
+            and item.get("status") == "TRADING"
+            and item.get("contractType") == "PERPETUAL"
+            and item.get("quoteAsset") == "USDT"
+            and item.get("symbol") != "USDCUSDT"
+        })
+        if not universe_symbols:
+            raise ValueError("Stage 1 returned an empty USDT perpetual universe")
+
+        allowed = set(universe_symbols)
+        ticker_by_symbol = {
+            row.get("symbol"): row for row in tickers
+            if isinstance(row, dict) and row.get("symbol") in allowed
+        }
+        markets = []
+        missing_ticker_symbols = []
+        for symbol in universe_symbols:
+            ticker = ticker_by_symbol.get(symbol)
+            if not isinstance(ticker, dict):
+                missing_ticker_symbols.append(symbol)
+                continue
+            last = self._number(ticker.get("lastPrice"))
+            high = self._number(ticker.get("highPrice"))
+            low = self._number(ticker.get("lowPrice"))
+            quote_volume = self._number(ticker.get("quoteVolume"))
+            trades = self._number(ticker.get("count"))
+            change = self._number(ticker.get("priceChangePercent"))
+            if min(last, high, low) <= 0 or high < low or quote_volume < 0 or trades < 0:
+                continue
+
+            daily_range = ((high - low) / last) * 100
+            liquidity_score = self._clamp(
+                (quote_volume / self.min_quote_volume_usdt) * 35, 0, 35
+            ) if self.min_quote_volume_usdt > 0 else 0
+            volatility_score = self._clamp(
+                (daily_range / max(self.min_24h_range_pct, 0.1)) * 10, 0, 10
+            )
+            activity_score = self._clamp((trades / 10000) * 20, 0, 20)
+            momentum_score = self._clamp((change + 10) * 0.75, 0, 15)
+            rejects = []
+            if quote_volume < self.min_quote_volume_usdt:
+                rejects.append("Low 24h quote volume")
+            if daily_range < self.min_24h_range_pct - 1e-9:
+                rejects.append("Insufficient daily movement")
+            if daily_range > self.max_24h_range_pct + 1e-9:
+                rejects.append("Extreme daily range")
+            markets.append({
+                "symbol": symbol,
+                "last_price": last,
+                "quote_volume_24h": quote_volume,
+                "trade_count_24h": int(trades),
+                "spread_pct": None,
+                "range_24h_pct": round(daily_range, 3),
+                "price_change_24h_pct": round(change, 3),
+                "suitability_score": round(
+                    liquidity_score + volatility_score + activity_score + momentum_score, 2
+                ),
+                "score_components": {
+                    "liquidity": round(liquidity_score, 2),
+                    "volatility": round(volatility_score, 2),
+                    "trade_activity": round(activity_score, 2),
+                    "momentum": round(momentum_score, 2),
+                },
+                "status": "REJECT" if rejects else "CANDIDATE",
+                "reasons": [] if rejects else ["Passed Stage 1 volume/range eligibility filters"],
+                "rejection_reasons": rejects,
+            })
+
+        markets.sort(key=lambda row: row["suitability_score"], reverse=True)
+        candidates = [row for row in markets if row["status"] == "CANDIDATE"]
+        breadth_changes = [row["price_change_24h_pct"] for row in markets]
+        btc = next((row for row in markets if row["symbol"] == "BTCUSDT"), None)
+        return {
+            "scanner": "stage1_demo_universe_eligibility",
+            "exchange": "binance_usdm_demo",
+            "refreshed_at_ms": int(time.time() * 1000),
+            "universe_count": len(universe_symbols),
+            "total_symbols_scanned": len(markets),
+            "missing_ticker_count": len(missing_ticker_symbols),
+            "missing_ticker_symbols": missing_ticker_symbols,
+            "candidate_count": len(candidates),
+            "selected_count": len(candidates),
+            "symbols": [row["symbol"] for row in candidates],
+            "count": len(candidates),
+            "markets": candidates,
+            "market_breadth": {
+                "btc_change_pct": btc.get("price_change_24h_pct") if btc else None,
+                "breadth_pct": (
+                    sum(1 for value in breadth_changes if value > 0) / len(breadth_changes) * 100
+                ) if breadth_changes else None,
+                "average_change_pct": (
+                    sum(breadth_changes) / len(breadth_changes)
+                ) if breadth_changes else None,
+                "coverage_count": len(breadth_changes),
+            },
+            "criteria": {
+                "min_quote_volume_usdt": self.min_quote_volume_usdt,
+                "min_24h_range_pct": self.min_24h_range_pct,
+                "max_24h_range_pct": self.max_24h_range_pct,
+                "spread_filter": "DEFERRED_TO_STAGE3_LIVE_MARKET_DATA",
+            },
+        }
+
+    async def filter_universe(self, universe):
+        """Stage 2: bulk-refresh ticker eligibility; deliberately performs no per-symbol Kline calls."""
+        symbols = universe.get("symbols") if isinstance(universe, dict) else None
+        if not isinstance(symbols, list) or not symbols:
+            raise ValueError("Stage 2 requires a non-empty Stage 1 universe")
+        async with httpx.AsyncClient(timeout=self.request_timeout) as client:
+            tickers, book_tickers = await asyncio.gather(
+                self._get(client, "/fapi/v1/ticker/24hr"),
+                self._get(client, "/fapi/v1/ticker/bookTicker"),
+            )
+        if not isinstance(tickers, list) or not isinstance(book_tickers, list):
+            raise ValueError("Invalid ticker payload: expected lists")
+        allowed = set(symbols)
+        books = {q.get("symbol"): q for q in book_tickers if isinstance(q, dict) and q.get("symbol") in allowed}
+        markets = []
+        for ticker in tickers:
+            if not isinstance(ticker, dict) or ticker.get("symbol") not in allowed:
+                continue
+            symbol = ticker["symbol"]
+            book = books.get(symbol, {})
+            last = self._number(ticker.get("lastPrice"))
+            bid = self._number(book.get("bidPrice"))
+            ask = self._number(book.get("askPrice"))
+            high = self._number(ticker.get("highPrice"))
+            low = self._number(ticker.get("lowPrice"))
+            quote_volume = self._number(ticker.get("quoteVolume"))
+            trades = self._number(ticker.get("count"))
+            change = self._number(ticker.get("priceChangePercent"))
+            if min(last, bid, ask, high, low) <= 0 or ask < bid or high < low or quote_volume < 0 or trades < 0:
+                continue
+            spread = ((ask - bid) / last) * 100
+            daily_range = ((high - low) / last) * 100
+            liquidity_score = self._clamp((quote_volume / self.min_quote_volume_usdt) * 35, 0, 35) if self.min_quote_volume_usdt > 0 else 0
+            spread_score = self._clamp((self.max_spread_pct / max(spread, 0.0001)) * 15, 0, 15) if spread > 0 else 15
+            volatility_score = self._clamp((daily_range / max(self.min_24h_range_pct, 0.1)) * 10, 0, 10)
+            activity_score = self._clamp((trades / 10000) * 20, 0, 20)
+            momentum_score = self._clamp((change + 10) * 0.75, 0, 15)
+            rejects = []
+            if quote_volume < self.min_quote_volume_usdt: rejects.append("Low 24h quote volume")
+            if daily_range < self.min_24h_range_pct - 1e-9: rejects.append("Insufficient daily movement")
+            if daily_range > self.max_24h_range_pct + 1e-9: rejects.append("Extreme daily range")
+            markets.append({
+                "symbol": symbol, "last_price": last, "quote_volume_24h": quote_volume,
+                "trade_count_24h": int(trades), "spread_pct": round(spread, 5),
+                "range_24h_pct": round(daily_range, 3), "price_change_24h_pct": round(change, 3),
+                "suitability_score": round(liquidity_score + spread_score + volatility_score + activity_score + momentum_score, 2),
+                "score_components": {"liquidity": round(liquidity_score, 2), "spread": round(spread_score, 2),
+                    "volatility": round(volatility_score, 2), "trade_activity": round(activity_score, 2), "momentum": round(momentum_score, 2)},
+                "status": "REJECT" if rejects else "CANDIDATE",
+                "reasons": [] if rejects else ["Passed basic volume/spread/range filters"],
+                "rejection_reasons": rejects,
+            })
+        markets.sort(key=lambda row: row["suitability_score"], reverse=True)
+        candidates = [row for row in markets if row["status"] == "CANDIDATE"]
+        breadth_changes = [self._number(row.get("price_change_24h_pct"), float("nan")) for row in markets]
+        breadth_changes = [value for value in breadth_changes if math.isfinite(value)]
+        btc = next((row for row in markets if row["symbol"] == "BTCUSDT"), None)
+        return {
+            "scanner": "stage2_market_eligibility", "exchange": "binance_usdm_demo",
+            "scanned_at_ms": int(time.time() * 1000), "universe_count": len(symbols),
+            "total_symbols_scanned": len(markets), "candidate_count": len(candidates),
+            "selected_count": len(candidates), "markets": candidates,
+            "market_breadth": {
+                "btc_change_pct": btc.get("price_change_24h_pct") if btc else None,
+                "breadth_pct": (sum(1 for value in breadth_changes if value > 0) / len(breadth_changes) * 100) if breadth_changes else None,
+                "average_change_pct": sum(breadth_changes) / len(breadth_changes) if breadth_changes else None,
+                "coverage_count": len(breadth_changes),
+            },
+            "criteria": {"min_quote_volume_usdt": self.min_quote_volume_usdt, "max_spread_pct": self.max_spread_pct,
+                "min_24h_range_pct": self.min_24h_range_pct, "max_24h_range_pct": self.max_24h_range_pct},
+        }
+
     async def scan(self, limit: int | None = None, include_rejected: bool = False):
         limit = max(1, int(limit)) if limit is not None else None
         async with httpx.AsyncClient(timeout=self.request_timeout) as client:

@@ -125,6 +125,10 @@ def test_one_scan_uses_one_frozen_binance_demo_book_and_trade_window_for_decisio
     runtime.demo_account_provider = demo_account_snapshot
 
     async def run_one_cycle():
+        # The four-stage runtime consumes the last-known-good Stage 2 snapshot;
+        # seed it here because this test isolates one Stage 3 decision cycle.
+        runtime._stage2_snapshot = await runtime.scanner.scan()
+        runtime._stage2_last_success_at = time.time()
         runtime._running = True
         task = asyncio.create_task(runtime._loop())
         try:
@@ -159,3 +163,185 @@ def test_one_scan_uses_one_frozen_binance_demo_book_and_trade_window_for_decisio
     assert decision["signal_to_trade"]["candidate"]["scan_id"] == evidence["scan_id"] if decision["signal_to_trade"].get("candidate") else True
     assert market_data.book_reads == 2
     assert market_data.trade_reads == 1
+
+
+
+def test_stage3_event_dispatch_uses_fixed_worker_pool_for_many_symbols():
+    class MultiSymbolMarketData:
+        def __init__(self, symbols):
+            now_ms = int(time.time() * 1000)
+            self.books = {
+                symbol: {
+                    "symbol": symbol, "synchronized": True, "stale": False,
+                    "integrity_error": None, "received_timestamp_ms": now_ms,
+                    "sequence": index + 1, "bids": [[100.0, 1.0]], "asks": [[101.0, 1.0]],
+                }
+                for index, symbol in enumerate(symbols)
+            }
+
+        def get_book(self, exchange, symbol):
+            assert exchange == "binance"
+            return dict(self.books[symbol])
+
+    class QueueFeeder:
+        def __init__(self):
+            self._book_update_queue = asyncio.Queue()
+
+        async def next_book_update(self):
+            return await self._book_update_queue.get()
+
+    async def scenario():
+        symbols = [f"COIN{index:03d}USDT" for index in range(40)]
+        market_data = MultiSymbolMarketData(symbols)
+        feeder = QueueFeeder()
+        runtime = AutonomousPaperRuntime(
+            scanner=CycleScanner(),
+            paper_engine=PaperTradingEngine(10_000),
+            config={"stage3_max_concurrent_symbols": 4, "stage3_symbol_min_interval_ms": 0},
+            watchlist=symbols,
+            market_data=market_data,
+            feeder=feeder,
+            risk_engine=RiskManagementEngine(),
+            decision_engine=NineLayerDecisionEngine(),
+        )
+        runtime._stage2_snapshot = {
+            "markets": [{"symbol": symbol, "last_price": 100.0} for symbol in symbols]
+        }
+        evaluated = []
+        runtime._capture_cycle_evidence = lambda requested, scan_id, started: {
+            "snapshots": {
+                symbol: {
+                    "book": market_data.get_book("binance", symbol),
+                    "trades": [],
+                    "provenance": {
+                        "scan_id": scan_id,
+                        "book_update_id": market_data.books[symbol]["sequence"],
+                        "book_received_at_ms": market_data.books[symbol]["received_timestamp_ms"],
+                        "trade_window_start_ms": started,
+                        "trade_window_end_ms": int(time.time() * 1000),
+                        "trade_count": 0,
+                    },
+                }
+                for symbol in requested
+            },
+            "rejected": {},
+        }
+        def evaluate_symbol(market, broader, evidence, demo_risk_snapshot=None):
+            evaluated.append(market["symbol"])
+            return {
+                "symbol": market["symbol"], "decision": "HOLD", "side": "NEUTRAL",
+                "signal_to_trade": {},
+            }
+        runtime._evaluate_symbol = evaluate_symbol
+        runtime._queue_decision_persistence = lambda decisions: None
+        runtime._running = True
+        task = asyncio.create_task(runtime._stage3_event_loop())
+        try:
+            deadline = time.monotonic() + 1.0
+            while runtime._stage3_worker_count != 4 and time.monotonic() < deadline:
+                await asyncio.sleep(0.005)
+            assert runtime._stage3_worker_count == 4
+            for index, symbol in enumerate(symbols):
+                await feeder._book_update_queue.put({
+                    "symbol": symbol, "last_update_id": index + 1,
+                    "received_at_ms": market_data.books[symbol]["received_timestamp_ms"],
+                })
+            deadline = time.monotonic() + 3.0
+            while len(evaluated) < len(symbols) and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            assert set(evaluated) == set(symbols)
+            assert runtime._stage3_evaluated_event_count == len(symbols)
+            assert runtime._stage3_worker_count == 4
+        finally:
+            runtime._running = False
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert runtime._stage3_worker_count == 0
+
+    asyncio.run(scenario())
+
+
+
+def test_stage3_event_rejects_stale_books_and_suppresses_duplicate_sequences():
+    class SingleSymbolMarketData:
+        def __init__(self):
+            self.book = {
+                "symbol": "BTCUSDT", "synchronized": True, "stale": False,
+                "integrity_error": None, "received_timestamp_ms": int(time.time() * 1000),
+                "sequence": 9001, "bids": [[100.0, 1.0]], "asks": [[101.0, 1.0]],
+            }
+
+        def get_book(self, exchange, symbol):
+            assert exchange == "binance" and symbol == "BTCUSDT"
+            return dict(self.book)
+
+    class QueueFeeder:
+        def __init__(self):
+            self._book_update_queue = asyncio.Queue()
+
+        async def next_book_update(self):
+            return await self._book_update_queue.get()
+
+    async def scenario():
+        market_data = SingleSymbolMarketData()
+        feeder = QueueFeeder()
+        runtime = AutonomousPaperRuntime(
+            scanner=CycleScanner(),
+            paper_engine=PaperTradingEngine(10_000),
+            config={"stage3_max_concurrent_symbols": 1, "stage3_symbol_min_interval_ms": 0},
+            watchlist=["BTCUSDT"], market_data=market_data, feeder=feeder,
+            risk_engine=RiskManagementEngine(), decision_engine=NineLayerDecisionEngine(),
+        )
+        runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT", "last_price": 100.0}]}
+        evaluated = []
+        def capture(requested, scan_id, started):
+            book = market_data.get_book("binance", "BTCUSDT")
+            return {
+                "snapshots": {
+                    "BTCUSDT": {
+                        "book": book, "trades": [],
+                        "provenance": {
+                            "scan_id": scan_id, "book_update_id": book["sequence"],
+                            "book_received_at_ms": book["received_timestamp_ms"],
+                            "trade_window_start_ms": started,
+                            "trade_window_end_ms": int(time.time() * 1000), "trade_count": 0,
+                        },
+                    }
+                },
+                "rejected": {},
+            }
+        runtime._capture_cycle_evidence = capture
+        def evaluate_symbol(market, broader, evidence, demo_risk_snapshot=None):
+            evaluated.append(evidence["provenance"]["book_update_id"])
+            return {"symbol": "BTCUSDT", "decision": "HOLD", "side": "NEUTRAL", "signal_to_trade": {}}
+        runtime._evaluate_symbol = evaluate_symbol
+        runtime._queue_decision_persistence = lambda decisions: None
+        runtime._running = True
+        task = asyncio.create_task(runtime._stage3_event_loop())
+        try:
+            await asyncio.sleep(0.05)
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 9001})
+            deadline = time.monotonic() + 2.0
+            while len(evaluated) < 1 and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            assert evaluated == [9001]
+
+            # A duplicate notification for the already-consumed book sequence
+            # must not produce a second nine-layer decision.
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 9001})
+            await asyncio.sleep(0.1)
+            assert evaluated == [9001]
+
+            # Stage 2 readiness is authoritative; stale books are never evaluated.
+            market_data.book["sequence"] = 9002
+            market_data.book["stale"] = True
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 9002})
+            await asyncio.sleep(0.1)
+            assert evaluated == [9001]
+            assert runtime._stage3_evaluated_event_count == 1
+        finally:
+            runtime._running = False
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())

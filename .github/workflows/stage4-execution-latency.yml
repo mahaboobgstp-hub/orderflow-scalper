@@ -1,0 +1,43 @@
+name: Stage 4 Execution Latency Regression
+on:
+  push:
+    branches:
+      - stage4-latency-ci
+      - redesign-four-stage-market-pipeline
+  pull_request:
+    paths:
+      - "backend/app/execution/binance_demo_client.py"
+      - "backend/app/execution/order_service.py"
+      - "backend/tests/test_binance_demo_time_sync.py"
+      - "backend/tests/test_stage6_1_safety.py"
+      - ".github/workflows/stage4-execution-latency.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stage4-execution-latency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest
+      - name: Compile execution client and lifecycle
+        run: python -m compileall -q app/execution/binance_demo_client.py app/execution/order_service.py
+      - name: Verify HTTP pool reuse and timestamp safety
+        run: python -m pytest -q tests/test_binance_demo_time_sync.py
+      - name: Verify execution safety and protective-order regression
+        run: python -m pytest -q tests/test_stage6_1_safety.py
+      - name: Measure read-only Demo REST transport p50 and p95
+        run: python scripts/benchmark_stage4_http_pool.py --requests 12

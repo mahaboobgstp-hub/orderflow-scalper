@@ -4,7 +4,7 @@ const NAV = [
   { key: "dashboard", label: "Dashboard", icon: "⌂" },
   { key: "marketdata", label: "Feed Monitor", icon: "⌁" },
   { key: "test", label: "Test Center", icon: "▣" },
-  { key: "activity", label: "Live Activity", icon: "◷" },
+  { key: "activity", label: "Live Trading", icon: "◷" },
   { key: "positions", label: "Positions & Trades", icon: "▤" },
   { key: "watchlist", label: "Watchlist", icon: "☆" },
   { key: "controls", label: "Controls & Settings", icon: "⚙" },
@@ -596,7 +596,22 @@ export default function App() {
     const decisionSummary=scan.decision_summary||{};
     const rejectedEvidence=scan.evidence_rejected||{};
     return <>
-      {header("Live Activity","Live nine-layer decisions, Binance Futures Demo execution outcomes and backend events")}
+      {header("Live Trading","Four-stage market pipeline · Binance Futures Demo")}
+      <div className="panel pipeline-overview">
+        <div className="panel-title"><h2>Pipeline Schedule</h2><span className={"status-chip "+(connected&&isLiveFeed?"good":"negative")}>{connected&&isLiveFeed?"API + MARKET FEED ACTIVE":"API / MARKET FEED DISCONNECTED"}</span></div>
+        <div className="pipeline-stage-grid">
+          <div className="pipeline-stage"><b>Stage 1 · Universe</b><strong>{runtime.pipeline?.stage1_universe?.count??"--"} pairs</strong><small>Every 3 hours</small><small>Last: {timeText(runtime.pipeline?.stage1_universe?.last_success_at)}</small><small>Next: {timeText(runtime.pipeline?.stage1_universe?.next_scan_at)}</small>{runtime.pipeline?.stage1_universe?.error&&<small className="negative">Refresh error: {runtime.pipeline.stage1_universe.error}</small>}</div>
+          <div className="pipeline-stage"><b>Stage 2 · Eligibility</b><strong>{runtime.pipeline?.stage2_eligibility?.count??"--"} eligible</strong><small>Every 3 minutes</small><small>From {runtime.pipeline?.stage2_eligibility?.universe_count??"--"} universe pairs</small><small>Last: {timeText(runtime.pipeline?.stage2_eligibility?.last_success_at)}</small><small>Next: {timeText(runtime.pipeline?.stage2_eligibility?.next_scan_at)}</small>{runtime.pipeline?.stage2_eligibility?.error&&<small className="negative">Refresh error: {runtime.pipeline.stage2_eligibility.error}</small>}</div>
+          <div className="pipeline-stage"><b>Stage 3 · Nine-layer engine</b><strong>30-second cycle</strong><small>Monitored: {scan.order_book_readiness?.requested??scan.shortlist_count??"--"}</small><small>Evaluated: {scan.decision_summary?.evaluated??runtime.decision_count??"--"}</small><small>Feed: {isLiveFeed?"Connected":"Not healthy"}</small></div>
+          <div className="pipeline-stage"><b>Stage 4 · Order lifecycle</b><strong>Immediate</strong><small>Qualified signals handed to guarded execution</small><small>Positions: {openPositions.length}</small><button className="btn small secondary" onClick={()=>setPage("positions")}>View positions</button></div>
+        </div>
+      </div>
+      <div className="stats-grid">
+        {stat("Eligible Pairs",runtime.pipeline?.stage2_eligibility?.count??"--","Stage 2 output")}
+        {stat("Opportunities",runtime.recent_decisions?.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase())).length??0,"Current nine-layer directional decisions")}
+        {stat("Active Positions",openPositions.length,"Open Binance Futures Demo positions")}
+        {stat("Today's P&L",totalPnl,"Demo account realized + unrealized")}
+      </div>
       <div className="stats-grid">
         {stat("Runtime State",liveStatusError?"STALE":runtime.state||"Unavailable","Autonomous Binance Futures Demo runtime")}
         {stat("Decision Count",runtime.decision_count??"--","Runtime decision records")}

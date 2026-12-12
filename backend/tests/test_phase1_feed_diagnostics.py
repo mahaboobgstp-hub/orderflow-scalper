@@ -74,6 +74,26 @@ class Phase1FeedDiagnosticsTests(unittest.TestCase):
         self.assertEqual(status["last_reconnect_at"], 20.0)
         self.assertEqual(status["last_recovery_at"], 21.0)
 
+    def test_disconnect_clears_synchronized_readiness_immediately(self):
+        self.stream._record_connection_attempt()
+        self.stream._record_connection_success(now=10.0)
+        self.stream._load_snapshot({
+            "lastUpdateId": 100,
+            "bids": [["100", "2"]],
+            "asks": [["101", "1"]],
+        })
+        self.assertTrue(self.stream._apply_snapshot_bridge({
+            "U": 100, "u": 101, "pu": 99, "b": [], "a": [],
+        }))
+        self.assertTrue(self.stream._synchronized_event.is_set())
+
+        self.stream._record_disconnect("simulated_transport_loss")
+
+        self.assertFalse(self.stream.connected)
+        self.assertFalse(self.stream.synchronized)
+        self.assertFalse(self.stream._synchronized_event.is_set())
+        self.assertEqual(self.stream.last_disconnect_reason, "simulated_transport_loss")
+
     def test_snapshot_bridge_accepts_event_without_snapshot_pu_match(self):
         with patch("app.market_data.backend_stream.time.time", return_value=50.0):
             self.stream.last_update_id = 100

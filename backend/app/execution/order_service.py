@@ -66,11 +66,15 @@ class DemoOrderService:
     async def get_symbol_filters(self, symbol: str) -> dict:
         """Return validated Binance Futures Demo market filters for sizing."""
         sym = str(symbol or "").strip().upper()
-        exchange_info = await self.client.get_exchange_info()
-        symbol_info = next(
-            (item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym),
-            None,
-        )
+        symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
+        if symbol_lookup is not None:
+            symbol_info = await symbol_lookup(sym)
+        else:
+            exchange_info = await self.client.get_exchange_info()
+            symbol_info = next(
+                (item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym),
+                None,
+            )
         if not symbol_info or symbol_info.get("status") != "TRADING":
             raise OrderRejected(f"{sym} is not available for trading on Binance Futures Demo.")
         if "MARKET" not in symbol_info.get("orderTypes", []):
@@ -102,17 +106,16 @@ class DemoOrderService:
         symbol: str,
         quantity: Decimal,
     ) -> None:
-        # Fetch exchange trading information
-        exchange_info = await self.client.get_exchange_info()
-
-        symbol_info = next(
-            (
-                item
-                for item in exchange_info.get("symbols", [])
-                if item.get("symbol") == symbol
-            ),
-            None,
-        )
+        # Reuse the client's indexed exchangeInfo snapshot when available.
+        symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
+        if symbol_lookup is not None:
+            symbol_info = await symbol_lookup(symbol)
+        else:
+            exchange_info = await self.client.get_exchange_info()
+            symbol_info = next(
+                (item for item in exchange_info.get("symbols", []) if item.get("symbol") == symbol),
+                None,
+            )
 
         if not symbol_info:
             raise OrderRejected(
@@ -248,8 +251,14 @@ class DemoOrderService:
         return self._decimal(rows[0].get("positionAmt", 0), "exchange position amount")
 
     def _risk_action(self, method_name: str, *args, **kwargs):
+        started = time.perf_counter()
         try:
-            return getattr(self.risk_ledger, method_name)(*args, **kwargs)
+            result = getattr(self.risk_ledger, method_name)(*args, **kwargs)
+            logger.info(
+                "DEMO_RISK_LEDGER operation=%s elapsed_ms=%.2f outcome=OK",
+                method_name, (time.perf_counter() - started) * 1000,
+            )
+            return result
         except ReservationRejected as exc:
             raise OrderRejected(str(exc)) from exc
         except sqlite3.Error as exc:
@@ -651,26 +660,37 @@ class DemoOrderService:
         execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict:
         """Run the full entry/fill/SL/TP lifecycle under the shared state lock."""
+        lifecycle_started = time.perf_counter()
+        outcome = "ERROR"
         async with self._exchange_state_lock:
-            return await self._execute_protected_demo_order_locked(
-                idempotency_key=idempotency_key,
-                client_order_id=client_order_id,
-                symbol=symbol,
-                side=side,
-                quantity=quantity,
-                entry_price=entry_price,
-                stop_loss_price=stop_loss_price,
-                take_profit_price=take_profit_price,
-                stop_loss_pct=stop_loss_pct,
-                take_profit_pct=take_profit_pct,
-                leverage=leverage,
-                equity=equity,
-                limits=limits,
-                max_slippage_pct=max_slippage_pct,
-                preflight_timeout_seconds=preflight_timeout_seconds,
-                submission_deadline_ms=submission_deadline_ms,
-                execution_mode=execution_mode,
-            )
+            try:
+                result = await self._execute_protected_demo_order_locked(
+                    idempotency_key=idempotency_key,
+                    client_order_id=client_order_id,
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    entry_price=entry_price,
+                    stop_loss_price=stop_loss_price,
+                    take_profit_price=take_profit_price,
+                    stop_loss_pct=stop_loss_pct,
+                    take_profit_pct=take_profit_pct,
+                    leverage=leverage,
+                    equity=equity,
+                    limits=limits,
+                    max_slippage_pct=max_slippage_pct,
+                    preflight_timeout_seconds=preflight_timeout_seconds,
+                    submission_deadline_ms=submission_deadline_ms,
+                    execution_mode=execution_mode,
+                )
+                outcome = str(result.get("status", "UNKNOWN")) if isinstance(result, dict) else "UNKNOWN"
+                return result
+            finally:
+                logger.info(
+                    "DEMO_ORDER_LIFECYCLE symbol=%s mode=%s outcome=%s elapsed_ms=%.2f",
+                    str(symbol or "").upper(), execution_mode, outcome,
+                    (time.perf_counter() - lifecycle_started) * 1000,
+                )
 
     async def _execute_protected_demo_order_locked(
         self,
@@ -735,6 +755,7 @@ class DemoOrderService:
         preflight_deadline = preflight_started + timeout_seconds
 
         async def preflight_call(stage: str, awaitable):
+            stage_started = time.perf_counter()
             remaining = preflight_deadline - time.monotonic()
             if remaining <= 0:
                 raise OrderRejected(
@@ -742,7 +763,12 @@ class DemoOrderService:
                     f"({timeout_seconds:.2f}s budget)."
                 )
             try:
-                return await asyncio.wait_for(awaitable, timeout=remaining)
+                result = await asyncio.wait_for(awaitable, timeout=remaining)
+                logger.info(
+                    "DEMO_EXECUTION_STAGE stage=%s symbol=%s elapsed_ms=%.2f outcome=OK",
+                    stage, sym, (time.perf_counter() - stage_started) * 1000,
+                )
+                return result
             except asyncio.TimeoutError as exc:
                 elapsed = time.monotonic() - preflight_started
                 logger.exception(

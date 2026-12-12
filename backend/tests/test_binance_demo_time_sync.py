@@ -185,3 +185,25 @@ async def test_binance_demo_client_reuses_one_http_pool_for_signed_and_public_re
     assert created[0].options["limits"].max_keepalive_connections == 12
     await client.aclose()
     assert created[0].closed is True
+
+
+@pytest.mark.asyncio
+async def test_exchange_symbol_info_uses_cached_symbol_index(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def public_get(path, params=None):
+        calls.append(path)
+        return {"symbols": [
+            {"symbol": "BTCUSDT", "status": "TRADING"},
+            {"symbol": "ETHUSDT", "status": "TRADING"},
+        ]}
+
+    monkeypatch.setattr(client, "_public_get", public_get)
+    btc = await client.get_exchange_symbol_info("BTCUSDT")
+    eth = await client.get_exchange_symbol_info("ETHUSDT")
+
+    assert btc["symbol"] == "BTCUSDT"
+    assert eth["symbol"] == "ETHUSDT"
+    assert calls == ["/fapi/v1/exchangeInfo"]
+    await client.aclose()

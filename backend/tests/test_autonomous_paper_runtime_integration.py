@@ -210,6 +210,26 @@ def test_automatic_demo_execution_status_fails_closed_when_persistent_kill_switc
     assert status["automatic_exchange_order_execution"] is False
     assert "PERSISTENT_RISK_KILL_SWITCH_ACTIVE" in status["automatic_demo_execution_blockers"]
 
+def test_runtime_status_reads_durable_demo_ledger_once_per_response():
+    runtime=ready_demo_runtime()
+
+    class CountingLedger(DemoReadinessLedger):
+        def __init__(self):
+            super().__init__(active=False)
+            self.read_count=0
+        def kill_switch_status(self):
+            self.read_count += 1
+            return {"active": False, "reason": None}
+
+    ledger=CountingLedger()
+    runtime.demo_risk_ledger=ledger
+    status=runtime.status()
+
+    assert status["risk_kill_switch"]["active"] is False
+    assert status["automatic_exchange_order_execution"] is True
+    assert status["automatic_demo_execution_blockers"] == []
+    assert ledger.read_count == 1
+
 
 def test_automatic_demo_execution_is_independent_of_retired_global_reconciliation():
     runtime=ready_demo_runtime()
@@ -324,3 +344,43 @@ def test_preliminary_zero_sized_proposal_does_not_disable_final_risk_guardrails(
 
     assert result["allowed"] is False
     assert "RISK_KILL_SWITCH_ACTIVE" in result["blockers"]
+
+
+def test_runtime_status_reports_realized_demo_trade_performance_from_closed_ledger_rows():
+    runtime = ready_demo_runtime()
+
+    class PerformanceLedger(DemoReadinessLedger):
+        def __init__(self):
+            super().__init__(active=False)
+        def closed_trades_today(self, now_ms=None):
+            return [
+                {"symbol": "BTCUSDT", "net_pnl": "12.50"},
+                {"symbol": "ETHUSDT", "net_pnl": "-4.25"},
+                {"symbol": "SOLUSDT", "net_pnl": "0"},
+                {"symbol": "BADUSDT", "net_pnl": "not-a-number"},
+            ]
+        def status(self, now_ms=None):
+            return {
+                "kill_switch": {"active": False, "reason": None},
+                "active_reservations": 0,
+                "open_positions": 0,
+                "reservations": [],
+                "closed_trades": [
+                    {"symbol": "BTCUSDT", "net_pnl": "12.50"},
+                    {"symbol": "ETHUSDT", "net_pnl": "-4.25"},
+                    {"symbol": "SOLUSDT", "net_pnl": "0"},
+                    {"symbol": "BADUSDT", "net_pnl": "not-a-number"},
+                ],
+            }
+
+    runtime.demo_risk_ledger = PerformanceLedger()
+    status = runtime.status()
+    performance = status["demo_trade_performance"]
+    assert performance["source"] == "POSTGRES_CLOSED_TRADES_UTC_DAY"
+    assert performance["closed_trades"] == 3
+    assert performance["winning_trades"] == 1
+    assert performance["losing_trades"] == 1
+    assert performance["breakeven_trades"] == 1
+    assert performance["win_rate_percent"] == 33.33
+    assert performance["realized_net_pnl"] == 8.25
+    assert performance["gross_profit_and_loss"] is None
