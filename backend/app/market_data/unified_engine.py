@@ -122,6 +122,17 @@ class UnifiedMarketDataEngine:
         records=self.trades.get(self.key(exchange,symbol),[])[-max(1,min(int(limit),500)):]
         return [{"exchange":t.exchange,"symbol":t.symbol,"price":t.price,"quantity":t.quantity,"side":t.side,
           "exchange_timestamp_ms":t.exchange_ts,"received_timestamp_ms":t.received_ts} for t in records]
+    def clear_exchange(self, exchange: str):
+        """Clear cached books/trades for one exchange before switching environments."""
+        prefix = str(exchange or "").lower() + ":"
+        for key in [key for key in self.books if key.startswith(prefix)]:
+            self.books.pop(key, None)
+        for key in [key for key in self.trades if key.startswith(prefix)]:
+            self.trades.pop(key, None)
+        for key in [key for key in self.errors if key.startswith(prefix)]:
+            self.errors.pop(key, None)
+        self.last_seen.pop(str(exchange or "").lower(), None)
+
     def get_status(self, symbols: set[str] | None = None):
         now=time.time()
         exchanges=sorted(set(self.counts)|{b.exchange for b in self.books.values()})
