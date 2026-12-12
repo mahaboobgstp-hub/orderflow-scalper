@@ -908,6 +908,7 @@ async def lifespan(app: FastAPI):
         # If Live was explicitly armed before a process restart, automatically recover
         # its read-only account state, ledger and private stream. Any uncertainty
         # persists a Live-only halt; the startup path never submits a new order.
+        app.state.live_startup_recovery = {"attempted": False, "complete": False, "reason": "LIVE_NOT_PREVIOUSLY_ARMED_OR_SERVER_GATES_DISABLED"}
         live_kill_state = app.state.live_risk_ledger.kill_switch_status() if app.state.live_risk_ledger is not None else {"active": True}
         if (
             operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
@@ -1000,6 +1001,40 @@ async def lifespan(app: FastAPI):
                     "private_stream_connected":bool(app.state.live_user_data_monitor and app.state.live_user_data_monitor.connected),
                 }
                 logger.exception("Binance Live startup recovery failed closed")
+        runtime.live_startup_recovery_status = app.state.live_startup_recovery
+        pending_live_session = app.state.pending_live_runtime_session
+        if isinstance(pending_live_session, dict):
+            if app.state.live_startup_recovery.get("complete") is True:
+                try:
+                    restored_live = await runtime.restore_session(pending_live_session)
+                    if restored_live:
+                        app.state.runtime_recovery = {
+                            "attempted": True, "restored": True, "reason": None,
+                            "mode": "BINANCE_FUTURES_LIVE",
+                            "expires_at": runtime.status().get("run_expires_at"),
+                        }
+                        await repository.save_runtime_session(runtime.session_snapshot(), status="running")
+                        logger.info("Automatically restored the operator-authorized Live autonomous session after full account and stream recovery")
+                    else:
+                        app.state.runtime_recovery = {
+                            "attempted": True, "restored": False,
+                            "reason": "LIVE_SESSION_EXPIRED_OR_GATES_NOT_SATISFIED",
+                            "mode": "BINANCE_FUTURES_LIVE",
+                        }
+                except Exception as live_restore_exc:
+                    app.state.runtime_recovery = {
+                        "attempted": True, "restored": False,
+                        "reason": str(live_restore_exc)[:180],
+                        "mode": "BINANCE_FUTURES_LIVE",
+                    }
+                    logger.exception("Live autonomous session restore failed closed")
+            else:
+                app.state.runtime_recovery = {
+                    "attempted": True, "restored": False,
+                    "reason": "LIVE_STARTUP_RECOVERY_NOT_COMPLETE",
+                    "mode": "BINANCE_FUTURES_LIVE",
+                }
+        runtime.restart_recovery_status = app.state.runtime_recovery
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':operator_control_state['config'].get('execution_environment','BINANCE_FUTURES_DEMO'),'live_startup_recovery_complete':bool((app.state.live_startup_recovery or {}).get('complete'))})
         yield
     except Exception as exc:
