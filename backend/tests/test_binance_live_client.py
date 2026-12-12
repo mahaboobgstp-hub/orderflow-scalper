@@ -33,6 +33,9 @@ def live_config(*, enabled=False):
         api_key="live-key",
         api_secret="live-secret",
         execution_enabled=enabled,
+        server_execution_requested=enabled,
+        router_certified=enabled,
+        schema_isolation_certified=enabled,
     )
 
 
