@@ -571,9 +571,8 @@ class AutonomousPaperRuntime:
             if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
                 return
             scan_id = uuid.uuid4().hex
-            trade_window_ms = max(1000, int(float(getattr(self, "config", {}).get("stage3_trade_window_seconds", 30)) * 1000))
             evidence = self._capture_cycle_evidence(
-                [symbol], scan_id, max(0, int(time.time() * 1000) - trade_window_ms)
+                [symbol], scan_id, int(time.time() * 1000)
             )
             evidence_snapshot = evidence["snapshots"].get(symbol)
             if (not evidence_snapshot
