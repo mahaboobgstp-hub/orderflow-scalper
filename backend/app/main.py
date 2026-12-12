@@ -904,7 +904,6 @@ async def lifespan(app: FastAPI):
         cooldown_watchdog_task=asyncio.create_task(run_consecutive_loss_cooldown_watchdog())
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
-        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
         # If Live was explicitly armed before a process restart, automatically recover
         # its read-only account state, ledger and private stream. Any uncertainty
         # persists a Live-only halt; the startup path never submits a new order.
@@ -1035,6 +1034,33 @@ async def lifespan(app: FastAPI):
                     "mode": "BINANCE_FUTURES_LIVE",
                 }
         runtime.restart_recovery_status = app.state.runtime_recovery
+        selected_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+        selected_mode = "BINANCE_FUTURES_LIVE" if selected_live else "BINANCE_FUTURES_DEMO_ONLY"
+        selected_execution_enabled = bool(app.state.live_server_execution_enabled) if selected_live else bool(settings.execution_enabled)
+        selected_runtime_status = runtime.status()
+        await repository.engine_state(
+            mode=selected_mode,
+            status=str(selected_runtime_status.get("state", "STOPPED")).lower(),
+            execution_enabled=selected_execution_enabled,
+            state={
+                "server_demo_execution_enabled": bool(settings.execution_enabled),
+                "operator_demo_auto_execution_enabled": bool(
+                    operator_control_state["config"].get("demo_auto_execution_enabled") is True
+                    and operator_control_state["config"].get("entry_mode") == "AUTONOMOUS_DEMO"
+                ),
+                "server_live_execution_enabled": bool(app.state.live_server_execution_enabled),
+                "operator_live_auto_execution_enabled": bool(
+                    operator_control_state["config"].get("live_auto_execution_enabled") is True
+                    and operator_control_state["config"].get("entry_mode") == "AUTONOMOUS_LIVE"
+                ),
+                "live_execution_enabled": bool(
+                    app.state.live_server_execution_enabled
+                    and operator_control_state["config"].get("live_auto_execution_enabled") is True
+                    and operator_control_state["config"].get("entry_mode") == "AUTONOMOUS_LIVE"
+                ),
+                "runtime_recovery": app.state.runtime_recovery,
+            },
+        )
         await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':operator_control_state['config'].get('execution_environment','BINANCE_FUTURES_DEMO'),'live_startup_recovery_complete':bool((app.state.live_startup_recovery or {}).get('complete'))})
         yield
     except Exception as exc:
@@ -1058,9 +1084,22 @@ async def lifespan(app: FastAPI):
             except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
-        try: await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='stopped',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
+        try:
+            shutdown_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+            await repository.engine_state(
+                mode="BINANCE_FUTURES_LIVE" if shutdown_live else "BINANCE_FUTURES_DEMO_ONLY",
+                status="stopped",
+                execution_enabled=bool(app.state.live_server_execution_enabled) if shutdown_live else bool(settings.execution_enabled),
+                state={
+                    "server_demo_execution_enabled": bool(settings.execution_enabled),
+                    "operator_demo_auto_execution_enabled": bool(operator_control_state["config"].get("demo_auto_execution_enabled") is True and operator_control_state["config"].get("entry_mode") == "AUTONOMOUS_DEMO"),
+                    "server_live_execution_enabled": bool(app.state.live_server_execution_enabled),
+                    "operator_live_auto_execution_enabled": bool(operator_control_state["config"].get("live_auto_execution_enabled") is True and operator_control_state["config"].get("entry_mode") == "AUTONOMOUS_LIVE"),
+                    "live_execution_enabled": False,
+                },
+            )
         except Exception: logger.exception('Supabase engine-state shutdown update error')
-        try: await repository.system_log('INFO','Backend shutdown initiated','lifecycle',{'mode':'BINANCE_FUTURES_DEMO_ONLY'})
+        try: await repository.system_log('INFO','Backend shutdown initiated','lifecycle',{'mode':operator_control_state['config'].get('execution_environment','BINANCE_FUTURES_DEMO')})
         except Exception: logger.exception('Supabase shutdown log error')
         try: await database.write_heartbeat('offline', {'shutdown': True})
         except Exception: logger.exception('Supabase shutdown heartbeat error')
