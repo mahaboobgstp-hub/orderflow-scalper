@@ -307,6 +307,63 @@ export default function App() {
     } finally { setBusy(false); }
   }
 
+  async function runLivePreflight() {
+    setLiveActionBusy(true); setLiveActionResult(null); setNotice("");
+    try {
+      const result = await api("/api/execution/live/preflight", { method:"POST" });
+      setLiveActionResult(result);
+      setNotice(result.read_only_preflight_passed ? "Binance Live read-only account preflight passed. No orders were submitted." : "Binance Live preflight completed but account readiness did not pass.");
+      await refreshAll();
+    } catch (error) {
+      setLiveActionResult({status:"FAILED",error:error?.message||"Live preflight failed"});
+      setNotice(error?.message||"Live preflight failed");
+    } finally { setLiveActionBusy(false); }
+  }
+
+  async function connectLivePrivateStream() {
+    if (!window.confirm("This will reconcile the Live account and connect its private stream. Reconciliation may cancel stale or unsafe orders. It will not submit new entries. Continue?")) return;
+    setLiveActionBusy(true); setLiveActionResult(null); setNotice("");
+    try {
+      const result = await api("/api/execution/live/connect?confirm_live=true", { method:"POST" });
+      setLiveActionResult(result);
+      setNotice(result.connected ? "Live private stream connected and reconciliation completed. Live entries remain disarmed." : "Live reconciliation did not complete or the private stream is not connected. Live remains halted.");
+      await refreshAll();
+    } catch (error) {
+      setLiveActionResult({status:"FAILED",error:error?.message||"Live connect failed"});
+      setNotice(error?.message||"Live connect failed");
+      await refreshAll();
+    } finally { setLiveActionBusy(false); }
+  }
+
+  async function armLiveExecution() {
+    if (!window.confirm("REAL-MONEY ACTION: Arm Binance Futures Live. This permits Live order entry after all server-side gates pass. Confirm that you intend to enable real-money trading.")) return;
+    setLiveActionBusy(true); setLiveActionResult(null); setNotice("");
+    try {
+      const result = await api("/api/execution/live/arm", { method:"POST", body:JSON.stringify({confirm_live:true}) });
+      setLiveActionResult(result);
+      setNotice(result.armed ? "Binance Live is armed. New entries are still subject to all risk and protection gates." : "Live arming was not confirmed.");
+      await refreshAll();
+    } catch (error) {
+      setLiveActionResult({status:"FAILED",error:error?.message||"Live arming failed"});
+      setNotice(error?.message||"Live arming failed");
+      await refreshAll();
+    } finally { setLiveActionBusy(false); }
+  }
+
+  async function disarmLiveExecution() {
+    setLiveActionBusy(true); setLiveActionResult(null); setNotice("");
+    try {
+      const result = await api("/api/execution/live/disarm", { method:"POST" });
+      setLiveActionResult(result);
+      setNotice("Live new entries have been persistently halted. Protective exits remain available.");
+      await refreshAll();
+    } catch (error) {
+      setLiveActionResult({status:"FAILED",error:error?.message||"Live disarm failed"});
+      setNotice(error?.message||"Live disarm failed");
+      await refreshAll();
+    } finally { setLiveActionBusy(false); }
+  }
+
   async function saveConfig() {
     setBusy(true); setNotice("");
     try {
