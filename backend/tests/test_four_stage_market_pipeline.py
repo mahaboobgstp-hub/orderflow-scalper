@@ -143,6 +143,17 @@ def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
 
 
 
+def test_stage2_event_driven_status_has_no_fake_next_scan_timestamp():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    runtime = AutonomousPaperRuntime(None, None, {}, [])
+    runtime._stage2_last_success_at = 123.0
+    runtime._stage2_next_due_monotonic = None
+    status = runtime.status()
+    assert status["pipeline"]["stage2_eligibility"]["refresh_mode"] == "STAGE1_MEMBERSHIP_EVENTS_ONLY"
+    assert status["pipeline"]["stage2_eligibility"]["next_scan_at"] is None
+
+
 def test_stage4_handoff_is_bounded_and_does_not_await_execution():
     from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
