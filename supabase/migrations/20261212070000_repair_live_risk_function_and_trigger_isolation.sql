@@ -90,6 +90,18 @@ begin
 
   if exists (
     select 1
+    from pg_proc p
+    join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname='public'
+      and p.prokind='f'
+      and p.proname like 'live_execution_risk_%'
+      and pg_get_functiondef(p.oid) ~ '(^|[^a-zA-Z0-9_.])live_execution_risk_'
+  ) then
+    raise exception 'LIVE_RISK_FUNCTIONS_MUST_SCHEMA_QUALIFY_LIVE_OBJECTS';
+  end if;
+
+  if exists (
+    select 1
     from pg_trigger t
     join pg_class c on c.oid=t.tgrelid
     join pg_namespace n on n.oid=c.relnamespace
