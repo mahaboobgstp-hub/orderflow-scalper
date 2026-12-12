@@ -896,6 +896,118 @@ async def health():
     }
     return payload
 
+@app.get("/api/execution-environments/status")
+async def execution_environments_status():
+    """Read-only environment and safety diagnostics; never returns credentials."""
+    try:
+        demo_kill = app.state.demo_risk_ledger.kill_switch_status()
+    except Exception:
+        demo_kill = {"active": True, "reason": "DEMO_RISK_LEDGER_UNAVAILABLE"}
+    try:
+        live_kill = app.state.live_risk_ledger.kill_switch_status() if app.state.live_risk_ledger is not None else {"active": True, "reason": "LIVE_RISK_LEDGER_UNAVAILABLE"}
+    except Exception:
+        live_kill = {"active": True, "reason": "LIVE_RISK_LEDGER_UNAVAILABLE"}
+    monitor = getattr(app.state, "live_user_data_monitor", None)
+    runtime = getattr(app.state, "autonomous_paper_runtime", None)
+    return {
+        "selected_environment": operator_control_state["config"].get("execution_environment", "BINANCE_FUTURES_DEMO"),
+        "demo": {
+            "risk_storage_ready": bool(getattr(app.state, "demo_risk_storage_ready", False)),
+            "server_execution_enabled": bool(settings.execution_enabled),
+            "kill_switch": demo_kill,
+        },
+        "live": {
+            "risk_storage_ready": bool(getattr(app.state, "live_risk_storage_ready", False)),
+            "risk_storage_provider": getattr(app.state, "live_risk_storage_provider", "unavailable"),
+            "credentials_configured": bool(getattr(app.state, "live_credentials_configured", False)),
+            "server_execution_enabled": bool(getattr(app.state, "live_server_execution_enabled", False)),
+            "kill_switch": live_kill,
+            "private_stream": monitor.status() if monitor is not None else {"connected": False, "mode": "BINANCE_FUTURES_LIVE"},
+            "reconciliation": getattr(app.state, "live_risk_reconciliation", None),
+            "execution_router_ready": bool(getattr(runtime, "live_execution_router_ready", False)),
+            "execution_armed": live_kill.get("active") is False,
+            "last_read_only_preflight": getattr(app.state, "live_read_only_preflight", None),
+        },
+    }
+
+
+@app.post("/api/execution/live/preflight")
+async def binance_live_read_only_preflight(x_control_token: str | None = Header(default=None)):
+    """Verify Live Futures API access using reads only. This route never places or cancels orders."""
+    control_auth(x_control_token)
+    if not getattr(app.state, "live_risk_storage_ready", False) or app.state.live_risk_ledger is None:
+        raise HTTPException(status_code=503, detail="Isolated Live PostgreSQL risk ledger is unavailable.")
+    service = getattr(app.state, "live_order_service", None)
+    if service is None or not getattr(app.state, "live_credentials_configured", False):
+        raise HTTPException(status_code=423, detail="Separate Binance Live API credentials are not configured on the backend.")
+    client = service.client
+    if getattr(client, "base_url", None) != "https://fapi.binance.com":
+        raise HTTPException(status_code=423, detail="Live preflight rejected an unexpected Binance endpoint.")
+    timeout = max(1.0, min(15.0, float(operator_control_state["config"].get("live_preflight_timeout_seconds", 8.0))))
+    try:
+        account, position_mode, position_rows, open_orders = await asyncio.wait_for(
+            asyncio.gather(
+                client.get_account(),
+                client.get_position_mode(),
+                client.get_position_risk(),
+                client.get_all_open_orders(),
+            ),
+            timeout=timeout,
+        )
+        if not isinstance(account, dict) or not isinstance(position_mode, dict):
+            raise RuntimeError("Malformed Binance Live account or position-mode response.")
+        if not isinstance(position_rows, list) or any(not isinstance(row, dict) for row in position_rows):
+            raise RuntimeError("Malformed Binance Live position response.")
+        if not isinstance(open_orders, list) or any(not isinstance(row, dict) for row in open_orders):
+            raise RuntimeError("Malformed Binance Live open-order response.")
+        wallet = float(account.get("totalWalletBalance", 0))
+        available = float(account.get("availableBalance", 0))
+        if not math.isfinite(wallet) or wallet < 0 or not math.isfinite(available) or available < 0:
+            raise RuntimeError("Binance Live returned invalid wallet balances.")
+        positions = []
+        for row in position_rows:
+            amount = float(row.get("positionAmt", 0))
+            if not math.isfinite(amount):
+                raise RuntimeError("Binance Live returned a non-finite position amount.")
+            if abs(amount) > 1e-12:
+                positions.append({"symbol": str(row.get("symbol", "")).upper(), "position_amount": amount})
+        kill = app.state.live_risk_ledger.kill_switch_status()
+        can_trade = account.get("canTrade") is True
+        one_way = position_mode.get("dualSidePosition") is False
+        read_only_passed = can_trade and wallet > 0
+        result = {
+            "attempted": True,
+            "read_only_preflight_passed": read_only_passed,
+            "environment": "BINANCE_FUTURES_LIVE",
+            "endpoint_verified": True,
+            "account_can_trade": can_trade,
+            "wallet_balance_usdt": wallet,
+            "available_balance_usdt": available,
+            "position_mode": "HEDGE" if position_mode.get("dualSidePosition") is True else "ONE_WAY" if one_way else "UNKNOWN",
+            "open_position_count": len(positions),
+            "open_positions": positions,
+            "open_order_count": len(open_orders),
+            "live_risk_ledger_ready": True,
+            "live_kill_switch_active": kill.get("active") is not False,
+            "server_order_execution_enabled": bool(app.state.live_server_execution_enabled),
+            "execution_router_ready": False,
+            "arm_eligible": False,
+            "orders_submitted": 0,
+            "orders_cancelled": 0,
+            "withdrawal_permission_note": "Verify in Binance API key settings that withdrawals are disabled; this read-only Futures preflight does not verify API-key withdrawal permissions.",
+            "observed_at_ms": int(time.time() * 1000),
+        }
+        app.state.live_read_only_preflight = result
+        return result
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Binance Live read-only preflight timed out; no order action was attempted.") from exc
+    except Exception as exc:
+        logger.exception("Binance Live read-only preflight failed")
+        result = {"attempted": True, "read_only_preflight_passed": False, "reason": type(exc).__name__, "orders_submitted": 0, "orders_cancelled": 0}
+        app.state.live_read_only_preflight = result
+        raise HTTPException(status_code=502, detail=result) from exc
+
+
 @app.get("/api/database/status")
 async def database_status():
     # Diagnostic endpoint performs a real DB check and heartbeat write so that
