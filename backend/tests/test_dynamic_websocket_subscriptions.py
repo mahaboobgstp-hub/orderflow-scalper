@@ -7,6 +7,20 @@ from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
 
+async def _fake_synchronized_consumer(self, event_queue, snapshot_semaphore=None):
+    self._load_snapshot({
+        "lastUpdateId": 100,
+        "bids": [["100", "2"]],
+        "asks": [["101", "3"]],
+    })
+    self._apply_snapshot_bridge({
+        "e": "depthUpdate", "E": 1, "s": self.symbol,
+        "U": 100, "u": 101, "pu": 100,
+        "b": [["100", "2.5"]], "a": [],
+    })
+    await asyncio.Event().wait()
+
+
 class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
     async def test_membership_delta_is_queued_without_restarting_group_task(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
@@ -75,7 +89,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             connect_calls.append(args[0])
             return socket
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
-            await asyncio.Event().wait()
+            await _fake_synchronized_consumer(self, event_queue, snapshot_semaphore)
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
             await feeder.set_symbols([first])
             await asyncio.wait_for(socket.connected.wait(), timeout=1)
@@ -345,11 +359,11 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         async def fake_connect(*args, **kwargs):
             return socket
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            await _fake_synchronized_consumer(self, event_queue, snapshot_semaphore)
             event = await event_queue.get()
             received[self.symbol] = event
             if len(received) == 2:
                 ready.set()
-            await asyncio.Event().wait()
 
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
             await feeder.set_symbols([first])
