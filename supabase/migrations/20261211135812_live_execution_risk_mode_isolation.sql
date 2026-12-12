@@ -8,6 +8,9 @@ alter table public.live_execution_risk_reservations
   add constraint live_execution_risk_reservations_execution_mode_check
   check (execution_mode in ('MANUAL_LIVE', 'AUTONOMOUS_LIVE'));
 
+alter table public.live_execution_risk_reservations
+  alter column execution_mode set default 'AUTONOMOUS_LIVE';
+
 do $$
 declare
   item record;
