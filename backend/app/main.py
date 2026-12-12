@@ -1480,11 +1480,41 @@ async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_
     except BinanceDemoError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
-@app.post("/api/demo/manual-execution")
-async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_token: str | None = Header(default=None)):
-    """Manual market-entry test path; bypasses scanner/signals but retains all Demo risk/protection gates."""
+async def _manual_execution_for_environment(request: ManualDemoExecutionRequest, x_control_token: str | None, environment: str):
+    """Manual market-entry path; bypasses signals but retains isolated environment risk/protection gates."""
     control_auth(x_control_token)
-    if request.confirm_demo_only is not True:
+    selected = str(environment or "").strip().upper()
+    if selected not in {"DEMO", "LIVE"}:
+        raise HTTPException(status_code=422, detail="Unsupported Binance execution environment.")
+    is_live = selected == "LIVE"
+    mode_label = "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"
+    execution_mode = "MANUAL_LIVE" if is_live else "MANUAL_DEMO"
+    service = app.state.live_order_service if is_live else app.state.demo_order_service
+    risk_ledger = app.state.live_risk_ledger if is_live else app.state.demo_risk_ledger
+    risk_engine = app.state.live_phase6_risk_engine if is_live else app.state.phase6_risk_engine
+    storage_ready = app.state.live_risk_storage_ready if is_live else app.state.demo_risk_storage_ready
+    storage_provider = app.state.live_risk_storage_provider if is_live else app.state.demo_risk_storage_provider
+    expected_provider = "supabase_live_prefixed_postgres" if is_live else "supabase_postgres"
+    feature_enabled = app.state.live_server_execution_enabled if is_live else settings.execution_enabled
+    expected_base_url = "https://fapi.binance.com" if is_live else "https://demo-fapi.binance.com"
+    if is_live:
+        if request.confirm_live is not True:
+            raise HTTPException(status_code=422, detail="Explicit Binance Futures Live confirmation is required.")
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        monitor = getattr(app.state, "live_user_data_monitor", None)
+        reconciliation = getattr(app.state, "live_risk_reconciliation", {}) or {}
+        if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+            raise HTTPException(status_code=423, detail="Binance Live execution router is not certified.")
+        if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
+            raise HTTPException(status_code=423, detail="Binance Live private stream and reconciliation must be verified.")
+        try:
+            if risk_ledger.kill_switch_status().get("active") is not False:
+                raise HTTPException(status_code=423, detail="Live persistent kill switch is active; manual Live execution is blocked.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Live persistent risk ledger is unavailable; execution fails closed.") from exc
+    elif request.confirm_demo_only is not True:
         raise HTTPException(status_code=422, detail="Explicit Binance Futures Demo confirmation is required.")
     if request.side.upper() not in {"BUY", "SELL"}:
         raise HTTPException(status_code=422, detail="side must be BUY (LONG) or SELL (SHORT).")
