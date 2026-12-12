@@ -106,6 +106,9 @@ def build_live_ready_runtime():
     runtime.live_execution_callback = lambda candidate, config: None
     runtime.live_risk_engine = object()
     runtime.live_execution_router_ready = True
+    runtime.feeder = FakeFeeder()
+    runtime.scanner = FakeScanner()
+    runtime.environment_switch_guard = None
     runtime.live_execution_server_enabled = True
     runtime.live_risk_storage_ready = True
     runtime.live_risk_ledger = FakeLiveLedger(active=False)
