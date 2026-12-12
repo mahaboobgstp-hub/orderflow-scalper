@@ -153,6 +153,8 @@ class BinanceLiveUserDataMonitor(BinanceDemoUserDataMonitor):
                     self.connected = True
                     self.last_error = None
                     logger.info("Binance Live private user stream connected")
+                    if self.on_reconcile is not None:
+                        await self.on_reconcile("LIVE_PRIVATE_STREAM_CONNECTED")
                     keepalive = asyncio.create_task(self._keepalive())
                     try:
                         async for raw in socket:
