@@ -34,6 +34,10 @@ class MultiSymbolOrderBookFeeder:
         self.max_concurrent_handshakes = max(1, int(max_concurrent_handshakes))
         self.connection_semaphore = asyncio.Semaphore(self.max_concurrent_handshakes)
         self.snapshot_semaphore = asyncio.Semaphore(4)
+        # Snapshot capacity alone is not enough: consumers waiting for a REST
+        # slot still buffer live depth events. Admit at most four symbols across
+        # all eight groups into bootstrap until each has a verified sequence bridge.
+        self.bootstrap_semaphore = asyncio.Semaphore(4)
         self.streams: dict[str, BinanceOrderBookStream] = {}
         self._group_symbols: dict[int, list[str]] = {}
         self._group_tasks: dict[int, asyncio.Task] = {}
@@ -266,8 +270,16 @@ class MultiSymbolOrderBookFeeder:
                                 consumer_failure.set()
                         task.add_done_callback(notice_unexpected_exit)
 
-                    for symbol in symbols:
-                        start_consumer(symbol)
+                    initial_bootstrap_slots = 0
+                    try:
+                        for symbol in symbols:
+                            await self.bootstrap_semaphore.acquire()
+                            initial_bootstrap_slots += 1
+                            start_consumer(symbol)
+                    except BaseException:
+                        for _ in range(initial_bootstrap_slots):
+                            self.bootstrap_semaphore.release()
+                        raise
 
                     request_id = 1
                     pending_control_acks: dict[int, asyncio.Future] = {}
@@ -406,34 +418,45 @@ class MultiSymbolOrderBookFeeder:
                                 # sequence bridge before admitting the next batch.
                                 for batch in self._bootstrap_batches(additions, bootstrap_batch_size):
                                     subscribed = []
-                                    for symbol in batch:
-                                        stream = self.streams.get(symbol)
-                                        if stream is None:
-                                            continue
-                                        streams[symbol] = stream
-                                        queues[symbol] = asyncio.Queue(maxsize=128)
-                                        self._depth_queues[symbol] = queues[symbol]
-                                        subscribed.append(symbol)
-                                    params = []
-                                    for symbol in subscribed:
-                                        lower = symbol.lower()
-                                        params.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
-                                    if params:
-                                        await send_control("SUBSCRIBE", params, request_id)
-                                        request_id += 1
+                                    admitted_slots = 0
+                                    try:
+                                        # This semaphore is shared by every group. It
+                                        # bounds queued depth events as well as REST
+                                        # concurrency, preventing inactive consumers
+                                        # from overflowing while waiting for snapshots.
+                                        for symbol in batch:
+                                            stream = self.streams.get(symbol)
+                                            if stream is None:
+                                                continue
+                                            await self.bootstrap_semaphore.acquire()
+                                            admitted_slots += 1
+                                            streams[symbol] = stream
+                                            queues[symbol] = asyncio.Queue(maxsize=128)
+                                            self._depth_queues[symbol] = queues[symbol]
+                                            subscribed.append(symbol)
+                                        params = []
                                         for symbol in subscribed:
-                                            streams[symbol]._record_subscription_success()
-                                            start_consumer(symbol)
-                                            streams[symbol]._emit_book_snapshot()
-                                        members.update(subscribed)
-                                        await asyncio.gather(*(
-                                            streams[symbol].wait_until_synchronized(timeout=60.0)
-                                            for symbol in subscribed
-                                        ))
-                                        logger.info(
-                                            "BINANCE_DEMO_BOOTSTRAP_BATCH_READY group=%s ready=%s group_ready=%s group_total=%s",
-                                            group_id, len(subscribed), len(members), len(self._group_symbols.get(group_id, [])),
-                                        )
+                                            lower = symbol.lower()
+                                            params.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
+                                        if params:
+                                            await send_control("SUBSCRIBE", params, request_id)
+                                            request_id += 1
+                                            for symbol in subscribed:
+                                                streams[symbol]._record_subscription_success()
+                                                start_consumer(symbol)
+                                                streams[symbol]._emit_book_snapshot()
+                                            members.update(subscribed)
+                                            await asyncio.gather(*(
+                                                streams[symbol].wait_until_synchronized(timeout=60.0)
+                                                for symbol in subscribed
+                                            ))
+                                            logger.info(
+                                                "BINANCE_DEMO_BOOTSTRAP_BATCH_READY group=%s ready=%s group_ready=%s group_total=%s",
+                                                group_id, len(subscribed), len(members), len(self._group_symbols.get(group_id, [])),
+                                            )
+                                    finally:
+                                        for _ in range(admitted_slots):
+                                            self.bootstrap_semaphore.release()
 
                     # The URL bootstrap symbol is the first member of this group.
                     # Do not admit any additional symbols until its REST snapshot and
@@ -441,10 +464,15 @@ class MultiSymbolOrderBookFeeder:
                     # The reader must already be running so depth events can reach the
                     # consumer while this readiness barrier is awaited.
                     reader_task = asyncio.create_task(dispatch_events())
-                    await asyncio.gather(*(
-                        streams[symbol].wait_until_synchronized(timeout=60.0)
-                        for symbol in symbols
-                    ))
+                    try:
+                        await asyncio.gather(*(
+                            streams[symbol].wait_until_synchronized(timeout=60.0)
+                            for symbol in symbols
+                        ))
+                    finally:
+                        for _ in range(initial_bootstrap_slots):
+                            self.bootstrap_semaphore.release()
+                        initial_bootstrap_slots = 0
                     logger.info(
                         "BINANCE_DEMO_BOOTSTRAP_INITIAL_READY group=%s ready=%s group_total=%s",
                         group_id, len(symbols), len(all_symbols),
