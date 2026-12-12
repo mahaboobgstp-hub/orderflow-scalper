@@ -1208,6 +1208,7 @@ async def execution_environments_status():
             "execution_router_ready": bool(getattr(runtime, "live_execution_router_ready", False)),
             "execution_armed": live_kill.get("active") is False and bool(getattr(app.state, "live_server_execution_enabled", False)) and bool(getattr(runtime, "live_execution_router_ready", False)) and (getattr(app.state, "live_risk_reconciliation", {}) or {}).get("complete") is True and bool(monitor and monitor.connected) and (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is True,
             "last_read_only_preflight": getattr(app.state, "live_read_only_preflight", None),
+        "startup_recovery": getattr(app.state, "live_startup_recovery", {"attempted":False,"complete":False,"reason":"NOT_AVAILABLE"}),
         },
     }
 
