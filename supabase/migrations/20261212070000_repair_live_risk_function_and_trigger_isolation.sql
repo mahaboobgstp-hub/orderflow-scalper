@@ -129,7 +129,11 @@ begin
       and p.proname='live_execution_risk_transition'
       and pg_get_functiondef(p.oid) like '%as live_protection%'
       and pg_get_functiondef(p.oid) like '%live_protection.client_order_id%'
+      and pg_get_functiondef(p.oid) like '%live_protection.side%'
       and pg_get_functiondef(p.oid) like '%live_protection.trigger_price%'
+      and pg_get_functiondef(p.oid) not like '%public.live_execution_risk_protective_orders.client_order_id%'
+      and pg_get_functiondef(p.oid) not like '%public.live_execution_risk_protective_orders.side%'
+      and pg_get_functiondef(p.oid) not like '%public.live_execution_risk_protective_orders.trigger_price%'
   ) then
     raise exception 'LIVE_PROTECTIVE_ORDER_CONFLICT_ALIAS_INVALID';
   end if;
