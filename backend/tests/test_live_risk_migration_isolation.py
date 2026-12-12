@@ -10,7 +10,7 @@ MODE_MIGRATION = ROOT / "supabase" / "migrations" / "20261211135812_live_executi
 def test_initial_live_clone_rewrites_unqualified_function_table_and_trigger_references():
     sql = INITIAL_MIGRATION.read_text(encoding="utf-8")
     assert sql.count("regexp_replace(") >= 3
-    assert "'\\\\1public.live_execution_risk_'" in sql
+    assert "'\\1public.live_execution_risk_'" in sql
     assert "pg_get_triggerdef" in sql
 
 
