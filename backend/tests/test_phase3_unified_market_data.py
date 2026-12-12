@@ -95,3 +95,27 @@ def test_status_reports_active_depth_queue_pressure():
     assert diagnostics["total_capacity"] == 128
     assert diagnostics["max_queue_depth"] == 1
     assert diagnostics["overflow_count"] == 0
+
+
+def test_binance_stream_exposes_sequence_verified_readiness_event():
+    from app.market_data.backend_stream import BinanceOrderBookStream
+
+    stream = BinanceOrderBookStream(symbol="BTCUSDT")
+    assert not stream._synchronized_event.is_set()
+
+    stream._record_connection_success()
+    stream._record_synchronized()
+    assert stream._synchronized_event.is_set()
+
+    async def wait_for_ready():
+        await stream.wait_until_synchronized(timeout=0.1)
+
+    asyncio.run(wait_for_ready())
+    stream._record_disconnect("test_disconnect")
+    assert not stream._synchronized_event.is_set()
+
+    async def wait_after_disconnect():
+        with pytest.raises(asyncio.TimeoutError):
+            await stream.wait_until_synchronized(timeout=0.01)
+
+    asyncio.run(wait_after_disconnect())
