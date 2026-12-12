@@ -30,7 +30,9 @@ class MultiSymbolOrderBookFeeder:
         max_symbols: int | None = None,
         max_concurrent_handshakes: int = 4,
         environment: str = "DEMO",
+        on_environment_change: Callable[[str], Any] | None = None,
     ):
+        self.on_environment_change = on_environment_change
         self.environment = str(environment or "DEMO").strip().upper()
         endpoints = {
             "DEMO": ("https://demo-fapi.binance.com", "wss://demo-fstream.binance.com"),
@@ -649,6 +651,10 @@ class MultiSymbolOrderBookFeeder:
         await self.stop()
         self.environment = selected
         self.rest_base_url, self.websocket_base_url = endpoints[selected]
+        if self.on_environment_change is not None:
+            changed = self.on_environment_change(selected)
+            if asyncio.iscoroutine(changed):
+                await changed
         result = await self.set_symbols(symbols) if symbols else {"active": []}
         return {"environment": self.environment, "restarted": True, **result}
 
