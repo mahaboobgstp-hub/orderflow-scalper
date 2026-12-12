@@ -269,6 +269,32 @@ class AutonomousPaperRuntime:
             "global_reconciliation":{"status":"RETIRED"},
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
+    async def switch_market_data_environment(self, environment: str):
+        """Switch scanner and dynamic feeder together while the runtime is stopped."""
+        selected = str(environment or "").strip().upper()
+        endpoints = {
+            "BINANCE_FUTURES_DEMO": ("DEMO", "https://demo-fapi.binance.com"),
+            "BINANCE_FUTURES_LIVE": ("LIVE", "https://fapi.binance.com"),
+        }
+        if selected not in endpoints:
+            raise RuntimeError("UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT")
+        if self._running:
+            raise RuntimeError("STOP_AUTONOMOUS_RUNTIME_BEFORE_ENVIRONMENT_SWITCH")
+        if selected == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
+            raise RuntimeError("BINANCE_LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if self.feeder is None or self.scanner is None:
+            raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
+        feeder_environment, scanner_base_url = endpoints[selected]
+        await self.feeder.set_environment(feeder_environment)
+        self.scanner.base_url = scanner_base_url
+        self.config["execution_environment"] = selected
+        return {
+            "environment": selected,
+            "scanner_base_url": scanner_base_url,
+            "order_book_feeder_environment": feeder_environment,
+            "active_symbols": sorted(getattr(self.feeder, "streams", {})),
+        }
+
     def apply_config(self,config):
         previous_duration=int(self.config.get("run_duration_seconds",self._run_duration_seconds))
         next_config=dict(config)
