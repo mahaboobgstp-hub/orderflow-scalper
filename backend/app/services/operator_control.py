@@ -196,7 +196,7 @@ async def engine_command(request: EngineCommandRequest, x_control_token: str | N
             selected_live = (
                 bool(selected_environment_check())
                 if callable(selected_environment_check)
-                else state.get("mode") == "BINANCE_FUTURES_LIVE"
+                else (getattr(runtime, "config", {}) or {}).get("execution_environment") == "BINANCE_FUTURES_LIVE"
             )
             if selected_live:
                 live_ledger = getattr(runtime, "live_risk_ledger", None)
