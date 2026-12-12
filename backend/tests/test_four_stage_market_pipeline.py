@@ -312,12 +312,19 @@ def test_stage2_applies_all_five_market_filters_and_reports_rejections(monkeypat
     async def fake_get(client, path, params=None):
         if path.endswith("/ticker/24hr"): return tickers
         if path.endswith("/ticker/bookTicker"): return books
+        if path.endswith("/klines"):
+            now = int(__import__("time").time() * 1000)
+            return [[now - (60-i)*60_000, "100", "101", "99", "100.5", "10",
+                     now - (60-i)*60_000 + 59_999] for i in range(60)]
         raise AssertionError(path)
 
     scanner._get = fake_get
     result = run(scanner.filter_universe({"symbols": [row[0] for row in cases]}))
     assert result["symbols"] == ["PASSUSDT"]
     assert result["markets"][0]["spread_pct"] == 0.02
+    assert len(result["markets"][0]["candles_1m"]) == 60
+    assert result["candle_history_count"] == 1
+    assert result["candle_history_missing_count"] == 0
     assert result["rejection_counts"] == {
         "low_24h_quote_volume": 1,
         "spread_too_wide": 1,

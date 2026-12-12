@@ -171,6 +171,49 @@ class CoinMarketScanner:
             })
         markets.sort(key=lambda row: row["suitability_score"], reverse=True)
         candidates = [row for row in markets if row["status"] == "CANDIDATE"]
+
+        # Stage 2 also supplies the closed 1-minute OHLCV history consumed by
+        # Stage 3 volatility-regime analysis. Keep REST concurrency bounded and
+        # isolate per-symbol failures so one bad symbol cannot abort the cycle.
+        candle_semaphore = asyncio.Semaphore(10)
+        async with httpx.AsyncClient(timeout=self.request_timeout) as candle_client:
+            async def load_one_minute_candles(symbol):
+                async with candle_semaphore:
+                    try:
+                        rows = await self._get(
+                            candle_client, "/fapi/v1/klines",
+                            {"symbol": symbol, "interval": "1m", "limit": 60},
+                        )
+                        candles = []
+                        now_ms = time.time() * 1000
+                        if isinstance(rows, list):
+                            for row in rows:
+                                if not isinstance(row, (list, tuple)) or len(row) < 7:
+                                    continue
+                                opened, high, low, closed, volume = (
+                                    self._number(row[i], float("nan")) for i in (1, 2, 3, 4, 5)
+                                )
+                                close_time = self._number(row[6], float("inf"))
+                                if (close_time < now_ms
+                                        and all(math.isfinite(v) and v > 0 for v in (opened, high, low, closed))
+                                        and high >= max(opened, closed) and low <= min(opened, closed)):
+                                    candles.append({
+                                        "timestamp_ms": self._number(row[0]),
+                                        "open": opened, "high": high, "low": low, "close": closed,
+                                        "volume": max(0.0, volume) if math.isfinite(volume) else 0.0,
+                                    })
+                        return symbol, candles
+                    except Exception:
+                        return symbol, []
+
+            candle_results = await asyncio.gather(
+                *(load_one_minute_candles(row["symbol"]) for row in candidates)
+            )
+        candle_by_symbol = dict(candle_results)
+        for row in candidates:
+            row["candles_1m"] = candle_by_symbol.get(row["symbol"], [])
+            row["volatility_candle_count"] = len(row["candles_1m"])
+            row["candle_source"] = "binance_futures_demo_klines"
         breadth_changes = [self._number(row.get("price_change_24h_pct"), float("nan")) for row in markets]
         breadth_changes = [value for value in breadth_changes if math.isfinite(value)]
         btc = next((row for row in markets if row["symbol"] == "BTCUSDT"), None)
@@ -179,6 +222,8 @@ class CoinMarketScanner:
             "scanned_at_ms": int(time.time() * 1000), "universe_count": len(symbols),
             "total_symbols_scanned": len(markets), "candidate_count": len(candidates),
             "selected_count": len(candidates), "symbols": [row["symbol"] for row in candidates], "markets": candidates,
+            "candle_history_count": sum(len(row.get("candles_1m", [])) >= 40 for row in candidates),
+            "candle_history_missing_count": sum(len(row.get("candles_1m", [])) < 40 for row in candidates),
             "rejection_counts": {
                 "low_24h_quote_volume": sum("Low 24h quote volume" in row["rejection_reasons"] for row in markets),
                 "spread_too_wide": sum("Spread too wide" in row["rejection_reasons"] for row in markets),
