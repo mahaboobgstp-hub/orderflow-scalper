@@ -16,6 +16,10 @@ class Book:
     def best_ask(self): return min(self.asks) if self.asks else None
 
 class UnifiedMarketDataEngine:
+    # Stage 3 requests at most 500 trades per symbol. Retaining more only
+    # multiplies memory use across the full eligible market universe.
+    TRADE_BUFFER_LIMIT = 500
+
     def __init__(self, stale_after_seconds=3.0, max_levels=200):
         self.stale_after_seconds=stale_after_seconds; self.max_levels=max_levels
         self.books={}; self.trades={}; self.counts={}; self.last_seen={}; self.errors={}
@@ -102,7 +106,7 @@ class UnifiedMarketDataEngine:
                 if side not in ("buy","sell"): side=None
                 trade=Trade(ex,symbol,p,q,side,self.as_int(t.get("T") or t.get("timestamp") or ts),int(time.time()*1000))
                 key=self.key(ex,symbol); self.trades.setdefault(key,[]).append(trade)
-                self.trades[key]=self.trades[key][-5000:]; self.touch_trade(ex)
+                self.trades[key]=self.trades[key][-self.TRADE_BUFFER_LIMIT:]; self.touch_trade(ex)
                 return {"type":"trade","exchange":ex,"symbol":symbol,"price":p,"quantity":q,"side":side}
         except (ValueError,TypeError,KeyError) as err:
             b.error="Payload parse error: "+str(err); self.errors[self.key(ex,symbol)]=b.error
@@ -119,7 +123,7 @@ class UnifiedMarketDataEngine:
           "sequence":b.sequence,"exchange_timestamp_ms":b.exchange_ts,"received_timestamp_ms":b.received_ts,
           "synchronized":b.synchronized,"stale":stale,"age_seconds":round(age,3) if age is not None else None,"integrity_error":b.error}
     def get_recent_trades(self,exchange,symbol,limit=100):
-        records=self.trades.get(self.key(exchange,symbol),[])[-max(1,min(int(limit),500)):]
+        records=self.trades.get(self.key(exchange,symbol),[])[-max(1,min(int(limit),self.TRADE_BUFFER_LIMIT)):]
         return [{"exchange":t.exchange,"symbol":t.symbol,"price":t.price,"quantity":t.quantity,"side":t.side,
           "exchange_timestamp_ms":t.exchange_ts,"received_timestamp_ms":t.received_ts} for t in records]
     def get_status(self, symbols: set[str] | None = None):
