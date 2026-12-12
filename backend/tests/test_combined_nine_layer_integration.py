@@ -63,7 +63,7 @@ def test_risk_blocker_rejects_strong_signal(engine):
     r=engine.evaluate("BTCUSDT",strong_buy_inputs(),{"allowed":False,"blockers":["DAILY_LOSS_LIMIT_REACHED"]})
     assert r["decision"]=="REJECT"
     gate=r["layers"]["risk_execution"]
-    assert gate["direction"]=="NEUTRAL"
+    assert gate["direction"]=="BLOCK"
     assert gate["score"]==0 and gate["confidence"]>0
     assert gate["data"]["gate_status"]=="BLOCK"
     assert gate["data"]["directional_contribution"]==0
@@ -157,7 +157,7 @@ def test_l9_never_changes_directional_score_or_consensus(engine):
     for result,status in ((allowed,"PASS"),(blocked,"BLOCK")):
         gate=result["layers"]["risk_execution"]
         assert gate["score"]==0
-        assert gate["direction"]=="NEUTRAL"
+        assert gate["direction"]==("NEUTRAL" if status=="PASS" else "BLOCK")
         assert gate["data"]["gate_status"]==status
         assert gate["data"]["directional_contribution"]==0
 
@@ -181,9 +181,11 @@ def test_l6_l7_l9_never_contribute_to_directional_score(engine):
     result=engine.evaluate("BTCUSDT",x,allow_risk())
     for name in ("spread_liquidity","volatility_regime","risk_execution"):
         layer=result["layers"][name]
-        assert layer["score"]==0
         assert layer["direction"]=="NEUTRAL"
         assert layer["data"].get("directional_contribution",0)==0
+    assert result["layers"]["spread_liquidity"]["score"]==60
+    assert result["layers"]["spread_liquidity"]["data"]["gate_status"]=="PASS"
+    assert result["layers"]["risk_execution"]["score"]==0
 
 
 def test_l3_breakout_score_grades_extension_persistence_and_volume(engine):
@@ -234,3 +236,57 @@ def test_l3_and_l5_use_shared_evidence_confidence_framework(engine):
     assert result["layers"]["momentum"]["confidence"] > 0
     assert result["layers"]["liquidity_breakout"]["confidence"] <= 100
     assert result["layers"]["momentum"]["confidence"] <= 100
+
+
+def test_l6_exposes_pass_or_block_and_its_gate_score(engine):
+    good=engine.evaluate("BTCUSDT",strong_buy_inputs(),allow_risk())["layers"]["spread_liquidity"]
+    assert good["data"]["gate_status"]=="PASS"
+    assert good["direction"]=="NEUTRAL"
+    assert good["score"]==60
+    x=strong_buy_inputs()
+    x["market"]["spread_pct"]=0.30
+    bad=engine.evaluate("BTCUSDT",x,allow_risk())["layers"]["spread_liquidity"]
+    assert bad["data"]["gate_status"]=="BLOCK"
+    assert bad["direction"]=="BLOCK"
+    assert bad["score"]==-100
+
+
+def test_l8_broader_market_context_is_directional_at_context_threshold(engine):
+    x=strong_buy_inputs()
+    x["broader_context"]={
+        "btc_change_pct":0.5,"breadth_pct":55.0,"average_change_pct":0.2,
+        "coverage_count":526,"age_seconds":2.0
+    }
+    layer=engine.evaluate("BTCUSDT",x,allow_risk())["layers"]["broader_market_context"]
+    assert layer["available"] is True
+    assert layer["score"]>10
+    assert layer["direction"]=="BUY"
+    assert layer["data"]["directional_role"]=="DIRECTIONAL_MARKET_CONTEXT"
+
+
+def test_l8_context_score_near_fourteen_is_not_flattened_to_neutral(engine):
+    x=strong_buy_inputs()
+    x["broader_context"]={
+        "btc_change_pct":0.4,"breadth_pct":54.0,"average_change_pct":0.1,
+        "coverage_count":526,"age_seconds":2.0
+    }
+    layer=engine.evaluate("BTCUSDT",x,allow_risk())["layers"]["broader_market_context"]
+    assert 10 <= layer["score"] < 15
+    assert layer["direction"]=="BUY"
+
+
+def test_l7_reports_trend_direction_separately_from_volatility_regime(engine):
+    import time
+    candles=[]
+    start=int(time.time()*1000)-60*60*1000
+    for i in range(60):
+        close=100.0+i*0.2
+        candles.append({"open":close-0.05,"high":close+0.1,"low":close-0.1,
+                        "close":close,"timestamp_ms":start+i*60_000})
+    x=strong_buy_inputs()
+    x["market"]["candles_1m"]=candles
+    layer=engine.evaluate("BTCUSDT",x,allow_risk())["layers"]["volatility_regime"]
+    assert layer["available"] is True
+    assert layer["direction"]=="NEUTRAL"
+    assert layer["data"]["trend_direction"]=="BUY"
+    assert layer["data"]["regime_role"]=="NON_DIRECTIONAL_VOLATILITY_CONTEXT"
