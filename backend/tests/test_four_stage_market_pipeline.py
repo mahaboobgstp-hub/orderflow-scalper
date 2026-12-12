@@ -106,7 +106,7 @@ def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
         async def filter_universe(self, universe):
             self.filter_calls += 1
             return {
-                "scanner": "stage2_market_eligibility", "universe_count": len(universe["symbols"]),
+                "scanner": "stage2_market_eligibility", "universe_count": 10,
                 "symbols": ["BTCUSDT"], "markets": [{"symbol": "BTCUSDT", "spread_pct": 0.01}],
                 "candidate_count": 1, "selected_count": 1, "rejection_counts": {},
             }
