@@ -33,34 +33,40 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(feeder.max_concurrent_handshakes, 4)
         self.assertEqual(feeder.connection_semaphore._value, 4)
         self.assertEqual(feeder.snapshot_semaphore._value, 4)
-        self.assertEqual(feeder.bootstrap_semaphore._value, 4)
+        self.assertEqual(feeder.bootstrap_capacity, 4)
+        self.assertEqual(feeder._bootstrap_in_use, 0)
 
-    async def test_bootstrap_admission_is_global_across_groups(self):
+    async def test_bootstrap_admission_reserves_complete_batches_atomically(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         release = asyncio.Event()
-        active = 0
-        peak_active = 0
+        active_slots = 0
+        peak_active_slots = 0
 
-        async def bootstrap_one_symbol():
-            nonlocal active, peak_active
-            async with feeder.bootstrap_semaphore:
-                active += 1
-                peak_active = max(peak_active, active)
-                await release.wait()
-                active -= 1
+        async def bootstrap_two_symbols():
+            nonlocal active_slots, peak_active_slots
+            await feeder._acquire_bootstrap_slots(2)
+            active_slots += 2
+            peak_active_slots = max(peak_active_slots, active_slots)
+            await release.wait()
+            active_slots -= 2
+            await feeder._release_bootstrap_slots(2)
 
-        tasks = [asyncio.create_task(bootstrap_one_symbol()) for _ in range(16)]
+        tasks = [asyncio.create_task(bootstrap_two_symbols()) for _ in range(8)]
         try:
             for _ in range(100):
-                if peak_active == 4:
+                if peak_active_slots == 4:
                     break
                 await asyncio.sleep(0.001)
-            self.assertEqual(peak_active, 4)
-            self.assertEqual(feeder.bootstrap_semaphore._value, 0)
+            self.assertEqual(peak_active_slots, 4)
+            self.assertEqual(feeder._bootstrap_in_use, 4)
+            self.assertGreater(
+                sum(1 for waiter in feeder._bootstrap_condition._waiters if not waiter.done()),
+                0,
+            )
         finally:
             release.set()
             await asyncio.gather(*tasks)
-        self.assertEqual(feeder.bootstrap_semaphore._value, 4)
+        self.assertEqual(feeder._bootstrap_in_use, 0)
 
     async def test_membership_delta_is_queued_without_restarting_group_task(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
