@@ -590,7 +590,6 @@ export default function App() {
     const decisionLayers=selected?layers.map(([label],i)=>{const key=["order_book_imbalance","absorption","liquidity_breakout","aggressive_order_flow","momentum","spread_liquidity","volatility_regime","broader_market_context","risk_execution"][i];return {key,label,detail:layers[i][1],data:selected.layers?.[key]||{}};}):[];
     const stageRow=(number,title,metric,sub,when,done)=> <div className="approved-stage-row" key={number}><span className="approved-stage-number">{number}</span><div className="approved-stage-copy"><b>{title}</b><strong>{metric}</strong><small>{sub}</small></div><div className="approved-stage-meta"><span className={"approved-stage-state "+(done?"ready":"")}>{done?"●":"○"} {done?"READY":"WAITING"}</span><small>{when}</small></div></div>;
     return <>
-      {header("Live","Four-stage market pipeline · Binance Futures Demo")}
       <div className="approved-live-toolbar">
         <div className="approved-engine-state"><span className={"dot "+(isRunning?"green":"red")}/><div><b>{isRunning?"Auto Trading Active":"Auto Trading Inactive"}</b><small>Nine-layer engine · autonomous market monitoring</small></div></div>
         <button className={"approved-toggle "+(isRunning?"on":"")} onClick={()=>command(isRunning?"PAUSE":String(runtime.state||"").toUpperCase()==="PAUSED"?"RESUME":"START")} disabled={busy||!connected||!control?.autonomous_engine_integrated} aria-label={isRunning?"Pause automatic trading":"Start automatic trading"}><span/></button>
