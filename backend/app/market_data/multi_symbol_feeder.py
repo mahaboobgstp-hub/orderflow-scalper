@@ -147,7 +147,10 @@ class MultiSymbolOrderBookFeeder:
             for group_id in sorted(all_groups):
                 old_symbols = self._group_symbols.get(group_id, [])
                 new_symbols = desired.get(group_id, [])
-                if old_symbols == new_symbols:
+                group_task = self._group_tasks.get(group_id)
+                # Keep healthy sockets untouched, but recover a group whose task
+                # exited unexpectedly even when Stage 1 membership is unchanged.
+                if old_symbols == new_symbols and group_task is not None and not group_task.done():
                     continue
                 added = sorted(set(new_symbols) - set(old_symbols))
                 removed = sorted(set(old_symbols) - set(new_symbols))
@@ -563,6 +566,10 @@ class MultiSymbolOrderBookFeeder:
                         await asyncio.gather(failure_waiter, return_exceptions=True)
                     raise RuntimeError("Binance multiplexed socket or symbol consumer ended; reconnecting for safe resynchronization")
             except asyncio.CancelledError:
+                # Cancellation tears down the shared transport. Clear readiness
+                # immediately so Stage 3 cannot consume a disconnected book.
+                for stream in streams.values():
+                    stream._record_disconnect("shared_websocket_group_cancelled")
                 raise
             except Exception as exc:
                 logger.warning(
