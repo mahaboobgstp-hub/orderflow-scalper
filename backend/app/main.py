@@ -855,6 +855,7 @@ class ManualDemoExecutionRequest(BaseModel):
     # clamped by the symbol/notional Binance bracket and independent risk sizing.
     leverage: int = Field(default=1, ge=1, le=20)
     confirm_demo_only: bool = False
+    confirm_live: bool = False
     enforce_single_position_notional: bool = False
     enforce_total_exposure: bool = False
 
@@ -1676,6 +1677,19 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
     except Exception as exc:
         logger.exception("Manual Binance %s execution failed; per-order outcome remains subject to reconciliation", selected)
         raise HTTPException(status_code=503, detail="Manual Demo execution failed; inspect this order's exchange outcome before retrying.") from exc
+
+@app.post("/api/demo/manual-execution")
+async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_token: str | None = Header(default=None)):
+    """Backward-compatible Demo-only manual route."""
+    return await _manual_execution_for_environment(request, x_control_token, "DEMO")
+
+
+@app.post("/api/execution/manual")
+async def manual_execution(request: ManualDemoExecutionRequest, x_control_token: str | None = Header(default=None)):
+    """Shared manual route; destination follows the backend-selected environment."""
+    selected = "LIVE" if operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE" else "DEMO"
+    return await _manual_execution_for_environment(request, x_control_token, selected)
+
 
 @app.post("/api/demo/manual-execution/batch")
 async def manual_demo_execution_batch(
