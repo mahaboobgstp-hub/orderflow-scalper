@@ -143,6 +143,43 @@ def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
 
 
 
+def test_stage2_subscription_failure_obeys_retry_backoff():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    class Scanner:
+        async def discover_universe(self):
+            return {
+                "symbols": ["BTCUSDT"], "count": 1, "universe_count": 1,
+                "markets": [{"symbol": "BTCUSDT", "suitability_score": 90}],
+            }
+
+    class FailingFeeder:
+        def __init__(self):
+            self.attempts = 0
+
+        async def set_symbols(self, symbols):
+            self.attempts += 1
+            raise RuntimeError("simulated subscription-control failure")
+
+    async def exercise():
+        feeder = FailingFeeder()
+        runtime = AutonomousPaperRuntime(Scanner(), None, {}, [], feeder=feeder)
+        runtime._running = True
+        task = asyncio.create_task(runtime._stage_refresh_loop())
+        await asyncio.sleep(0.1)
+        runtime._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert feeder.attempts == 1
+        assert runtime._stage2_error is not None
+        assert runtime._stage2_next_due_monotonic > 0
+
+    run(exercise())
+
+
 def test_stage2_event_driven_status_has_no_fake_next_scan_timestamp():
     from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
