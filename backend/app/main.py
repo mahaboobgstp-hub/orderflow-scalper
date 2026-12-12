@@ -8,9 +8,11 @@ from app.config import settings
 from app.database.supabase_client import database
 from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.execution.binance_environment import BinanceExecutionEnvironment, load_binance_environment
+from app.execution.binance_live_client import BinanceLiveClient, BinanceLiveError
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
-from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
+from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor, BinanceLiveUserDataMonitor
 from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
@@ -442,6 +444,67 @@ async def lifespan(app: FastAPI):
     # scoped order lifecycle remains active in DemoOrderService.
     app.state.demo_risk_reconciliation={"status":"RETIRED","complete":None,"reason":"ORDER_SCOPED_LIFECYCLE_IS_AUTHORITATIVE"}
 
+    # Live has a separate prefixed Postgres ledger and credentials. Startup only
+    # verifies read access; LIVE_NOT_ARMED is never cleared and no order route
+    # is enabled by constructing the Live client.
+    app.state.live_risk_storage_ready = False
+    app.state.live_risk_storage_provider = "unavailable"
+    app.state.live_risk_ledger = None
+    app.state.live_phase6_risk_engine = None
+    app.state.live_risk_management_engine = RiskManagementEngine(defaults=app.state.risk_management_engine.defaults.copy())
+    app.state.live_order_service = None
+    app.state.live_binance_client = None
+    app.state.live_user_data_monitor = None
+    app.state.live_credentials_configured = False
+    app.state.live_server_execution_enabled = False
+    app.state.live_risk_reconciliation = {"attempted":False,"complete":False,"reason":"LIVE_RECONCILIATION_NOT_CERTIFIED"}
+    app.state.live_read_only_preflight = None
+    try:
+        live_ledger = PostgresRiskLedger(schema="public", object_prefix="live_")
+        live_ledger.kill_switch_status()
+        live_ledger.status()
+        app.state.live_risk_ledger = live_ledger
+        app.state.live_risk_storage_ready = True
+        app.state.live_risk_storage_provider = "supabase_live_prefixed_postgres"
+        app.state.live_phase6_risk_engine = Phase6RiskEngine(ledger=live_ledger)
+        logger.info("Isolated Binance Live PostgreSQL risk ledger verified; persistent Live halt remains active")
+    except Exception as exc:
+        logger.error("Isolated Live risk ledger unavailable; Live remains blocked: %s", type(exc).__name__)
+        app.state.live_risk_ledger = None
+        app.state.live_risk_storage_ready = False
+        app.state.live_risk_storage_provider = "unavailable"
+
+    try:
+        live_environment_config = load_binance_environment(BinanceExecutionEnvironment.LIVE)
+        app.state.live_credentials_configured = live_environment_config.credentials_configured
+        app.state.live_server_execution_enabled = live_environment_config.execution_enabled
+        if live_environment_config.credentials_configured and app.state.live_risk_storage_ready:
+            live_client = BinanceLiveClient(config=live_environment_config)
+            app.state.live_binance_client = live_client
+            app.state.live_order_service = DemoOrderService(client=live_client, risk_ledger=app.state.live_risk_ledger)
+
+            async def process_live_private_order_event(event: dict):
+                return await app.state.live_order_service.process_private_order_event(event)
+
+            async def handle_live_private_stream_disconnect():
+                try:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_USER_STREAM_DISCONNECTED")
+                except Exception:
+                    logger.exception("Could not persist Live private-stream disconnect halt")
+
+            app.state.live_user_data_monitor = BinanceLiveUserDataMonitor(
+                client=live_client, on_event=process_live_private_order_event,
+                on_disconnect=handle_live_private_stream_disconnect,
+            )
+    except Exception as exc:
+        app.state.live_credentials_configured = False
+        app.state.live_server_execution_enabled = False
+        app.state.live_order_service = None
+        app.state.live_binance_client = None
+        app.state.live_risk_reconciliation = {"attempted":False,"complete":False,"reason":type(exc).__name__}
+        logger.warning("Live Binance client unavailable; Live remains blocked: %s", type(exc).__name__)
+
+
     # Historical breach resolution remains available through its authenticated,
     # explicit operator endpoint; it is not part of startup reconciliation.
 
@@ -535,6 +598,13 @@ async def lifespan(app: FastAPI):
         }
 
     runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot); app.state.autonomous_paper_runtime=runtime
+    runtime.live_risk_ledger = app.state.live_risk_ledger
+    runtime.live_risk_storage_ready = app.state.live_risk_storage_ready
+    runtime.live_risk_engine = app.state.live_risk_management_engine
+    runtime.live_execution_server_enabled = app.state.live_server_execution_enabled
+    runtime.live_risk_reconciliation = app.state.live_risk_reconciliation
+    runtime.live_user_stream_monitor = app.state.live_user_data_monitor
+    runtime.live_execution_router_ready = False
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
