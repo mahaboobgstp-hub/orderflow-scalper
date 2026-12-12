@@ -1,143 +1,106 @@
-# Binance Futures Demo / Live Environment Architecture
+# Binance USDⓈ-M Futures Live Environment
 
-## Decision
+**Status:** Development branch only. Live execution is not certified, not armed, and not deployed.
 
-OrderFlow Scalper will use one shared strategy and trading application with two
-explicitly isolated Binance USDⓈ-M Futures execution environments:
+## 1. Required operating model
 
-- `BINANCE_FUTURES_DEMO`
-- `BINANCE_FUTURES_LIVE`
+- Keep one shared scanner, nine-layer decision engine, strategy configuration and risk policy.
+- Select the Binance Futures environment only through backend operator configuration.
+- Keep Demo and Live REST endpoints, public market-data feeds, private user streams, credentials, risk ledgers, audit trails and persistent kill switches isolated.
+- Never send Live credentials to the frontend or commit them to GitHub.
+- Do not enable withdrawals on the Live API key.
+- Do not place a Live order until the router is certified, the read-only account preflight passes, private-stream reconciliation is complete, and the operator explicitly arms Live.
 
-The nine-layer decision engine, scanner, filters, sizing logic, risk rules,
-order lifecycle coordinator, reservation/reconciliation algorithms and UI
-remain shared. Only the exchange adapter, credentials, account snapshots,
-private user stream, execution gates and durable execution records are
-environment-specific.
+## 2. Official endpoint pairs
 
-## Render constraint
+| Environment | REST | Public WebSocket |
+|---|---|---|
+| Demo | `https://demo-fapi.binance.com` | `wss://demo-fstream.binance.com` |
+| Live | `https://fapi.binance.com` | `wss://fstream.binance.com` |
 
-Do not create a third Render service/environment and do not delete or repurpose
-`orderflow-scalper-stage2-test`. Keep the existing production service and Stage
-2 service. Both Demo and Live configurations will be hosted by the existing
-production backend service, selected by a persisted operator preference and
-validated by a backend-owned environment router.
+The Live private user stream is restricted to `wss://fstream.binance.com/ws/{listenKey}`. Endpoint validation rejects mismatched Demo/Live pairs and unexpected hosts.
 
-Stage 2 remains the isolated regression environment. It must not be used as a
-Live trading environment.
+## 3. Server-side configuration
 
-## Mandatory isolation boundaries
+Configure secrets only in Render environment variables.
 
-1. Live and Demo credentials are separate; no fallback from one to the other.
-2. API endpoints are fixed to the official Demo and Live USDⓈ-M Futures hosts.
-3. Each environment has its own private user-data stream and client instance.
-4. Every order, fill, position, protection, reservation and audit record is
-   tagged with its execution environment.
-5. Live risk state and reservations must be isolated from Demo risk state.
-   The Live ledger must not read, mutate, reconcile or clear Demo reservations,
-   kill switches, cooldowns or historical incidents.
-6. Changing the selected environment is rejected while the currently selected
-   environment has unresolved reservations, open positions, or active orders.
-7. The backend is authoritative. A frontend dropdown cannot select an
-   execution destination by itself.
-8. Live order execution remains disabled unless a separate server-side
-   `BINANCE_LIVE_EXECUTION_ENABLED=true` flag, valid Live credentials,
-   successful read-only account/position/order preflight, and an explicit
-   operator Live arming action are all present.
-9. Missing credentials, connectivity, account permissions, database state,
-   reconciliation or protective-order verification fail closed. Never silently
-   fall back to Demo, Paper or Live.
-10. Existing Demo routes, defaults, behavior and credentials remain unchanged
-    throughout the rollout.
+| Variable | Default | Purpose |
+|---|---|---|
+| `BINANCE_LIVE_API_KEY` | empty | Dedicated Live USDⓈ-M Futures key |
+| `BINANCE_LIVE_API_SECRET` | empty | Live API secret |
+| `BINANCE_LIVE_BASE_URL` | `https://fapi.binance.com` | Strictly validated Live REST host |
+| `BINANCE_LIVE_EXECUTION_ENABLED` | `false` | Server-side request to permit new Live entries |
+| `BINANCE_LIVE_ROUTER_CERTIFIED` | `false` | Independent code-certification gate |
 
-## Render configuration
+The Live client permits new market entries and leverage changes only when both server flags are true. Protective-order placement, verified cancellation and reduce-only closes remain available as safety actions after new entries are disabled. A persistent Live kill switch and an explicit arm action are additional independent gates.
 
-The existing production Render service will eventually hold both sets of
-secrets as separate environment variables:
+## 4. Database isolation verified read-only
 
-- Demo: `BINANCE_DEMO_API_KEY`, `BINANCE_DEMO_API_SECRET`,
-  `BINANCE_DEMO_BASE_URL`, `DEMO_EXECUTION_ENABLED`
-- Live: `BINANCE_LIVE_API_KEY`, `BINANCE_LIVE_API_SECRET`,
-  `BINANCE_LIVE_BASE_URL`, `BINANCE_LIVE_EXECUTION_ENABLED`
+The existing Supabase project already contains the Live isolation schema. No new migration was applied during this work.
 
-The Live execution flag must remain false until all code, tests, account
-eligibility, connectivity and operational safeguards are certified. Never put
-credentials in source control, frontend bundles, database operator config,
-logs, or API responses.
+| Actual database check | Observed |
+|---|---:|
+| Live risk-ledger tables | 10 |
+| Live trade-audit table | 1 |
+| Live risk functions | 11 |
+| Live risk-table RLS | Enabled on all 10 |
+| Live trade-audit RLS | Enabled |
+| Anonymous/authenticated table access | No grants observed on checked Live tables |
+| Service-role access | Present for required Live tables/functions |
+| Live risk-ledger foreign keys | 8, all target Live-prefixed objects |
+| Live reservations at inspection | 0 |
+| Demo reservations at inspection | 75 |
+| Live control-state row | 1, persistent halt active |
 
-## Durable data
+The Live control-state reason observed was `LIVE_NOT_ARMED`. The `live_trade_audit.idempotency_key` has a unique constraint. Runtime access uses `PostgresRiskLedger(schema="public", object_prefix="live_")`, which prefixes both table and RPC paths.
 
-Do not reuse the Demo singleton kill switch or Demo reservation namespace for
-Live. Before enabling Live, add an environment-aware risk ledger with separate
-risk-control state, reservations, protective-order records, breach history,
-cooldowns and reconciliation state. Prefer a dedicated schema or a proven
-environment-keyed RPC/table design with database constraints preventing
-cross-environment allocation. Migration and rollback must preserve all existing
-Demo rows and grants.
+## 5. Backend integration
 
-## Delivery sequence
+The current development branch contains:
 
-1. Environment config and strict endpoint/credential isolation.
-2. Shared client abstraction with a backward-compatible Demo adapter and a
-   separately instantiated Live adapter.
-3. Separate environment-scoped durable risk ledgers and migrations.
-4. Backend environment router for manual and autonomous execution.
-5. Independent private streams, startup recovery and reconciliation.
-6. Control-panel selector, readiness status and explicit Live arming.
-7. Unit, integration, migration, isolation, failure-recovery and Stage 2 tests.
-8. Read-only Live connectivity and account eligibility checks.
-9. Controlled operational certification. No production deployment or real
-   order submission before all gates pass.
+- Separate Live environment configuration and a Live REST adapter.
+- A private wrapper around the shared Binance client; API key/secret values are redacted from adapter attribute access.
+- A Live-prefixed Postgres risk ledger and Live trade-audit writer.
+- Separate Live risk engine and order-service instance.
+- Environment-aware manual and autonomous execution coordinators.
+- Live-specific runtime readiness blockers.
+- Dynamic feeder/scanner switching between Demo and Live.
+- A market-data cache reset before environment changes, preventing Demo order books/trades from contaminating Live decisions.
+- An environment-switch guard requiring both accounts to have no open positions, no standard/Algo open orders and no active reservations.
+- A read-only Live account preflight endpoint.
+- An explicit Live reconcile/connect workflow. It reconciles first, then starts the private stream; it does not submit orders.
+- Private order/account/Algo events trigger Live reservation reconciliation. A stream disconnect or incomplete reconciliation persists a Live-only halt.
+- Explicit Live arm/disarm endpoints. Arming requires the selected Live environment, both server flags, certified router, successful read-only preflight, connected private stream, completed reconciliation, one-way mode, flat positions, no open orders and terminal reservations.
+- A shared manual route and autonomous callback, both blocked until all Live gates pass.
 
-## Current implementation checkpoint
+## 6. Current safety state
 
-Implemented in the feature branch:
+| Gate | Current state |
+|---|---|
+| Live router certification | **Not certified** — runtime flag remains false |
+| Server new-entry flag | Defaults false |
+| Router certification environment flag | Defaults false |
+| Live persistent kill switch | Active; `LIVE_NOT_ARMED` |
+| Live credentials | Must be verified in Render; never enter them in chat |
+| Read-only account preflight | Pending actual Live credentials |
+| Private stream | Created only after explicit connect and successful reconciliation |
+| Live account reconciliation | Pending actual account verification |
+| Live manual/autonomous entry | Blocked |
+| Live deployment | Not performed |
+| Live order submission | None performed by this development |
 
-- `binance_environment.py`: strict official endpoint validation, separate
-  credentials and disabled-by-default execution flags.
-- `binance_live_client.py`: a Live adapter reusing the shared REST/signing
-  implementation, preserving the shared order-service exception contracts.
-- `binance_user_data_monitor.py`: environment-specific private stream hosts;
-  Demo defaults are preserved and Live uses its own listen-key stream.
-- `PostgresRiskLedger`: explicit schema and safe object-prefix routing. Demo
-  paths remain unprefixed; Live uses `live_`-prefixed tables and RPCs.
-- Live database migrations create ten isolated Live risk tables and eleven
-  Live functions, with their own foreign keys, triggers, kill switch, and
-  cooldown state. No Demo reservation data is copied.
-- The Live ledger starts halted with `LIVE_NOT_ARMED`. Live tables have RLS
-  enabled and are accessible only to `service_role`; Live RPCs are similarly
-  restricted.
-- Backend startup initializes the Live ledger and, only when separate Live
-  credentials are present, the Live order-service coordinator and private
-  stream. A read-only environment readiness endpoint reports status without
-  returning credentials.
-- The shared market scanner and order-book feeder now accept only the exact
-  Demo or Live public Futures endpoints. The feeder can restart the same
-  subscriptions on an environment switch; it does not duplicate the scanner
-  or decision engine.
-- The autonomous runtime has environment-specific account snapshot providers,
-  callbacks, risk-ledger readiness and independent Live readiness blockers.
-  Its shared callback selects the Live or Demo service, risk engine, audit
-  writer and execution-mode label from the selected environment.
-- A shared manual execution coordinator is available at
-  `POST /api/execution/manual`; the legacy
-  `POST /api/demo/manual-execution` remains Demo-only. Live requests require
-  explicit Live confirmation, the Live server flag, a connected Live private
-  stream, completed reconciliation, a cleared Live kill switch and the
-  certified router gate.
-- Operator configuration now carries an explicit environment field and
-  defaults/migrates to Demo. Attempts to select Live are rejected until the
-  runtime reports the complete Live execution router certified.
+The read-only preflight cannot verify API-key withdrawal permission. Confirm in Binance API-key settings that withdrawals are disabled.
 
-Database verification confirmed all Live foreign keys point only to Live
-tables, all Live functions reference only Live-prefixed risk objects, and Demo
-reservation count remained unchanged. Transactional tests verified the Live
-reservation/fill lifecycle without leaving test rows behind.
+## 7. Remaining certification gates
 
-**Live order routing is not yet enabled.** The remaining work is the safe environment-switch preflight
-(flat positions, no active orders or reservations in either environment),
-full operator-config persistence/restart tests, Control Panel dropdown and
-readiness display, explicit Live arming, account/permission preflight, and
-end-to-end certification. Although the generic backend manual and autonomous
-coordinators are now prepared, the router readiness flag deliberately remains
-false until those final gates pass. Until then, Live orders are blocked and
-Demo remains the only operational order route.
+1. Run current-head backend compile/tests and frontend build; resolve every failure.
+2. Verify the Live REST client against Binance Live using read-only account, position-mode, positions, standard open-orders and Algo open-orders calls.
+3. Verify private listen-key creation, keepalive, reconnect, expiration and event dispatch.
+4. Test restart recovery with active, partially filled, closed, cancelled and expired reservations.
+5. Test duplicate, delayed and out-of-order order/fill events; ensure idempotent exit allocation and risk rebasing.
+6. Verify actual Live protective SL/TP orders on Binance after a controlled, separately authorized test fill.
+7. Verify emergency reduce-only close, protective-order failure handling, persistent halt behavior and recovery.
+8. Complete independent Live/Demo ledger, credentials, market-data and kill-switch isolation tests.
+9. Review certification evidence before changing the router certification flag or enabling Live deployment.
+
+**No Live deployment, Live order, kill-switch reset, migration or credential change is authorized by this document.**
