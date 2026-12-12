@@ -866,6 +866,10 @@ class ManualDemoExecutionBatchRequest(BaseModel):
 class Phase6DemoCloseRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
     close_client_order_id: str | None = Field(default=None, min_length=1, max_length=36)
+    confirm_live: bool = False
+
+class LiveArmRequest(BaseModel):
+    confirm_live: bool = False
 
 class DemoRiskKillSwitchRequest(BaseModel):
     active:bool
