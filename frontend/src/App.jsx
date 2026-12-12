@@ -394,7 +394,7 @@ export default function App() {
   const closed = demoAccount?.closed_trades || history?.closed_trades || [];
   const totalPnl = Number(demoAccount?.realized_pnl || 0) + Number(demoAccount?.unrealized_pnl || 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
-  const demoStreamRows = Object.values(marketObs?.primary_binance_demo_stream?.symbol_status || {});
+  const demoStreamRows = Object.values(marketObs?.primary_binance_stream?.symbol_status||marketObs?.primary_binance_demo_stream?.symbol_status || {});
   const isLiveFeed = demoStreamRows.some(x=>x.connected && x.synchronized && !x.stale && x.book_valid);
   const opportunities = scanner?.markets || scanner?.coins || scanner?.results || scanner?.data || [];
   const displayEvents = useMemo(()=>events.slice(0,60),[events]);
@@ -491,7 +491,7 @@ export default function App() {
     const unified=payload.unified_market_data||{};
     const books=unified.books||{};
     const bookSymbols=Object.keys(books).filter(key=>key.startsWith("binance:")).map(key=>key.split(":")[1]).sort();
-    const primary=payload.primary_binance_demo_stream||{};
+    const primary=payload.primary_binance_stream||payload.primary_binance_demo_stream||{};
     const primarySymbols=Object.values(primary.symbol_status||{});
     const healthyPrimary=primarySymbols.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid);
     const stalePrimary=primarySymbols.filter(x=>x.stale||!x.connected||!x.synchronized);
@@ -503,7 +503,7 @@ export default function App() {
     return <>{header("Live Market & Feed Monitor","Read-only diagnostics: feed connectivity, freshness, book sync and integrity")}
       <div className="stats-grid">
         {stat("Healthy Binance Demo Feeds",healthyPrimary.length,"Connected, synchronized and fresh symbol streams")}
-        {stat("Synchronized Demo Books",healthyPrimary.length,"Fresh validated Binance Demo order books")}
+        {stat("Synchronized Binance Books",healthyPrimary.length,"Fresh validated Binance order books")}
         {stat("Unified Books",summary.unified_book_count??0,"Book entries currently tracked")}
         {stat("Unhealthy Demo Streams",stalePrimary.length,"Disconnected, stale or unsynchronized symbols")}
         {stat("Active Order Books",bookSymbols.length,"All active Binance symbols · no 20-symbol cap")}
@@ -512,7 +512,7 @@ export default function App() {
       <div className="panel"><div className="panel-title"><h2>Safety & Runtime Boundary</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
         <div className="list-row"><b>Market data mode</b><span>BINANCE FUTURES DEMO · PUBLIC MARKET DATA</span></div>
         <div className="list-row"><b>Real exchange execution</b><span className="negative">Disabled</span></div>
-        <div className="list-row"><b>Binance Demo stream health</b><span>{healthyPrimary.length}/{primarySymbols.length} SYMBOLS HEALTHY</span></div>
+        <div className="list-row"><b>Binance stream health</b><span>{healthyPrimary.length}/{primarySymbols.length} SYMBOLS HEALTHY</span></div>
         <div className="list-row"><b>Subscription architecture</b><span>{primary.subscription_architecture||"BINANCE DEMO" } · {primary.websocket_group_count??0} combined connections</span></div>
         <div className="list-row"><b>Binance demo last update ID</b><span>{primarySymbols.reduce((n,x)=>n+(x.last_update_id?1:0),0)} symbols with update IDs</span></div>
         <div className="list-row"><b>Primary stream freshness</b><span className={"status-chip "+(primaryStale?"bad":"good")}>{primaryStale?"DEGRADED / STALE":"ALL ACTIVE STREAMS FRESH"} · oldest book {oldestBookAge==null?"--":oldestBookAge+"s"}</span></div>
@@ -564,7 +564,7 @@ export default function App() {
           </select></label>
           <button className="btn secondary" onClick={()=>refreshLiquidity(bookSymbols.includes(imbalanceSymbol)?imbalanceSymbol:(bookSymbols[0]||imbalanceSymbol))} disabled={liquidityLoading||!connected}>{liquidityLoading?"Analyzing…":"Analyze / Refresh"}</button>
         </div>
-        {liquidityError?<div className="notice warning">{liquidityError}</div>:!liquidityAnalysis?<div className="empty-state">Waiting for a synchronized Binance Demo order book and recent trade tape.</div>:<>
+        {liquidityError?<div className="notice warning">{liquidityError}</div>:!liquidityAnalysis?<div className="empty-state">Waiting for a synchronized Binance order book and recent trade tape.</div>:<>
           <div className="stats-grid">
             {stat("Layer 3 Score",layer3.available?(layer3.score??0):"--","Directional evidence · -100 to +100",layer3.direction==="BUY"?"positive":layer3.direction==="SELL"?"negative":"")}
             {stat("Direction",layer3.available?(layer3.direction||"NEUTRAL"):"UNAVAILABLE","Breakout classification")}
@@ -781,8 +781,8 @@ export default function App() {
       <div className="panel"><div className="panel-title"><h2>Risk & Position Limits</h2><span className="subtle">Range-validated by backend</span></div><div className="settings-grid">{CONFIG_FIELDS.map(([key,label,min,max,step])=><label key={key}>{label}<input type="number" min={min} max={max} step={step} value={cfg[key]??""} onChange={e=>setConfigDraft(prev=>({...prev,[key]:Number(e.target.value)}))}/></label>)}</div><div className="toggle-grid"><label className="toggle-row"><span>Apply single-position notional limit to automatic entries</span><input type="checkbox" checked={cfg.enforce_single_position_notional===true} onChange={e=>setConfigDraft(prev=>({...prev,enforce_single_position_notional:e.target.checked}))}/></label><label className="toggle-row"><span>Apply total account-exposure limit to automatic entries</span><input type="checkbox" checked={cfg.enforce_total_exposure===true} onChange={e=>setConfigDraft(prev=>({...prev,enforce_total_exposure:e.target.checked}))}/></label></div><p className="subtle">These optional caps apply to automatic Binance Demo entries only when checked. Both default to unchecked. Per-trade loss sizing, daily loss, aggregate stop-risk, available margin, exchange filters, leverage limits and mandatory SL/TP protection remain active regardless.</p><div className="toggle-grid">{["trailing_stop_enabled","trailing_take_profit_enabled","break_even_enabled"].map(k=><label className="toggle-row" key={k}><span>{k.replaceAll("_"," ")}</span><input type="checkbox" checked={Boolean(cfg[k])} onChange={e=>setConfigDraft(prev=>({...prev,[k]:e.target.checked}))}/></label>)}</div><button className="btn primary wide" onClick={saveConfig} disabled={busy||!connected}>Save Risk & Management Settings</button><p className="subtle">Risk checks use the authenticated Binance Demo wallet, live Demo positions and durable PostgreSQL risk ledger. If Demo account or ledger data is unavailable, new entries are blocked.</p></div>
       <div className="panel"><h2>Market Data Source</h2>
         <div className="list-row"><b>Supported venue</b><span>BINANCE FUTURES DEMO ONLY</span></div>
-        <div className="list-row"><b>Combined stream groups</b><span>{marketObs?.primary_binance_demo_stream?.websocket_group_count??0}</span></div>
-        <div className="list-row"><b>Qualified symbols subscribed</b><span>{marketObs?.primary_binance_demo_stream?.active_symbols?.length??0}</span></div>
+        <div className="list-row"><b>Combined stream groups</b><span>{marketObs?.primary_binance_stream?.websocket_group_count??marketObs?.primary_binance_demo_stream?.websocket_group_count??0}</span></div>
+        <div className="list-row"><b>Qualified symbols subscribed</b><span>{marketObs?.primary_binance_stream?.active_symbols?.length??marketObs?.primary_binance_demo_stream?.active_symbols?.length??0}</span></div>
         <div className="list-row"><b>Healthy synchronized books</b><span>{marketObs?.summary?.healthy_feed_count??0}</span></div>
         <p className="subtle">Live Binance, Bybit and Delta market-data adapters are disabled. The operator cannot select another exchange source.</p>
       </div>
