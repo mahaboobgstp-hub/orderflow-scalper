@@ -40,8 +40,8 @@ def test_live_adapter_injects_only_live_endpoint_and_credentials():
     client = BinanceLiveClient(config=live_config(), client_factory=FakeSharedClient)
 
     assert client.base_url == "https://fapi.binance.com"
-    assert client.api_key == "live-key"
-    assert client.api_secret == "live-secret"
+    assert client.api_key == "CONFIGURED"
+    assert client.api_secret == "CONFIGURED"
     assert client.environment is BinanceExecutionEnvironment.LIVE
     assert client.execution_enabled is False
 
