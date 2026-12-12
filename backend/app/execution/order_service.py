@@ -498,7 +498,7 @@ class DemoOrderService:
                 str(row.get("exchange_order_id") or "") == str(order_id)
                 or (client_order_id and str(row.get("client_order_id") or "") == client_order_id)
             )
-            and str(row.get("execution_mode") or "").upper() == "MANUAL_DEMO"
+            and str(row.get("execution_mode") or "").upper() in {"MANUAL_DEMO", "MANUAL_LIVE"}
         ]
         if not matches:
             return {"status": "IGNORED", "reason": "NO_MATCHING_MANUAL_DEMO_ENTRY"}
@@ -1621,6 +1621,7 @@ class DemoOrderService:
             row for row in reservations
             if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
         ]
+        autonomous_reservations = autonomous_reservation_rows
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
             # Manual-only reservations remain isolated: missing credentials make
             # those individual orders unresolved, but must not trip the global
