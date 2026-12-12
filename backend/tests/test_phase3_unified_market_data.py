@@ -169,6 +169,9 @@ def test_bootstrap_batches_are_sorted_unique_and_bounded():
     assert list(MultiSymbolOrderBookFeeder._bootstrap_batches(symbols, batch_size=2)) == [
         ["BTCUSDT", "ETHUSDT"], ["SOLUSDT", "XRPUSDT"]
     ]
+    assert list(MultiSymbolOrderBookFeeder._bootstrap_batches(symbols)) == [
+        ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"]
+    ]
 
 
 def test_set_symbols_preserves_full_742_symbol_universe_and_queues_membership_delta():
