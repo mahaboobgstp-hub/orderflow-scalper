@@ -2012,6 +2012,122 @@ async def phase6_demo_positions(x_control_token: str | None = Header(default=Non
     except (BinanceDemoError, Exception) as exc:
         raise HTTPException(status_code=502, detail=f"Binance Futures Demo position read failed: {type(exc).__name__}") from exc
 
+@app.get("/api/execution/positions")
+async def selected_execution_positions(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    is_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+    selected = "LIVE" if is_live else "DEMO"
+    service = getattr(app.state, "live_order_service" if is_live else "demo_order_service", None)
+    ledger = getattr(app.state, "live_risk_ledger" if is_live else "demo_risk_ledger", None)
+    storage_ready = getattr(app.state, "live_risk_storage_ready" if is_live else "demo_risk_storage_ready", False)
+    if not storage_ready or service is None or ledger is None:
+        raise HTTPException(status_code=503, detail=f"Selected Binance {selected} account or risk ledger is unavailable.")
+    try:
+        account, rows = await asyncio.gather(service.client.get_account(), service.client.get_position_risk())
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise RuntimeError("Malformed Binance position response.")
+        positions = []
+        for row in rows:
+            amount = float(row.get("positionAmt", 0))
+            if not math.isfinite(amount):
+                raise RuntimeError("Non-finite Binance position amount.")
+            if abs(amount) > 1e-12:
+                positions.append(row)
+        ledger_state = await asyncio.to_thread(ledger.status)
+        return {
+            "mode": "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY",
+            "account": {
+                "total_wallet_balance": account.get("totalWalletBalance"),
+                "available_balance": account.get("availableBalance"),
+                "total_unrealized_profit": account.get("totalUnrealizedProfit"),
+            },
+            "positions": positions,
+            "position_count": len(positions),
+            "closed_trades": ledger_state.get("closed_trades", []) if isinstance(ledger_state, dict) else [],
+            "live_execution_enabled": bool(is_live and app.state.live_server_execution_enabled),
+            "observed_at_ms": int(time.time() * 1000),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Binance Futures {selected} position read failed: {type(exc).__name__}") from exc
+
+
+@app.post("/api/execution/close-position")
+async def close_selected_execution_position(request: Phase6DemoCloseRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    is_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+    selected = "LIVE" if is_live else "DEMO"
+    service = getattr(app.state, "live_order_service" if is_live else "demo_order_service", None)
+    ledger = getattr(app.state, "live_risk_ledger" if is_live else "demo_risk_ledger", None)
+    storage_ready = getattr(app.state, "live_risk_storage_ready" if is_live else "demo_risk_storage_ready", False)
+    if not storage_ready or service is None or ledger is None:
+        raise HTTPException(status_code=423, detail=f"Verified isolated Binance {selected} risk ledger and client are required.")
+    if is_live:
+        if request.confirm_live is not True:
+            raise HTTPException(status_code=422, detail="Explicit Live close confirmation is required.")
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        monitor = getattr(app.state, "live_user_data_monitor", None)
+        reconciliation = getattr(app.state, "live_risk_reconciliation", {}) or {}
+        if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+            raise HTTPException(status_code=423, detail="Live close route is not certified.")
+        if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
+            raise HTTPException(status_code=423, detail="Live private stream and reconciliation are not verified.")
+    close_id = request.close_client_order_id or ("close_" + hashlib.sha256(request.idempotency_key.encode()).hexdigest()[:24])
+    try:
+        # A persistent entry halt does not block a verified protective exit.
+        return await service.close_protected_demo_position(request.idempotency_key, close_client_order_id=close_id)
+    except OrderRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        try:
+            ledger.set_kill_switch(True, f"{selected}_POSITION_CLOSE_FAILURE")
+        except Exception:
+            pass
+        logger.exception("Binance %s protected position closure failed", selected)
+        raise HTTPException(status_code=503, detail=f"Protected Binance {selected} close failed; durable safety halt requested.") from exc
+
+
+@app.get("/api/execution/risk-ledger/status")
+async def selected_execution_risk_ledger_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    is_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+    ledger = getattr(app.state, "live_risk_ledger" if is_live else "demo_risk_ledger", None)
+    if ledger is None:
+        raise HTTPException(status_code=503, detail="Selected environment risk ledger unavailable.")
+    try:
+        return await asyncio.to_thread(ledger.status)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Selected environment risk ledger unavailable.") from exc
+
+
+@app.post("/api/execution/risk-ledger/reconcile")
+async def reconcile_selected_execution_risk_ledger(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    is_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+    selected = "LIVE" if is_live else "DEMO"
+    service = getattr(app.state, "live_order_service" if is_live else "demo_order_service", None)
+    ledger = getattr(app.state, "live_risk_ledger" if is_live else "demo_risk_ledger", None)
+    storage_ready = getattr(app.state, "live_risk_storage_ready" if is_live else "demo_risk_storage_ready", False)
+    if not storage_ready or service is None or ledger is None:
+        raise HTTPException(status_code=423, detail=f"Verified Binance {selected} client and risk ledger are required.")
+    try:
+        result = await service.reconcile_persisted_state()
+        if is_live:
+            app.state.live_risk_reconciliation = result
+            runtime = getattr(app.state, "autonomous_paper_runtime", None)
+            if runtime is not None:
+                runtime.live_risk_reconciliation = result
+        return {**result, "kill_switch_reset_performed": False, "execution_enabled": False,
+                "mode": "BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY"}
+    except Exception as exc:
+        try:
+            ledger.set_kill_switch(True, f"{selected}_RECONCILIATION_FAILED")
+        except Exception:
+            pass
+        raise HTTPException(status_code=503, detail=f"Binance {selected} reconciliation failed; execution remains halted.") from exc
+
+
 @app.post("/api/phase6-demo/execute-candidate")
 async def execute_phase6_demo_candidate(request: Phase6DemoExecutionRequest, x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
