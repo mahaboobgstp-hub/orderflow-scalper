@@ -102,9 +102,9 @@ class BinanceDemoClient:
                 response = await asyncio.wait_for(
                     client.get(f"{self.base_url}/fapi/v1/time"), timeout=8.0
                 )
-                    response.raise_for_status()
-                    payload = response.json()
-                    finished_ms = time.time() * 1000
+                response.raise_for_status()
+                payload = response.json()
+                finished_ms = time.time() * 1000
             except (httpx.HTTPError, httpx.TimeoutException, httpx.RequestError, ValueError) as exc:
                 raise BinanceDemoError(
                     f"Binance Demo server-time synchronization failed: {type(exc).__name__}."
