@@ -350,6 +350,20 @@ async def set_persistent_kill_switch_enabled(request: KillSwitchEnableRequest, x
     engine = getattr(runtime, "risk_engine", None)
     if engine is not None:
         engine.set_kill_switch(False, "PERSISTENT_KILL_SWITCH_CONTROLLED_BY_OPERATOR")
+    # Clear the legacy persisted mirror as well, so re-enabling the master
+    # switch later cannot resurrect an old paper halt after a process restart.
+    repository = getattr(runtime, "repository", None)
+    if repository is not None and hasattr(repository, "engine_state"):
+        try:
+            mirrored = await repository.engine_state(
+                status=str(runtime.status().get("state", "STOPPED")).lower(),
+                execution_enabled=False,
+                state={"risk_kill_switch": {"active": False, "reason": None}},
+            )
+        except Exception:
+            mirrored = False
+        if not mirrored:
+            raise HTTPException(status_code=503, detail="The persistent toggle was saved, but the legacy in-memory halt mirror could not be cleared durably.")
     _event("persistent_demo_kill_switch_enabled" if request.enabled else "persistent_demo_kill_switch_disabled",
            {"enabled": bool(request.enabled), "ledger": result})
     return {"updated": True, "persisted": True, "enabled": bool(result.get("enabled", request.enabled)),
@@ -368,12 +382,17 @@ async def activate_risk_kill_switch(x_control_token: str | None = Header(default
     if engine is None:
         raise HTTPException(status_code=503, detail="Risk engine is not connected.")
 
-    # Activate in memory first so a storage outage cannot leave entries enabled.
-    result = engine.set_kill_switch(True, "OPERATOR_CONTROL_PANEL_PERSISTENT_HALT")
     demo_ledger = getattr(runtime, "demo_risk_ledger", None)
     if demo_ledger is None or getattr(runtime, "demo_risk_storage_ready", False) is not True:
-        raise HTTPException(status_code=503, detail="Verified PostgreSQL Demo risk storage is unavailable; halt is active in memory but persistence could not be confirmed.")
+        raise HTTPException(status_code=503, detail="Verified PostgreSQL Demo risk storage is unavailable; halt was not changed.")
     try:
+        switch_status = demo_ledger.kill_switch_status() if callable(getattr(demo_ledger, "kill_switch_status", None)) else {"enabled": True}
+        if switch_status.get("enabled", True) is False:
+            result = engine.set_kill_switch(False, "PERSISTENT_KILL_SWITCH_DISABLED_BY_OPERATOR")
+            return {"activated": False, "persisted": True, "enabled": False,
+                    "kill_switch": result, "demo_kill_switch": switch_status}
+        # Activate in memory first so a storage outage cannot leave entries enabled.
+        result = engine.set_kill_switch(True, "OPERATOR_CONTROL_PANEL_PERSISTENT_HALT")
         demo_result = demo_ledger.set_kill_switch(True, "OPERATOR_CONTROL_PANEL_PERSISTENT_HALT")
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Could not persist the Demo kill switch; execution remains fail-closed.") from exc
