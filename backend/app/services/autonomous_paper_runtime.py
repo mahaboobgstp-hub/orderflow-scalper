@@ -33,6 +33,8 @@ class AutonomousPaperRuntime:
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
         self._pending_persistence_by_symbol={}
         self._execution_queue=asyncio.Queue(maxsize=100)
+        self._stage4_worker_limit=10
+        self._execution_worker_tasks=[]
         self._execution_worker_task=None
         self._execution_symbols_inflight=set()
         self._persistence_task=None
@@ -228,6 +230,9 @@ class AutonomousPaperRuntime:
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "stage4_queue_depth":self._execution_queue.qsize(),
+            "stage4_queue_capacity":100,
+            "stage4_worker_count":self._stage4_worker_limit,
+            "stage4_active_worker_count":sum(1 for task in self._execution_worker_tasks if not task.done()),
             "stage4_symbols_inflight":sorted(self._execution_symbols_inflight),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
@@ -293,7 +298,7 @@ class AutonomousPaperRuntime:
         self._running=True; self._paused=False; self._started_at=time.time()
         self._stage_task=asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task=asyncio.create_task(self._stage3_event_loop())
-        self._execution_worker_task=asyncio.create_task(self._execution_worker())
+        self._start_stage4_workers()
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
         """Return durable operator session intent; never persist monotonic clock values."""
@@ -339,15 +344,23 @@ class AutonomousPaperRuntime:
         self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
-        self._execution_worker_task = asyncio.create_task(self._execution_worker())
+        self._start_stage4_workers()
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
         return True
 
 
 
-    async def _execution_worker(self):
-        """Stage 4 worker: consume qualified signals independently of Stage 3 evaluation."""
+    def _start_stage4_workers(self):
+        """Start ten Stage 4 consumers against the bounded 100-item queue."""
+        self._execution_worker_tasks = [
+            asyncio.create_task(self._execution_worker(worker_id), name=f"stage4-execution-{worker_id + 1}")
+            for worker_id in range(self._stage4_worker_limit)
+        ]
+        self._execution_worker_task = self._execution_worker_tasks[0] if self._execution_worker_tasks else None
+
+    async def _execution_worker(self, worker_id=0):
+        """One of ten Stage 4 consumers; candidates retain their absolute expiry."""
         while self._running:
             item = await self._execution_queue.get()
             symbol = item["symbol"]
@@ -355,7 +368,12 @@ class AutonomousPaperRuntime:
             try:
                 if not self._running:
                     continue
-                execution = await self.demo_execution_callback(item["candidate"], self.config)
+                candidate = item["candidate"]
+                expires_at_ms = candidate.get("expires_at_ms")
+                if not isinstance(expires_at_ms, (int, float)) or int(time.time() * 1000) >= int(expires_at_ms):
+                    result["demo_execution"] = {"status": "EXPIRED_BEFORE_DISPATCH", "reason": "Candidate validity elapsed before a Stage 4 worker could begin"}
+                    continue
+                execution = await self.demo_execution_callback(candidate, self.config)
                 result["demo_execution"] = execution if isinstance(execution, dict) else {
                     "status": "ERROR", "reason": "Execution coordinator returned an invalid response"
                 }
@@ -750,8 +768,9 @@ class AutonomousPaperRuntime:
         self._running=False; self._paused=False
         self._run_deadline_monotonic=None; self._run_expires_at=None
         self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
-        tasks=[self._task,self._stage_task,self._stage3_event_task,self._execution_worker_task]
-        self._task=None; self._stage_task=None; self._stage3_event_task=None; self._execution_worker_task=None
+        tasks=[self._task,self._stage_task,self._stage3_event_task,*self._execution_worker_tasks]
+        self._task=None; self._stage_task=None; self._stage3_event_task=None
+        self._execution_worker_task=None; self._execution_worker_tasks=[]
         for task in tasks:
             if task and task is not asyncio.current_task():
                 task.cancel()
