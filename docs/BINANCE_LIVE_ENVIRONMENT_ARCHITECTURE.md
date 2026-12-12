@@ -69,9 +69,9 @@ The current development branch contains:
 - An environment-switch guard requiring both accounts to have no open positions, no standard/Algo open orders and no active reservations. Persisted Live market-data selection is restored after restart only when the router is certified; the Live kill switch remains active until private-stream reconciliation and explicit arming.
 - A read-only Live account preflight endpoint.
 - An explicit Live reconcile/connect workflow. It reconciles first, then starts the private stream; it does not submit orders.
-- Private order/account/Algo events trigger Live reservation reconciliation. The monitor reconciles on connect/reconnect and after relevant private events. A stream disconnect or incomplete reconciliation persists a Live-only halt.
+- Private order/account/Algo/account-configuration events trigger Live reservation reconciliation. The monitor reconciles on connect/reconnect and after relevant private events. Every Live entry rechecks one-way position mode; an account-mode change or stream disconnect persists a Live-only halt.
 - Explicit Live arm/disarm endpoints. Arming requires the selected Live environment, both server flags, certified router, successful read-only preflight, connected private stream, completed reconciliation, one-way mode, flat positions, no open orders and terminal reservations.
-- A shared manual route and autonomous callback, both blocked until all Live gates pass. The frontend Control, Test Center and Positions views use the selected environment and expose explicit preflight/connect/arm/disarm controls.
+- A shared manual route and autonomous callback, both blocked until all Live gates pass. The frontend Control, Test Center and Positions views use the selected environment, expose explicit preflight/connect/arm/disarm controls, and show protected reservation lots with reduce-only close actions.
 
 ## 6. Current safety state
 
