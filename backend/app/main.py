@@ -457,8 +457,17 @@ async def lifespan(app: FastAPI):
     app.state.paper_state_recovered=recovered
     persisted_halt=persistence_worker.risk_control_state
     if persisted_halt.get("active"):
-        app.state.risk_management_engine.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
-        app.state.demo_risk_ledger.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
+        try:
+            persistent_toggle=app.state.demo_risk_ledger.kill_switch_status()
+            if persistent_toggle.get("enabled",True):
+                app.state.risk_management_engine.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
+                app.state.demo_risk_ledger.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
+            else:
+                app.state.risk_management_engine.set_kill_switch(False,"PERSISTENT_KILL_SWITCH_DISABLED_BY_OPERATOR")
+        except Exception:
+            # If the operator setting cannot be verified, retain the conservative
+            # legacy halt rather than silently clearing an unknown state.
+            app.state.risk_management_engine.set_kill_switch(True,persisted_halt.get("reason") or "PERSISTED_EMERGENCY_HALT")
     set_persistence_enqueue(persistence_worker.enqueue)
     await persistence_worker.start()
     app.state.backtesting_engine=BacktestEngine()
@@ -1604,7 +1613,11 @@ async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3
     try:
         if getattr(app.state,"demo_risk_storage_ready",False):
             kill=app.state.demo_risk_ledger.kill_switch_status()
-            ledger_state={"status":"VERIFIED","kill_switch_active":bool(kill.get("active",True))}
+            ledger_state={"status":"VERIFIED","kill_switch_enabled":bool(kill.get("enabled",True)),
+                          "kill_switch_active":bool(kill.get("active",True)),
+                          "kill_switch_reason":kill.get("reason"),
+                          "cooldown_until_ms":kill.get("cooldown_until_ms"),
+                          "cooldown_remaining_seconds":kill.get("cooldown_remaining_seconds")}
     except Exception:
         ledger_state={"status":"UNAVAILABLE","kill_switch_active":True}
     client=app.state.demo_order_service.client
