@@ -100,5 +100,35 @@ begin
   ) then
     raise exception 'LIVE_RISK_TRIGGER_FUNCTION_ISOLATION_FAILED';
   end if;
+
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_proc p on p.oid=t.tgfoid
+    where t.tgrelid='public.live_execution_risk_closed_trades'::regclass
+      and not t.tgisinternal
+      and p.proname='live_execution_risk_after_close'
+  ) then
+    raise exception 'LIVE_CLOSED_TRADE_TRIGGER_TARGET_INVALID';
+  end if;
+
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_proc p on p.oid=t.tgfoid
+    where t.tgrelid='public.live_execution_risk_control_state'::regclass
+      and not t.tgisinternal
+      and p.proname='live_execution_risk_clear_stale_cooldown_fields'
+  ) then
+    raise exception 'LIVE_CONTROL_STATE_TRIGGER_TARGET_INVALID';
+  end if;
+
+  if not exists (
+    select 1 from pg_trigger t
+    join pg_proc p on p.oid=t.tgfoid
+    where t.tgrelid='public.live_execution_risk_reservations'::regclass
+      and not t.tgisinternal
+      and p.proname='live_execution_risk_after_reservation_update'
+  ) then
+    raise exception 'LIVE_RESERVATION_TRIGGER_TARGET_INVALID';
+  end if;
 end
 $$;
