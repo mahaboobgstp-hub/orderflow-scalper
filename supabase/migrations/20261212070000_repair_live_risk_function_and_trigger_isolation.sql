@@ -29,6 +29,10 @@ begin
 end
 $$;
 
+-- Live reservations must never inherit the cloned Demo execution-mode default.
+alter table public.live_execution_risk_reservations
+  alter column execution_mode set default 'AUTONOMOUS_LIVE';
+
 -- Recreate all three Live ledger triggers so they invoke Live trigger
 -- functions, never the corresponding Demo trigger functions.
 drop trigger if exists execution_risk_closed_trade_halt
@@ -62,6 +66,16 @@ create trigger live_execution_risk_reservation_budget_guard
 -- unprefixed Demo execution_risk_* object.
 do $$
 begin
+  if (
+    select column_default
+    from information_schema.columns
+    where table_schema='public'
+      and table_name='live_execution_risk_reservations'
+      and column_name='execution_mode'
+  ) is distinct from '''AUTONOMOUS_LIVE''::text' then
+    raise exception 'LIVE_EXECUTION_MODE_DEFAULT_IS_NOT_LIVE';
+  end if;
+
   if exists (
     select 1
     from pg_proc p
