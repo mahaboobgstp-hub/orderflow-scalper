@@ -137,6 +137,8 @@ def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
         assert runtime._stage2_last_success_at is not None
         assert runtime._stage2_snapshot["universe_count"] == 10
         assert runtime._stage2_snapshot["symbols"] == ["BTCUSDT", "ETHUSDT"]
+        assert runtime._stage1_universe["candidate_count"] == 2
+        assert runtime._stage1_universe["selected_count"] == 2
 
     run(exercise())
 
