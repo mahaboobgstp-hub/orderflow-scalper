@@ -187,7 +187,7 @@ export default function App() {
       }
       const failed = results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null).filter(Boolean);
       setEvidenceLastUpdated(new Date());
-      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 15 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
+      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 14 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
     } catch (error) {
       setEvidenceLastUpdated(new Date());
       setEvidenceRefreshSummary({ ok: false, message: "Refresh failed: " + (error?.message || "unexpected error"), errors: [error?.message || "Unexpected error"] });
@@ -631,7 +631,7 @@ export default function App() {
         </div>
         <div className="panel"><div className="panel-title"><h2>Backend & Feed</h2><button className="link-button" onClick={()=>setPage("controls")}>Details</button></div>
           <div className="list-row"><div><b>API Health</b><small>Last refresh {timeText(Date.now())}</small></div><span className={connected?"status-chip good":"status-chip bad"}>{connected?"OK":"OFFLINE"}</span></div>
-          <div className="list-row"><div><b>Binance Demo feeds</b><small>{demoStreamRows.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid).length}/{demoStreamRows.length} symbol streams healthy</small></div><span className={"status-chip "+(isLiveFeed?"good":"bad")}>{isLiveFeed?"CONNECTED":"NOT READY"}</span></div>
+          <div className="list-row"><div><b>{selectedLive?"Binance Live feeds":"Binance Demo feeds"}</b><small>{demoStreamRows.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid).length}/{demoStreamRows.length} symbol streams healthy</small></div><span className={"status-chip "+(isLiveFeed?"good":"bad")}>{isLiveFeed?"CONNECTED":"NOT READY"}</span></div>
           <div className="list-row"><div><b>Diagnostics</b><small>Component initialization</small></div><span className="status-chip">{diagnostics?.status || "N/A"}</span></div>
         </div>
       </div>
@@ -737,7 +737,7 @@ export default function App() {
     return <>{header("Watchlist","Symbols the operator has added to the control list")}<div className="panel"><div className="panel-title"><h2>Tracked Symbols</h2><span className="subtle">{list.length} listed</span></div><div className="add-symbol"><input placeholder="Enter symbol e.g. XRPUSDT" value={symbolInput} onChange={e=>setSymbolInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addCoin()}/><button className="btn primary" onClick={addCoin} disabled={busy||!connected}>Add Symbol</button></div>{list.length===0?<div className="empty-state">Watchlist empty.</div>:list.map(s=><div className="list-row" key={s}><div><b>{s}</b><small>Operator watchlist · does not authorize a trade</small></div><button className="btn danger-outline small" onClick={()=>removeCoin(s)} disabled={busy||!connected}>Remove</button></div>)}</div><div className="notice">Watchlist changes currently update the backend control service's in-memory list. Scanner/strategy integration and persistence are not yet connected.</div></>;
   }
   function renderControls() {
-    const cfg=control?.config||configDraft;
+    const cfg=Object.keys(configDraft||{}).length?configDraft:(control?.config||{});
     const riskHalt=control?.runtime?.risk_kill_switch||{};
     const isConsecutiveLossCooldown=riskHalt.reason==="CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED";
     const live=executionEnvironmentStatus?.live||{};
@@ -767,13 +767,13 @@ export default function App() {
           <div className="stat-card"><span>Persistent Live halt</span><strong>{liveKillActive?"ACTIVE":"CLEARED"}</strong></div>
           <div className="stat-card"><span>Live execution</span><strong>{live.execution_armed?"ARMED":"DISARMED"}</strong></div>
         </div>
-        <div className="button-row">
+        <div className="control-buttons">
           <button className="btn secondary" onClick={runLivePreflight} disabled={!connected||!liveCanPreflight||liveActionBusy}>{liveActionBusy?"Working…":"Run read-only preflight"}</button>
           <button className="btn secondary" onClick={connectLivePrivateStream} disabled={!connected||!liveCanConnect||liveActionBusy}>Reconcile & connect private stream</button>
           <button className="btn primary" onClick={armLiveExecution} disabled={!connected||!liveCanArm||liveActionBusy}>Arm Live</button>
           <button className="btn danger" onClick={disarmLiveExecution} disabled={!connected||!live.risk_storage_ready||liveKillActive||liveActionBusy}>Disarm Live</button>
         </div>
-        {liveActionResult&&<pre className="json-block">{JSON.stringify(liveActionResult,null,2)}</pre>}
+        {liveActionResult&&<pre className="diagnostic">{JSON.stringify(liveActionResult,null,2)}</pre>}
         {!executionEnvironmentStatus&&<div className="empty-state">Live environment diagnostics are not available from the current backend deployment.</div>}
       </div>
       <div className="panel"><div className="panel-title"><h2>Risk & Position Limits</h2><span className="subtle">Range-validated by backend</span></div><div className="settings-grid">{CONFIG_FIELDS.map(([key,label,min,max,step])=><label key={key}>{label}<input type="number" min={min} max={max} step={step} value={cfg[key]??""} onChange={e=>setConfigDraft(prev=>({...prev,[key]:Number(e.target.value)}))}/></label>)}</div><div className="toggle-grid"><label className="toggle-row"><span>Apply single-position notional limit to automatic entries</span><input type="checkbox" checked={cfg.enforce_single_position_notional===true} onChange={e=>setConfigDraft(prev=>({...prev,enforce_single_position_notional:e.target.checked}))}/></label><label className="toggle-row"><span>Apply total account-exposure limit to automatic entries</span><input type="checkbox" checked={cfg.enforce_total_exposure===true} onChange={e=>setConfigDraft(prev=>({...prev,enforce_total_exposure:e.target.checked}))}/></label></div><p className="subtle">These optional caps apply to automatic entries in the selected Binance environment when checked. Live execution remains independently gated by its certified risk engine. Per-trade loss sizing, daily loss, aggregate stop-risk, available margin, exchange filters, leverage limits and mandatory SL/TP protection remain active regardless.</p><div className="toggle-grid">{["trailing_stop_enabled","trailing_take_profit_enabled","break_even_enabled"].map(k=><label className="toggle-row" key={k}><span>{k.replaceAll("_"," ")}</span><input type="checkbox" checked={Boolean(cfg[k])} onChange={e=>setConfigDraft(prev=>({...prev,[k]:e.target.checked}))}/></label>)}</div><button className="btn primary wide" onClick={saveConfig} disabled={busy||!connected}>Save Risk & Management Settings</button><p className="subtle">Risk checks use the authenticated Binance Demo wallet, live Demo positions and durable PostgreSQL risk ledger. If Demo account or ledger data is unavailable, new entries are blocked.</p></div>
