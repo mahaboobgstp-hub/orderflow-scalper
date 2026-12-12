@@ -236,7 +236,7 @@ class AutonomousPaperRuntime:
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
             "mode":"BINANCE_FUTURES_LIVE" if selected_live else "BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"market_data_environment":getattr(self.feeder,"environment","DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":live_readiness,"automatic_exchange_order_execution":execution_readiness["enabled"],
             "automatic_demo_execution_blockers":self._automatic_demo_execution_readiness(ledger_status)["blockers"],"automatic_live_execution_blockers":live_readiness["blockers"],
-            "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
+            "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"live_auto_execution_requested":bool(self.config.get("live_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_LIVE"),"live_execution_callback_configured":self.live_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
             "last_scan_started_at":self._scan_started_at,
             "last_scan_age_seconds":max(0.0,time.time()-self._last_scan_time) if self._last_scan_time else None,
@@ -264,7 +264,7 @@ class AutonomousPaperRuntime:
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
             "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
-            "demo_account_risk_provider_configured":self.demo_account_provider is not None,
+            "demo_account_risk_provider_configured":self.demo_account_provider is not None,"live_account_risk_provider_configured":self.live_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "stage4_queue_depth":self._execution_queue.qsize(),
             "stage4_symbols_inflight":sorted(self._execution_symbols_inflight),
@@ -280,7 +280,7 @@ class AutonomousPaperRuntime:
             "risk_kill_switch":ledger_status,
             "demo_trade_performance":trade_performance,
             "global_reconciliation":{"status":"RETIRED"},
-            "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
+            "guardrails":["Demo and Live use separate endpoints, credentials, ledgers and persistent kill switches","Live router certification, read-only account preflight, private stream and reconciliation required","Server Live execution and router-certification flags are independently required","Explicit Live arm confirmation required before any Live entry","Durable risk reservation and exchange-verified SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
     async def switch_market_data_environment(self, environment: str):
         """Switch scanner and dynamic feeder together while the runtime is stopped."""
