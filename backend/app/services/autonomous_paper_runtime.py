@@ -141,7 +141,13 @@ class AutonomousPaperRuntime:
             "active": True, "reason": "DEMO_RISK_LEDGER_UNAVAILABLE", "verified": False
         }
         execution_readiness=self._automatic_demo_execution_readiness(ledger_status)
-        closed_trades = ledger_status.get("closed_trades", []) if isinstance(ledger_status, dict) else []
+        closed_trades = []
+        ledger = getattr(self, "demo_risk_ledger", None)
+        if ledger is not None and hasattr(ledger, "closed_trades_today"):
+            try:
+                closed_trades = ledger.closed_trades_today()
+            except Exception as exc:
+                logger.warning("Demo closed-trade performance query unavailable: %s", type(exc).__name__)
         valid_pnls = []
         for trade in closed_trades if isinstance(closed_trades, list) else []:
             try:
