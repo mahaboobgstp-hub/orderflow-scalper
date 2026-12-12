@@ -841,41 +841,56 @@ async def lifespan(app: FastAPI):
         if app.state.demo_risk_storage_ready and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
             await app.state.binance_user_data_monitor.start()
 
-        # Restore only an unexpired session that the operator explicitly
-        # started. Durable PostgreSQL ledger recovery and market-data startup
-        # remain prerequisites; retired account-wide REST reconciliation is
-        # not part of scanner/runtime restoration.
+        # Restore only an unexpired operator-started session. Demo can restore
+        # after its durable-ledger check; Live waits for the separate account,
+        # private-stream and authoritative-ledger recovery below.
+        app.state.pending_live_runtime_session = None
         app.state.runtime_recovery = {"attempted": False, "restored": False, "reason": "NO_ACTIVE_PERSISTED_SESSION"}
         try:
             saved_session = await repository.load_runtime_session()
             if isinstance(saved_session, dict) and saved_session.get("active") is True:
-                app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "DURABLE_LEDGER_AND_SESSION_VALIDATION"}
-                if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
-                    raise RuntimeError("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
-                # Restore the market/decision runtime independently. Each entry
-                # still passes order-scoped reservation, duplicate, account-risk,
-                # exchange-position and SL/TP protection checks.
-                restored = await runtime.restore_session(saved_session)
-                if restored:
-                    app.state.runtime_recovery = {"attempted": True, "restored": True, "reason": None,
-                        "expires_at": runtime.status().get("run_expires_at")}
-                    await repository.save_runtime_session(runtime.session_snapshot(), status="running")
-                    logger.info("Automatically restored the operator-authorized runtime session after backend restart")
+                session_mode = str(saved_session.get("mode") or "").upper()
+                if session_mode == "BINANCE_FUTURES_LIVE":
+                    app.state.pending_live_runtime_session = saved_session
+                    app.state.runtime_recovery = {
+                        "attempted": True, "restored": False,
+                        "reason": "WAITING_FOR_LIVE_STARTUP_RECOVERY",
+                        "mode": "BINANCE_FUTURES_LIVE",
+                    }
+                elif session_mode == "BINANCE_FUTURES_DEMO_ONLY":
+                    app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "DURABLE_LEDGER_AND_SESSION_VALIDATION"}
+                    if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
+                        raise RuntimeError("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
+                    restored = await runtime.restore_session(saved_session)
+                    if restored:
+                        app.state.runtime_recovery = {
+                            "attempted": True, "restored": True, "reason": None,
+                            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                            "expires_at": runtime.status().get("run_expires_at"),
+                        }
+                        await repository.save_runtime_session(runtime.session_snapshot(), status="running")
+                        logger.info("Automatically restored the operator-authorized Demo runtime session after backend restart")
+                    else:
+                        app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "SESSION_EXPIRED_OR_INVALID", "mode": session_mode}
+                        await repository.save_runtime_session({
+                            "active": False, "state": "STOPPED",
+                            "reason": "SESSION_EXPIRED_OR_INVALID", "mode": session_mode,
+                        }, status="stopped")
                 else:
-                    app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "SESSION_EXPIRED_OR_INVALID"}
-                    await repository.save_runtime_session({"active": False, "state": "STOPPED",
-                        "reason": "SESSION_EXPIRED_OR_INVALID", "mode": "BINANCE_FUTURES_DEMO_ONLY"}, status="stopped")
+                    app.state.runtime_recovery = {
+                        "attempted": True, "restored": False,
+                        "reason": "SESSION_MODE_UNSUPPORTED",
+                        "mode": session_mode or None,
+                    }
         except Exception as recovery_exc:
             # Never clear a kill switch or bypass durable-ledger, account-risk,
             # order-idempotency or protection checks to resume. A blocked
             # recovery is visible in logs and stays stopped.
             app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": str(recovery_exc)[:180]}
             logger.error("Automatic runtime recovery blocked; scanner remains stopped: %s", str(recovery_exc)[:180])
-            # Preserve the original active intent. A transient storage or
-            # reconciliation failure must not silently erase the operator's
-            # unexpired session; execution remains blocked by independent gates.
+            # Preserve the original active intent on transient storage failures.
 
-        runtime.restart_recovery_status = app.state.runtime_recovery
+
         async def run_consecutive_loss_cooldown_watchdog():
             # Run independently of the scanner so a stopped runtime still
             # releases an expired, verified two-hour loss cooldown.
