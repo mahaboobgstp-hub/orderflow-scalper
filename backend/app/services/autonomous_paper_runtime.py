@@ -141,6 +141,30 @@ class AutonomousPaperRuntime:
             "active": True, "reason": "DEMO_RISK_LEDGER_UNAVAILABLE", "verified": False
         }
         execution_readiness=self._automatic_demo_execution_readiness(ledger_status)
+        closed_trades = ledger_status.get("closed_trades", []) if isinstance(ledger_status, dict) else []
+        valid_pnls = []
+        for trade in closed_trades if isinstance(closed_trades, list) else []:
+            try:
+                pnl = float(trade.get("net_pnl"))
+                if math.isfinite(pnl):
+                    valid_pnls.append(pnl)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                continue
+        wins = sum(1 for pnl in valid_pnls if pnl > 0)
+        losses = sum(1 for pnl in valid_pnls if pnl < 0)
+        breakeven = sum(1 for pnl in valid_pnls if pnl == 0)
+        trade_performance = {
+            "source": "POSTGRES_CLOSED_TRADES_UTC_DAY",
+            "period": "UTC_DAY_TO_DATE",
+            "closed_trades": len(valid_pnls),
+            "winning_trades": wins,
+            "losing_trades": losses,
+            "breakeven_trades": breakeven,
+            "win_rate_percent": round((wins / len(valid_pnls)) * 100, 2) if valid_pnls else None,
+            "realized_net_pnl": round(sum(valid_pnls), 8),
+            "gross_profit_and_loss": None,
+            "gross_profit_and_loss_note": "Not available from net_pnl-only ledger projection",
+        }
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
             "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
             "automatic_demo_execution_blockers":execution_readiness["blockers"],
@@ -185,6 +209,7 @@ class AutonomousPaperRuntime:
             "run_expires_at":self._run_expires_at if self._running else None,"stop_reason":self._stop_reason,
             "multi_symbol_feeder":self.feeder.status() if self.feeder else {"state":"NOT_CONFIGURED"},
             "risk_kill_switch":ledger_status,
+            "demo_trade_performance":trade_performance,
             "global_reconciliation":{"status":"RETIRED"},
             "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
 
@@ -1104,9 +1129,13 @@ class AutonomousPaperRuntime:
                     statuses=[str((d.get("demo_execution") or {}).get("status","NOT_ATTEMPTED")).upper() for d in decision_rows]
                     risk_layers=[(d.get("layers") or {}).get("risk_execution") or {} for d in decision_rows]
                     blocked=sum(1 for layer in risk_layers if str((layer.get("data") or {}).get("gate_status","")).upper()=="BLOCK")
-                    attempted=sum(1 for status in statuses if status not in {"NOT_ATTEMPTED","COOLDOWN"})
-                    filled=sum(1 for status in statuses if status=="PROTECTED_DEMO_POSITION")
-                    rejected=sum(1 for status in statuses if status in {"REJECTED","BLOCKED","HALTED","ERROR"})
+                    queued=sum(1 for status in statuses if status in {"PENDING","ALREADY_QUEUED_OR_IN_PROGRESS"})
+                    not_submitted=sum(1 for status in statuses if status in {
+                        "NOT_ATTEMPTED","COOLDOWN","DEFERRED","CANCELLED_NOT_SUBMITTED"
+                    })
+                    handoff_blocked=sum(1 for status in statuses if status in {
+                        "BLOCKED","HALTED","REJECTED","ERROR","INTERRUPTED_UNKNOWN"
+                    })
                     scan_at=datetime.fromtimestamp(self._last_scan_time,timezone.utc).isoformat()
                     scanned=int(scan.get("total_symbols_scanned",len(markets)) or 0)
                     self._last_scan["funnel"]={
@@ -1115,7 +1144,14 @@ class AutonomousPaperRuntime:
                         "nine_layer":{"evaluated":len(decision_rows),"buy":ds["buy"],"sell":ds["sell"],"hold":ds["hold"],"reject":ds["reject"]},
                         "opportunity":{"qualified":len(qualified),"not_qualified":max(0,len(decision_rows)-len(qualified))},
                         "risk_gate":{"blocked":blocked,"not_blocked":max(0,len(qualified)-blocked)},
-                        "demo_execution":{"attempted":attempted,"filled":filled,"rejected_or_halted":rejected}}
+                        "demo_execution_handoff":{
+                            "queued_or_in_progress":queued,
+                            "not_submitted_or_deferred":not_submitted,
+                            "blocked_or_failed_before_confirmed_fill":handoff_blocked,
+                            "exchange_order_attempts":"REQUIRES_STAGE4_EXECUTION_AUDIT",
+                            "confirmed_fills":"REQUIRES_EXCHANGE_FILL_RECONCILIATION",
+                            "closed_trade_outcomes":"SEE_DEMO_TRADE_PERFORMANCE_FROM_POSTGRES_LEDGER"
+                        }}
                     self._last_scan["scan_count"]=self._scan_count
                     self._last_scan["last_scan_at"]=scan_at
                     self._last_scan["persistence_status"]="PERSISTED" if self.repository else "NOT_CONFIGURED"
