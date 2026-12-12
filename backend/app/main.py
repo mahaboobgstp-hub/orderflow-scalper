@@ -1338,6 +1338,9 @@ async def connect_binance_live_private_stream(confirm_live: bool = Query(default
     monitor = getattr(app.state, "live_user_data_monitor", None)
     if service is None or ledger is None or monitor is None or not getattr(app.state, "live_risk_storage_ready", False):
         raise HTTPException(status_code=503, detail="Live client, private stream monitor or isolated risk ledger is unavailable.")
+    runtime = getattr(app.state, "autonomous_paper_runtime", None)
+    if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+        raise HTTPException(status_code=423, detail="Live reconciliation and private-stream connection are locked until router certification.")
     try:
         result = await service.reconcile_persisted_state()
         app.state.live_risk_reconciliation = result
