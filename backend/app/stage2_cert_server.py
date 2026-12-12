@@ -35,6 +35,15 @@ async def _wait_ready(feeder: MultiSymbolOrderBookFeeder, symbols: list[str], ti
     raise TimeoutError(f"Stage 2 readiness timed out for: {missing}")
 
 
+async def _wait_ack_count(feeder: MultiSymbolOrderBookFeeder, previous_count: int, timeout: float = 20.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if feeder._subscription_ack_count > previous_count:
+            return feeder._subscription_ack_count
+        await asyncio.sleep(0.1)
+    raise TimeoutError("Timed out waiting for acknowledged WebSocket subscription control")
+
+
 async def run_stage2_certification() -> dict:
     books_received = 0
     trades_received = 0
@@ -88,16 +97,12 @@ async def run_stage2_certification() -> dict:
         await feeder.set_symbols([primary])
         if secondary in feeder.streams or secondary in feeder.status()["active_symbols"]:
             raise AssertionError("Dynamic UNSUBSCRIBE did not remove the retired symbol")
-        ack_after_remove = feeder._subscription_ack_count
-        if ack_after_remove <= ack_after_add:
-            raise AssertionError("Dynamic UNSUBSCRIBE was not acknowledged")
+        ack_after_remove = await _wait_ack_count(feeder, ack_after_add)
 
         # Re-add it; it must receive a fresh snapshot and a new readiness event.
         await feeder.set_symbols([primary, secondary])
         await _wait_ready(feeder, [primary, secondary])
-        ack_after_readd = feeder._subscription_ack_count
-        if ack_after_readd <= ack_after_remove:
-            raise AssertionError("Dynamic re-SUBSCRIBE was not acknowledged")
+        ack_after_readd = await _wait_ack_count(feeder, ack_after_remove)
 
         # Force a controlled shared-socket interruption. The group must immediately
         # clear readiness, then set_symbols with unchanged membership must restart it.
