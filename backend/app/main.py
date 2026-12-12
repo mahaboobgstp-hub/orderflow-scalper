@@ -914,7 +914,7 @@ async def lifespan(app: FastAPI):
         if (
             operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
             and runtime.live_execution_router_ready is True
-            and app.state.live_server_execution_enabled
+            and app.state.live_schema_isolation_certified_flag
             and app.state.live_risk_storage_ready
             and app.state.live_credentials_configured
             and app.state.live_order_service is not None
