@@ -739,9 +739,9 @@ async def lifespan(app: FastAPI):
                     service.client.get_position_risk(),
                     service.client.get_all_open_orders(),
                 )
-                if not isinstance(positions, list) or not isinstance(open_orders, list):
+                if not isinstance(positions, list) or any(not isinstance(row, dict) for row in positions) or not isinstance(open_orders, list) or any(not isinstance(row, dict) for row in open_orders):
                     return False
-                if any(abs(float(row.get("positionAmt", 0))) > 1e-12 for row in positions if isinstance(row, dict)):
+                if any(abs(float(row.get("positionAmt", 0))) > 1e-12 for row in positions):
                     logger.warning("Environment switch blocked: %s has an open position", name)
                     return False
                 if open_orders:
