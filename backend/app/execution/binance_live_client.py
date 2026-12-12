@@ -72,10 +72,11 @@ class BinanceLiveClient:
         # Its constructor is deliberately invoked with its own safe Demo
         # default; the endpoint and credentials are then replaced atomically
         # from the independently validated Live configuration before use.
-        self.__client = client_factory()
-        self.__client.base_url = resolved.base_url
-        self.__client.api_key = resolved.api_key
-        self.__client.api_secret = resolved.api_secret
+        client = client_factory()
+        client.base_url = resolved.base_url
+        client.api_key = resolved.api_key
+        client.api_secret = resolved.api_secret
+        self.__client = client
         self.environment = BinanceExecutionEnvironment.LIVE
         self.execution_enabled = resolved.execution_enabled
 
