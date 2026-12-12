@@ -151,3 +151,38 @@ def test_binance_stream_subscription_resets_previous_readiness():
     assert not stream.synchronized
     assert not stream._synchronized_event.is_set()
     assert stream.last_book_update_at is None
+
+
+def test_bootstrap_batches_are_sorted_unique_and_bounded():
+    symbols = ["XRPUSDT", "BTCUSDT", "ETHUSDT", "BTCUSDT", "SOLUSDT"]
+    batches = list(MultiSymbolOrderBookFeeder._bootstrap_batches(symbols, batch_size=1))
+    assert batches == [["BTCUSDT"], ["ETHUSDT"], ["SOLUSDT"], ["XRPUSDT"]]
+    assert all(len(batch) == 1 for batch in batches)
+    assert list(MultiSymbolOrderBookFeeder._bootstrap_batches(symbols, batch_size=2)) == [
+        ["BTCUSDT", "ETHUSDT"], ["SOLUSDT", "XRPUSDT"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_set_symbols_preserves_full_742_symbol_universe_and_queues_membership_delta():
+    feeder = MultiSymbolOrderBookFeeder(on_book=lambda _book: None)
+
+    async def hold_group(_group_id, _symbols, stop_event, _update_queue):
+        await stop_event.wait()
+
+    feeder._run_group_forever = hold_group
+    symbols = [f"COIN{i:03d}USDT" for i in range(742)]
+
+    first = await feeder.set_symbols(symbols)
+    assert len(first["requested"]) == 742
+    assert len(first["active"]) == 742
+    assert feeder.max_symbols is None
+    assert len(feeder.streams) == 742
+
+    reduced = symbols[:-1]
+    second = await feeder.set_symbols(reduced)
+    assert len(second["requested"]) == 741
+    assert symbols[-1] in second["stopped"]
+    assert symbols[-1] not in feeder.streams
+
+    await feeder.stop()
