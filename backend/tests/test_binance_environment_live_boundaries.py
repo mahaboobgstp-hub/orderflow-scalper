@@ -135,6 +135,8 @@ def test_live_adapter_does_not_expose_private_signing_primitive():
     client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
     with pytest.raises(AttributeError):
         getattr(client, "_signed_request")
+    with pytest.raises(AttributeError):
+        getattr(client, "_client")
 
 
 
