@@ -102,16 +102,23 @@ class PostgresRiskLedger:
     def set_kill_switch(self, active: bool, reason: str = "OPERATOR_HALT", now_ms: int | None = None):
         return self._transition("set_kill_switch", active=bool(active), reason=reason, now_ms=now_ms)
 
+    def set_kill_switch_enabled(self, enabled: bool, now_ms: int | None = None):
+        """Persist the operator master toggle; disabling clears every persistent latch/cooldown."""
+        return self._rpc("execution_risk_set_kill_switch_enabled",
+                         {"enabled": bool(enabled), "now_ms": now_ms})
+
     def kill_switch_status(self):
         rows = self._request("GET", "execution_risk_control_state", params={"select": "*", "singleton_id": "eq.1"})
         if not isinstance(rows, list) or len(rows) != 1:
             raise PostgresRiskLedgerError("Risk control singleton is missing; fail closed.")
         row = rows[0]
-        cooldown_until = int(row["cooldown_until_ms"]) if row.get("cooldown_until_ms") is not None else None
+        enabled = bool(row.get("kill_switch_enabled", True))
+        cooldown_until = int(row["cooldown_until_ms"]) if enabled and row.get("cooldown_until_ms") is not None else None
         now_ms = self._now_ms()
-        return {"active": bool(row["kill_switch_active"]), "reason": row.get("kill_switch_reason"),
+        return {"enabled": enabled, "active": bool(row["kill_switch_active"]) if enabled else False,
+                "reason": row.get("kill_switch_reason") if enabled else None,
                 "updated_ms": int(row["updated_ms"]),
-                "cooldown_started_ms": int(row["cooldown_started_ms"]) if row.get("cooldown_started_ms") is not None else None,
+                "cooldown_started_ms": int(row["cooldown_started_ms"]) if enabled and row.get("cooldown_started_ms") is not None else None,
                 "cooldown_until_ms": cooldown_until,
                 "cooldown_remaining_seconds": max(0, int((cooldown_until-now_ms+999)//1000)) if cooldown_until is not None else None}
     
