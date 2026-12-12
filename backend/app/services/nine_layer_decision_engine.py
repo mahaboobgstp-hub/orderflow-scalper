@@ -206,20 +206,41 @@ class NineLayerDecisionEngine:
         depth_liquidity=_finite(market.get("liquidity_usd"))
         depth_valid=(min_liquidity<=0) or (depth_liquidity is not None and depth_liquidity>=min_liquidity)
         liquidity_ok=spread_valid and volume_valid and spread<=spread_max and qv>=min_qv and depth_valid
-        # Fail closed: any missing/invalid input blocks Layer 6, rather than
-        # letting the overall engine accidentally proceed with a neutral gate.
-        l6score=60 if liquidity_ok else -100 if spread_valid and spread>spread_max else -60 if volume_valid and qv<min_qv else -80 if not spread_valid or not volume_valid else None
-        # L6 is a pass/block eligibility gate, not a directional vote. Preserve
-        # its actual gate score and expose BLOCK in the direction field on failure.
+        # Fail closed: every failed prerequisite has a finite, auditable score.
+        # Priority makes the primary blocker explicit; depth failure is not allowed
+        # to fall through to None when spread and volume happen to be valid.
+        if liquidity_ok:
+            l6score=60
+            gate_reason="Spread, 24-hour volume and required order-book depth passed"
+        elif not spread_valid:
+            l6score=-80
+            gate_reason="Spread is missing, negative or non-finite"
+        elif spread>spread_max:
+            l6score=-100
+            gate_reason="Spread exceeds configured maximum"
+        elif not volume_valid:
+            l6score=-80
+            gate_reason="24-hour quote volume is missing, negative or non-finite"
+        elif qv<min_qv:
+            l6score=-60
+            gate_reason="24-hour quote volume is below configured minimum"
+        elif not depth_valid:
+            l6score=-80
+            gate_reason="Required order-book liquidity is missing or below configured minimum"
+        else:
+            l6score=-80
+            gate_reason="Liquidity gate prerequisite failed closed"
+        # L6 is a non-directional eligibility gate. PASS remains NEUTRAL in the
+        # direction field; the explicit gate_status is the authoritative result.
         l6direction="NEUTRAL" if liquidity_ok else "BLOCK"
         l6_conf=evidence_confidence(2 if spread_valid and volume_valid else 0,2,corroboration=20 if depth_valid else 0,base=20 if liquidity_ok else 0)
         put("spread_liquidity",l6score,l6_conf,
-            ["Spread and 24-hour volume thresholds; missing/invalid inputs fail closed"],
+            [gate_reason],
             {"spread_pct":spread,"quote_volume_24h":qv,"spread_limit_pct":spread_max,"volume_minimum":min_qv,
              "liquidity_usd":depth_liquidity,"liquidity_minimum_usd":min_liquidity,"depth_valid":depth_valid,
              "passed":liquidity_ok,"spread_valid":spread_valid,"volume_valid":volume_valid,
-             "gate_status":"PASS" if liquidity_ok else "BLOCK","gate_role":"NON_DIRECTIONAL_ENTRY_GATE",
-             "directional_contribution":0},
+             "gate_status":"PASS" if liquidity_ok else "BLOCK","gate_reason":gate_reason,
+             "gate_role":"NON_DIRECTIONAL_ENTRY_GATE","directional_contribution":0},
             available=True,direction=l6direction)
         # L7: true candle-derived volatility regime. No directional score/weight.
         candles=market.get("candles_1m") or inputs.get("candles")
