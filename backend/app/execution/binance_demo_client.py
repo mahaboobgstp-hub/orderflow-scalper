@@ -47,11 +47,11 @@ class BinanceDemoClient:
 
     async def _get_http_client(self) -> httpx.AsyncClient:
         client = self._http_client
-        if client is not None and not client.is_closed:
+        if client is not None and not getattr(client, "is_closed", False):
             return client
         async with self._http_client_lock:
             client = self._http_client
-            if client is None or client.is_closed:
+            if client is None or getattr(client, "is_closed", False):
                 self._http_client = httpx.AsyncClient(
                     timeout=httpx.Timeout(20.0, connect=12.0),
                     limits=httpx.Limits(
@@ -66,8 +66,10 @@ class BinanceDemoClient:
         """Close the pooled HTTP transport during application shutdown."""
         client = self._http_client
         self._http_client = None
-        if client is not None and not client.is_closed:
-            await client.aclose()
+        if client is not None and not getattr(client, "is_closed", False):
+            close = getattr(client, "aclose", None)
+            if close is not None:
+                await close()
 
     def _require_credentials(self):
         if not self.api_key or not self.api_secret:
