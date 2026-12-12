@@ -237,7 +237,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"{second.lower()}@depth@100ms", reconnect_subscribe["params"])
             status = feeder.status()
             self.assertGreaterEqual(status["subscription_errors"], 1)
-            self.assertIn("SUBSCRIBE_FAILED", status["last_subscription_error"])
+            self.assertIsNone(status["last_subscription_error"], "successful reconnect clears the transient last-error field")
             await feeder.stop()
 
     async def test_rapid_remove_and_readd_replaces_stale_symbol_consumer(self):
@@ -276,6 +276,10 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
             await feeder.set_symbols([first, second])
             await asyncio.wait_for(socket.connected.wait(), timeout=1)
+            # Wait until the staged bootstrap has actually admitted the
+            # second symbol before testing its removal and replacement.
+            initial_subscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
+            self.assertEqual(initial_subscribe["method"], "SUBSCRIBE")
             old_stream = feeder.streams[second]
             await feeder.set_symbols([first])
             unsubscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
