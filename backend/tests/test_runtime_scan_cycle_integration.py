@@ -259,3 +259,89 @@ def test_stage3_event_dispatch_uses_fixed_worker_pool_for_many_symbols():
         assert runtime._stage3_worker_count == 0
 
     asyncio.run(scenario())
+
+
+
+def test_stage3_event_rejects_stale_books_and_suppresses_duplicate_sequences():
+    class SingleSymbolMarketData:
+        def __init__(self):
+            self.book = {
+                "symbol": "BTCUSDT", "synchronized": True, "stale": False,
+                "integrity_error": None, "received_timestamp_ms": int(time.time() * 1000),
+                "sequence": 9001, "bids": [[100.0, 1.0]], "asks": [[101.0, 1.0]],
+            }
+
+        def get_book(self, exchange, symbol):
+            assert exchange == "binance" and symbol == "BTCUSDT"
+            return dict(self.book)
+
+    class QueueFeeder:
+        def __init__(self):
+            self._book_update_queue = asyncio.Queue()
+
+        async def next_book_update(self):
+            return await self._book_update_queue.get()
+
+    async def scenario():
+        market_data = SingleSymbolMarketData()
+        feeder = QueueFeeder()
+        runtime = AutonomousPaperRuntime(
+            scanner=CycleScanner(),
+            paper_engine=PaperTradingEngine(10_000),
+            config={"stage3_max_concurrent_symbols": 1, "stage3_symbol_min_interval_ms": 0},
+            watchlist=["BTCUSDT"], market_data=market_data, feeder=feeder,
+            risk_engine=RiskManagementEngine(), decision_engine=NineLayerDecisionEngine(),
+        )
+        runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT", "last_price": 100.0}]}
+        evaluated = []
+        def capture(requested, scan_id, started):
+            book = market_data.get_book("binance", "BTCUSDT")
+            return {
+                "snapshots": {
+                    "BTCUSDT": {
+                        "book": book, "trades": [],
+                        "provenance": {
+                            "scan_id": scan_id, "book_update_id": book["sequence"],
+                            "book_received_at_ms": book["received_timestamp_ms"],
+                            "trade_window_start_ms": started,
+                            "trade_window_end_ms": int(time.time() * 1000), "trade_count": 0,
+                        },
+                    }
+                },
+                "rejected": {},
+            }
+        runtime._capture_cycle_evidence = capture
+        def evaluate_symbol(market, broader, evidence, demo_risk_snapshot=None):
+            evaluated.append(evidence["provenance"]["book_update_id"])
+            return {"symbol": "BTCUSDT", "decision": "HOLD", "side": "NEUTRAL", "signal_to_trade": {}}
+        runtime._evaluate_symbol = evaluate_symbol
+        runtime._queue_decision_persistence = lambda decisions: None
+        runtime._running = True
+        task = asyncio.create_task(runtime._stage3_event_loop())
+        try:
+            await asyncio.sleep(0.05)
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 9001})
+            deadline = time.monotonic() + 2.0
+            while len(evaluated) < 1 and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            assert evaluated == [9001]
+
+            # A duplicate notification for the already-consumed book sequence
+            # must not produce a second nine-layer decision.
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 9001})
+            await asyncio.sleep(0.1)
+            assert evaluated == [9001]
+
+            # Stage 2 readiness is authoritative; stale books are never evaluated.
+            market_data.book["sequence"] = 9002
+            market_data.book["stale"] = True
+            await feeder._book_update_queue.put({"symbol": "BTCUSDT", "last_update_id": 9002})
+            await asyncio.sleep(0.1)
+            assert evaluated == [9001]
+            assert runtime._stage3_evaluated_event_count == 1
+        finally:
+            runtime._running = False
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
