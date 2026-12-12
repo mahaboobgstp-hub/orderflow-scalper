@@ -1,6 +1,6 @@
 """Operator-controlled nine-layer runtime for Binance Futures Demo execution."""
 from __future__ import annotations
-import asyncio, time, logging, math, uuid
+import asyncio, time, logging, math, uuid, copy
 from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
@@ -66,6 +66,14 @@ class AutonomousPaperRuntime:
         self._stage3_demo_risk_snapshot_at_monotonic = 0.0
         self._stage3_worker_count = 0
         self._stage3_worker_limit = max(1, min(32, int(self.config.get("stage3_max_concurrent_symbols", 8))))
+        self._stage3_batch_interval_seconds = 5
+        self._stage3_batch_count = 0
+        self._stage3_epoch_id = uuid.uuid4().hex
+        self._stage3_unique_evaluated_symbols = set()
+        self._stage3_batch_evaluation_count = 0
+        self._stage3_last_batch_cutoff_ms = None
+        self._stage3_pending_symbols = set()
+        self._stage3_stale_symbols = set()
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
         """Return true immediately when Stage 2 eligibility changes."""
@@ -186,7 +194,7 @@ class AutonomousPaperRuntime:
             "scan_progress":dict(self._scan_progress) if isinstance(self._scan_progress,dict) else None,
             "scan_duration_seconds":self._scan_duration_seconds,
             "last_scan_duration_seconds":self._last_scan_duration_seconds,
-            "scanner_interval_seconds":30,
+            "scanner_interval_seconds": self._stage3_batch_interval_seconds,
             "pipeline": {
                 "stage1_universe": {"interval_seconds": self._stage1_interval_seconds,
                     "count": int((self._stage1_universe or {}).get("count", 0)),
@@ -200,7 +208,17 @@ class AutonomousPaperRuntime:
                     "last_success_at": self._stage2_last_success_at,
                     "next_scan_at": (time.time() + max(0.0, self._stage2_next_due_monotonic - time.monotonic())) if self._stage2_last_success_at and self._stage2_next_due_monotonic is not None else None,
                     "duration_seconds": self._stage2_last_duration_seconds, "error": self._stage2_error},
-                "stage3_decision_interval_seconds": 30, "stage3_trigger_mode": "SYNCHRONIZED_PER_SYMBOL_WEBSOCKET_EVENTS_WITH_30S_FALLBACK", "stage3_events_evaluated": self._stage3_evaluated_event_count, "stage3_last_event_at": self._stage3_last_event_at,
+                "stage3_decision_interval_seconds": self._stage3_batch_interval_seconds,
+                "stage3_batch_interval_seconds": self._stage3_batch_interval_seconds,
+                "stage3_trigger_mode": "TIMESTAMP_ALIGNED_5S_BATCHES_WITH_CONTINUOUS_WEBSOCKET_FEEDS",
+                "stage3_batch_count": self._stage3_batch_count,
+                "stage3_batch_evaluations": self._stage3_batch_evaluation_count,
+                "stage3_unique_symbols_evaluated": len(self._stage3_unique_evaluated_symbols),
+                "stage3_coverage_percent": round(100 * len(self._stage3_unique_evaluated_symbols) / max(1, len((self._stage2_snapshot or {}).get("markets", []))), 2),
+                "stage3_pending_symbols": len(self._stage3_pending_symbols),
+                "stage3_stale_symbols": len(self._stage3_stale_symbols),
+                "stage3_events_observed": self._stage3_evaluated_event_count,
+                "stage3_last_event_at": self._stage3_last_event_at,
                 "stage4_execution": "IMMEDIATE_EVENT_HANDOFF",
             },
             "last_error":self._last_error,
@@ -416,18 +434,6 @@ class AutonomousPaperRuntime:
             if self._stage1_universe is None or now >= self._stage1_next_due_monotonic:
                 started = time.monotonic()
                 try:
-                    if hasattr(self.scanner, "min_quote_volume_usdt"):
-                        self.scanner.min_quote_volume_usdt = max(
-                            0.0, float(self.config.get("min_24h_volume_usd", 5_000_000))
-                        )
-                    if hasattr(self.scanner, "max_spread_pct"):
-                        self.scanner.max_spread_pct = max(0.0, float(self.config.get("max_spread_pct", 0.12)))
-                    if hasattr(self.scanner, "min_24h_range_pct"):
-                        self.scanner.min_24h_range_pct = max(0.0, float(self.config.get("min_24h_range_pct", 1.0)))
-                    if hasattr(self.scanner, "max_24h_range_pct"):
-                        self.scanner.max_24h_range_pct = max(0.0, float(self.config.get("max_24h_range_pct", 35.0)))
-                    if hasattr(self.scanner, "min_suitability_score"):
-                        self.scanner.min_suitability_score = max(0.0, float(self.config.get("min_suitability_score", 70)))
                     discovered = await self.scanner.discover_universe()
                     if (not isinstance(discovered, dict)
                             or not isinstance(discovered.get("symbols"), list)
@@ -460,6 +466,18 @@ class AutonomousPaperRuntime:
             if stage2_due:
                 started = time.monotonic()
                 try:
+                    # Stage 1 only discovers contracts. Configure all five market
+                    # eligibility thresholds immediately before Stage 2 filtering.
+                    if hasattr(self.scanner, "min_quote_volume_usdt"):
+                        self.scanner.min_quote_volume_usdt = max(0.0, float(self.config.get("min_24h_volume_usd", 5_000_000)))
+                    if hasattr(self.scanner, "max_spread_pct"):
+                        self.scanner.max_spread_pct = max(0.0, float(self.config.get("max_spread_pct", 0.12)))
+                    if hasattr(self.scanner, "min_24h_range_pct"):
+                        self.scanner.min_24h_range_pct = max(0.0, float(self.config.get("min_24h_range_pct", 1.0)))
+                    if hasattr(self.scanner, "max_24h_range_pct"):
+                        self.scanner.max_24h_range_pct = max(0.0, float(self.config.get("max_24h_range_pct", 35.0)))
+                    if hasattr(self.scanner, "min_suitability_score"):
+                        self.scanner.min_suitability_score = max(0.0, float(self.config.get("min_suitability_score", 70)))
                     if self._stage1_universe.get("symbols"):
                         stage2_result = await self.scanner.filter_universe(self._stage1_universe)
                     else:
@@ -476,6 +494,10 @@ class AutonomousPaperRuntime:
                     self._stage2_snapshot = {**stage2_result,
                         "universe_count": int(stage2_result.get("universe_count", len(self._stage1_universe.get("symbols", []))) or 0),
                         "stage1_refreshed_at_ms": self._stage1_universe.get("refreshed_at_ms")}
+                    self._stage3_epoch_id = uuid.uuid4().hex
+                    self._stage3_unique_evaluated_symbols.clear()
+                    self._stage3_pending_symbols = {str(row.get("symbol", "")).upper() for row in stage2_result.get("markets", []) if isinstance(row, dict) and row.get("symbol")}
+                    self._stage3_stale_symbols.clear()
                     self._stage2_last_success_at = time.time()
                     self._stage2_next_due_monotonic = time.monotonic() + self._stage2_interval_seconds
                     self._stage2_last_duration_seconds = round(time.monotonic() - started, 3)
@@ -491,12 +513,26 @@ class AutonomousPaperRuntime:
             await asyncio.sleep(15.0 if self._stage1_error or self._stage2_error else 2.0)
 
     async def _stage3_event_loop(self):
-        """Evaluate synchronized per-symbol book events with a fixed worker pool.
-
-        Pending notifications are coalesced by symbol (latest wins). A symbol is
-        either queued or in flight, never both, so a slow symbol cannot create an
-        unbounded number of asyncio tasks or concurrent evaluations for itself.
-        """
+        """Observe live feed events; all decisions are owned by timestamped batches."""
+        if self.config.get("stage3_batch_mode_enabled", True):
+            while self._running:
+                if self._paused or not self.feeder:
+                    await asyncio.sleep(0.1)
+                    continue
+                try:
+                    update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._last_error = f"Stage 3 feed observer: {type(exc).__name__}"
+                    await asyncio.sleep(0.25)
+                    continue
+                if isinstance(update, dict):
+                    self._stage3_evaluated_event_count += 1
+                    self._stage3_last_event_at = time.time()
+            return
         worker_count = max(1, min(32, int(self.config.get("stage3_max_concurrent_symbols", 8))))
         queue_capacity = max(416, int(self.config.get("stage3_pending_symbol_capacity", 1024)))
         event_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=queue_capacity)
@@ -535,9 +571,8 @@ class AutonomousPaperRuntime:
             if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
                 return
             scan_id = uuid.uuid4().hex
-            trade_window_ms = max(1000, int(float(self.config.get("stage3_trade_window_seconds", 30)) * 1000))
             evidence = self._capture_cycle_evidence(
-                [symbol], scan_id, max(0, int(time.time() * 1000) - trade_window_ms)
+                [symbol], scan_id, int(time.time() * 1000)
             )
             evidence_snapshot = evidence["snapshots"].get(symbol)
             if (not evidence_snapshot
@@ -729,9 +764,9 @@ class AutonomousPaperRuntime:
         try: return detector.analyze(book,trades,*args)
         except (ValueError,TypeError,KeyError,OverflowError): return None
 
-    async def _wait_for_order_books(self, symbols, timeout_seconds=5.0, scan_started_at_ms=None):
-        """Wait for synchronized books that have advanced during this scan cycle."""
-        requested = list(dict.fromkeys(str(s).upper() for s in symbols if s))
+    async def _wait_for_order_books(self, symbols, timeout_seconds=0.0, scan_started_at_ms=None):
+        """Inspect current synchronized feed state; never restart subscriptions."""
+        requested = list(dict.fromkeys(str(symbol).upper() for symbol in symbols if symbol))
         deadline = time.monotonic() + max(0.0, float(timeout_seconds))
         ready = set()
         while True:
@@ -742,25 +777,29 @@ class AutonomousPaperRuntime:
                     book = self.market_data.get_book("binance", symbol) if self.market_data else None
                 except Exception:
                     book = None
-                received_ms = book.get("received_timestamp_ms") if isinstance(book, dict) else None
-                same_cycle = scan_started_at_ms is None or (
-                    isinstance(received_ms, (int, float)) and math.isfinite(float(received_ms))
-                    and float(received_ms) >= float(scan_started_at_ms)
-                )
-                if isinstance(book, dict) and book.get("synchronized") is True and book.get("stale") is False and not book.get("integrity_error") and same_cycle:
+                if isinstance(book, dict) and book.get("synchronized") is True and book.get("stale") is False and not book.get("integrity_error"):
                     ready.add(symbol)
             if len(ready) == len(requested) or time.monotonic() >= deadline:
                 break
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.05)
         return {"ready": sorted(ready), "waiting": sorted(set(requested) - ready)}
 
-    def _capture_cycle_evidence(self, symbols, scan_id, scan_started_at_ms):
-        """Freeze book and trade evidence once for a scan; reject pre-scan book snapshots."""
-        captured_at_ms = int(time.time() * 1000)
+    def _capture_cycle_evidence(self, symbols, scan_id, batch_started_at_ms):
+        """Freeze one timestamp-aligned snapshot per symbol within a shared batch.
+
+        Order-book history is not retained as a full replay log, so each symbol
+        gets its own cutoff at the instant its synchronized book is read. Trades
+        are bounded to that same symbol cutoff. All nine layers for that symbol
+        then consume this immutable snapshot under one batch ID.
+        """
+        batch_start_ms = int(batch_started_at_ms)
+        trade_window_ms = max(1000, int(float(getattr(self, "config", {}).get("stage3_trade_window_seconds", 30)) * 1000))
+        max_book_age_ms = max(1000, int(float(getattr(self, "config", {}).get("stage3_max_book_age_seconds", 10)) * 1000))
         snapshots, rejected = {}, {}
         for raw_symbol in symbols:
             symbol = str(raw_symbol).upper()
             book = self.market_data.get_book("binance", symbol) if self.market_data else None
+            symbol_cutoff_ms = int(time.time() * 1000)
             if not isinstance(book, dict):
                 rejected[symbol] = "BOOK_MISSING"
                 continue
@@ -771,30 +810,34 @@ class AutonomousPaperRuntime:
             if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
                 rejected[symbol] = "BOOK_TIMESTAMP_MISSING"
                 continue
-            if float(received_ms) < float(scan_started_at_ms):
-                rejected[symbol] = "BOOK_FROM_PREVIOUS_SCAN_CYCLE"
-                continue
-            if float(received_ms) > captured_at_ms + 1000:
+            age_ms = symbol_cutoff_ms - int(received_ms)
+            if age_ms < 0:
                 rejected[symbol] = "BOOK_TIMESTAMP_IN_FUTURE"
                 continue
+            if age_ms > max_book_age_ms:
+                rejected[symbol] = "BOOK_EXCEEDS_BATCH_FRESHNESS_LIMIT"
+                continue
             recent = self.market_data.get_recent_trades("binance", symbol, 500) if self.market_data else []
-            trades = [
-                t for t in recent if isinstance(t, dict)
+            window_start_ms = symbol_cutoff_ms - trade_window_ms
+            trades = [dict(t) for t in recent if isinstance(t, dict)
                 and isinstance(t.get("received_timestamp_ms"), (int, float))
                 and math.isfinite(float(t["received_timestamp_ms"]))
-                and float(scan_started_at_ms) <= float(t["received_timestamp_ms"]) <= captured_at_ms
-            ]
+                and window_start_ms <= float(t["received_timestamp_ms"]) <= symbol_cutoff_ms]
             snapshots[symbol] = {
-                "book": book, "trades": trades,
+                "book": copy.deepcopy(book), "trades": copy.deepcopy(trades),
                 "provenance": {
-                    "scan_id": scan_id, "scan_started_at_ms": int(scan_started_at_ms),
-                    "book_received_at_ms": int(received_ms), "book_update_id": book.get("sequence"),
-                    "trade_window_start_ms": int(scan_started_at_ms),
-                    "trade_window_end_ms": captured_at_ms, "trade_count": len(trades),
-                    "captured_at_ms": captured_at_ms,
+                    "scan_id": scan_id, "batch_id": scan_id,
+                    "batch_started_at_ms": batch_start_ms,
+                    "symbol_cutoff_at_ms": symbol_cutoff_ms,
+                    "book_received_at_ms": int(received_ms), "book_age_at_cutoff_ms": age_ms,
+                    "book_update_id": book.get("sequence"),
+                    "trade_window_start_ms": window_start_ms,
+                    "trade_window_end_ms": symbol_cutoff_ms,
+                    "trade_count": len(trades), "captured_at_ms": symbol_cutoff_ms,
+                    "snapshot_policy": "PER_SYMBOL_TIMESTAMP_ALIGNED_IMMUTABLE_SNAPSHOT",
                 },
             }
-        return {"snapshots": snapshots, "rejected": rejected, "captured_at_ms": captured_at_ms}
+        return {"snapshots": snapshots, "rejected": rejected, "captured_at_ms": int(time.time() * 1000)}
 
     def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None, demo_risk_snapshot=None):
         symbol = str(market.get("symbol", "")).upper()
@@ -1077,16 +1120,15 @@ class AutonomousPaperRuntime:
                 self._decisions = []
                 self._scan_duration_seconds = None
                 try:
-                    if hasattr(self.scanner,"min_quote_volume_usdt"):
-                        self.scanner.min_quote_volume_usdt=max(0.0,float(self.config.get("min_24h_volume_usd",1_000_000)))
                     if self._stage2_snapshot is None:
                         await asyncio.sleep(0.25)
                         continue
                     scan = dict(self._stage2_snapshot)
                     scan["scanned_at_ms"] = int((self._stage2_last_success_at or time.time()) * 1000)
                     scan_id = uuid.uuid4().hex
+                    self._stage3_batch_count += 1
                     scan_started_at_ms = int(self._scan_started_at * 1000)
-                    market_snapshot_at_ms = int(time.time() * 1000)
+                    market_snapshot_at_ms = None
                     markets=scan.get("markets",[]); watch=set(self.watchlist)
                     if isinstance(self._scan_progress, dict):
                         self._scan_progress.update({
@@ -1111,7 +1153,11 @@ class AutonomousPaperRuntime:
                     # Subscribing a stream is not the same as having a usable book.
                     # Wait briefly for sequence synchronization before evaluating
                     # directional layers; never score a symbol from an unready book.
-                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=5.0, scan_started_at_ms=market_snapshot_at_ms)
+                    feed_readiness = await self._wait_for_order_books(feed_symbols, timeout_seconds=0.0, scan_started_at_ms=None)
+                    # Freeze the common evidence boundary only after the current
+                    # subscription/readiness inspection has completed.
+                    market_snapshot_at_ms = int(time.time() * 1000)
+                    self._stage3_last_batch_cutoff_ms = market_snapshot_at_ms
                     cycle_evidence = self._capture_cycle_evidence(feed_readiness["ready"], scan_id, market_snapshot_at_ms)
                     ready_symbols = set(cycle_evidence["snapshots"])
                     demo_risk_snapshot = None
@@ -1150,14 +1196,34 @@ class AutonomousPaperRuntime:
                         lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
                         async with lock:
                             current_sequence = evidence_snapshot.get("provenance", {}).get("book_update_id") if isinstance(evidence_snapshot, dict) else None
-                            if self._stage3_last_evaluated_update_by_symbol.get(symbol) == current_sequence:
-                                continue
                             result=self._evaluate_symbol(
                                 market,broader,evidence_snapshot,
                                 demo_risk_snapshot=demo_risk_snapshot,
                             )
                             if result:
                                 self._stage3_last_evaluated_update_by_symbol[symbol] = current_sequence
+                                self._stage3_unique_evaluated_symbols.add(symbol)
+                                self._stage3_pending_symbols.discard(symbol)
+                                self._stage3_batch_evaluation_count += 1
+                                candle_rows = market.get("candles_1m", []) if isinstance(market.get("candles_1m"), list) else []
+                                candle_times = [int(row.get("timestamp_ms")) for row in candle_rows
+                                    if isinstance(row, dict) and isinstance(row.get("timestamp_ms"), (int, float))]
+                                batch_provenance = {
+                                    **evidence_snapshot.get("provenance", {}),
+                                    "eligibility_epoch_id": self._stage3_epoch_id,
+                                    "batch_number": self._stage3_batch_count,
+                                    "stage2_snapshot_at_ms": scan.get("scanned_at_ms"),
+                                    "candle_source": market.get("candle_source"),
+                                    "candle_count": len(candle_rows),
+                                    "latest_candle_timestamp_ms": max(candle_times) if candle_times else None,
+                                    "layer_snapshot_consistency": "SINGLE_IMMUTABLE_BATCH_SNAPSHOT",
+                                }
+                                result["stage3_evidence"] = batch_provenance
+                                for layer_result in (result.get("layers") or {}).values():
+                                    if isinstance(layer_result, dict):
+                                        layer_result["evidence_batch_id"] = scan_id
+                                        layer_result["evidence_cutoff_at_ms"] = evidence_snapshot.get("provenance", {}).get("symbol_cutoff_at_ms")
+                                        layer_result["eligibility_epoch_id"] = self._stage3_epoch_id
                         if result:
                             # Publish the decision as soon as nine-layer evaluation
                             # finishes; execution is a separate, potentially slower stage.
@@ -1185,7 +1251,9 @@ class AutonomousPaperRuntime:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
                             # Stage 3 publishes immediately; Stage 4 updates this row asynchronously.
                             self._decisions=list(decision_rows)
-                    self._decisions=list(decision_rows)
+                    self._stage3_pending_symbols = set(feed_symbols) - set(self._stage3_unique_evaluated_symbols)
+                    self._stage3_stale_symbols = {symbol for symbol, reason in cycle_evidence.get("rejected", {}).items() if "FRESH" in str(reason) or "STALE" in str(reason)}
+                    self._decisions=list(self._last_decisions_by_symbol.values())[-200:]
                     # Publish scan freshness as soon as market evaluation completes;
                     # slow Supabase audit writes must not make the UI look frozen.
                     self._last_scan_time=time.time()
@@ -1271,7 +1339,7 @@ class AutonomousPaperRuntime:
                         })
             if self._finish_if_expired():
                 break
-            interval=max(5,int(self.config.get("scanner_interval_seconds",30)))
+            interval=max(5,int(self.config.get("stage3_batch_interval_seconds",5)))
             remaining=self._remaining_run_seconds()
             elapsed=max(0.0,time.monotonic()-cycle_started)
             delay=max(1.0,interval-elapsed)
