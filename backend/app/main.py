@@ -789,10 +789,12 @@ async def lifespan(app: FastAPI):
             except RuntimeError:
                 logger.exception("Persisted Live environment could not be restored safely; falling back to Demo")
                 operator_control_state["config"].update({"execution_environment":"BINANCE_FUTURES_DEMO","entry_mode":"AUTONOMOUS_DEMO","live_auto_execution_enabled":False})
+                operator_control_state["mode"] = "BINANCE_FUTURES_DEMO_ONLY"
                 runtime.apply_config(operator_control_state["config"])
         else:
-            logger.warning("Persisted Live environment is locked because the Live router is not certified; using Demo")
+            logger.warning("Persisted Live environment is locked because the Live router or schema isolation is not certified; using Demo")
             operator_control_state["config"].update({"execution_environment":"BINANCE_FUTURES_DEMO","entry_mode":"AUTONOMOUS_DEMO","live_auto_execution_enabled":False})
+            operator_control_state["mode"] = "BINANCE_FUTURES_DEMO_ONLY"
             runtime.apply_config(operator_control_state["config"])
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
@@ -1723,7 +1725,9 @@ async def latest_scan_monitoring(x_control_token: str | None = Header(default=No
 
 @app.get("/api/decision-engine/status")
 async def decision_engine_status():
-    return {"engine":"nine_layer_decision_engine","mode":"BINANCE_FUTURES_DEMO_ONLY","live_exchange_execution":False,"decision_engine_config":app.state.nine_layer_decision_engine.config,"runtime":app.state.autonomous_paper_runtime.status()}
+    runtime_status = app.state.autonomous_paper_runtime.status()
+    is_live = runtime_status.get("mode") == "BINANCE_FUTURES_LIVE"
+    return {"engine":"nine_layer_decision_engine","mode":"BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY","live_exchange_execution":bool(is_live and runtime_status.get("automatic_exchange_order_execution") is True),"decision_engine_config":app.state.nine_layer_decision_engine.config,"runtime":runtime_status}
 
 @app.get("/api/signal-to-trade/status")
 async def signal_to_trade_status():
