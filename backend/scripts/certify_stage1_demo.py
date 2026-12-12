@@ -5,6 +5,8 @@ import asyncio
 import json
 import time
 import sys
+import os
+import urllib.request
 from collections import Counter
 from pathlib import Path
 
@@ -21,6 +23,28 @@ class RecordingScanner(CoinMarketScanner):
     async def _get(self, client, path, params=None):
         self.request_paths.append(path)
         return await super()._get(client, path, params)
+
+
+def certify_from_singapore(url: str) -> None:
+    last_error = None
+    for attempt in range(30):
+        try:
+            with urllib.request.urlopen(url, timeout=10) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            if result.get("result") == "PASS":
+                print(json.dumps(result, indent=2))
+                return
+            if result.get("result") == "FAILED":
+                raise AssertionError(
+                    f"Singapore Stage 1 certification failed: {result.get('error_type')}: {result.get('error')}"
+                )
+            last_error = f"Certification service not ready: {result!r}"
+        except Exception as exc:
+            if isinstance(exc, AssertionError):
+                raise
+            last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+        time.sleep(5)
+    raise RuntimeError(f"Singapore Stage 1 certification did not become ready: {last_error}")
 
 
 async def certify() -> None:
@@ -77,4 +101,8 @@ async def certify() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(certify())
+    remote_url = os.environ.get("STAGE1_CERT_URL")
+    if remote_url:
+        certify_from_singapore(remote_url)
+    else:
+        asyncio.run(certify())
