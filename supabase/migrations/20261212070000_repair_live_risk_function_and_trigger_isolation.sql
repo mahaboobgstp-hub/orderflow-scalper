@@ -43,8 +43,6 @@ alter table public.live_execution_risk_reservations
 
 -- Recreate all three Live ledger triggers so they invoke Live trigger
 -- functions, never the corresponding Demo trigger functions.
-drop trigger if exists execution_risk_after_close
-  on public.live_execution_risk_closed_trades;
 drop trigger if exists execution_risk_closed_trade_halt
   on public.live_execution_risk_closed_trades;
 drop trigger if exists live_execution_risk_closed_trade_halt
@@ -63,8 +61,6 @@ create trigger live_execution_risk_clear_stale_cooldown_fields
   on public.live_execution_risk_control_state
   for each row execute function public.live_execution_risk_clear_stale_cooldown_fields();
 
-drop trigger if exists execution_risk_after_reservation_update
-  on public.live_execution_risk_reservations;
 drop trigger if exists execution_risk_reservation_budget_guard
   on public.live_execution_risk_reservations;
 drop trigger if exists live_execution_risk_reservation_budget_guard
