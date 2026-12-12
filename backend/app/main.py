@@ -909,7 +909,7 @@ async def lifespan(app: FastAPI):
         # If Live was explicitly armed before a process restart, automatically recover
         # its read-only account state, ledger and private stream. Any uncertainty
         # persists a Live-only halt; the startup path never submits a new order.
-        app.state.live_startup_recovery = {"attempted": False, "complete": False, "reason": "LIVE_NOT_PREVIOUSLY_ARMED_OR_SERVER_GATES_DISABLED"}
+        app.state.live_startup_recovery = {"attempted": False, "complete": False, "reason": "LIVE_NOT_PREVIOUSLY_ARMED_OR_SCHEMA_OR_ROUTER_UNAVAILABLE"}
         live_kill_state = app.state.live_risk_ledger.kill_switch_status() if app.state.live_risk_ledger is not None else {"active": True}
         if (
             operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
