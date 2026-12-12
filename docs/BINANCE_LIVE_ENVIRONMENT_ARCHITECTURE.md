@@ -10,6 +10,8 @@
 - Never send Live credentials to the frontend or commit them to GitHub.
 - Do not enable withdrawals on the Live API key.
 - Do not place a Live order until the router is certified, the read-only account preflight passes, private-stream reconciliation is complete, and the operator explicitly arms Live.
+- Automatic execution defaults to enforcing both the single-position notional cap and total account-exposure cap. The two operator checkboxes persist explicit changes for autonomous execution; manual entries use separate per-order checkboxes and do not inherit those automatic settings.
+- Initial Live manual-test defaults are 5 USDT margin and 1x leverage; the server-side Live leverage ceiling remains 5x.
 
 ## 2. Official endpoint pairs
 
