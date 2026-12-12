@@ -222,12 +222,11 @@ class MultiSymbolOrderBookFeeder:
             if not all_symbols:
                 await asyncio.sleep(0.05)
                 continue
-            # Bootstrap one new symbol per group at a time. Eight groups can
-            # still make progress concurrently, while this avoids admitting 32
-            # first-wave consumers that would wait behind the four-slot REST
-            # snapshot semaphore and overflow their depth queues before sync.
-            # Keep the bounded sequence-verified barrier before each next symbol.
-            bootstrap_batch_size = 1
+            # Bootstrap in small bounded waves. Two symbols per group allow
+            # sixteen concurrent consumers across eight groups while the shared
+            # four-slot snapshot semaphore limits REST pressure. Every wave still
+            # waits for sequence-verified books before the next wave is admitted.
+            bootstrap_batch_size = 2
             symbols = all_symbols[:bootstrap_batch_size]
             streams = {symbol: self.streams[symbol] for symbol in symbols}
             members = set(symbols)
@@ -662,7 +661,7 @@ class MultiSymbolOrderBookFeeder:
                 "pending_or_unready_symbols": max(0, len(selected_streams) - synchronized_symbols),
                 "all_symbols_synchronized": bool(selected_streams) and synchronized_symbols == len(selected_streams),
                 "all_symbols_fresh": bool(selected_streams) and fresh_symbols == len(selected_streams),
-                "batch_size_per_group": 1,
+                "batch_size_per_group": 2,
             },
             "depth_queue_diagnostics": {
                 "active_queue_count": len(self._depth_queues),
