@@ -64,6 +64,8 @@ class AutonomousPaperRuntime:
         self._stage3_last_evaluated_at_by_symbol = {}
         self._stage3_demo_risk_snapshot = None
         self._stage3_demo_risk_snapshot_at_monotonic = 0.0
+        self._stage3_worker_count = 0
+        self._stage3_worker_limit = max(1, min(32, int(self.config.get("stage3_max_concurrent_symbols", 8))))
 
     def _feed_subscription_refresh_due(self, symbols, now_monotonic=None):
         """Return true immediately when Stage 2 eligibility changes."""
