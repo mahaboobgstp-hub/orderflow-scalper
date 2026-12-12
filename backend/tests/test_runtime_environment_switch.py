@@ -158,3 +158,18 @@ async def test_switching_from_live_to_demo_persistently_disarms_live():
     result = await runtime.switch_market_data_environment("BINANCE_FUTURES_DEMO")
     assert result["environment"] == "BINANCE_FUTURES_DEMO"
     assert calls == [(True, "LIVE_ENVIRONMENT_DESELECTED")]
+
+
+
+@pytest.mark.asyncio
+async def test_restart_restores_persisted_live_feed_even_when_positions_need_management():
+    runtime = build_live_ready_runtime()
+    calls = []
+    async def blocked_user_switch(target):
+        calls.append(target)
+        return False
+    runtime.environment_switch_guard = blocked_user_switch
+    result = await runtime.restore_market_data_environment("BINANCE_FUTURES_LIVE")
+    assert result["restored_after_restart"] is True
+    assert result["environment"] == "BINANCE_FUTURES_LIVE"
+    assert calls == []
