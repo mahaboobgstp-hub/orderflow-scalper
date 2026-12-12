@@ -592,7 +592,7 @@ export default function App() {
       {header("Dashboard","A concise live view of the trading system")}
       <div className="status-strip">
         <div><span className={connected?"dot green":"dot red"}/><b>{connected?"Backend reachable":"Backend unavailable"}</b></div>
-        <span className="status-chip">{engineLabel}</span><span className="status-chip">BINANCE FUTURES DEMO ONLY</span>
+        <span className="status-chip">{engineLabel}</span><span className="status-chip">{selectedLive?"BINANCE FUTURES LIVE":"BINANCE FUTURES DEMO ONLY"}</span>
       </div>
       {!connected && <div className="notice warning">Backend is not connected. Enter the API URL under Controls & Settings. No Binance Futures Demo data or engine state is available yet.</div>}
       {diagnostics && diagnostics.status !== "ok" && <div className="notice warning">Backend reports degraded component initialization. Check Diagnostics.</div>}
@@ -619,7 +619,7 @@ export default function App() {
         </div>
         <div className="panel"><div className="panel-title"><h2>Backend & Feed</h2><button className="link-button" onClick={()=>setPage("controls")}>Details</button></div>
           <div className="list-row"><div><b>API Health</b><small>Last refresh {timeText(Date.now())}</small></div><span className={connected?"status-chip good":"status-chip bad"}>{connected?"OK":"OFFLINE"}</span></div>
-          <div className="list-row"><div><b>Binance Demo feeds</b><small>{demoStreamRows.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid).length}/{demoStreamRows.length} symbol streams healthy</small></div><span className={"status-chip "+(isLiveFeed?"good":"bad")}>{isLiveFeed?"CONNECTED":"NOT READY"}</span></div>
+          <div className="list-row"><div><b>Binance feeds</b><small>{demoStreamRows.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid).length}/{demoStreamRows.length} symbol streams healthy</small></div><span className={"status-chip "+(isLiveFeed?"good":"bad")}>{isLiveFeed?"CONNECTED":"NOT READY"}</span></div>
           <div className="list-row"><div><b>Diagnostics</b><small>Component initialization</small></div><span className="status-chip">{diagnostics?.status || "N/A"}</span></div>
         </div>
       </div>
