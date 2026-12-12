@@ -136,3 +136,52 @@ async def test_server_time_sync_failure_fails_closed(monkeypatch):
 
     with pytest.raises(BinanceDemoError, match="server-time synchronization failed"):
         await client._sync_server_time(force=True)
+
+
+@pytest.mark.asyncio
+async def test_binance_demo_client_reuses_one_http_pool_for_signed_and_public_requests(monkeypatch):
+    client = BinanceDemoClient()
+    client.api_key = "demo-key"
+    client.api_secret = "demo-secret"
+    created = []
+
+    class PooledClient:
+        is_closed = False
+
+        def __init__(self, **kwargs):
+            self.options = kwargs
+            self.closed = False
+            self.calls = []
+
+        async def request(self, method, url, headers=None):
+            self.calls.append(("signed", method, url))
+            return _Response({"account": "demo"})
+
+        async def get(self, url, params=None):
+            self.calls.append(("public", url, params))
+            return _Response({"price": "100"})
+
+        async def aclose(self):
+            self.closed = True
+
+    def build_client(**kwargs):
+        instance = PooledClient(**kwargs)
+        created.append(instance)
+        return instance
+
+    monkeypatch.setattr(client_module.httpx, "AsyncClient", build_client)
+
+    async def synced(*, force=False):
+        return 0
+
+    monkeypatch.setattr(client, "_sync_server_time", synced)
+    signed = await client._signed_request("GET", "/fapi/v3/account", {})
+    public = await client._public_get("/fapi/v1/ticker/price", {"symbol": "BTCUSDT"})
+
+    assert signed == {"account": "demo"}
+    assert public == {"price": "100"}
+    assert len(created) == 1
+    assert len(created[0].calls) == 2
+    assert created[0].options["limits"].max_keepalive_connections == 12
+    await client.aclose()
+    assert created[0].closed is True
