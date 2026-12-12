@@ -965,7 +965,7 @@ async def lifespan(app: FastAPI):
                     "position_mode":"ONE_WAY","open_position_count":len(positions),
                     "open_positions":positions,"open_order_count":len(open_orders),
                     "live_risk_ledger_ready":True,"live_kill_switch_active":False,
-                    "server_order_execution_enabled":True,
+                    "server_order_execution_enabled":bool(app.state.live_server_execution_enabled),
                     "execution_router_ready":True,"arm_eligible":False,
                     "orders_submitted":0,"orders_cancelled":0,
                     "startup_recovery":True,"observed_at_ms":int(time.time()*1000),
