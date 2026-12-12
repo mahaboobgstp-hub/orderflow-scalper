@@ -910,7 +910,12 @@ async def lifespan(app: FastAPI):
         # its read-only account state, ledger and private stream. Any uncertainty
         # persists a Live-only halt; the startup path never submits a new order.
         app.state.live_startup_recovery = {"attempted": False, "complete": False, "reason": "LIVE_NOT_PREVIOUSLY_ARMED_OR_SCHEMA_OR_ROUTER_UNAVAILABLE"}
-        live_kill_state = app.state.live_risk_ledger.kill_switch_status() if app.state.live_risk_ledger is not None else {"active": True}
+        live_kill_state = {"active": True, "reason": "LIVE_KILL_SWITCH_STATUS_UNAVAILABLE"}
+        if app.state.live_risk_ledger is not None and app.state.live_risk_storage_ready:
+            try:
+                live_kill_state = app.state.live_risk_ledger.kill_switch_status()
+            except Exception:
+                logger.exception("Live startup recovery could not read the persistent kill switch; recovery remains blocked")
         if (
             operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
             and runtime.live_execution_router_ready is True
