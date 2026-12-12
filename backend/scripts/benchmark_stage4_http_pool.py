@@ -68,7 +68,7 @@ async def main() -> None:
     if not 5 <= args.requests <= 30:
         raise SystemExit("--requests must be between 5 and 30")
 
-    # Alternate which measurement runs first to reduce order bias.
+    # Run the fresh-client baseline first, then measure steady-state pooling.
     fresh_samples = await measure_fresh_client(args.requests)
     pooled_samples = await measure_reused_client(args.requests)
 
