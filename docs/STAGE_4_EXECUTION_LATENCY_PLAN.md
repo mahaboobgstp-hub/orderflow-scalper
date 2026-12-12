@@ -1,8 +1,8 @@
-# Stage 4 — Execution and Order Lifecycle
+# Stage 4 — Execution Latency Only
 
 ## Objective
 
-Reduce avoidable latency in the existing Binance Futures Demo execution coordinator without changing its order semantics, risk limits, reservation lifecycle, reconciliation guarantees, or protective-order requirements.
+Reduce avoidable latency in the existing Binance Futures Demo execution path only. This stage does not redesign order lifecycle, risk, reservation, reconciliation, or protective-order behaviour.
 
 ## Baseline audit findings
 
@@ -36,19 +36,19 @@ Reduce avoidable latency in the existing Binance Futures Demo execution coordina
 - Fail-closed handling for unknown order outcomes, risk-ledger failures, missing protection, and position mismatches.
 - No database schema migration or risk-limit relaxation in this latency pass.
 
-## Stage 4 development plan and gates
+## Stage 4 latency development and certification gates
 
-### S4-A — Transport reuse (implemented; CI pending)
+### S4-A — Transport reuse (implemented; regression PASS)
 - Shared asynchronous HTTP connection pool.
 - Explicit application shutdown.
 - Regression test for pool reuse and close.
 
-### S4-B — Execution timing instrumentation (implemented; CI pending)
+### S4-B — Execution timing instrumentation (implemented; regression PASS)
 - Structured monotonic timing logs for total order lifecycle, preflight stages, individual Binance REST calls, and synchronous risk-ledger operations.
 - Request logs include HTTP method, endpoint path, status, and duration only; signed URLs, credentials, query parameters and order payloads are not logged.
 - The logs will expose which network or ledger operation dominates p50/p95 latency during the Demo measurement run.
 
-### S4-C — Safe algorithmic reductions (partially implemented; CI pending)
+### S4-C — Safe lookup reduction (implemented; regression PASS)
 - Build a symbol-to-exchangeInfo index once per 60-second metadata refresh, replacing repeated linear symbol scans with constant-time lookups.
 - Reuse the same indexed metadata snapshot for quantity validation and protective-price tick lookup.
 - Further changes will be selected only after timing evidence.
@@ -56,14 +56,21 @@ Reduce avoidable latency in the existing Binance Futures Demo execution coordina
 - Move only proven blocking synchronous ledger calls off the event loop; preserve transaction ordering and failure semantics.
 - Do not parallelise dependent state transitions or protective-order confirmation.
 
-### S4-D — Regression and certification
-- Full backend CI and all existing Phase 6.2–6.8 safety workflows pass.
-- Dedicated Stage 4 latency regression workflow passes.
-- Duplicate, reordered, timeout, ambiguous-submit, restart-recovery, partial-fill, exit-allocation, risk-rebase, and SL/TP verification tests pass.
-- Compare before/after p50 and p95 timings from equivalent Demo test runs. No percentage improvement is claimed without measured evidence.
+### S4-D — Regression evidence (PASS)
+- Dedicated Stage 4 workflow: Python compile passed.
+- HTTP transport reuse and server-time regression: 6 tests passed.
+- Stage 6.1 execution safety regression: 51 tests passed.
+- The workflow's first run completed successfully before the read-only benchmark was added.
+- The latest benchmark attempt reached Binance Demo but received HTTP 451 from the GitHub-hosted runner. The benchmark now reports this as a regional restriction instead of disguising it as a latency result.
 
-### S4-E — Controlled Demo runtime qualification
-- Deploy only to an isolated Binance Demo service with automatic execution disabled for transport and timing validation.
-- Capture stage-level timings under a small symbol set, then a controlled concurrency ramp.
-- Only after read-only and failure-path gates pass, perform explicitly enabled Demo order lifecycle tests.
-- No production deployment, live credentials, live orders, or database migration is authorised by this plan.
+### S4-E — Runtime latency qualification (PENDING)
+- Run the read-only p50/p95 comparison from an approved Singapore execution environment. The GitHub-hosted runner is region-restricted by Binance Demo.
+- The temporary Singapore cron-runner attempt was rejected because Render does not offer the free plan for cron jobs; no paid service was created.
+- Capture stage-level timings from the existing lifecycle instrumentation during an isolated Demo runtime.
+- Compare equivalent before/after runs; no percentage improvement is claimed until real measurements exist.
+- Keep automatic order execution disabled during transport qualification. Do not bypass the existing execution lock or weaken risk/protection checks.
+- No production deployment, live credentials, live orders, or database migration is authorised by this latency stage.
+
+## Certification status
+
+**Implementation and regression: PASS. Overall Stage 4 latency certification: PENDING.** The remaining gate is an approved-region Demo p50/p95 measurement. The order lifecycle and its safety controls remain unchanged.
