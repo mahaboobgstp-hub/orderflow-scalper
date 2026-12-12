@@ -2108,10 +2108,12 @@ async def selected_execution_risk_ledger_status(x_control_token: str | None = He
 
 
 @app.post("/api/execution/risk-ledger/reconcile")
-async def reconcile_selected_execution_risk_ledger(x_control_token: str | None = Header(default=None)):
+async def reconcile_selected_execution_risk_ledger(confirm_live: bool = Query(default=False), x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
     is_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
     selected = "LIVE" if is_live else "DEMO"
+    if is_live and confirm_live is not True:
+        raise HTTPException(status_code=422, detail="Explicit Live reconciliation confirmation is required; this operation may cancel stale exchange orders.")
     service = getattr(app.state, "live_order_service" if is_live else "demo_order_service", None)
     ledger = getattr(app.state, "live_risk_ledger" if is_live else "demo_risk_ledger", None)
     storage_ready = getattr(app.state, "live_risk_storage_ready" if is_live else "demo_risk_storage_ready", False)
