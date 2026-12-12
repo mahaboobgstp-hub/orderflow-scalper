@@ -52,7 +52,7 @@ def test_corrective_migration_rewrites_actual_protective_order_conflict_target_t
     )
     rewritten = re.sub(
         r"(^|[^a-zA-Z0-9_.])execution_risk_",
-        r"\\1public.live_execution_risk_",
+        r"\1public.live_execution_risk_",
         function_fragment,
     )
     rewritten = rewritten.replace(
