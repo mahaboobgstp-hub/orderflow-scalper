@@ -1,5 +1,4 @@
 """Bounded multi-symbol Binance USD-M Futures demo order-book feeder.
-import inspect
 
 Each symbol uses the existing sequence-synchronized REST snapshot + depth WebSocket
 implementation. This module manages symbol streams only; it never places orders.
@@ -7,6 +6,7 @@ implementation. This module manages symbol streams only; it never places orders.
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections import deque
 import hashlib
 import json
