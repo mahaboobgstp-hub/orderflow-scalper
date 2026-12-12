@@ -1838,13 +1838,13 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
         ), timeout=timeout)
         equity = float(account.get("totalWalletBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
-            raise HTTPException(status_code=503, detail="Binance Demo wallet equity is unavailable.")
+            raise HTTPException(status_code=503, detail=f"Binance {selected} wallet equity is unavailable.")
         entry = float(book.get("askPrice" if side == "BUY" else "bidPrice", 0))
         available_balance = float(account.get("availableBalance", 0))
         if not math.isfinite(available_balance) or available_balance <= 0:
-            raise HTTPException(status_code=503, detail="Binance Demo available balance is unavailable.")
+            raise HTTPException(status_code=503, detail=f"Binance {selected} available balance is unavailable.")
         if request.amount_usdt > available_balance:
-            raise HTTPException(status_code=422, detail=f"Requested margin budget {request.amount_usdt:.4f} USDT exceeds available Demo balance {available_balance:.4f} USDT.")
+            raise HTTPException(status_code=422, detail=f"Requested margin budget {request.amount_usdt:.4f} USDT exceeds available {selected} balance {available_balance:.4f} USDT.")
         if not math.isfinite(entry) or entry <= 0:
             raise HTTPException(status_code=503, detail="Fresh executable market price is unavailable.")
         stop = entry * (1 - request.stop_loss_pct / 100 if side == "BUY" else 1 + request.stop_loss_pct / 100)
@@ -1971,7 +1971,7 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
         raise HTTPException(status_code=504, detail=f"Binance {selected} preflight timed out; no order should be assumed submitted.") from exc
     except Exception as exc:
         logger.exception("Manual Binance %s execution failed; per-order outcome remains subject to reconciliation", selected)
-        raise HTTPException(status_code=503, detail="Manual Demo execution failed; inspect this order's exchange outcome before retrying.") from exc
+        raise HTTPException(status_code=503, detail=f"Manual Binance {selected} execution failed; inspect the exchange outcome before retrying.") from exc
 
 @app.post("/api/demo/manual-execution")
 async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_token: str | None = Header(default=None)):
