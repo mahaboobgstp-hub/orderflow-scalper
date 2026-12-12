@@ -178,6 +178,19 @@ class AutonomousPaperRuntime:
             blockers.append("BINANCE_LIVE_PRIVATE_STREAM_DISCONNECTED")
         return {"enabled":not blockers,"blockers":blockers}
 
+    def _selected_execution_callback(self):
+        if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE":
+            return self.live_execution_callback
+        return self.demo_execution_callback
+
+    def _selected_account_provider(self):
+        if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE":
+            return self.live_account_provider
+        return self.demo_account_provider
+
+    def _selected_execution_is_live(self):
+        return self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE"
+
     def status(self):
         # Reuse one durable snapshot within this response. Never share this
         # snapshot across requests or entry attempts; risk gates stay fresh.
@@ -407,8 +420,10 @@ class AutonomousPaperRuntime:
             try:
                 if not self._running:
                     continue
-                execution = await self.demo_execution_callback(item["candidate"], self.config)
-                result["demo_execution"] = execution if isinstance(execution, dict) else {
+                callback = self._selected_execution_callback()
+                is_live = self._selected_execution_is_live()
+                execution = await callback(item["candidate"], self.config) if callback is not None else {"status":"BLOCKED","reason":"EXECUTION_COORDINATOR_NOT_CONFIGURED"}
+                result["live_execution" if is_live else "demo_execution"] = execution if isinstance(execution, dict) else {
                     "status": "ERROR", "reason": "Execution coordinator returned an invalid response"
                 }
                 if not isinstance(execution, dict) or str(execution.get("status", "")).upper() != "BLOCKED":
@@ -659,14 +674,18 @@ class AutonomousPaperRuntime:
             self._last_decisions_by_symbol[symbol] = result
             self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
             candidate = (result.get("signal_to_trade") or {}).get("candidate")
-            if (self.demo_execution_callback and self.config.get("demo_auto_execution_enabled") is True
+            selected_live = self._selected_execution_is_live()
+            selected_callback = self._selected_execution_callback()
+            selected_enabled = self.config.get("live_auto_execution_enabled") is True if selected_live else self.config.get("demo_auto_execution_enabled") is True
+            live_ready = (not selected_live) or self.live_execution_router_ready is True
+            if (selected_callback and selected_enabled and live_ready
                     and isinstance(candidate, dict)
                     and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                 self._enqueue_stage4_execution(candidate, result)
             else:
-                result["demo_execution"] = {
+                result["live_execution" if selected_live else "demo_execution"] = {
                     "status": "NOT_ATTEMPTED",
-                    "reason": "Demo auto-execution is not enabled or candidate is not eligible",
+                    "reason": "Selected environment auto-execution is not enabled, certified or candidate is not eligible",
                 }
             self._stage3_evaluated_event_count += 1
             self._stage3_last_event_at = time.time()
@@ -703,17 +722,18 @@ class AutonomousPaperRuntime:
                 inflight_symbols.add(symbol)
                 try:
                     shared_risk_snapshot = None
-                    if self.demo_account_provider is not None:
+                    account_provider = self._selected_account_provider()
+                    if account_provider is not None:
                         try:
                             now_monotonic = time.monotonic()
                             if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
-                                self._stage3_demo_risk_snapshot = await self.demo_account_provider()
+                                self._stage3_demo_risk_snapshot = await account_provider()
                                 self._stage3_demo_risk_snapshot_at_monotonic = now_monotonic
                             shared_risk_snapshot = self._stage3_demo_risk_snapshot
                         except Exception as exc:
                             # Fail closed for this update. A later book event will
                             # retry with a fresh account/risk snapshot.
-                            self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
+                            self._last_error = f"Binance selected account/risk snapshot: {type(exc).__name__}"
                             continue
                     await evaluate_update(update, shared_risk_snapshot)
                 except asyncio.CancelledError:
@@ -882,7 +902,8 @@ class AutonomousPaperRuntime:
 
     def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None, demo_risk_snapshot=None):
         symbol = str(market.get("symbol", "")).upper()
-        if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine:
+        active_risk_engine = self.live_risk_engine if self._selected_execution_is_live() else self.risk_engine
+        if not symbol or not self.market_data or not self.decision_engine or not active_risk_engine:
             return None
         cfg = self.config
         book = None
@@ -968,7 +989,7 @@ class AutonomousPaperRuntime:
             try:
                 equity=float(demo_risk_snapshot["account_equity"])
                 risk_basis=float(demo_risk_snapshot.get("risk_limit_basis_equity",equity))
-                risk=self.risk_engine.evaluate_runtime_gate(
+                risk=active_risk_engine.evaluate_runtime_gate(
                     account_equity=equity,
                     closed_trades=demo_risk_snapshot.get("closed_trades",[]),
                     orders=demo_risk_snapshot.get("orders",[]),
@@ -986,14 +1007,14 @@ class AutonomousPaperRuntime:
                     risk_limit_basis_equity=risk_basis,
                     fee_rate=float(demo_risk_snapshot.get("fee_rate",0.0004)),
                 )
-                risk["mode"]="BINANCE_FUTURES_DEMO_ONLY"
+                risk["mode"]="BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"
             except Exception as exc:
-                risk={"allowed":False,"blockers":["BINANCE_DEMO_RISK_SNAPSHOT_INVALID",type(exc).__name__],
-                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+                risk={"allowed":False,"blockers":["BINANCE_EXECUTION_RISK_SNAPSHOT_INVALID",type(exc).__name__],
+                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"}
         elif evidence_snapshot is not None:
             # The autonomous path must never substitute the paper simulator's
             # balance/positions when the authenticated Demo account is unavailable.
-            risk={"allowed":False,"blockers":["BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
+            risk={"allowed":False,"blockers":["BINANCE_EXECUTION_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
                 "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
         else:
             # Direct unit/diagnostic invocation only; production scan cycles pass
@@ -1200,9 +1221,10 @@ class AutonomousPaperRuntime:
                     ready_symbols = set(cycle_evidence["snapshots"])
                     demo_risk_snapshot = None
                     demo_risk_snapshot_status = "NOT_CONFIGURED"
-                    if self.demo_account_provider is not None:
+                    account_provider = self._selected_account_provider()
+                    if account_provider is not None:
                         try:
-                            demo_risk_snapshot = await self.demo_account_provider()
+                            demo_risk_snapshot = await account_provider()
                             demo_risk_snapshot_status = "CONNECTED"
                         except Exception as demo_account_exc:
                             demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
@@ -1261,12 +1283,15 @@ class AutonomousPaperRuntime:
                                     "elapsed_seconds": round(max(0.0, time.monotonic() - scan_started_monotonic), 3),
                                 })
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
-                            if (self.demo_execution_callback
-                                and self.config.get("demo_auto_execution_enabled") is True
+                            selected_live = self._selected_execution_is_live()
+                            selected_callback = self._selected_execution_callback()
+                            selected_enabled = self.config.get("live_auto_execution_enabled") is True if selected_live else self.config.get("demo_auto_execution_enabled") is True
+                            live_ready = (not selected_live) or self.live_execution_router_ready is True
+                            if (selected_callback and selected_enabled and live_ready
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                                 self._enqueue_stage4_execution(candidate, result)
                             else:
-                                result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
+                                result["live_execution" if selected_live else "demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Selected environment auto-execution is not fully enabled or candidate is not eligible"}
                             # Stage 3 publishes immediately; Stage 4 updates this row asynchronously.
                             self._decisions=list(decision_rows)
                     self._decisions=list(decision_rows)
