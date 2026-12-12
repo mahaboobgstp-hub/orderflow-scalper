@@ -69,8 +69,22 @@ async def main() -> None:
         raise SystemExit("--requests must be between 5 and 30")
 
     # Run the fresh-client baseline first, then measure steady-state pooling.
-    fresh_samples = await measure_fresh_client(args.requests)
-    pooled_samples = await measure_reused_client(args.requests)
+    try:
+        fresh_samples = await measure_fresh_client(args.requests)
+        pooled_samples = await measure_reused_client(args.requests)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 451:
+            print("STAGE4_TRANSPORT_BENCHMARK=" + json.dumps({
+                "status": "SKIPPED_REGION_RESTRICTED",
+                "mode": "BINANCE_FUTURES_DEMO_PUBLIC_READ_ONLY",
+                "endpoint": "/fapi/v1/time",
+                "http_status": 451,
+                "credentials_used": False,
+                "orders_submitted": 0,
+                "note": "The CI runner region is not permitted by Binance Demo. No latency result is claimed; rerun from an approved region."
+            }, sort_keys=True))
+            return
+        raise
 
     fresh_median = statistics.median(fresh_samples)
     pooled_median = statistics.median(pooled_samples)
