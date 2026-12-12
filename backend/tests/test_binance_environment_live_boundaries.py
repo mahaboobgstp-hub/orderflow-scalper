@@ -21,6 +21,12 @@ class FakeLiveClient:
     async def place_market_order(self, **kwargs):
         return {"orderId": 123}
 
+    async def close_position_market_order(self, **kwargs):
+        return {"orderId": 456, "reduceOnly": True}
+
+    async def place_stop_loss(self, **kwargs):
+        return {"algoId": 789, "closePosition": True}
+
 
 def config(enabled=False):
     return BinanceEnvironmentConfig(
@@ -129,3 +135,11 @@ def test_live_adapter_does_not_expose_private_signing_primitive():
     client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
     with pytest.raises(AttributeError):
         getattr(client, "_signed_request")
+
+
+
+@pytest.mark.asyncio
+async def test_live_protective_and_reduce_only_exit_actions_remain_available_when_entries_disabled():
+    client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
+    assert await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100, stop_price=99, client_order_id="sl_test") == {"algoId": 789, "closePosition": True}
+    assert await client.close_position_market_order(symbol="BTCUSDT", position_side="LONG", side="SELL", quantity=0.001, client_order_id="close_test") == {"orderId": 456, "reduceOnly": True}
