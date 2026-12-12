@@ -37,7 +37,7 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(result["requested"]), 75)
             self.assertEqual(len(result["active"]), 75)
             self.assertIsNone(feeder.max_symbols)
-            self.assertEqual(feeder.max_concurrent_handshakes, 12)
+            self.assertEqual(feeder.max_concurrent_handshakes, 4)
             self.assertLessEqual(result["websocket_group_count"], 8)
             self.assertLess(result["websocket_group_count"], len(symbols))
             self.assertEqual(sum(len(group) for group in feeder._group_symbols.values()), 75)
