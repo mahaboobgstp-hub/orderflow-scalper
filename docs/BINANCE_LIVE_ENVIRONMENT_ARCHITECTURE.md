@@ -52,7 +52,7 @@ The existing Supabase project already contains the Live isolation schema. No new
 | Demo reservations at inspection | 75 |
 | Live control-state row | 1, persistent halt active |
 
-The Live control-state reason observed was `LIVE_NOT_ARMED`. The `live_trade_audit.idempotency_key` has a unique constraint. Runtime access uses `PostgresRiskLedger(schema="public", object_prefix="live_")`, which prefixes both table and RPC paths.
+The Live control-state reason observed during inspection was `LIVE_NOT_ARMED`. On any subsequent backend process restart, if Live had previously been armed, startup persists `LIVE_PROCESS_RESTART_RECOVERY_REQUIRED`; the operator must reconnect/reconcile and explicitly arm again. The `live_trade_audit.idempotency_key` has a unique constraint. Runtime access uses `PostgresRiskLedger(schema="public", object_prefix="live_")`, which prefixes both table and RPC paths.
 
 ## 5. Backend integration
 
