@@ -24,7 +24,7 @@ def _runtime_for_evidence(books, trades, config=None):
 
 
 def test_stage3_snapshot_uses_common_cutoff_and_accepts_valid_older_book_state():
-    cutoff = 2_000_000
+    cutoff = int(time.time() * 1000)
     books = {
         "BTCUSDT": {
             "synchronized": True, "stale": False, "integrity_error": False,
@@ -61,7 +61,7 @@ def test_stage3_snapshot_uses_common_cutoff_and_accepts_valid_older_book_state()
 
 
 def test_stage3_snapshot_rejects_stale_future_and_unsynchronized_books():
-    cutoff = 3_000_000
+    cutoff = int(time.time() * 1000)
     books = {
         "STALEUSDT": {"synchronized": True, "stale": False, "integrity_error": False,
                       "received_timestamp_ms": cutoff - 11_000, "sequence": 1},
