@@ -10,7 +10,7 @@ MODE_MIGRATION = ROOT / "supabase" / "migrations" / "20261211135812_live_executi
 def test_initial_live_clone_rewrites_unqualified_function_table_and_trigger_references():
     sql = INITIAL_MIGRATION.read_text(encoding="utf-8")
     assert sql.count("regexp_replace(") >= 3
-    assert "'\\\\1live_execution_risk_'" in sql
+    assert "'\\\\1public.live_execution_risk_'" in sql
     assert "pg_get_triggerdef" in sql
 
 
@@ -23,6 +23,7 @@ def test_corrective_migration_repairs_and_verifies_live_function_and_trigger_iso
     sql = CORRECTIVE_MIGRATION.read_text(encoding="utf-8")
     assert "regexp_replace(" in sql
     assert "LIVE_RISK_FUNCTION_PREFIX_ISOLATION_FAILED" in sql
+    assert "LIVE_RISK_FUNCTIONS_MUST_SCHEMA_QUALIFY_LIVE_OBJECTS" in sql
     assert "LIVE_RISK_TRIGGER_FUNCTION_ISOLATION_FAILED" in sql
     assert "public.live_execution_risk_after_close()" in sql
     assert "public.live_execution_risk_clear_stale_cooldown_fields()" in sql
