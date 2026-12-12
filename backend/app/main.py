@@ -1160,6 +1160,23 @@ async def binance_live_read_only_preflight(x_control_token: str | None = Header(
         can_trade = account.get("canTrade") is True
         one_way = position_mode.get("dualSidePosition") is False
         read_only_passed = can_trade and wallet > 0
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        router_ready = bool(runtime is not None and getattr(runtime, "live_execution_router_ready", False))
+        monitor = getattr(app.state, "live_user_data_monitor", None)
+        reconciliation = getattr(app.state, "live_risk_reconciliation", {}) or {}
+        ledger_state = app.state.live_risk_ledger.status()
+        reservations = ledger_state.get("reservations") if isinstance(ledger_state, dict) else None
+        if not isinstance(reservations, list):
+            raise RuntimeError("Live reservation ledger response is malformed.")
+        terminal = {"CLOSED", "CANCELLED", "RELEASED", "EXPIRED", "REJECTED"}
+        active_reservations = [row for row in reservations if not isinstance(row, dict) or str(row.get("status", "")).upper() not in terminal]
+        arm_eligible = bool(
+            read_only_passed and router_ready and app.state.live_server_execution_enabled
+            and one_way and not positions and not open_orders and not active_reservations
+            and monitor is not None and monitor.connected and reconciliation.get("complete") is True
+            and operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+            and kill.get("active") is not False
+        )
         result = {
             "attempted": True,
             "read_only_preflight_passed": read_only_passed,
@@ -1175,15 +1192,15 @@ async def binance_live_read_only_preflight(x_control_token: str | None = Header(
             "live_risk_ledger_ready": True,
             "live_kill_switch_active": kill.get("active") is not False,
             "server_order_execution_enabled": bool(app.state.live_server_execution_enabled),
-            "execution_router_ready": False,
-            "arm_eligible": False,
+            "execution_router_ready": router_ready,
+            "arm_eligible": arm_eligible,
+            "active_reservation_count": len(active_reservations),
             "orders_submitted": 0,
             "orders_cancelled": 0,
             "withdrawal_permission_note": "Verify in Binance API key settings that withdrawals are disabled; this read-only Futures preflight does not verify API-key withdrawal permissions.",
             "observed_at_ms": int(time.time() * 1000),
         }
         app.state.live_read_only_preflight = result
-        runtime = getattr(app.state, "autonomous_paper_runtime", None)
         if runtime is not None:
             runtime.live_read_only_preflight = result
         return result
