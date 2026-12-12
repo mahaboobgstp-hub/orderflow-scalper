@@ -1194,12 +1194,25 @@ class AutonomousPaperRuntime:
                                 self._stage3_unique_evaluated_symbols.add(symbol)
                                 self._stage3_pending_symbols.discard(symbol)
                                 self._stage3_batch_evaluation_count += 1
-                                result["stage3_evidence"] = {
+                                candle_rows = market.get("candles_1m", []) if isinstance(market.get("candles_1m"), list) else []
+                                candle_times = [int(row.get("timestamp_ms")) for row in candle_rows
+                                    if isinstance(row, dict) and isinstance(row.get("timestamp_ms"), (int, float))]
+                                batch_provenance = {
                                     **evidence_snapshot.get("provenance", {}),
                                     "eligibility_epoch_id": self._stage3_epoch_id,
                                     "batch_number": self._stage3_batch_count,
+                                    "stage2_snapshot_at_ms": scan.get("scanned_at_ms"),
+                                    "candle_source": market.get("candle_source"),
+                                    "candle_count": len(candle_rows),
+                                    "latest_candle_timestamp_ms": max(candle_times) if candle_times else None,
                                     "layer_snapshot_consistency": "SINGLE_IMMUTABLE_BATCH_SNAPSHOT",
                                 }
+                                result["stage3_evidence"] = batch_provenance
+                                for layer_result in (result.get("layers") or {}).values():
+                                    if isinstance(layer_result, dict):
+                                        layer_result["evidence_batch_id"] = scan_id
+                                        layer_result["evidence_cutoff_at_ms"] = market_snapshot_at_ms
+                                        layer_result["eligibility_epoch_id"] = self._stage3_epoch_id
                         if result:
                             # Publish the decision as soon as nine-layer evaluation
                             # finishes; execution is a separate, potentially slower stage.
