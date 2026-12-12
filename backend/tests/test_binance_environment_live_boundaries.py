@@ -6,6 +6,7 @@ from app.execution.binance_user_data_monitor import BinanceLiveUserDataMonitor
 from app.market_data.backend_stream import BinanceOrderBookStream
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.services.coin_scanner import CoinMarketScanner
+from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
 
 class FakeLiveClient:
@@ -94,3 +95,30 @@ def test_scanner_uses_demo_by_default_and_validates_live_host():
     assert CoinMarketScanner(base_url="https://fapi.binance.com").base_url == "https://fapi.binance.com"
     with pytest.raises(ValueError, match="Unsupported Binance USD-M Futures"):
         CoinMarketScanner(base_url="https://attacker.example")
+
+
+
+def test_autonomous_live_router_is_uncertified_and_fail_closed_by_default():
+    runtime = AutonomousPaperRuntime(
+        scanner=object(),
+        paper_engine=object(),
+        config={
+            "execution_environment": "BINANCE_FUTURES_LIVE",
+            "entry_mode": "AUTONOMOUS_LIVE",
+            "live_auto_execution_enabled": True,
+            "exchange_enabled": {"binance": True},
+        },
+        watchlist=[],
+        live_execution_callback=lambda candidate, config: None,
+        live_account_provider=lambda: None,
+        live_risk_engine=object(),
+    )
+    runtime.live_execution_server_enabled = True
+    runtime.live_risk_storage_ready = True
+    runtime.live_risk_ledger = type("Ledger", (), {"kill_switch_status": lambda self: {"active": False}})()
+    runtime.live_risk_reconciliation = {"complete": True}
+    runtime.live_user_stream_monitor = type("Monitor", (), {"connected": True})()
+    readiness = runtime._automatic_live_execution_readiness()
+    assert runtime.live_execution_router_ready is False
+    assert readiness["enabled"] is False
+    assert "LIVE_EXECUTION_ROUTER_NOT_CERTIFIED" in readiness["blockers"]
