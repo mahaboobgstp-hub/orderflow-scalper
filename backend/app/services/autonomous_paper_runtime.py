@@ -332,6 +332,11 @@ class AutonomousPaperRuntime:
             guard_result = await self.environment_switch_guard(selected)
             if guard_result is not True:
                 raise RuntimeError("BINANCE_ENVIRONMENT_SWITCH_PREFLIGHT_FAILED")
+        previous_environment = self.config.get("execution_environment", "BINANCE_FUTURES_DEMO")
+        if previous_environment == "BINANCE_FUTURES_LIVE" and selected == "BINANCE_FUTURES_DEMO":
+            ledger = getattr(self, "live_risk_ledger", None)
+            if ledger is not None:
+                ledger.set_kill_switch(True, "LIVE_ENVIRONMENT_DESELECTED")
         if self.feeder is None or self.scanner is None:
             raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
         feeder_environment, scanner_base_url = endpoints[selected]
