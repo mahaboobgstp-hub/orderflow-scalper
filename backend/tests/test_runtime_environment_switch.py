@@ -150,6 +150,7 @@ def test_live_autonomous_readiness_blocks_when_environment_risk_engine_missing()
 @pytest.mark.asyncio
 async def test_switching_from_live_to_demo_persistently_disarms_live():
     runtime = build_live_ready_runtime()
+    runtime._running = False
     runtime.config["execution_environment"] = "BINANCE_FUTURES_LIVE"
     calls = []
     runtime.live_risk_ledger = type("Ledger", (), {
@@ -164,6 +165,7 @@ async def test_switching_from_live_to_demo_persistently_disarms_live():
 @pytest.mark.asyncio
 async def test_restart_restores_persisted_live_feed_even_when_positions_need_management():
     runtime = build_live_ready_runtime()
+    runtime._running = False
     calls = []
     async def blocked_user_switch(target):
         calls.append(target)
