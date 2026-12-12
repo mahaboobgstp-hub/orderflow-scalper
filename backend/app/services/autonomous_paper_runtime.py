@@ -441,6 +441,8 @@ class AutonomousPaperRuntime:
                         **discovered,
                         "symbols": eligible_symbols,
                         "count": len(eligible_symbols),
+                        "candidate_count": len(eligible_symbols),
+                        "selected_count": len(eligible_symbols),
                         "markets": eligible_markets,
                         "eligible_count": len(eligible_symbols),
                     }
