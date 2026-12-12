@@ -766,6 +766,7 @@ export default function App() {
           <div className="stat-card"><span>Read-only preflight</span><strong>{livePreflight.read_only_preflight_passed?"Passed":"Pending / failed"}</strong></div>
           <div className="stat-card"><span>Private stream</span><strong>{live.private_stream?.connected?"Connected":"Disconnected"}</strong></div>
           <div className="stat-card"><span>Reconciliation</span><strong>{live.reconciliation?.complete?"Complete":"Incomplete"}</strong></div>
+          <div className="stat-card"><span>Startup recovery</span><strong>{live.startup_recovery?.complete?"Recovered":live.startup_recovery?.attempted?"Failed / blocked":"Not armed"}</strong></div>
           <div className="stat-card"><span>Persistent Live halt</span><strong>{liveKillActive?"ACTIVE":"CLEARED"}</strong></div>
           <div className="stat-card"><span>Live execution</span><strong>{live.execution_armed?"ARMED":"DISARMED"}</strong></div>
         </div>
