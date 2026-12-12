@@ -119,3 +119,18 @@ def test_binance_stream_exposes_sequence_verified_readiness_event():
             await stream.wait_until_synchronized(timeout=0.01)
 
     asyncio.run(wait_after_disconnect())
+
+
+def test_binance_stream_subscription_resets_previous_readiness():
+    from app.market_data.backend_stream import BinanceOrderBookStream
+
+    stream = BinanceOrderBookStream(symbol="ETHUSDT")
+    stream._record_connection_success()
+    stream._record_synchronized()
+    assert stream._synchronized_event.is_set()
+
+    stream._record_subscription_success()
+    assert stream.connected
+    assert not stream.synchronized
+    assert not stream._synchronized_event.is_set()
+    assert stream.last_book_update_at is None
