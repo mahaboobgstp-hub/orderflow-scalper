@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import hmac
+import logging
 import math
 import re
 import time
@@ -9,6 +10,8 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class BinanceDemoError(RuntimeError):
@@ -163,7 +166,13 @@ class BinanceDemoClient:
             url = f"{self.base_url}{path}?{query}&signature={signature}"
             try:
                 client = await self._get_http_client()
+                request_started = time.perf_counter()
                 response = await client.request(verb, url, headers=headers)
+                logger.info(
+                    "BINANCE_DEMO_HTTP method=%s path=%s status=%s duration_ms=%.2f",
+                    verb, path, response.status_code,
+                    (time.perf_counter() - request_started) * 1000,
+                )
             except httpx.TimeoutException as exc:
                 last_error = exc
                 network_attempt += 1
@@ -211,8 +220,14 @@ class BinanceDemoClient:
 
         try:
             client = await self._get_http_client()
+            request_started = time.perf_counter()
             response = await asyncio.wait_for(
                 client.get(url, params=params or {}), timeout=10.0
+            )
+            logger.info(
+                "BINANCE_DEMO_HTTP method=GET path=%s status=%s duration_ms=%.2f",
+                path, response.status_code,
+                (time.perf_counter() - request_started) * 1000,
             )
         except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
             raise BinanceDemoError("Binance Demo public request timed out.") from exc
