@@ -65,7 +65,7 @@ class MultiSymbolOrderBookFeeder:
         return hashlib.sha1(symbol.encode("utf-8")).digest()[0] % 8
 
     @staticmethod
-    def _bootstrap_batches(symbols: list[str], batch_size: int = 1):
+    def _bootstrap_batches(symbols: list[str], batch_size: int = 4):
         """Yield deterministic, bounded symbol batches for sequence-safe bootstrap."""
         size = max(1, int(batch_size))
         ordered = sorted(set(symbols))
@@ -222,10 +222,11 @@ class MultiSymbolOrderBookFeeder:
             if not all_symbols:
                 await asyncio.sleep(0.05)
                 continue
-            # Bootstrap only a small first batch on the URL. Remaining symbols
-            # are subscribed in acknowledged batches after each batch has
-            # sequence-verified REST/WebSocket readiness.
-            bootstrap_batch_size = 1
+            # Keep snapshot concurrency and bootstrap batches aligned. A batch
+            # of four matches the bounded REST snapshot semaphore, avoiding a
+            # serial REST round-trip per symbol while preserving a strict
+            # sequence-verified barrier before the next batch is admitted.
+            bootstrap_batch_size = 4
             symbols = all_symbols[:bootstrap_batch_size]
             streams = {symbol: self.streams[symbol] for symbol in symbols}
             members = set(symbols)
