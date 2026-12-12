@@ -122,3 +122,10 @@ def test_autonomous_live_router_is_uncertified_and_fail_closed_by_default():
     assert runtime.live_execution_router_ready is False
     assert readiness["enabled"] is False
     assert "LIVE_EXECUTION_ROUTER_NOT_CERTIFIED" in readiness["blockers"]
+
+
+
+def test_live_adapter_does_not_expose_private_signing_primitive():
+    client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
+    with pytest.raises(AttributeError):
+        getattr(client, "_signed_request")
