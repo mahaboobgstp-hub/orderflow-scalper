@@ -722,6 +722,42 @@ async def lifespan(app: FastAPI):
     runtime.live_user_stream_monitor = app.state.live_user_data_monitor
     runtime.live_read_only_preflight = app.state.live_read_only_preflight
     runtime.live_execution_router_ready = False
+
+    async def verify_binance_environment_switch(target_environment: str):
+        """Both accounts must be flat and have no active orders/reservations before switching."""
+        environments = [
+            ("DEMO", app.state.demo_order_service, app.state.demo_risk_ledger, app.state.demo_risk_storage_ready),
+            ("LIVE", app.state.live_order_service, app.state.live_risk_ledger, app.state.live_risk_storage_ready),
+        ]
+        terminal = {"CLOSED", "CANCELLED", "RELEASED", "EXPIRED", "REJECTED"}
+        try:
+            for name, service, ledger, ready in environments:
+                if not ready or service is None or ledger is None:
+                    logger.warning("Environment switch blocked: %s account/ledger unavailable", name)
+                    return False
+                positions, open_orders = await asyncio.gather(
+                    service.client.get_position_risk(),
+                    service.client.get_all_open_orders(),
+                )
+                if not isinstance(positions, list) or not isinstance(open_orders, list):
+                    return False
+                if any(abs(float(row.get("positionAmt", 0))) > 1e-12 for row in positions if isinstance(row, dict)):
+                    logger.warning("Environment switch blocked: %s has an open position", name)
+                    return False
+                if open_orders:
+                    logger.warning("Environment switch blocked: %s has open standard or Algo orders", name)
+                    return False
+                ledger_state = await asyncio.to_thread(ledger.status)
+                reservations = ledger_state.get("reservations", []) if isinstance(ledger_state, dict) else []
+                if any(isinstance(row, dict) and str(row.get("status", "")).upper() not in terminal for row in reservations):
+                    logger.warning("Environment switch blocked: %s has active risk reservations", name)
+                    return False
+            return True
+        except Exception:
+            logger.exception("Binance environment switch verification failed closed")
+            return False
+
+    runtime.environment_switch_guard = verify_binance_environment_switch
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
