@@ -186,6 +186,10 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             reconnect_subscribe = await asyncio.wait_for(sockets[1].sent.get(), timeout=1)
             self.assertEqual(reconnect_subscribe["method"], "SUBSCRIBE")
             self.assertIn(f"{second.lower()}@depth@100ms", reconnect_subscribe["params"])
+            for _ in range(100):
+                if feeder.streams[second].synchronized:
+                    break
+                await asyncio.sleep(0.01)
             self.assertTrue(feeder.streams[second].connected)
             self.assertTrue(feeder.streams[second].synchronized, "reconnected test consumer completed a fresh sequence bridge")
             await feeder.stop()
