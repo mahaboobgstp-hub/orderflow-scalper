@@ -1,0 +1,30 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CORRECTIVE_MIGRATION = ROOT / "supabase" / "migrations" / "20261212070000_repair_live_risk_function_and_trigger_isolation.sql"
+INITIAL_MIGRATION = ROOT / "supabase" / "migrations" / "20261211135744_live_execution_risk_ledger_isolation.sql"
+MODE_MIGRATION = ROOT / "supabase" / "migrations" / "20261211135812_live_execution_risk_mode_isolation.sql"
+
+
+def test_initial_live_clone_rewrites_unqualified_function_table_and_trigger_references():
+    sql = INITIAL_MIGRATION.read_text(encoding="utf-8")
+    assert sql.count("regexp_replace(") >= 3
+    assert "'\\\\1live_execution_risk_'" in sql
+    assert "pg_get_triggerdef" in sql
+
+
+def test_live_reservations_default_to_a_live_execution_mode():
+    sql = MODE_MIGRATION.read_text(encoding="utf-8")
+    assert "alter column execution_mode set default 'AUTONOMOUS_LIVE'" in sql
+
+
+def test_corrective_migration_repairs_and_verifies_live_function_and_trigger_isolation():
+    sql = CORRECTIVE_MIGRATION.read_text(encoding="utf-8")
+    assert "regexp_replace(" in sql
+    assert "LIVE_RISK_FUNCTION_PREFIX_ISOLATION_FAILED" in sql
+    assert "LIVE_RISK_TRIGGER_FUNCTION_ISOLATION_FAILED" in sql
+    assert "public.live_execution_risk_after_close()" in sql
+    assert "public.live_execution_risk_clear_stale_cooldown_fields()" in sql
+    assert "public.live_execution_risk_after_reservation_update()" in sql
+    assert "alter column execution_mode set default 'AUTONOMOUS_LIVE'" in sql
