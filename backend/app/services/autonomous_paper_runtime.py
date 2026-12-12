@@ -334,6 +334,8 @@ class AutonomousPaperRuntime:
             raise RuntimeError("STOP_AUTONOMOUS_RUNTIME_BEFORE_ENVIRONMENT_SWITCH")
         if selected == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
             raise RuntimeError("BINANCE_LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if selected == "BINANCE_FUTURES_LIVE" and getattr(self, "live_schema_isolation_certified", False) is not True:
+            raise RuntimeError("BINANCE_LIVE_SCHEMA_ISOLATION_NOT_CERTIFIED")
         if callable(self.environment_switch_guard):
             guard_result = await self.environment_switch_guard(selected)
             if guard_result is not True:
