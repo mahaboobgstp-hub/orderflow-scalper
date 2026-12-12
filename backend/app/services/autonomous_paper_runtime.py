@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None, live_execution_callback=None, live_account_provider=None, live_risk_engine=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
@@ -18,6 +18,15 @@ class AutonomousPaperRuntime:
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
         self.demo_execution_callback=demo_execution_callback
         self.demo_account_provider=demo_account_provider
+        self.live_execution_callback=live_execution_callback
+        self.live_account_provider=live_account_provider
+        self.live_risk_engine=live_risk_engine
+        # Certification gate: Live routing remains disabled until the complete
+        # router, reconciliation and protective-order suite is independently proven.
+        self.live_execution_router_ready=False
+        self.live_execution_server_enabled=False
+        self.live_risk_storage_ready=False
+        self.live_risk_reconciliation={"attempted":False,"complete":False,"reason":"LIVE_ROUTER_NOT_CERTIFIED"}
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         # Deployment facts are injected by main.py; defaults remain fail-closed.
@@ -136,13 +145,48 @@ class AutonomousPaperRuntime:
             blockers.append("RISK_ENGINE_STATUS_UNAVAILABLE")
         return {"enabled":not blockers,"blockers":blockers}
 
+    def _automatic_live_execution_readiness(self):
+        blockers=[]
+        if not self._running or self._paused:
+            blockers.append("AUTONOMOUS_RUNTIME_NOT_RUNNING")
+        if self.config.get("live_auto_execution_enabled") is not True or self.config.get("entry_mode") != "AUTONOMOUS_LIVE":
+            blockers.append("OPERATOR_LIVE_EXECUTION_SWITCH_OFF")
+        if self.config.get("exchange_enabled", {}).get("binance", True) is not True:
+            blockers.append("BINANCE_LIVE_MARKET_FEED_DISABLED")
+        if self.live_execution_server_enabled is not True:
+            blockers.append("SERVER_LIVE_EXECUTION_FEATURE_FLAG_OFF")
+        if self.live_execution_callback is None:
+            blockers.append("LIVE_EXECUTION_COORDINATOR_NOT_CONFIGURED")
+        if self.live_risk_engine is None:
+            blockers.append("LIVE_RISK_ENGINE_NOT_CONFIGURED")
+        if self.live_execution_router_ready is not True:
+            blockers.append("LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if self.live_risk_storage_ready is not True:
+            blockers.append("VERIFIED_LIVE_RISK_LEDGER_REQUIRED")
+        try:
+            ledger=getattr(self,"live_risk_ledger",None)
+            kill=ledger.kill_switch_status() if ledger is not None else {"active":True}
+            if kill.get("active") is not False:
+                blockers.append("LIVE_PERSISTENT_KILL_SWITCH_ACTIVE")
+        except Exception:
+            blockers.append("LIVE_RISK_LEDGER_UNAVAILABLE")
+        reconciliation=getattr(self,"live_risk_reconciliation",{}) or {}
+        if reconciliation.get("complete") is not True:
+            blockers.append("BINANCE_LIVE_RECONCILIATION_INCOMPLETE")
+        stream=getattr(self,"live_user_stream_monitor",None)
+        if stream is None or getattr(stream,"connected",False) is not True:
+            blockers.append("BINANCE_LIVE_PRIVATE_STREAM_DISCONNECTED")
+        return {"enabled":not blockers,"blockers":blockers}
+
     def status(self):
         # Reuse one durable snapshot within this response. Never share this
         # snapshot across requests or entry attempts; risk gates stay fresh.
         ledger_status = self._demo_risk_status() if getattr(self, "demo_risk_ledger", None) else {
             "active": True, "reason": "DEMO_RISK_LEDGER_UNAVAILABLE", "verified": False
         }
-        execution_readiness=self._automatic_demo_execution_readiness(ledger_status)
+        selected_live=self.config.get("execution_environment")=="BINANCE_FUTURES_LIVE"
+        live_readiness=self._automatic_live_execution_readiness()
+        execution_readiness=live_readiness if selected_live else self._automatic_demo_execution_readiness(ledger_status)
         closed_trades = []
         performance_query_status = "UNAVAILABLE"
         ledger = getattr(self, "demo_risk_ledger", None)
@@ -177,8 +221,8 @@ class AutonomousPaperRuntime:
             "gross_profit_and_loss_note": "Not available from net_pnl-only ledger projection",
         }
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
-            "automatic_demo_execution_blockers":execution_readiness["blockers"],
+            "mode":"BINANCE_FUTURES_LIVE" if selected_live else "BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"market_data_environment":getattr(self.feeder,"environment","DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":live_readiness,"automatic_exchange_order_execution":execution_readiness["enabled"],
+            "automatic_demo_execution_blockers":self._automatic_demo_execution_readiness(ledger_status)["blockers"],"automatic_live_execution_blockers":live_readiness["blockers"],
             "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
             "last_scan_started_at":self._scan_started_at,
