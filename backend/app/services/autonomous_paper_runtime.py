@@ -28,6 +28,7 @@ class AutonomousPaperRuntime:
         self.live_execution_server_enabled=False
         self.live_risk_storage_ready=False
         self.live_risk_reconciliation={"attempted":False,"complete":False,"reason":"LIVE_ROUTER_NOT_CERTIFIED"}
+        self.live_read_only_preflight=None
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         # Deployment facts are injected by main.py; defaults remain fail-closed.
@@ -175,6 +176,9 @@ class AutonomousPaperRuntime:
         reconciliation=getattr(self,"live_risk_reconciliation",{}) or {}
         if reconciliation.get("complete") is not True:
             blockers.append("BINANCE_LIVE_RECONCILIATION_INCOMPLETE")
+        preflight=getattr(self,"live_read_only_preflight",None) or {}
+        if preflight.get("read_only_preflight_passed") is not True:
+            blockers.append("BINANCE_LIVE_READ_ONLY_PREFLIGHT_NOT_PASSED")
         stream=getattr(self,"live_user_stream_monitor",None)
         if stream is None or getattr(stream,"connected",False) is not True:
             blockers.append("BINANCE_LIVE_PRIVATE_STREAM_DISCONNECTED")
