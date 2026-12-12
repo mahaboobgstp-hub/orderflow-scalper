@@ -209,14 +209,17 @@ class NineLayerDecisionEngine:
         # Fail closed: any missing/invalid input blocks Layer 6, rather than
         # letting the overall engine accidentally proceed with a neutral gate.
         l6score=60 if liquidity_ok else -100 if spread_valid and spread>spread_max else -60 if volume_valid and qv<min_qv else -80 if not spread_valid or not volume_valid else None
-        l6direction="NEUTRAL"
+        # L6 is a pass/block eligibility gate, not a directional vote. Preserve
+        # its actual gate score and expose BLOCK in the direction field on failure.
+        l6direction="NEUTRAL" if liquidity_ok else "BLOCK"
         l6_conf=evidence_confidence(2 if spread_valid and volume_valid else 0,2,corroboration=20 if depth_valid else 0,base=20 if liquidity_ok else 0)
-        put("spread_liquidity",0,l6_conf,
+        put("spread_liquidity",l6score,l6_conf,
             ["Spread and 24-hour volume thresholds; missing/invalid inputs fail closed"],
             {"spread_pct":spread,"quote_volume_24h":qv,"spread_limit_pct":spread_max,"volume_minimum":min_qv,
              "liquidity_usd":depth_liquidity,"liquidity_minimum_usd":min_liquidity,"depth_valid":depth_valid,
              "passed":liquidity_ok,"spread_valid":spread_valid,"volume_valid":volume_valid,
-             "gate_status":"PASS" if liquidity_ok else "BLOCK","directional_contribution":0},
+             "gate_status":"PASS" if liquidity_ok else "BLOCK","gate_role":"NON_DIRECTIONAL_ENTRY_GATE",
+             "directional_contribution":0},
             available=True,direction=l6direction)
         # L7: true candle-derived volatility regime. No directional score/weight.
         candles=market.get("candles_1m") or inputs.get("candles")
@@ -262,13 +265,18 @@ class NineLayerDecisionEngine:
                 age=max(0,(__import__("time").time()*1000-candle_ts)/1000) if candle_ts else None
                 agreement=20 if vr is not None and range_ratio is not None and ((vr>=1.5 and range_ratio>=1.5) or (vr<=0.7 and range_ratio<=0.8) or vol_state=="NORMAL") else 5
                 regime_conf=evidence_confidence(len(valid),40,age,agreement,base=10)
-                regime_data={"regime":regime,"volatility_state":vol_state,"trend":trend,"volatility_ratio":round(vr,4) if vr is not None else None,
+                trend_direction="BUY" if trend=="UPTREND" else "SELL" if trend=="DOWNTREND" else "NEUTRAL"
+                regime_data={"regime":regime,"volatility_state":vol_state,"trend":trend,
+                    "trend_direction":trend_direction,"regime_role":"NON_DIRECTIONAL_VOLATILITY_CONTEXT",
+                    "volatility_ratio":round(vr,4) if vr is not None else None,
                     "range_ratio":round(range_ratio,4) if range_ratio is not None else None,"recent_return_volatility_pct":round(rv,6),
                     "baseline_return_volatility_pct":round(bv,6),"latest_candle_range_pct":round(ranges[-1],6),
                     "candle_count":len(valid),"interval":"1m","data_age_seconds":round(age,2) if age is not None else None,
                     "directional_contribution":0,"source":"binance_futures_demo_klines"}
                 regime_reasons=["Volatility regime derived from 1-minute candle realized volatility and true range expansion/compression"]
                 regime_reasons.append("HIGH volatility" if vol_state=="HIGH" else "LOW volatility" if vol_state=="LOW" else "NORMAL volatility")
+        # L7 classifies volatility and exposes trend as contextual metadata.
+        # Volatility level itself is not BUY/SELL and is not an entry gate.
         put("volatility_regime",0,regime_conf,regime_reasons,regime_data,
             available=regime is not None,direction="NEUTRAL")
         # L8: broader-market composite of BTC direction, market breadth and average market return.
@@ -289,7 +297,17 @@ class NineLayerDecisionEngine:
                 # Do not fall back to the legacy BTC-only ticker proxy. The
                 # redesigned L8 requires all three broader-market components.
                 c_reasons=["Broader-market evidence incomplete: BTC direction, breadth and average return are all required"]
-        put("broader_market_context",c_score,c_conf,c_reasons,context_data,available=c_score is not None)
+        # L8 is directional. Use a dedicated, explicit context threshold so a
+        # valid composite just below the generic detector threshold is not
+        # silently flattened to NEUTRAL. The overall engine qualification
+        # threshold remains unchanged.
+        context_direction_threshold=_finite(self.config.get("broader_context_direction_threshold",10))
+        context_direction_threshold=max(1.0,context_direction_threshold or 10.0)
+        context_direction=self._direction(c_score,context_direction_threshold) if c_score is not None else "NEUTRAL"
+        context_data={**context_data,"direction_threshold":context_direction_threshold,
+                      "directional_role":"DIRECTIONAL_MARKET_CONTEXT"}
+        put("broader_market_context",c_score,c_conf,c_reasons,context_data,
+            available=c_score is not None,direction=context_direction)
         # L9: hard execution/risk gate, not a directional signal.
         risk=risk if isinstance(risk,dict) else {}
         raw_blockers=risk.get("blockers",[])
@@ -303,7 +321,7 @@ class NineLayerDecisionEngine:
         put("risk_execution",0,evidence_confidence(len(blockers)+1,6,corroboration=20 if isinstance(risk.get("allowed"),bool) else 0,base=20),
             ["Risk and execution gate "+("passed" if risk_pass else "blocked"),
              "Non-directional permission gate; contributes zero to BUY/SELL scoring"],
-            gate_data,available=True,direction="NEUTRAL")
+            gate_data,available=True,direction="NEUTRAL" if risk_pass else "BLOCK")
         eligible=[layers[k] for k in self.DIRECTIONAL_LAYERS if layers[k]["available"] and layers[k]["direction"] in ("BUY","SELL")]
         total_weight=sum(self.weights[l["layer"]] for l in eligible)
         score=sum(l["score"]*self.weights[l["layer"]] for l in eligible)/total_weight if total_weight else 0
