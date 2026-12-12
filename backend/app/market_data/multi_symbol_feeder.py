@@ -251,6 +251,12 @@ class MultiSymbolOrderBookFeeder:
                     lower = symbol.lower()
                     stream_names.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
                 stream_url = "wss://demo-fstream.binance.com/stream?streams=" + "/".join(stream_names)
+                # Reserve global bootstrap capacity before opening this group's
+                # socket. Otherwise groups waiting for a snapshot slot still receive
+                # depth events and can overflow their per-symbol queues.
+                initial_bootstrap_slots = 0
+                await self.bootstrap_semaphore.acquire()
+                initial_bootstrap_slots = 1
                 async with self.connection_semaphore:
                     websocket_connection = await websockets.connect(
                         stream_url, ping_interval=20, ping_timeout=20,
@@ -270,16 +276,8 @@ class MultiSymbolOrderBookFeeder:
                                 consumer_failure.set()
                         task.add_done_callback(notice_unexpected_exit)
 
-                    initial_bootstrap_slots = 0
-                    try:
-                        for symbol in symbols:
-                            await self.bootstrap_semaphore.acquire()
-                            initial_bootstrap_slots += 1
-                            start_consumer(symbol)
-                    except BaseException:
-                        for _ in range(initial_bootstrap_slots):
-                            self.bootstrap_semaphore.release()
-                        raise
+                    for symbol in symbols:
+                        start_consumer(symbol)
 
                     request_id = 1
                     pending_control_acks: dict[int, asyncio.Future] = {}
@@ -514,6 +512,9 @@ class MultiSymbolOrderBookFeeder:
                     stream.last_error = str(exc)[:240]
                     stream._record_disconnect(str(exc)[:240])
             finally:
+                for _ in range(initial_bootstrap_slots):
+                    self.bootstrap_semaphore.release()
+                initial_bootstrap_slots = 0
                 for task in (reader_task, update_task, *consumers.values()):
                     if task and not task.done():
                         task.cancel()
