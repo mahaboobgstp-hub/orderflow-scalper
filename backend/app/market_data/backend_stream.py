@@ -161,14 +161,15 @@ class BinanceOrderBookStream:
         self.last_error = None
 
     def _record_subscription_success(self, now: float | None = None):
-        """Mark a symbol active after Binance acknowledges its subscription."""
+        """Mark a symbol active after Binance acknowledges its subscription.
+
+        This is a per-symbol subscription event on an already-open shared
+        WebSocket, not a new socket connection. Keep connection/reconnect
+        counters owned by _record_connection_success().
+        """
         now = time.time() if now is None else now
         self.connected = True
         self.connected_at = now
-        self.successful_connection_count += 1
-        if self.successful_connection_count > 1:
-            self.reconnect_count += 1
-            self.last_reconnect_at = now
         # A new acknowledged subscription is not ready until its own snapshot
         # has been bridged; never reuse a previous connection's readiness.
         self.synchronized = False
