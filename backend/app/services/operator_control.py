@@ -305,6 +305,8 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         pass
     if next_config.get("entry_mode") == "AUTONOMOUS_DEMO" and next_config.get("exchange_enabled", {}).get("binance") is not True:
         raise HTTPException(status_code=422, detail="Binance feed must remain enabled in AUTONOMOUS_DEMO entry mode.")
+    if config_store is None:
+        raise HTTPException(status_code=503, detail="Supabase operator configuration storage is unavailable; settings were not changed.")
     old_environment = state["config"].get("execution_environment", "BINANCE_FUTURES_DEMO")
     environment_changed = next_config.get("execution_environment", old_environment) != old_environment
     if environment_changed and runtime is not None:
@@ -312,8 +314,6 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
             await runtime.switch_market_data_environment(next_config["execution_environment"])
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if config_store is None:
-        raise HTTPException(status_code=503, detail="Supabase operator configuration storage is unavailable; settings were not changed.")
     async with _config_lock:
         try:
             rows = await config_store.select(
