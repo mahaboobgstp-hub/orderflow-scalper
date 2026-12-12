@@ -21,6 +21,12 @@ async def _fake_synchronized_consumer(self, event_queue, snapshot_semaphore=None
 
 
 class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_handshake_concurrency_matches_snapshot_capacity(self):
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        self.assertEqual(feeder.max_concurrent_handshakes, 4)
+        self.assertEqual(feeder.connection_semaphore._value, 4)
+        self.assertEqual(feeder.snapshot_semaphore._value, 4)
+
     async def test_membership_delta_is_queued_without_restarting_group_task(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         first = "BTCUSDT"
