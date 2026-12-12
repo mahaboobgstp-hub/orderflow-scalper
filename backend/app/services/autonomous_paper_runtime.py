@@ -414,22 +414,60 @@ class AutonomousPaperRuntime:
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
         """Return durable operator session intent; never persist monotonic clock values."""
+        selected_live = self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE"
+        mode = "BINANCE_FUTURES_LIVE" if selected_live else "BINANCE_FUTURES_DEMO_ONLY"
+        entry_mode = str(self.config.get("entry_mode") or ("AUTONOMOUS_LIVE" if selected_live else "AUTONOMOUS_DEMO"))
+        auto_execution_enabled = (
+            self.config.get("live_auto_execution_enabled") is True
+            if selected_live else self.config.get("demo_auto_execution_enabled") is True
+        )
         if not self._running or self._paused or not self._run_expires_at:
-            return {"active": False, "state": "PAUSED" if self._running and self._paused else "STOPPED"}
+            return {
+                "active": False,
+                "state": "PAUSED" if self._running and self._paused else "STOPPED",
+                "mode": mode,
+                "entry_mode": entry_mode,
+                "auto_execution_enabled": auto_execution_enabled,
+            }
         return {
             "active": True,
             "state": "RUNNING",
             "started_at": datetime.fromtimestamp(self._started_at, timezone.utc).isoformat() if self._started_at else None,
             "expires_at": self._run_expires_at,
             "duration_seconds": int(self._run_duration_seconds),
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": mode,
+            "entry_mode": entry_mode,
+            "auto_execution_enabled": auto_execution_enabled,
         }
 
     async def restore_session(self, session: dict[str, Any]) -> bool:
-        """Restore an unexpired operator-started session after durable-ledger recovery."""
+        """Restore an unexpired operator session only after its environment's recovery gates pass."""
         if not isinstance(session, dict) or session.get("active") is not True or session.get("state") != "RUNNING":
             return False
-        if session.get("mode") != "BINANCE_FUTURES_DEMO_ONLY":
+        mode = str(session.get("mode") or "").upper()
+        selected_environment = str(self.config.get("execution_environment") or "BINANCE_FUTURES_DEMO").upper()
+        if mode == "BINANCE_FUTURES_DEMO_ONLY":
+            if selected_environment != "BINANCE_FUTURES_DEMO":
+                return False
+        elif mode == "BINANCE_FUTURES_LIVE":
+            if selected_environment != "BINANCE_FUTURES_LIVE":
+                return False
+            if (
+                session.get("entry_mode") != "AUTONOMOUS_LIVE"
+                or session.get("auto_execution_enabled") is not True
+                or self.config.get("entry_mode") != "AUTONOMOUS_LIVE"
+                or self.config.get("live_auto_execution_enabled") is not True
+            ):
+                return False
+            startup_recovery = getattr(self, "live_startup_recovery_status", {}) or {}
+            if startup_recovery.get("complete") is not True:
+                return False
+            readiness = self._automatic_live_execution_readiness()
+            blockers = [item for item in readiness.get("blockers", []) if item != "AUTONOMOUS_RUNTIME_NOT_RUNNING"]
+            if blockers:
+                logger.warning("Live runtime session restore blocked by safety gates: %s", ",".join(blockers))
+                return False
+        else:
             return False
         try:
             duration = int(session.get("duration_seconds"))
@@ -458,7 +496,8 @@ class AutonomousPaperRuntime:
         self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
         self._execution_worker_task = asyncio.create_task(self._execution_worker())
         self._task = asyncio.create_task(self._supervise_loop())
-        logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
+        restored_mode = "Live" if mode == "BINANCE_FUTURES_LIVE" else "Demo"
+        logger.info("Restored operator-authorized %s scan session with %.0f seconds remaining", restored_mode, remaining)
         return True
 
 
