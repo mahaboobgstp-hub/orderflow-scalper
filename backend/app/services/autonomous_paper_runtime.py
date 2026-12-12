@@ -503,10 +503,20 @@ class AutonomousPaperRuntime:
             await asyncio.sleep(15.0 if self._stage1_error or self._stage2_error else 2.0)
 
     async def _stage3_event_loop(self):
-        """Evaluate each symbol on its own synchronized book events with latest-wins coalescing."""
-        semaphore = asyncio.Semaphore(max(1, int(self.config.get("stage3_max_concurrent_symbols", 8))))
+        """Evaluate synchronized per-symbol book events with a fixed worker pool.
+
+        Pending notifications are coalesced by symbol (latest wins). A symbol is
+        either queued or in flight, never both, so a slow symbol cannot create an
+        unbounded number of asyncio tasks or concurrent evaluations for itself.
+        """
+        worker_count = max(1, min(32, int(self.config.get("stage3_max_concurrent_symbols", 8))))
+        queue_capacity = max(416, int(self.config.get("stage3_pending_symbol_capacity", 1024)))
+        event_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=queue_capacity)
         pending_by_symbol: dict[str, dict[str, Any]] = {}
-        symbol_workers: dict[str, asyncio.Task] = {}
+        queued_symbols: set[str] = set()
+        inflight_symbols: set[str] = set()
+        semaphore = asyncio.Semaphore(worker_count)
+        workers: list[asyncio.Task] = []
 
         async def evaluate_update(update, shared_demo_risk_snapshot=None):
             symbol = str(update.get("symbol", "")).upper()
@@ -514,131 +524,175 @@ class AutonomousPaperRuntime:
                 return
             async with semaphore:
                 # The periodic fallback and WebSocket event path share this
-                # per-symbol lock so a single book sequence is never evaluated
-                # concurrently by both schedulers.
+                # per-symbol lock so one book sequence is never evaluated twice.
                 symbol_lock = self._stage3_symbol_locks.setdefault(symbol, asyncio.Lock())
                 async with symbol_lock:
                     await _evaluate_locked(update, symbol, shared_demo_risk_snapshot)
 
         async def _evaluate_locked(update, symbol, shared_demo_risk_snapshot):
-                snapshot = self._stage2_snapshot
-                if not isinstance(snapshot, dict):
+            snapshot = self._stage2_snapshot
+            if not isinstance(snapshot, dict):
+                return
+            market = next((row for row in snapshot.get("markets", [])
+                           if str(row.get("symbol", "")).upper() == symbol), None)
+            if not isinstance(market, dict):
+                return
+            book = self.market_data.get_book("binance", symbol) if self.market_data else None
+            if (not isinstance(book, dict) or book.get("synchronized") is not True
+                    or book.get("stale") is not False or book.get("integrity_error")):
+                return
+            # Notifications are wake-up hints; the normalized latest book is
+            # authoritative. A delayed notification may safely wake a newer book.
+            received_ms = book.get("received_timestamp_ms")
+            if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
+                return
+            scan_id = uuid.uuid4().hex
+            trade_window_ms = max(1000, int(float(self.config.get("stage3_trade_window_seconds", 30)) * 1000))
+            evidence = self._capture_cycle_evidence(
+                [symbol], scan_id, max(0, int(time.time() * 1000) - trade_window_ms)
+            )
+            evidence_snapshot = evidence["snapshots"].get(symbol)
+            if (not evidence_snapshot
+                    or evidence_snapshot.get("provenance", {}).get("book_update_id") != book.get("sequence")):
+                return
+            if self._stage3_last_evaluated_update_by_symbol.get(symbol) == book.get("sequence"):
+                return
+            min_interval = max(0, int(self.config.get("stage3_symbol_min_interval_ms", 250))) / 1000.0
+            last_evaluated_at = self._stage3_last_evaluated_at_by_symbol.get(symbol, 0.0)
+            wait_seconds = min_interval - (time.monotonic() - last_evaluated_at)
+            if wait_seconds > 0:
+                await asyncio.sleep(wait_seconds)
+                # Re-read after the cadence wait; never evaluate the old snapshot
+                # if a newer synchronized sequence arrived while waiting.
+                newest = self.market_data.get_book("binance", symbol) if self.market_data else None
+                if (not isinstance(newest, dict) or newest.get("synchronized") is not True
+                        or newest.get("stale") is not False or newest.get("integrity_error")):
                     return
-                market = next((row for row in snapshot.get("markets", []) if str(row.get("symbol", "")).upper() == symbol), None)
-                if not isinstance(market, dict):
+                if newest.get("sequence") != book.get("sequence"):
                     return
-                book = self.market_data.get_book("binance", symbol) if self.market_data else None
-                if not isinstance(book, dict) or book.get("synchronized") is not True or book.get("stale") is not False or book.get("integrity_error"):
-                    return
-                # The event is only a wake-up hint. Evaluate the latest normalized
-                # book, and reject stale notifications that no longer match it.
-                event_sequence = update.get("last_update_id")
-                if event_sequence is not None and book.get("sequence") != event_sequence:
-                    event_sequence = book.get("sequence")
-                scan_id = uuid.uuid4().hex
-                received_ms = book.get("received_timestamp_ms")
-                if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
-                    return
-                trade_window_ms = max(1000, int(float(self.config.get("stage3_trade_window_seconds", 30)) * 1000))
-                evidence = self._capture_cycle_evidence([symbol], scan_id, max(0, int(time.time() * 1000) - trade_window_ms))
-                evidence_snapshot = evidence["snapshots"].get(symbol)
-                if not evidence_snapshot or evidence_snapshot.get("provenance", {}).get("book_update_id") != book.get("sequence"):
-                    return
-                if self._stage3_last_evaluated_update_by_symbol.get(symbol) == book.get("sequence"):
-                    return
-                min_interval = max(0, int(self.config.get("stage3_symbol_min_interval_ms", 250))) / 1000.0
-                last_evaluated_at = self._stage3_last_evaluated_at_by_symbol.get(symbol, 0.0)
-                if time.monotonic() - last_evaluated_at < min_interval:
-                    # Do not lose this update: the symbol worker will receive the
-                    # newest pending notification when the cadence window expires.
-                    wait_seconds = min_interval - (time.monotonic() - last_evaluated_at)
-                    await asyncio.sleep(wait_seconds)
-                    pending_by_symbol[symbol] = {
-                        "symbol": symbol, "last_update_id": book.get("sequence"),
-                        "received_at_ms": book.get("received_timestamp_ms"),
-                    }
-                    return
-                breadth = snapshot.get("market_breadth")
-                broader = {**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"} if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None
-                result = self._evaluate_symbol(market, broader, evidence_snapshot, demo_risk_snapshot=shared_demo_risk_snapshot)
-                if not result:
-                    return
-                # Advance the per-symbol sequence cursor only after the decision
-                # engine returns a valid result. An incomplete evaluation can retry
-                # on the next wake-up instead of silently consuming the book update.
-                self._stage3_last_evaluated_update_by_symbol[symbol] = book.get("sequence")
-                self._stage3_last_evaluated_at_by_symbol[symbol] = time.monotonic()
-                result["demo_execution"] = {"status": "PENDING", "reason": "Stage 3 WebSocket event qualified; Stage 4 handoff pending"}
-                self._last_decisions_by_symbol[symbol] = result
-                self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
-                candidate = (result.get("signal_to_trade") or {}).get("candidate")
-                if (self.demo_execution_callback and self.config.get("demo_auto_execution_enabled") is True
-                    and isinstance(candidate, dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
-                    self._enqueue_stage4_execution(candidate, result)
-                else:
-                    result["demo_execution"] = {"status": "NOT_ATTEMPTED", "reason": "Demo auto-execution is not enabled or candidate is not eligible"}
-                self._stage3_evaluated_event_count += 1
-                self._stage3_last_event_at = time.time()
-                self._queue_decision_persistence([result])
+            breadth = snapshot.get("market_breadth")
+            broader = ({**breadth, "scan_id": scan_id, "source": "binance_demo_stage2_market_breadth"}
+                       if isinstance(breadth, dict) and breadth.get("coverage_count", 0) > 0 else None)
+            result = self._evaluate_symbol(
+                market, broader, evidence_snapshot, demo_risk_snapshot=shared_demo_risk_snapshot
+            )
+            if not result:
+                return
+            # Consume the sequence only after a complete, valid decision result.
+            self._stage3_last_evaluated_update_by_symbol[symbol] = book.get("sequence")
+            self._stage3_last_evaluated_at_by_symbol[symbol] = time.monotonic()
+            result["demo_execution"] = {
+                "status": "PENDING", "reason": "Stage 3 WebSocket event qualified; Stage 4 handoff pending"
+            }
+            self._last_decisions_by_symbol[symbol] = result
+            self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
+            candidate = (result.get("signal_to_trade") or {}).get("candidate")
+            if (self.demo_execution_callback and self.config.get("demo_auto_execution_enabled") is True
+                    and isinstance(candidate, dict)
+                    and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
+                self._enqueue_stage4_execution(candidate, result)
+            else:
+                result["demo_execution"] = {
+                    "status": "NOT_ATTEMPTED",
+                    "reason": "Demo auto-execution is not enabled or candidate is not eligible",
+                }
+            self._stage3_evaluated_event_count += 1
+            self._stage3_last_event_at = time.time()
+            self._queue_decision_persistence([result])
 
-        async def run_symbol_worker(symbol: str):
+        def schedule_update(update):
+            symbol = str(update.get("symbol", "")).upper()
+            if not symbol:
+                return
+            # Overwrite an older pending event for this symbol. If the symbol is
+            # already queued/in-flight, its worker will consume the newest value.
+            pending_by_symbol[symbol] = update
+            if symbol in queued_symbols or symbol in inflight_symbols:
+                return
             try:
-                while self._running and not self._paused:
-                    update = pending_by_symbol.pop(symbol, None)
-                    if update is None:
-                        return
+                event_queue.put_nowait(symbol)
+                queued_symbols.add(symbol)
+            except asyncio.QueueFull:
+                # Capacity is deliberately at least the certified Stage 1 universe
+                # size. Keep the newest event pending; a later wake-up can retry it.
+                self._last_error = "STAGE3_PENDING_SYMBOL_QUEUE_CAPACITY_REACHED"
+
+        async def run_worker():
+            while self._running and not self._paused:
+                symbol = await event_queue.get()
+                queued_symbols.discard(symbol)
+                update = pending_by_symbol.pop(symbol, None)
+                if update is None:
+                    event_queue.task_done()
+                    continue
+                inflight_symbols.add(symbol)
+                try:
                     shared_risk_snapshot = None
                     if self.demo_account_provider is not None:
-                        now_monotonic = time.monotonic()
-                        if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
-                            try:
+                        try:
+                            now_monotonic = time.monotonic()
+                            if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
                                 self._stage3_demo_risk_snapshot = await self.demo_account_provider()
                                 self._stage3_demo_risk_snapshot_at_monotonic = now_monotonic
-                            except Exception as exc:
-                                self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
-                                continue
-                        shared_risk_snapshot = self._stage3_demo_risk_snapshot
+                            shared_risk_snapshot = self._stage3_demo_risk_snapshot
+                        except Exception as exc:
+                            # Fail closed for this update. A later book event will
+                            # retry with a fresh account/risk snapshot.
+                            self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
+                            continue
                     await evaluate_update(update, shared_risk_snapshot)
-            finally:
-                symbol_workers.pop(symbol, None)
-                # Close the race where an event arrived as this worker was exiting.
-                if self._running and not self._paused and symbol in pending_by_symbol:
-                    symbol_workers[symbol] = asyncio.create_task(run_symbol_worker(symbol))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._last_error = f"Stage 3 worker: {type(exc).__name__}: {str(exc)[:160]}"
+                    logger.exception("Stage 3 bounded worker failed for %s", symbol)
+                finally:
+                    inflight_symbols.discard(symbol)
+                    # Events arriving during evaluation were coalesced into the
+                    # pending map. Re-queue exactly one latest update for this symbol.
+                    if (self._running and not self._paused and symbol in pending_by_symbol
+                            and symbol not in queued_symbols):
+                        try:
+                            event_queue.put_nowait(symbol)
+                            queued_symbols.add(symbol)
+                        except asyncio.QueueFull:
+                            self._last_error = "STAGE3_PENDING_SYMBOL_QUEUE_CAPACITY_REACHED"
+                    event_queue.task_done()
 
-        while self._running:
-            if not self.feeder or not hasattr(self.feeder, "next_book_update"):
-                await asyncio.sleep(1.0)
-                continue
-            try:
-                update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=30.0)
-                self.feeder._book_update_queue.task_done()
-                latest = {str(update.get("symbol", "")).upper(): update}
-                while True:
-                    try:
-                        queued = self.feeder._book_update_queue.get_nowait()
-                        latest[str(queued.get("symbol", "")).upper()] = queued
-                        self.feeder._book_update_queue.task_done()
-                    except asyncio.QueueEmpty:
-                        break
-                for symbol, item in latest.items():
-                    if not symbol:
-                        continue
-                    # Same-symbol updates coalesce to the newest book sequence;
-                    # different symbols progress independently up to the semaphore.
-                    pending_by_symbol[symbol] = item
-                    worker = symbol_workers.get(symbol)
-                    if worker is None or worker.done():
-                        symbol_workers[symbol] = asyncio.create_task(run_symbol_worker(symbol))
-            except asyncio.TimeoutError:
-                continue
-            except asyncio.CancelledError:
-                for worker in symbol_workers.values():
-                    worker.cancel()
-                await asyncio.gather(*symbol_workers.values(), return_exceptions=True)
-                raise
-            except Exception as exc:
-                self._last_error = f"Stage 3 event evaluation: {type(exc).__name__}: {str(exc)[:160]}"
-                logger.exception("Stage 3 per-symbol event evaluation failed")
+        workers = [asyncio.create_task(run_worker()) for _ in range(worker_count)]
+        self._stage3_worker_limit = worker_count
+        self._stage3_worker_count = len(workers)
+        try:
+            while self._running:
+                if not self.feeder or not hasattr(self.feeder, "next_book_update"):
+                    await asyncio.sleep(1.0)
+                    continue
+                try:
+                    update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=30.0)
+                    self.feeder._book_update_queue.task_done()
+                    latest = {str(update.get("symbol", "")).upper(): update}
+                    while True:
+                        try:
+                            queued = self.feeder._book_update_queue.get_nowait()
+                            latest[str(queued.get("symbol", "")).upper()] = queued
+                            self.feeder._book_update_queue.task_done()
+                        except asyncio.QueueEmpty:
+                            break
+                    for symbol, item in latest.items():
+                        if symbol:
+                            schedule_update(item)
+                except asyncio.TimeoutError:
+                    continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._last_error = f"Stage 3 event evaluation: {type(exc).__name__}: {str(exc)[:160]}"
+                    logger.exception("Stage 3 event dispatch failed")
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            self._stage3_worker_count = 0
 
     async def _supervise_loop(self):
         """Keep the selected session alive if a scan-cycle task exits unexpectedly."""
