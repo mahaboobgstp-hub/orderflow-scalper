@@ -175,6 +175,11 @@ class BinanceOrderBookStream:
         self.synchronized = False
         self._synchronized_event.clear()
         self.synchronized_since = None
+        self.last_event_at = None
+        self.last_depth_event_at = None
+        self.last_depth_first_update_id = None
+        self.last_depth_final_update_id = None
+        self.last_depth_previous_final_id = None
         self.last_book_update_at = None
         self.last_error = None
 
