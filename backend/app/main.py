@@ -648,9 +648,6 @@ async def lifespan(app: FastAPI):
         try: await database.write_heartbeat('offline', {'shutdown': True})
         except Exception: logger.exception('Supabase shutdown heartbeat error')
         try:
-            await app.state.demo_order_service.client.aclose()
-        except Exception: logger.exception("Binance Demo HTTP connection-pool shutdown error")
-        try:
             if hasattr(app.state.demo_risk_ledger,"close"):
                 app.state.demo_risk_ledger.close()
         except Exception: logger.exception("Demo risk ledger shutdown error")
@@ -658,6 +655,9 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception('Supabase client shutdown error')
         try: await runtime.stop()
         except Exception: logger.exception("Autonomous runtime shutdown error")
+        try:
+            await app.state.demo_order_service.client.aclose()
+        except Exception: logger.exception("Binance Demo HTTP connection-pool shutdown error")
         try: await manager.stop()
         except Exception: logger.exception('Exchange manager shutdown error')
         try: await feeder.stop()
