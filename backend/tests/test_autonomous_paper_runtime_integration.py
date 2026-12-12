@@ -352,6 +352,13 @@ def test_runtime_status_reports_realized_demo_trade_performance_from_closed_ledg
     class PerformanceLedger(DemoReadinessLedger):
         def __init__(self):
             super().__init__(active=False)
+        def closed_trades_today(self, now_ms=None):
+            return [
+                {"symbol": "BTCUSDT", "net_pnl": "12.50"},
+                {"symbol": "ETHUSDT", "net_pnl": "-4.25"},
+                {"symbol": "SOLUSDT", "net_pnl": "0"},
+                {"symbol": "BADUSDT", "net_pnl": "not-a-number"},
+            ]
         def status(self, now_ms=None):
             return {
                 "kill_switch": {"active": False, "reason": None},
