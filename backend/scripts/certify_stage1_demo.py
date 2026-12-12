@@ -4,7 +4,11 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import sys
 from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.coin_scanner import CoinMarketScanner
 
