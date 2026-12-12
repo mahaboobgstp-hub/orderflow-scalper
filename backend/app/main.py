@@ -1772,6 +1772,58 @@ async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_
     except BinanceDemoError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
+@app.get("/api/execution/contract-rules")
+async def selected_execution_contract_rules(symbol: str = Query(..., min_length=3, max_length=20), amount_usdt: float = Query(0, ge=0), leverage: int = Query(1, ge=1, le=20), x_control_token: str | None = Header(default=None)):
+    """Read-only contract validation for whichever Binance environment is selected."""
+    control_auth(x_control_token)
+    is_live = operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+    selected = "LIVE" if is_live else "DEMO"
+    service = getattr(app.state, "live_order_service" if is_live else "demo_order_service", None)
+    if service is None:
+        raise HTTPException(status_code=423, detail=f"Binance Futures {selected} client is unavailable.")
+    client = service.client
+    expected_host = "https://fapi.binance.com" if is_live else "https://demo-fapi.binance.com"
+    if client.base_url != expected_host:
+        raise HTTPException(status_code=423, detail=f"Contract validation is restricted to the Binance Futures {selected} host.")
+    sym = symbol.strip().upper()
+    try:
+        filters = await service.get_symbol_filters(sym)
+        book = await client.get_book_ticker(sym)
+        price = float(book.get("askPrice") or 0)
+        if not math.isfinite(price) or price <= 0:
+            raise HTTPException(status_code=503, detail=f"Fresh Binance {selected} quote unavailable.")
+        notional = float(amount_usdt) * int(leverage)
+        qty = notional / price if notional > 0 else 0.0
+        step = float(filters.get("quantity_step") or 0)
+        rounded_qty = math.floor(qty / step) * step if step > 0 else 0.0
+        rounded_notional = rounded_qty * price
+        issues = []
+        min_qty = float(filters.get("min_quantity") or 0)
+        max_qty = float(filters.get("max_quantity") or 0)
+        if rounded_qty > 0 and min_qty and rounded_qty < min_qty:
+            issues.append({"code":"BELOW_MIN_QUANTITY","message":f"Rounded quantity {rounded_qty:.12g} is below Binance minimum quantity {min_qty:.12g}."})
+        if max_qty and rounded_qty > max_qty:
+            issues.append({"code":"ABOVE_MAX_QUANTITY","message":f"Rounded quantity {rounded_qty:.12g} exceeds Binance maximum quantity {max_qty:.12g}."})
+        minimum = float(filters.get("min_notional") or 0)
+        maximum = float(filters.get("max_notional") or 0)
+        if notional > 0 and minimum and rounded_notional < minimum:
+            issues.append({"code":"BELOW_MIN_NOTIONAL","message":f"Rounded notional {rounded_notional:.8f} USDT is below Binance minimum {minimum:.8f} USDT.","suggested_margin_usdt":minimum / leverage})
+        if maximum and rounded_notional > maximum:
+            issues.append({"code":"ABOVE_MAX_NOTIONAL","message":f"Rounded notional {rounded_notional:.8f} USDT exceeds Binance maximum {maximum:.8f} USDT."})
+        max_leverage = 5 if is_live else 20
+        if is_live and leverage > max_leverage:
+            issues.append({"code":"LIVE_INITIAL_LEVERAGE_CAP","message":"Initial Binance Live rollout is limited to 5x leverage.","maximum_leverage":max_leverage})
+        bracket = await client.get_leverage_bracket_for_notional(symbol=sym, notional=rounded_notional) if rounded_notional > 0 else None
+        bracket_max = int(bracket.get("max_leverage") or 0) if bracket else None
+        if bracket_max and leverage > bracket_max:
+            issues.append({"code":"LEVERAGE_EXCEEDED","message":f"Requested {leverage}x exceeds Binance maximum {bracket_max}x for this notional tier.","maximum_leverage":bracket_max})
+        return {"symbol":sym,"mode":"BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY","tradable":True,"status":filters.get("symbol_status"),"reference_price":price,"min_notional":minimum,"max_notional":maximum,"min_quantity":filters.get("min_quantity"),"max_quantity":filters.get("max_quantity"),"quantity_step":step,"price_tick":filters.get("price_tick"),"requested_margin_usdt":amount_usdt,"requested_leverage":leverage,"estimated_notional":rounded_notional,"maximum_leverage":min([value for value in (max_leverage, bracket_max) if value] or [max_leverage]),"valid":not issues,"issues":issues}
+    except OrderRejected as exc:
+        return {"symbol":sym,"mode":"BINANCE_FUTURES_LIVE" if is_live else "BINANCE_FUTURES_DEMO_ONLY","tradable":False,"valid":False,"issues":[{"code":"SYMBOL_UNAVAILABLE","message":str(exc)}]}
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
 async def _manual_execution_for_environment(request: ManualDemoExecutionRequest, x_control_token: str | None, environment: str):
     """Manual market-entry path; bypasses signals but retains isolated environment risk/protection gates."""
     control_auth(x_control_token)
