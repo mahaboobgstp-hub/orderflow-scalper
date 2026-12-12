@@ -212,7 +212,7 @@ export default function App() {
   // Live Activity gets a lightweight runtime-status poll so completed scans
   // appear promptly without waiting for the heavier 10-second dashboard refresh.
   useEffect(() => {
-    if (page !== "live" || !base) return;
+    if (page !== "activity" || !base) return;
     let active = true;
     let inFlight = false;
     const pollLiveRuntime = async () => {
