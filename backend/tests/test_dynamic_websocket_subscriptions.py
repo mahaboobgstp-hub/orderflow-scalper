@@ -68,7 +68,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bootstrap_admission_is_fifo_for_waiting_batches(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
-        await feeder._acquire_bootstrap_slots(2)
+        await feeder._acquire_bootstrap_slots(4)
         order = []
 
         async def waiter(label):
@@ -84,7 +84,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.001)
             self.assertEqual(len(feeder._bootstrap_waiters), 2)
-            await feeder._release_bootstrap_slots(2)
+            await feeder._release_bootstrap_slots(4)
             await asyncio.gather(first, second)
         finally:
             for task in (first, second):
