@@ -143,3 +143,30 @@ async def test_live_protective_and_reduce_only_exit_actions_remain_available_whe
     client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
     assert await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100, stop_price=99, client_order_id="sl_test") == {"algoId": 789, "closePosition": True}
     assert await client.close_position_market_order(symbol="BTCUSDT", position_side="LONG", side="SELL", quantity=0.001, client_order_id="close_test") == {"orderId": 456, "reduceOnly": True}
+
+
+
+@pytest.mark.asyncio
+async def test_live_private_stream_dispatches_order_events_then_reconciles():
+    events = []
+    reconciliations = []
+
+    async def on_event(event):
+        events.append(event["e"])
+
+    async def on_reconcile(reason):
+        reconciliations.append(reason)
+
+    monitor = BinanceLiveUserDataMonitor(
+        client=object(), on_event=on_event, on_reconcile=on_reconcile
+    )
+    await monitor._handle_event({"e": "ORDER_TRADE_UPDATE", "E": 123})
+    await monitor._handle_event({"e": "ACCOUNT_UPDATE", "E": 124})
+    await monitor._handle_event({"e": "ALGO_UPDATE", "E": 125})
+
+    assert events == ["ORDER_TRADE_UPDATE"]
+    assert reconciliations == [
+        "LIVE_PRIVATE_ORDER_TRADE_UPDATE",
+        "LIVE_PRIVATE_ACCOUNT_UPDATE",
+        "LIVE_PRIVATE_ALGO_UPDATE",
+    ]
