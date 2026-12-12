@@ -123,6 +123,21 @@ def test_binance_stream_exposes_sequence_verified_readiness_event():
     asyncio.run(wait_after_disconnect())
 
 
+def test_binance_stream_readiness_rejects_missing_snapshot_update_id():
+    from app.market_data.backend_stream import BinanceOrderBookStream
+
+    stream = BinanceOrderBookStream(symbol="XRPUSDT")
+    stream._record_connection_success()
+    stream._record_synchronized()
+    assert stream._synchronized_event.is_set()
+
+    async def wait_for_invalid_ready_state():
+        with pytest.raises(RuntimeError, match="lost synchronization during bootstrap"):
+            await stream.wait_until_synchronized(timeout=0.1)
+
+    asyncio.run(wait_for_invalid_ready_state())
+
+
 def test_binance_stream_subscription_resets_previous_readiness():
     from app.market_data.backend_stream import BinanceOrderBookStream
 
