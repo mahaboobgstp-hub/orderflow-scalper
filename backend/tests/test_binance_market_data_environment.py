@@ -69,3 +69,25 @@ async def test_feeder_rejects_unknown_environment():
     feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
     with pytest.raises(ValueError, match="Unsupported Binance Futures feeder"):
         await feeder.set_environment("STAGING")
+
+
+
+@pytest.mark.asyncio
+async def test_environment_switch_clears_cached_binance_books_before_new_feed():
+    from app.market_data.unified_engine import UnifiedMarketDataEngine
+
+    engine = UnifiedMarketDataEngine()
+    engine.process("binance", {
+        "topic": "orderbook.BTCUSDT",
+        "type": "snapshot",
+        "data": {"s": "BTCUSDT", "b": [["100", "1"]], "a": [["101", "1"]], "u": 1},
+    })
+    assert engine.get_book("binance", "BTCUSDT") is not None
+
+    feeder = MultiSymbolOrderBookFeeder(
+        on_book=lambda book: None,
+        on_environment_change=lambda selected: engine.clear_exchange("binance"),
+    )
+    await feeder.set_environment("LIVE")
+
+    assert engine.get_book("binance", "BTCUSDT") is None
