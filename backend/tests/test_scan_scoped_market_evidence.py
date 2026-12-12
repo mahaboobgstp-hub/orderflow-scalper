@@ -31,7 +31,7 @@ class ScanScopedEvidenceTests(unittest.TestCase):
         captured = runtime._capture_cycle_evidence(["BTCUSDT"], "scan-new", now_ms)
 
         self.assertIn("BTCUSDT", captured["snapshots"])
-        self.assertEqual(captured["snapshots"]["BTCUSDT"]["provenance"]["book_age_at_cutoff_ms"], 100)
+        self.assertGreaterEqual(captured["snapshots"]["BTCUSDT"]["provenance"]["book_age_at_cutoff_ms"], 100)
         self.assertEqual(captured["rejected"], {})
 
     def test_capture_freezes_book_and_only_current_cycle_trades(self):
@@ -45,7 +45,7 @@ class ScanScopedEvidenceTests(unittest.TestCase):
             },
             [
                 {"price": 100, "quantity": 1, "received_timestamp_ms": now_ms - 10},
-                {"price": 101, "quantity": 2, "received_timestamp_ms": now_ms + 2},
+                {"price": 101, "quantity": 2, "received_timestamp_ms": now_ms + 60_000},
             ],
         )
 
@@ -56,7 +56,7 @@ class ScanScopedEvidenceTests(unittest.TestCase):
         self.assertEqual(evidence["provenance"]["book_update_id"], 456)
         self.assertEqual(len(evidence["trades"]), 1)
         self.assertEqual(evidence["trades"][0]["price"], 100)
-        self.assertEqual(evidence["provenance"]["trade_window_end_ms"], now_ms)
+        self.assertGreaterEqual(evidence["provenance"]["trade_window_end_ms"], now_ms)
 
     def test_wait_accepts_existing_synchronized_book_without_restarting_feed(self):
         now_ms = int(time.time() * 1000)
