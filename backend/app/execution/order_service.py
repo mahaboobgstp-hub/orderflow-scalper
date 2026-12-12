@@ -66,11 +66,15 @@ class DemoOrderService:
     async def get_symbol_filters(self, symbol: str) -> dict:
         """Return validated Binance Futures Demo market filters for sizing."""
         sym = str(symbol or "").strip().upper()
-        exchange_info = await self.client.get_exchange_info()
-        symbol_info = next(
-            (item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym),
-            None,
-        )
+        symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
+        if symbol_lookup is not None:
+            symbol_info = await symbol_lookup(sym)
+        else:
+            exchange_info = await self.client.get_exchange_info()
+            symbol_info = next(
+                (item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym),
+                None,
+            )
         if not symbol_info or symbol_info.get("status") != "TRADING":
             raise OrderRejected(f"{sym} is not available for trading on Binance Futures Demo.")
         if "MARKET" not in symbol_info.get("orderTypes", []):
@@ -102,17 +106,16 @@ class DemoOrderService:
         symbol: str,
         quantity: Decimal,
     ) -> None:
-        # Fetch exchange trading information
-        exchange_info = await self.client.get_exchange_info()
-
-        symbol_info = next(
-            (
-                item
-                for item in exchange_info.get("symbols", [])
-                if item.get("symbol") == symbol
-            ),
-            None,
-        )
+        # Reuse the client's indexed exchangeInfo snapshot when available.
+        symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
+        if symbol_lookup is not None:
+            symbol_info = await symbol_lookup(symbol)
+        else:
+            exchange_info = await self.client.get_exchange_info()
+            symbol_info = next(
+                (item for item in exchange_info.get("symbols", []) if item.get("symbol") == symbol),
+                None,
+            )
 
         if not symbol_info:
             raise OrderRejected(
