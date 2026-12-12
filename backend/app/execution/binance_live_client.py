@@ -72,12 +72,17 @@ class BinanceLiveClient:
         # Its constructor is deliberately invoked with its own safe Demo
         # default; the endpoint and credentials are then replaced atomically
         # from the independently validated Live configuration before use.
-        self._client = client_factory()
-        self._client.base_url = resolved.base_url
-        self._client.api_key = resolved.api_key
-        self._client.api_secret = resolved.api_secret
+        self.__client = client_factory()
+        self.__client.base_url = resolved.base_url
+        self.__client.api_key = resolved.api_key
+        self.__client.api_secret = resolved.api_secret
         self.environment = BinanceExecutionEnvironment.LIVE
         self.execution_enabled = resolved.execution_enabled
+
+    def __getattribute__(self, name: str):
+        if name in {"_client", "_BinanceLiveClient__client"}:
+            raise AttributeError(name)
+        return object.__getattribute__(self, name)
 
     def _translate_error(self, exc: Exception) -> BinanceLiveError:
         message = " ".join(str(exc).split()).replace("Binance Demo", "Binance Live")
@@ -88,7 +93,7 @@ class BinanceLiveClient:
     def __getattr__(self, name: str):
         if name.startswith("_"):
             raise AttributeError(name)
-        target = getattr(self._client, name)
+        target = getattr(object.__getattribute__(self, "_BinanceLiveClient__client"), name)
         if not callable(target):
             return target
 
@@ -118,7 +123,13 @@ class BinanceLiveClient:
                 raise self._translate_error(exc) from exc
         return sync_call
 
-    async def close(self) -> None:
-        close = getattr(self._client, "close", None)
+    async def aclose(self) -> None:
+        client = object.__getattribute__(self, "_BinanceLiveClient__client")
+        close = getattr(client, "aclose", None) or getattr(client, "close", None)
         if callable(close):
-            await close()
+            result = close()
+            if inspect.isawaitable(result):
+                await result
+
+    async def close(self) -> None:
+        await self.aclose()
