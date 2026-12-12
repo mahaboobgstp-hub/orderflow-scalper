@@ -501,6 +501,7 @@ async def lifespan(app: FastAPI):
     app.state.live_server_execution_enabled = False
     app.state.live_server_execution_requested = False
     app.state.live_router_certified_flag = False
+    app.state.live_schema_isolation_certified_flag = False
     app.state.live_risk_reconciliation = {"attempted":False,"complete":False,"reason":"LIVE_RECONCILIATION_NOT_CERTIFIED"}
     app.state.live_read_only_preflight = None
     app.state.live_startup_recovery = {"attempted":False,"complete":False,"reason":"NOT_ATTEMPTED"}
@@ -525,6 +526,7 @@ async def lifespan(app: FastAPI):
         app.state.live_server_execution_enabled = live_environment_config.execution_enabled
         app.state.live_server_execution_requested = live_environment_config.server_execution_requested
         app.state.live_router_certified_flag = live_environment_config.router_certified
+        app.state.live_schema_isolation_certified_flag = live_environment_config.schema_isolation_certified
         if live_environment_config.credentials_configured and app.state.live_risk_storage_ready:
             live_client = BinanceLiveClient(config=live_environment_config)
             app.state.live_binance_client = live_client
@@ -572,6 +574,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         app.state.live_credentials_configured = False
         app.state.live_server_execution_enabled = False
+        app.state.live_schema_isolation_certified_flag = False
         app.state.live_order_service = None
         app.state.live_binance_client = None
         app.state.live_risk_reconciliation = {"attempted":False,"complete":False,"reason":type(exc).__name__}
@@ -1217,11 +1220,12 @@ async def execution_environments_status():
             "server_execution_enabled": bool(getattr(app.state, "live_server_execution_enabled", False)),
             "server_execution_flag_requested": bool(getattr(app.state, "live_server_execution_requested", False)),
             "router_certified_flag": bool(getattr(app.state, "live_router_certified_flag", False)),
+            "schema_isolation_certified_flag": bool(getattr(app.state, "live_schema_isolation_certified_flag", False)),
             "kill_switch": live_kill,
             "private_stream": monitor.status() if monitor is not None else {"connected": False, "mode": "BINANCE_FUTURES_LIVE"},
             "reconciliation": getattr(app.state, "live_risk_reconciliation", None),
             "execution_router_ready": bool(getattr(runtime, "live_execution_router_ready", False)),
-            "execution_armed": operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE" and live_kill.get("active") is False and bool(getattr(app.state, "live_server_execution_enabled", False)) and bool(getattr(runtime, "live_execution_router_ready", False)) and (getattr(app.state, "live_risk_reconciliation", {}) or {}).get("complete") is True and bool(monitor and monitor.connected) and (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is True,
+            "execution_armed": operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE" and live_kill.get("active") is False and bool(getattr(app.state, "live_server_execution_enabled", False)) and bool(getattr(app.state, "live_schema_isolation_certified_flag", False)) and bool(getattr(runtime, "live_execution_router_ready", False)) and (getattr(app.state, "live_risk_reconciliation", {}) or {}).get("complete") is True and bool(monitor and monitor.connected) and (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is True,
             "last_read_only_preflight": getattr(app.state, "live_read_only_preflight", None),
         "startup_recovery": getattr(app.state, "live_startup_recovery", {"attempted":False,"complete":False,"reason":"NOT_AVAILABLE"}),
         },
@@ -1331,6 +1335,8 @@ async def connect_binance_live_private_stream(confirm_live: bool = Query(default
     control_auth(x_control_token)
     if confirm_live is not True:
         raise HTTPException(status_code=422, detail="Explicit Live reconciliation and private-stream connection confirmation is required.")
+    if not getattr(app.state, "live_schema_isolation_certified_flag", False):
+        raise HTTPException(status_code=423, detail="Live database trigger/function isolation is not certified. Apply and independently audit the corrective Live migration before reconciliation or private-stream connection.")
     if operator_control_state["config"].get("execution_environment") != "BINANCE_FUTURES_LIVE":
         raise HTTPException(status_code=423, detail="Select the certified Binance Live environment before connecting its private stream.")
     if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
@@ -1387,8 +1393,10 @@ async def arm_binance_live_execution(request: LiveArmRequest, x_control_token: s
     service = getattr(app.state, "live_order_service", None)
     monitor = getattr(app.state, "live_user_data_monitor", None)
     reconciliation = getattr(app.state, "live_risk_reconciliation", {}) or {}
+    if not getattr(app.state, "live_schema_isolation_certified_flag", False):
+        raise HTTPException(status_code=423, detail="Live database trigger/function isolation is not certified.")
     if not getattr(app.state, "live_server_execution_enabled", False):
-        raise HTTPException(status_code=423, detail="Both Live server execution and router-certification flags must be enabled.")
+        raise HTTPException(status_code=423, detail="Live execution, router-certification and schema-isolation server flags must all be enabled.")
     if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
         raise HTTPException(status_code=423, detail="Live execution router is not certified.")
     if ledger is None or service is None or not getattr(app.state, "live_risk_storage_ready", False):
