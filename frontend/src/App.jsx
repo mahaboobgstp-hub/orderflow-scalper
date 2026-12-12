@@ -575,7 +575,7 @@ export default function App() {
     const stage3Count=scan.order_book_readiness?.requested??scan.shortlist_count??stage2Count;
     const stage3Done=scan.decision_summary?.evaluated??runtime.decision_count??"--";
     const identifiedDecisions=decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase()));
-    const stage3OpportunityCount=scan.decision_summary?.qualified_opportunities??scan.decision_summary?.opportunities??identifiedDecisions.length;
+    const stage3OpportunityCount=identifiedDecisions.length;
     const longOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
     const shortOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="SELL").length;
     const executedPositionCount=openPositions.length+closed.length;
