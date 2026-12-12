@@ -64,6 +64,14 @@ class MultiSymbolOrderBookFeeder:
         # Stable hashing keeps symbols in the same shared socket group between scans.
         return hashlib.sha1(symbol.encode("utf-8")).digest()[0] % 8
 
+    @staticmethod
+    def _bootstrap_batches(symbols: list[str], batch_size: int = 1):
+        """Yield deterministic, bounded symbol batches for sequence-safe bootstrap."""
+        size = max(1, int(batch_size))
+        ordered = sorted(set(symbols))
+        for offset in range(0, len(ordered), size):
+            yield ordered[offset:offset + size]
+
     async def _stop_group(self, group_id: int):
         stop_event = self._group_stop_events.pop(group_id, None)
         task = self._group_tasks.pop(group_id, None)
@@ -392,8 +400,7 @@ class MultiSymbolOrderBookFeeder:
                                 # Bound the number of symbols entering snapshot
                                 # synchronization simultaneously. Wait for a valid
                                 # sequence bridge before admitting the next batch.
-                                for offset in range(0, len(additions), bootstrap_batch_size):
-                                    batch = additions[offset:offset + bootstrap_batch_size]
+                                for batch in self._bootstrap_batches(additions, bootstrap_batch_size):
                                     subscribed = []
                                     for symbol in batch:
                                         stream = self.streams.get(symbol)
