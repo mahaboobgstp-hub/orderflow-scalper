@@ -1,0 +1,90 @@
+-- Repair unqualified Demo-object references left by the original Live clone.
+-- The initial clone rewrote public.execution_risk_* references but missed
+-- unqualified function/table names in PL/pgSQL bodies and trigger definitions.
+-- This migration changes only Live function definitions and Live triggers.
+
+do $$
+declare
+  item record;
+  v_definition text;
+begin
+  for item in
+    select p.oid
+    from pg_proc p
+    join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname='public'
+      and p.prokind='f'
+      and p.proname like 'live_execution_risk_%'
+    order by p.proname
+  loop
+    v_definition := pg_get_functiondef(item.oid);
+    v_definition := regexp_replace(
+      v_definition,
+      '(^|[^a-zA-Z0-9_])execution_risk_',
+      '\1live_execution_risk_',
+      'g'
+    );
+    execute v_definition;
+  end loop;
+end
+$$;
+
+-- Recreate all three Live ledger triggers so they invoke Live trigger
+-- functions, never the corresponding Demo trigger functions.
+drop trigger if exists execution_risk_closed_trade_halt
+  on public.live_execution_risk_closed_trades;
+drop trigger if exists live_execution_risk_closed_trade_halt
+  on public.live_execution_risk_closed_trades;
+create trigger live_execution_risk_closed_trade_halt
+  after insert on public.live_execution_risk_closed_trades
+  for each row execute function public.live_execution_risk_after_close();
+
+drop trigger if exists execution_risk_clear_stale_cooldown_fields
+  on public.live_execution_risk_control_state;
+drop trigger if exists live_execution_risk_clear_stale_cooldown_fields
+  on public.live_execution_risk_control_state;
+create trigger live_execution_risk_clear_stale_cooldown_fields
+  before insert or update of kill_switch_active, kill_switch_reason,
+    cooldown_started_ms, cooldown_until_ms
+  on public.live_execution_risk_control_state
+  for each row execute function public.live_execution_risk_clear_stale_cooldown_fields();
+
+drop trigger if exists execution_risk_reservation_budget_guard
+  on public.live_execution_risk_reservations;
+drop trigger if exists live_execution_risk_reservation_budget_guard
+  on public.live_execution_risk_reservations;
+create trigger live_execution_risk_reservation_budget_guard
+  after update of filled_quantity, filled_notional, filled_risk_cash, status
+  on public.live_execution_risk_reservations
+  for each row execute function public.live_execution_risk_after_reservation_update();
+
+-- Fail the migration if any Live function or trigger still refers to an
+-- unprefixed Demo execution_risk_* object.
+do $$
+begin
+  if exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname='public'
+      and p.prokind='f'
+      and p.proname like 'live_execution_risk_%'
+      and pg_get_functiondef(p.oid) ~ '(^|[^a-zA-Z0-9_])execution_risk_'
+  ) then
+    raise exception 'LIVE_RISK_FUNCTION_PREFIX_ISOLATION_FAILED';
+  end if;
+
+  if exists (
+    select 1
+    from pg_trigger t
+    join pg_class c on c.oid=t.tgrelid
+    join pg_namespace n on n.oid=c.relnamespace
+    where n.nspname='public'
+      and c.relname like 'live_execution_risk_%'
+      and not t.tgisinternal
+      and pg_get_triggerdef(t.oid) ~ 'EXECUTE FUNCTION[[:space:]]+(public\\.)?execution_risk_'
+  ) then
+    raise exception 'LIVE_RISK_TRIGGER_FUNCTION_ISOLATION_FAILED';
+  end if;
+end
+$$;
