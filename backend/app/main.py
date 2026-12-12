@@ -868,7 +868,102 @@ async def lifespan(app: FastAPI):
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
         await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
-        await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'BINANCE_FUTURES_DEMO_ONLY'})
+        # If Live was explicitly armed before a process restart, automatically recover
+        # its read-only account state, ledger and private stream. Any uncertainty
+        # persists a Live-only halt; the startup path never submits a new order.
+        live_kill_state = app.state.live_risk_ledger.kill_switch_status() if app.state.live_risk_ledger is not None else {"active": True}
+        if (
+            operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE"
+            and runtime.live_execution_router_ready is True
+            and app.state.live_server_execution_enabled
+            and app.state.live_risk_storage_ready
+            and app.state.live_credentials_configured
+            and app.state.live_order_service is not None
+            and app.state.live_user_data_monitor is not None
+            and live_kill_state.get("active") is False
+        ):
+            app.state.live_startup_recovery = {"attempted":True,"complete":False,"reason":"RECOVERY_IN_PROGRESS"}
+            try:
+                live_service = app.state.live_order_service
+                account, mode, position_rows, open_orders = await asyncio.wait_for(
+                    asyncio.gather(
+                        live_service.client.get_account(),
+                        live_service.client.get_position_mode(),
+                        live_service.client.get_position_risk(),
+                        live_service.client.get_all_open_orders(),
+                    ),
+                    timeout=12.0,
+                )
+                if not isinstance(account, dict) or account.get("canTrade") is not True:
+                    raise RuntimeError("LIVE_ACCOUNT_TRADE_PERMISSION_NOT_VERIFIED")
+                wallet = float(account.get("totalWalletBalance", 0))
+                available = float(account.get("availableBalance", 0))
+                if not math.isfinite(wallet) or wallet <= 0 or not math.isfinite(available) or available < 0:
+                    raise RuntimeError("LIVE_ACCOUNT_BALANCE_NOT_VERIFIED")
+                if not isinstance(mode, dict) or mode.get("dualSidePosition") is not False:
+                    raise RuntimeError("LIVE_ONE_WAY_POSITION_MODE_NOT_VERIFIED")
+                if not isinstance(position_rows, list) or any(not isinstance(row, dict) for row in position_rows):
+                    raise RuntimeError("LIVE_POSITION_SNAPSHOT_MALFORMED")
+                if not isinstance(open_orders, list) or any(not isinstance(row, dict) for row in open_orders):
+                    raise RuntimeError("LIVE_OPEN_ORDER_SNAPSHOT_MALFORMED")
+                positions = []
+                for row in position_rows:
+                    amount = float(row.get("positionAmt", 0))
+                    if not math.isfinite(amount):
+                        raise RuntimeError("LIVE_POSITION_AMOUNT_NOT_FINITE")
+                    if abs(amount) > 1e-12:
+                        positions.append({"symbol":str(row.get("symbol","")).upper(),"position_amount":amount})
+                preflight = {
+                    "attempted":True,"read_only_preflight_passed":True,
+                    "environment":"BINANCE_FUTURES_LIVE","endpoint_verified":True,
+                    "account_can_trade":True,"wallet_balance_usdt":wallet,
+                    "available_balance_usdt":available,
+                    "position_mode":"ONE_WAY","open_position_count":len(positions),
+                    "open_positions":positions,"open_order_count":len(open_orders),
+                    "live_risk_ledger_ready":True,"live_kill_switch_active":False,
+                    "server_order_execution_enabled":True,
+                    "execution_router_ready":True,"arm_eligible":False,
+                    "orders_submitted":0,"orders_cancelled":0,
+                    "startup_recovery":True,"observed_at_ms":int(time.time()*1000),
+                }
+                app.state.live_read_only_preflight = preflight
+                runtime.live_read_only_preflight = preflight
+                reconciliation = await live_service.reconcile_persisted_state()
+                app.state.live_risk_reconciliation = reconciliation
+                runtime.live_risk_reconciliation = reconciliation
+                if reconciliation.get("complete") is not True:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_RECONCILIATION_INCOMPLETE")
+                    raise RuntimeError("LIVE_STARTUP_RECONCILIATION_INCOMPLETE")
+                await app.state.live_user_data_monitor.start()
+                for _ in range(50):
+                    if app.state.live_user_data_monitor.connected:
+                        break
+                    await asyncio.sleep(0.1)
+                if not app.state.live_user_data_monitor.connected:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_PRIVATE_STREAM_NOT_CONNECTED")
+                    raise RuntimeError("LIVE_STARTUP_PRIVATE_STREAM_NOT_CONNECTED")
+                current_reconciliation = app.state.live_risk_reconciliation or {}
+                current_kill = app.state.live_risk_ledger.kill_switch_status()
+                if current_reconciliation.get("complete") is not True or current_kill.get("active") is not False:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_RECOVERY_NOT_VERIFIED")
+                    raise RuntimeError("LIVE_STARTUP_RECOVERY_NOT_VERIFIED")
+                app.state.live_startup_recovery = {
+                    "attempted":True,"complete":True,"reason":"RECOVERED",
+                    "private_stream_connected":True,"reconciliation_complete":True,
+                    "open_position_count":len(positions),"open_order_count":len(open_orders),
+                }
+                logger.info("Binance Live startup recovery completed; prior explicit arm state preserved")
+            except Exception as exc:
+                try:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_RECOVERY_FAILED")
+                except Exception:
+                    logger.exception("Could not persist Live startup recovery halt")
+                app.state.live_startup_recovery = {
+                    "attempted":True,"complete":False,"reason":type(exc).__name__,
+                    "private_stream_connected":bool(app.state.live_user_data_monitor and app.state.live_user_data_monitor.connected),
+                }
+                logger.exception("Binance Live startup recovery failed closed")
+        await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':operator_control_state['config'].get('execution_environment','BINANCE_FUTURES_DEMO'),'live_execution_armed':bool(app.state.live_server_execution_enabled and runtime.live_execution_router_ready and (app.state.live_risk_reconciliation or {}).get('complete') is True and app.state.live_user_data_monitor is not None and app.state.live_user_data_monitor.connected and (app.state.live_read_only_preflight or {}).get('read_only_preflight_passed') is True and app.state.live_risk_ledger is not None and app.state.live_risk_ledger.kill_switch_status().get('active') is False)})
         yield
     except Exception as exc:
         app.state.monitoring_service.record('ERROR','startup_or_runtime_error',{'error_type':type(exc).__name__})
