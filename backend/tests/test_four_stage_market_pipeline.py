@@ -40,12 +40,11 @@ def test_stage1_discovers_and_filters_eligible_contracts_without_order_book_call
 
     scanner._get = fake_get
     result = run(scanner.discover_universe())
-    assert calls == ["/fapi/v1/exchangeInfo", "/fapi/v1/ticker/24hr"]
+    assert calls == ["/fapi/v1/exchangeInfo"]
     assert result["universe_count"] == 2
-    assert result["symbols"] == ["BTCUSDT"]
-    assert result["count"] == 1
-    assert result["markets"][0]["spread_pct"] is None
-    assert result["criteria"]["spread_filter"] == "DEFERRED_TO_STAGE3_LIVE_MARKET_DATA"
+    assert result["symbols"] == ["BTCUSDT", "ETHUSDT"]
+    assert result["count"] == result["universe_count"]
+    assert result["criteria"]["market_quality_filtering"] == "DEFERRED_TO_STAGE2"
     assert result["refreshed_at_ms"] > 0
 
 
@@ -106,7 +105,11 @@ def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
 
         async def filter_universe(self, universe):
             self.filter_calls += 1
-            raise AssertionError("Stage 2 must not run market eligibility filtering")
+            return {
+                "scanner": "stage2_market_eligibility", "universe_count": 10,
+                "symbols": ["BTCUSDT"], "markets": [{"symbol": "BTCUSDT", "spread_pct": 0.01}],
+                "candidate_count": 1, "selected_count": 1, "rejection_counts": {},
+            }
 
     class RecordingFeeder:
         def __init__(self):
@@ -129,16 +132,17 @@ def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
         except asyncio.CancelledError:
             pass
         assert scanner.universe_calls == 1
-        assert scanner.filter_calls == 0
-        assert feeder.subscriptions == [["BTCUSDT", "ETHUSDT"]]
+        assert scanner.filter_calls == 1
+        assert feeder.subscriptions == [["BTCUSDT"]]
         assert runtime._stage1_interval_seconds == 3 * 60 * 60
-        assert runtime._stage2_interval_seconds == 0
+        assert runtime._stage2_interval_seconds == 3 * 60
         assert runtime._stage1_last_success_at is not None
         assert runtime._stage2_last_success_at is not None
         assert runtime._stage2_snapshot["universe_count"] == 10
-        assert runtime._stage2_snapshot["symbols"] == ["BTCUSDT", "ETHUSDT"]
-        assert runtime._stage1_universe["candidate_count"] == 2
-        assert runtime._stage1_universe["selected_count"] == 2
+        assert runtime._stage2_snapshot["symbols"] == ["BTCUSDT"]
+        assert runtime._stage1_universe["count"] == 2
+        assert runtime._stage1_universe["symbols"] == ["BTCUSDT", "ETHUSDT"]
+        assert runtime._stage2_next_due_monotonic > 0
 
     run(exercise())
 
@@ -152,8 +156,12 @@ def test_stage2_subscription_failure_obeys_retry_backoff():
         async def discover_universe(self):
             return {
                 "symbols": ["BTCUSDT"], "count": 1, "universe_count": 1,
-                "markets": [{"symbol": "BTCUSDT", "suitability_score": 90}],
+                "markets": [{"symbol": "BTCUSDT"}],
             }
+
+        async def filter_universe(self, universe):
+            return {"symbols": ["BTCUSDT"], "markets": [{"symbol": "BTCUSDT"}],
+                    "universe_count": 1, "candidate_count": 1}
 
     class FailingFeeder:
         def __init__(self):
@@ -189,7 +197,7 @@ def test_stage2_event_driven_status_has_no_fake_next_scan_timestamp():
     runtime._stage2_last_success_at = 123.0
     runtime._stage2_next_due_monotonic = None
     status = runtime.status()
-    assert status["pipeline"]["stage2_eligibility"]["refresh_mode"] == "STAGE1_MEMBERSHIP_EVENTS_ONLY"
+    assert status["pipeline"]["stage2_eligibility"]["refresh_mode"] == "STAGE2_MARKET_FILTERS_EVERY_180_SECONDS"
     assert status["pipeline"]["stage2_eligibility"]["next_scan_at"] is None
 
 
@@ -267,3 +275,53 @@ def test_stage4_worker_cancellation_marks_exchange_outcome_unknown():
         assert "SOLUSDT" not in runtime._execution_symbols_inflight
 
     run(scenario())
+
+
+
+def test_stage2_applies_all_five_market_filters_and_reports_rejections(monkeypatch):
+    scanner = CoinMarketScanner(
+        min_quote_volume_usdt=5_000_000,
+        max_spread_pct=0.12,
+        min_24h_range_pct=1.0,
+        max_24h_range_pct=35.0,
+        min_suitability_score=70,
+    )
+    tickers = []
+    books = []
+    cases = [
+        ("PASSUSDT", 20_000_000, 102, 98, 99.99, 100.01, 100_000, 2),
+        ("LOWVOLUSDT", 4_000_000, 102, 98, 99.99, 100.01, 100_000, 2),
+        ("WIDESPREADUSDT", 20_000_000, 102, 98, 99, 101, 100_000, 2),
+        ("LOWRANGEUSDT", 20_000_000, 100.2, 99.8, 99.99, 100.01, 100_000, 2),
+        ("HIGHRANGEUSDT", 20_000_000, 120, 80, 99.99, 100.01, 100_000, 2),
+        ("LOWSCOREUSDT", 5_000_000, 101, 99, 99.99, 100.01, 0, -10),
+    ]
+    for symbol, volume, high, low, bid, ask, count, change in cases:
+        tickers.append({"symbol": symbol, "lastPrice": "100", "highPrice": str(high),
+            "lowPrice": str(low), "quoteVolume": str(volume), "count": str(count),
+            "priceChangePercent": str(change)})
+        books.append({"symbol": symbol, "bidPrice": str(bid), "askPrice": str(ask)})
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+
+    monkeypatch.setattr("app.services.coin_scanner.httpx.AsyncClient", FakeAsyncClient)
+
+    async def fake_get(client, path, params=None):
+        if path.endswith("/ticker/24hr"): return tickers
+        if path.endswith("/ticker/bookTicker"): return books
+        raise AssertionError(path)
+
+    scanner._get = fake_get
+    result = run(scanner.filter_universe({"symbols": [row[0] for row in cases]}))
+    assert result["symbols"] == ["PASSUSDT"]
+    assert result["markets"][0]["spread_pct"] == 0.02
+    assert result["rejection_counts"] == {
+        "low_24h_quote_volume": 1,
+        "spread_too_wide": 1,
+        "daily_range_below_minimum": 1,
+        "daily_range_above_maximum": 1,
+        "suitability_below_minimum": 1,
+    }
