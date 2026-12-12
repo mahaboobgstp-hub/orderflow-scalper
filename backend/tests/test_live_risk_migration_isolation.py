@@ -30,6 +30,7 @@ def test_corrective_migration_repairs_and_verifies_live_function_and_trigger_iso
     assert "LIVE_RISK_TRIGGER_FUNCTION_ISOLATION_FAILED" in sql
     assert "LIVE_PROTECTIVE_ORDER_CONFLICT_ALIAS_INVALID" in sql
     assert "as live_protection" in sql
+    assert "live_protection.side" in sql
     assert "drop trigger if exists execution_risk_closed_trade_halt" in sql
     assert "drop trigger if exists execution_risk_reservation_budget_guard" in sql
     assert "public.live_execution_risk_after_close()" in sql
