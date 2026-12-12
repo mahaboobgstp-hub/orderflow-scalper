@@ -40,6 +40,7 @@ class BinanceDemoClient:
         # not issue duplicate full-market REST requests.
         self._exchange_info_cache: dict | None = None
         self._exchange_info_cached_at = 0.0
+        self._exchange_symbols_by_name: dict[str, dict] = {}
         self._exchange_info_cache_ttl_seconds = 60.0
         self._exchange_info_lock = asyncio.Lock()
         # Reuse keep-alive connections across the multi-request order lifecycle.
@@ -260,9 +261,21 @@ class BinanceDemoClient:
             payload = await self._public_get("/fapi/v1/exchangeInfo")
             if not isinstance(payload, dict) or not isinstance(payload.get("symbols"), list):
                 raise BinanceDemoError("Binance Demo exchange-info response is invalid.")
+            # Build a symbol index once per metadata refresh. Both quantity
+            # validation and protection tick lookup use this same snapshot.
+            self._exchange_symbols_by_name = {
+                str(item.get("symbol", "")).upper(): item
+                for item in payload["symbols"]
+                if isinstance(item, dict) and item.get("symbol")
+            }
             self._exchange_info_cache = payload
             self._exchange_info_cached_at = time.monotonic()
             return payload
+
+    async def get_exchange_symbol_info(self, symbol: str) -> dict | None:
+        sym = self._validate_symbol(symbol)
+        await self.get_exchange_info()
+        return self._exchange_symbols_by_name.get(sym)
 
     async def get_symbol_price(self, symbol: str) -> dict:
         return await self._public_get(
