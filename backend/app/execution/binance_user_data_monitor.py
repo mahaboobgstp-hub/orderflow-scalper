@@ -138,7 +138,7 @@ class BinanceLiveUserDataMonitor(BinanceDemoUserDataMonitor):
         logger.info("Binance Live private user-stream event received: event=%s event_time=%s", event_type or "UNKNOWN", event.get("E"))
         if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
             await self.on_event(event)
-        if event_type in {"ORDER_TRADE_UPDATE", "ACCOUNT_UPDATE", "ALGO_UPDATE"} and self.on_reconcile is not None:
+        if event_type in {"ORDER_TRADE_UPDATE", "ACCOUNT_UPDATE", "ALGO_UPDATE", "ACCOUNT_CONFIG_UPDATE"} and self.on_reconcile is not None:
             await self.on_reconcile("LIVE_PRIVATE_" + event_type)
 
     async def run(self):
