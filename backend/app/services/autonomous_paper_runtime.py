@@ -407,7 +407,7 @@ class AutonomousPaperRuntime:
         return True
 
     async def _stage_refresh_loop(self):
-        """Stage 1 discovers eligible symbols; Stage 2 only acquires their live feed."""
+        """Stage 1 discovers contracts; Stage 2 filters them and manages the live feed."""
         while self._running:
             if self._finish_if_expired():
                 return
@@ -443,9 +443,8 @@ class AutonomousPaperRuntime:
                     self._stage1_error = None
                     stage1_changed = True
                     logger.info(
-                        "Stage 1 eligible universe refreshed: %s/%s symbols in %.3fs",
-                        len(eligible_symbols), universe.get("universe_count", 0),
-                        self._stage1_last_duration_seconds,
+                        "Stage 1 contract universe discovered: %s USDT perpetual symbols in %.3fs",
+                        len(discovered.get("symbols", [])), self._stage1_last_duration_seconds,
                     )
                 except asyncio.CancelledError:
                     raise
