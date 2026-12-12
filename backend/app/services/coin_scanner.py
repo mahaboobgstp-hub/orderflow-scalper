@@ -142,7 +142,8 @@ class CoinMarketScanner:
             change = self._number(ticker.get("priceChangePercent"))
             if min(last, bid, ask, high, low) <= 0 or ask < bid or high < low or quote_volume < 0 or trades < 0:
                 continue
-            spread = ((ask - bid) / last) * 100
+            mid_price = (bid + ask) / 2.0
+            spread = ((ask - bid) / mid_price) * 100 if mid_price > 0 else float("inf")
             daily_range = ((high - low) / last) * 100
             liquidity_score = self._clamp((quote_volume / self.min_quote_volume_usdt) * 35, 0, 35) if self.min_quote_volume_usdt > 0 else 0
             spread_score = self._clamp((self.max_spread_pct / max(spread, 0.0001)) * 15, 0, 15) if spread > 0 else 15
