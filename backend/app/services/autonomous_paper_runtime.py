@@ -196,7 +196,7 @@ class AutonomousPaperRuntime:
                     "universe_count": int((self._stage2_snapshot or {}).get("universe_count", 0)),
                     "refresh_mode": "STAGE1_MEMBERSHIP_EVENTS_ONLY",
                     "last_success_at": self._stage2_last_success_at,
-                    "next_scan_at": (time.time() + max(0.0, self._stage2_next_due_monotonic - time.monotonic())) if self._stage2_last_success_at else None,
+                    "next_scan_at": (time.time() + max(0.0, self._stage2_next_due_monotonic - time.monotonic())) if self._stage2_last_success_at and self._stage2_next_due_monotonic is not None else None,
                     "duration_seconds": self._stage2_last_duration_seconds, "error": self._stage2_error},
                 "stage3_decision_interval_seconds": 30, "stage3_trigger_mode": "SYNCHRONIZED_PER_SYMBOL_WEBSOCKET_EVENTS_WITH_30S_FALLBACK", "stage3_events_evaluated": self._stage3_evaluated_event_count, "stage3_last_event_at": self._stage3_last_event_at,
                 "stage4_execution": "IMMEDIATE_EVENT_HANDOFF",
@@ -466,7 +466,7 @@ class AutonomousPaperRuntime:
             if self._stage1_universe is not None and (
                 self._stage2_snapshot is None
                 or stage1_changed
-                or now >= self._stage2_next_due_monotonic
+                or (self._stage2_next_due_monotonic is not None and now >= self._stage2_next_due_monotonic)
             ):
                 started = time.monotonic()
                 try:
@@ -486,7 +486,7 @@ class AutonomousPaperRuntime:
                         "universe_count": self._stage1_universe.get("universe_count", 0),
                     }
                     self._stage2_last_success_at = time.time()
-                    self._stage2_next_due_monotonic = float("inf")
+                    self._stage2_next_due_monotonic = None
                     self._stage2_last_duration_seconds = round(time.monotonic() - started, 3)
                     self._stage2_error = None
                     logger.info(
