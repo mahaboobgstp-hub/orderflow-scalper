@@ -21,7 +21,7 @@ begin
     v_definition := regexp_replace(
       v_definition,
       '(^|[^a-zA-Z0-9_])execution_risk_',
-      '\1live_execution_risk_',
+      '\1public.live_execution_risk_',
       'g'
     );
     execute v_definition;
