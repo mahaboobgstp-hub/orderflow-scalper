@@ -748,8 +748,10 @@ async def lifespan(app: FastAPI):
                     logger.warning("Environment switch blocked: %s has open standard or Algo orders", name)
                     return False
                 ledger_state = await asyncio.to_thread(ledger.status)
-                reservations = ledger_state.get("reservations", []) if isinstance(ledger_state, dict) else []
-                if any(isinstance(row, dict) and str(row.get("status", "")).upper() not in terminal for row in reservations):
+                if not isinstance(ledger_state, dict) or not isinstance(ledger_state.get("reservations"), list):
+                    return False
+                reservations = ledger_state["reservations"]
+                if any(not isinstance(row, dict) or str(row.get("status", "")).upper() not in terminal for row in reservations):
                     logger.warning("Environment switch blocked: %s has active risk reservations", name)
                     return False
             return True
