@@ -55,7 +55,7 @@ async def load_persisted_config():
         if state["config"].get("entry_mode") not in {"AUTONOMOUS_DEMO", "AUTONOMOUS_LIVE"}:
             state["config"]["entry_mode"] = "AUTONOMOUS_DEMO"
         if state["config"].get("execution_environment", "BINANCE_FUTURES_DEMO") == "BINANCE_FUTURES_LIVE":
-            if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+            if runtime is not None and getattr(runtime, "live_execution_router_ready", False) is not True:
                 state["config"].update({"execution_environment":"BINANCE_FUTURES_DEMO", "entry_mode":"AUTONOMOUS_DEMO", "live_auto_execution_enabled":False})
         state["config"]["exchange_enabled"] = {**state["config"].get("exchange_enabled", {}), "binance": True, "bybit": False, "delta": False}
         config_version = int(row["version"])
