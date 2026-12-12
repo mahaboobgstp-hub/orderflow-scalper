@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 class AutonomousPaperRuntime:
     def __init__(self, scanner, paper_engine, config:dict[str,Any], watchlist:list[str],
                  market_data=None, imbalance=None, absorption=None, zones=None, trade_flow=None,
-                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None):
+                 feeder=None, risk_engine=None, decision_engine=None, repository=None, validation_session=None, broader_symbol="BTCUSDT", signal_to_trade_engine=None, demo_execution_callback=None, demo_account_provider=None, live_execution_callback=None, live_account_provider=None, live_risk_engine=None):
         self.scanner=scanner; self.paper_engine=paper_engine
         self.market_data=market_data; self.feeder=feeder; self.imbalance=imbalance; self.absorption=absorption
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
@@ -18,6 +18,17 @@ class AutonomousPaperRuntime:
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
         self.demo_execution_callback=demo_execution_callback
         self.demo_account_provider=demo_account_provider
+        self.live_execution_callback=live_execution_callback
+        self.live_account_provider=live_account_provider
+        self.live_risk_engine=live_risk_engine
+        # Certification gate: Live routing remains disabled until the complete
+        # router, reconciliation and protective-order suite is independently proven.
+        self.live_execution_router_ready=False
+        self.environment_switch_guard=None
+        self.live_execution_server_enabled=False
+        self.live_risk_storage_ready=False
+        self.live_risk_reconciliation={"attempted":False,"complete":False,"reason":"LIVE_ROUTER_NOT_CERTIFIED"}
+        self.live_read_only_preflight=None
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         # Deployment facts are injected by main.py; defaults remain fail-closed.
@@ -34,6 +45,7 @@ class AutonomousPaperRuntime:
         self._pending_persistence_by_symbol={}
         self._execution_queue=asyncio.Queue(maxsize=100)
         self._execution_worker_task=None
+        self._stage3_event_task=None
         self._execution_symbols_inflight=set()
         self._persistence_task=None
         self._scan_progress=None
@@ -136,13 +148,64 @@ class AutonomousPaperRuntime:
             blockers.append("RISK_ENGINE_STATUS_UNAVAILABLE")
         return {"enabled":not blockers,"blockers":blockers}
 
+    def _automatic_live_execution_readiness(self):
+        blockers=[]
+        if not self._running or self._paused:
+            blockers.append("AUTONOMOUS_RUNTIME_NOT_RUNNING")
+        if self.config.get("live_auto_execution_enabled") is not True or self.config.get("entry_mode") != "AUTONOMOUS_LIVE":
+            blockers.append("OPERATOR_LIVE_EXECUTION_SWITCH_OFF")
+        if self.config.get("exchange_enabled", {}).get("binance", True) is not True:
+            blockers.append("BINANCE_LIVE_MARKET_FEED_DISABLED")
+        if self.live_execution_server_enabled is not True:
+            blockers.append("SERVER_LIVE_EXECUTION_FEATURE_FLAG_OFF")
+        if self.live_execution_callback is None:
+            blockers.append("LIVE_EXECUTION_COORDINATOR_NOT_CONFIGURED")
+        if self.live_risk_engine is None:
+            blockers.append("LIVE_RISK_ENGINE_NOT_CONFIGURED")
+        if self.live_execution_router_ready is not True:
+            blockers.append("LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if self.live_risk_storage_ready is not True:
+            blockers.append("VERIFIED_LIVE_RISK_LEDGER_REQUIRED")
+        try:
+            ledger=getattr(self,"live_risk_ledger",None)
+            kill=ledger.kill_switch_status() if ledger is not None else {"active":True}
+            if kill.get("active") is not False:
+                blockers.append("LIVE_PERSISTENT_KILL_SWITCH_ACTIVE")
+        except Exception:
+            blockers.append("LIVE_RISK_LEDGER_UNAVAILABLE")
+        reconciliation=getattr(self,"live_risk_reconciliation",{}) or {}
+        if reconciliation.get("complete") is not True:
+            blockers.append("BINANCE_LIVE_RECONCILIATION_INCOMPLETE")
+        preflight=getattr(self,"live_read_only_preflight",None) or {}
+        if preflight.get("read_only_preflight_passed") is not True:
+            blockers.append("BINANCE_LIVE_READ_ONLY_PREFLIGHT_NOT_PASSED")
+        stream=getattr(self,"live_user_stream_monitor",None)
+        if stream is None or getattr(stream,"connected",False) is not True:
+            blockers.append("BINANCE_LIVE_PRIVATE_STREAM_DISCONNECTED")
+        return {"enabled":not blockers,"blockers":blockers}
+
+    def _selected_execution_callback(self):
+        if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE":
+            return self.live_execution_callback
+        return self.demo_execution_callback
+
+    def _selected_account_provider(self):
+        if self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE":
+            return self.live_account_provider
+        return self.demo_account_provider
+
+    def _selected_execution_is_live(self):
+        return self.config.get("execution_environment") == "BINANCE_FUTURES_LIVE"
+
     def status(self):
         # Reuse one durable snapshot within this response. Never share this
         # snapshot across requests or entry attempts; risk gates stay fresh.
         ledger_status = self._demo_risk_status() if getattr(self, "demo_risk_ledger", None) else {
             "active": True, "reason": "DEMO_RISK_LEDGER_UNAVAILABLE", "verified": False
         }
-        execution_readiness=self._automatic_demo_execution_readiness(ledger_status)
+        selected_live=self.config.get("execution_environment")=="BINANCE_FUTURES_LIVE"
+        live_readiness=self._automatic_live_execution_readiness()
+        execution_readiness=live_readiness if selected_live else self._automatic_demo_execution_readiness(ledger_status)
         closed_trades = []
         performance_query_status = "UNAVAILABLE"
         ledger = getattr(self, "demo_risk_ledger", None)
@@ -177,9 +240,9 @@ class AutonomousPaperRuntime:
             "gross_profit_and_loss_note": "Not available from net_pnl-only ledger projection",
         }
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
-            "automatic_demo_execution_blockers":execution_readiness["blockers"],
-            "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
+            "mode":"BINANCE_FUTURES_LIVE" if selected_live else "BINANCE_FUTURES_DEMO_ONLY","selected_execution_environment":self.config.get("execution_environment","BINANCE_FUTURES_DEMO"),"market_data_environment":getattr(self.feeder,"environment","DEMO"),"live_execution_router_ready":self.live_execution_router_ready,"live_execution_readiness":live_readiness,"automatic_exchange_order_execution":execution_readiness["enabled"],
+            "automatic_demo_execution_blockers":self._automatic_demo_execution_readiness(ledger_status)["blockers"],"automatic_live_execution_blockers":live_readiness["blockers"],
+            "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"live_auto_execution_requested":bool(self.config.get("live_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_LIVE"),"live_execution_callback_configured":self.live_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
             "last_scan_started_at":self._scan_started_at,
             "last_scan_age_seconds":max(0.0,time.time()-self._last_scan_time) if self._last_scan_time else None,
@@ -205,9 +268,9 @@ class AutonomousPaperRuntime:
             },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"live_risk_management_engine" if self._selected_execution_is_live() and self.live_risk_engine else "risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
-            "demo_account_risk_provider_configured":self.demo_account_provider is not None,
+            "demo_account_risk_provider_configured":self.demo_account_provider is not None,"live_account_risk_provider_configured":self.live_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
             "stage4_queue_depth":self._execution_queue.qsize(),
             "stage4_symbols_inflight":sorted(self._execution_symbols_inflight),
@@ -223,7 +286,69 @@ class AutonomousPaperRuntime:
             "risk_kill_switch":ledger_status,
             "demo_trade_performance":trade_performance,
             "global_reconciliation":{"status":"RETIRED"},
-            "guardrails":["Binance Futures Demo only; no live endpoint path","Server-side Demo flag and persistent PostgreSQL kill switch required","Durable risk reservation and confirmed SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
+            "guardrails":["Demo and Live use separate endpoints, credentials, ledgers and persistent kill switches","Live router certification, read-only account preflight, private stream and reconciliation required","Server Live execution and router-certification flags are independently required","Explicit Live arm confirmation required before any Live entry","Durable risk reservation and exchange-verified SL/TP required","Critical unavailable layers block entry","Duplicate symbol entries refused","Centralized risk gate blocks unsafe entries"]}
+
+    async def restore_market_data_environment(self, environment: str):
+        """Restore the persisted environment after restart without treating it as a user switch."""
+        selected = str(environment or "").strip().upper()
+        endpoints = {
+            "BINANCE_FUTURES_DEMO": ("DEMO", "https://demo-fapi.binance.com"),
+            "BINANCE_FUTURES_LIVE": ("LIVE", "https://fapi.binance.com"),
+        }
+        if selected not in endpoints:
+            raise RuntimeError("UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT")
+        if self._running:
+            raise RuntimeError("STOP_AUTONOMOUS_RUNTIME_BEFORE_ENVIRONMENT_SWITCH")
+        if selected == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
+            raise RuntimeError("BINANCE_LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if self.feeder is None or self.scanner is None:
+            raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
+        feeder_environment, scanner_base_url = endpoints[selected]
+        await self.feeder.set_environment(feeder_environment)
+        self.scanner.base_url = scanner_base_url
+        self.config["execution_environment"] = selected
+        return {
+            "environment": selected,
+            "scanner_base_url": scanner_base_url,
+            "order_book_feeder_environment": feeder_environment,
+            "active_symbols": sorted(getattr(self.feeder, "streams", {})),
+            "restored_after_restart": True,
+        }
+
+    async def switch_market_data_environment(self, environment: str):
+        """Switch scanner and dynamic feeder together while the runtime is stopped."""
+        selected = str(environment or "").strip().upper()
+        endpoints = {
+            "BINANCE_FUTURES_DEMO": ("DEMO", "https://demo-fapi.binance.com"),
+            "BINANCE_FUTURES_LIVE": ("LIVE", "https://fapi.binance.com"),
+        }
+        if selected not in endpoints:
+            raise RuntimeError("UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT")
+        if self._running:
+            raise RuntimeError("STOP_AUTONOMOUS_RUNTIME_BEFORE_ENVIRONMENT_SWITCH")
+        if selected == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
+            raise RuntimeError("BINANCE_LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if callable(self.environment_switch_guard):
+            guard_result = await self.environment_switch_guard(selected)
+            if guard_result is not True:
+                raise RuntimeError("BINANCE_ENVIRONMENT_SWITCH_PREFLIGHT_FAILED")
+        previous_environment = self.config.get("execution_environment", "BINANCE_FUTURES_DEMO")
+        if previous_environment == "BINANCE_FUTURES_LIVE" and selected == "BINANCE_FUTURES_DEMO":
+            ledger = getattr(self, "live_risk_ledger", None)
+            if ledger is not None:
+                ledger.set_kill_switch(True, "LIVE_ENVIRONMENT_DESELECTED")
+        if self.feeder is None or self.scanner is None:
+            raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
+        feeder_environment, scanner_base_url = endpoints[selected]
+        await self.feeder.set_environment(feeder_environment)
+        self.scanner.base_url = scanner_base_url
+        self.config["execution_environment"] = selected
+        return {
+            "environment": selected,
+            "scanner_base_url": scanner_base_url,
+            "order_book_feeder_environment": feeder_environment,
+            "active_symbols": sorted(getattr(self.feeder, "streams", {})),
+        }
 
     def apply_config(self,config):
         previous_duration=int(self.config.get("run_duration_seconds",self._run_duration_seconds))
@@ -337,8 +462,10 @@ class AutonomousPaperRuntime:
             try:
                 if not self._running:
                     continue
-                execution = await self.demo_execution_callback(item["candidate"], self.config)
-                result["demo_execution"] = execution if isinstance(execution, dict) else {
+                callback = self._selected_execution_callback()
+                is_live = self._selected_execution_is_live()
+                execution = await callback(item["candidate"], self.config) if callback is not None else {"status":"BLOCKED","reason":"EXECUTION_COORDINATOR_NOT_CONFIGURED"}
+                result["live_execution" if is_live else "demo_execution"] = execution if isinstance(execution, dict) else {
                     "status": "ERROR", "reason": "Execution coordinator returned an invalid response"
                 }
                 if not isinstance(execution, dict) or str(execution.get("status", "")).upper() != "BLOCKED":
@@ -589,14 +716,18 @@ class AutonomousPaperRuntime:
             self._last_decisions_by_symbol[symbol] = result
             self._decisions = list(self._last_decisions_by_symbol.values())[-200:]
             candidate = (result.get("signal_to_trade") or {}).get("candidate")
-            if (self.demo_execution_callback and self.config.get("demo_auto_execution_enabled") is True
+            selected_live = self._selected_execution_is_live()
+            selected_callback = self._selected_execution_callback()
+            selected_enabled = self.config.get("live_auto_execution_enabled") is True if selected_live else self.config.get("demo_auto_execution_enabled") is True
+            live_ready = (not selected_live) or self._automatic_live_execution_readiness().get("enabled") is True
+            if (selected_callback and selected_enabled and live_ready
                     and isinstance(candidate, dict)
                     and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                 self._enqueue_stage4_execution(candidate, result)
             else:
-                result["demo_execution"] = {
+                result["live_execution" if selected_live else "demo_execution"] = {
                     "status": "NOT_ATTEMPTED",
-                    "reason": "Demo auto-execution is not enabled or candidate is not eligible",
+                    "reason": "Selected environment auto-execution is not enabled, certified or candidate is not eligible",
                 }
             self._stage3_evaluated_event_count += 1
             self._stage3_last_event_at = time.time()
@@ -633,17 +764,18 @@ class AutonomousPaperRuntime:
                 inflight_symbols.add(symbol)
                 try:
                     shared_risk_snapshot = None
-                    if self.demo_account_provider is not None:
+                    account_provider = self._selected_account_provider()
+                    if account_provider is not None:
                         try:
                             now_monotonic = time.monotonic()
                             if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
-                                self._stage3_demo_risk_snapshot = await self.demo_account_provider()
+                                self._stage3_demo_risk_snapshot = await account_provider()
                                 self._stage3_demo_risk_snapshot_at_monotonic = now_monotonic
                             shared_risk_snapshot = self._stage3_demo_risk_snapshot
                         except Exception as exc:
                             # Fail closed for this update. A later book event will
                             # retry with a fresh account/risk snapshot.
-                            self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
+                            self._last_error = f"Binance selected account/risk snapshot: {type(exc).__name__}"
                             continue
                     await evaluate_update(update, shared_risk_snapshot)
                 except asyncio.CancelledError:
@@ -812,7 +944,8 @@ class AutonomousPaperRuntime:
 
     def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None, demo_risk_snapshot=None):
         symbol = str(market.get("symbol", "")).upper()
-        if not symbol or not self.market_data or not self.decision_engine or not self.risk_engine:
+        active_risk_engine = self.live_risk_engine if self._selected_execution_is_live() else self.risk_engine
+        if not symbol or not self.market_data or not self.decision_engine or not active_risk_engine:
             return None
         cfg = self.config
         book = None
@@ -898,7 +1031,7 @@ class AutonomousPaperRuntime:
             try:
                 equity=float(demo_risk_snapshot["account_equity"])
                 risk_basis=float(demo_risk_snapshot.get("risk_limit_basis_equity",equity))
-                risk=self.risk_engine.evaluate_runtime_gate(
+                risk=active_risk_engine.evaluate_runtime_gate(
                     account_equity=equity,
                     closed_trades=demo_risk_snapshot.get("closed_trades",[]),
                     orders=demo_risk_snapshot.get("orders",[]),
@@ -916,27 +1049,31 @@ class AutonomousPaperRuntime:
                     risk_limit_basis_equity=risk_basis,
                     fee_rate=float(demo_risk_snapshot.get("fee_rate",0.0004)),
                 )
-                risk["mode"]="BINANCE_FUTURES_DEMO_ONLY"
+                risk["mode"]="BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"
             except Exception as exc:
-                risk={"allowed":False,"blockers":["BINANCE_DEMO_RISK_SNAPSHOT_INVALID",type(exc).__name__],
-                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+                risk={"allowed":False,"blockers":[("BINANCE_LIVE_RISK_SNAPSHOT_INVALID" if self._selected_execution_is_live() else "BINANCE_DEMO_RISK_SNAPSHOT_INVALID"),type(exc).__name__],
+                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"}
         elif evidence_snapshot is not None:
             # The autonomous path must never substitute the paper simulator's
             # balance/positions when the authenticated Demo account is unavailable.
-            risk={"allowed":False,"blockers":["BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
-                "gate_status":"BLOCK","mode":"BINANCE_FUTURES_DEMO_ONLY"}
+            risk={"allowed":False,"blockers":[("BINANCE_LIVE_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE" if self._selected_execution_is_live() else "BINANCE_DEMO_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE")],
+                "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE" if self._selected_execution_is_live() else "BINANCE_FUTURES_DEMO_ONLY"}
         else:
-            # Direct unit/diagnostic invocation only; production scan cycles pass
-            # an authenticated Binance Demo risk snapshot.
-            account=self.paper_engine.account()
-            equity=float(account.get("equity",0))
-            risk_basis=float(account.get("initial_equity",equity))
-            risk=self.risk_engine.evaluate_runtime_gate(
-                account_equity=equity,closed_trades=self.paper_engine.closed_trades,
-                orders=self.paper_engine.orders,positions=self.paper_engine.positions,
-                symbol=symbol,config=cfg,synchronized_book=bool(book),
-                proposed_trade_risk_cash=0.0,proposed_notional=0.0,proposed_leverage=1.0,
-                risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
+            if self._selected_execution_is_live():
+                risk={"allowed":False,"blockers":["BINANCE_LIVE_ACCOUNT_RISK_SNAPSHOT_UNAVAILABLE"],
+                    "gate_status":"BLOCK","mode":"BINANCE_FUTURES_LIVE"}
+            else:
+                # Direct Demo unit/diagnostic invocation only; production scan cycles pass
+                # an authenticated Demo account risk snapshot.
+                account=self.paper_engine.account()
+                equity=float(account.get("equity",0))
+                risk_basis=float(account.get("initial_equity",equity))
+                risk=self.risk_engine.evaluate_runtime_gate(
+                    account_equity=equity,closed_trades=self.paper_engine.closed_trades,
+                    orders=self.paper_engine.orders,positions=self.paper_engine.positions,
+                    symbol=symbol,config=cfg,synchronized_book=bool(book),
+                    proposed_trade_risk_cash=0.0,proposed_notional=0.0,proposed_leverage=1.0,
+                    risk_limit_basis_equity=risk_basis,fee_rate=self.paper_engine.fee_rate)
         risk_blockers=risk["blockers"]
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
@@ -1130,9 +1267,10 @@ class AutonomousPaperRuntime:
                     ready_symbols = set(cycle_evidence["snapshots"])
                     demo_risk_snapshot = None
                     demo_risk_snapshot_status = "NOT_CONFIGURED"
-                    if self.demo_account_provider is not None:
+                    account_provider = self._selected_account_provider()
+                    if account_provider is not None:
                         try:
-                            demo_risk_snapshot = await self.demo_account_provider()
+                            demo_risk_snapshot = await account_provider()
                             demo_risk_snapshot_status = "CONNECTED"
                         except Exception as demo_account_exc:
                             demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
@@ -1191,12 +1329,15 @@ class AutonomousPaperRuntime:
                                     "elapsed_seconds": round(max(0.0, time.monotonic() - scan_started_monotonic), 3),
                                 })
                             candidate=(result.get("signal_to_trade") or {}).get("candidate")
-                            if (self.demo_execution_callback
-                                and self.config.get("demo_auto_execution_enabled") is True
+                            selected_live = self._selected_execution_is_live()
+                            selected_callback = self._selected_execution_callback()
+                            selected_enabled = self.config.get("live_auto_execution_enabled") is True if selected_live else self.config.get("demo_auto_execution_enabled") is True
+                            live_ready = (not selected_live) or self._automatic_live_execution_readiness().get("enabled") is True
+                            if (selected_callback and selected_enabled and live_ready
                                 and isinstance(candidate,dict) and candidate.get("status") == "ELIGIBLE_DEMO_CANDIDATE"):
                                 self._enqueue_stage4_execution(candidate, result)
                             else:
-                                result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
+                                result["live_execution" if selected_live else "demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Selected environment auto-execution is not fully enabled or candidate is not eligible"}
                             # Stage 3 publishes immediately; Stage 4 updates this row asynchronously.
                             self._decisions=list(decision_rows)
                     self._decisions=list(decision_rows)
