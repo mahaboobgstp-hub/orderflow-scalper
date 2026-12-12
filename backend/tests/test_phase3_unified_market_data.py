@@ -104,6 +104,8 @@ def test_binance_stream_exposes_sequence_verified_readiness_event():
     assert not stream._synchronized_event.is_set()
 
     stream._record_connection_success()
+    # The readiness waiter validates that a real REST snapshot supplied an ID.
+    stream.last_update_id = 100
     stream._record_synchronized()
     assert stream._synchronized_event.is_set()
 
