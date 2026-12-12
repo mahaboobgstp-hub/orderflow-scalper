@@ -190,6 +190,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         class FakeSocket:
             def __init__(self, reject=False):
                 self.incoming = asyncio.Queue()
+                self.sent = asyncio.Queue()
                 self.reject = reject
                 self.connected = asyncio.Event()
             async def __aenter__(self):
@@ -207,6 +208,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             async def send(self, message):
                 import json
                 payload = json.loads(message)
+                await self.sent.put(payload)
                 ack = ({"id": payload["id"], "code": -1003, "msg": "test subscription rejection"}
                        if self.reject else {"id": payload["id"], "result": None})
                 await self.incoming.put(json.dumps(ack))
@@ -228,6 +230,9 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.01)
             self.assertGreaterEqual(len(connect_calls), 2)
+            reconnect_subscribe = await asyncio.wait_for(sockets[1].sent.get(), timeout=1)
+            self.assertEqual(reconnect_subscribe["method"], "SUBSCRIBE")
+            self.assertIn(f"{second.lower()}@depth@100ms", reconnect_subscribe["params"])
             status = feeder.status()
             self.assertGreaterEqual(status["subscription_errors"], 1)
             self.assertIn("SUBSCRIBE_FAILED", status["last_subscription_error"])
@@ -290,6 +295,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         class RejectingSocket:
             def __init__(self):
                 self.incoming = asyncio.Queue()
+                self.sent = asyncio.Queue()
                 self.connected = asyncio.Event()
             async def __aenter__(self):
                 self.connected.set()
@@ -306,6 +312,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             async def send(self, message):
                 import json
                 payload = json.loads(message)
+                await self.sent.put(payload)
                 await self.incoming.put(json.dumps({
                     "id": payload["id"], "code": 400, "msg": "test subscription rejection"
                 }))
@@ -329,7 +336,9 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.01)
             self.assertGreaterEqual(len(connect_urls), 2, "rejected subscription must not be treated as active")
-            self.assertIn(f"{second.lower()}@depth@100ms", connect_urls[1])
+            reconnect_subscribe = await asyncio.wait_for(sockets[1].sent.get(), timeout=1)
+            self.assertEqual(reconnect_subscribe["method"], "SUBSCRIBE")
+            self.assertIn(f"{second.lower()}@depth@100ms", reconnect_subscribe["params"])
             await feeder.stop()
 
     async def test_depth_events_are_demultiplexed_to_the_matching_symbol_consumer(self):
@@ -433,7 +442,9 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
             self.assertEqual(len(connect_urls), 2)
             self.assertIn(f"{first.lower()}@depth@100ms", connect_urls[1])
-            self.assertIn(f"{second.lower()}@depth@100ms", connect_urls[1])
+            reconnect_subscribe = await asyncio.wait_for(sockets[1].sent.get(), timeout=1)
+            self.assertEqual(reconnect_subscribe["method"], "SUBSCRIBE")
+            self.assertIn(f"{second.lower()}@depth@100ms", reconnect_subscribe["params"])
             await feeder.stop()
 
     async def test_new_symbol_emits_readiness_only_after_snapshot_bridge(self):
