@@ -457,6 +457,8 @@ async def lifespan(app: FastAPI):
     app.state.live_user_data_monitor = None
     app.state.live_credentials_configured = False
     app.state.live_server_execution_enabled = False
+    app.state.live_server_execution_requested = False
+    app.state.live_router_certified_flag = False
     app.state.live_risk_reconciliation = {"attempted":False,"complete":False,"reason":"LIVE_RECONCILIATION_NOT_CERTIFIED"}
     app.state.live_read_only_preflight = None
     try:
@@ -478,6 +480,8 @@ async def lifespan(app: FastAPI):
         live_environment_config = load_binance_environment(BinanceExecutionEnvironment.LIVE)
         app.state.live_credentials_configured = live_environment_config.credentials_configured
         app.state.live_server_execution_enabled = live_environment_config.execution_enabled
+        app.state.live_server_execution_requested = live_environment_config.server_execution_requested
+        app.state.live_router_certified_flag = live_environment_config.router_certified
         if live_environment_config.credentials_configured and app.state.live_risk_storage_ready:
             live_client = BinanceLiveClient(config=live_environment_config)
             app.state.live_binance_client = live_client
@@ -921,6 +925,8 @@ async def execution_environments_status():
             "risk_storage_provider": getattr(app.state, "live_risk_storage_provider", "unavailable"),
             "credentials_configured": bool(getattr(app.state, "live_credentials_configured", False)),
             "server_execution_enabled": bool(getattr(app.state, "live_server_execution_enabled", False)),
+            "server_execution_flag_requested": bool(getattr(app.state, "live_server_execution_requested", False)),
+            "router_certified_flag": bool(getattr(app.state, "live_router_certified_flag", False)),
             "kill_switch": live_kill,
             "private_stream": monitor.status() if monitor is not None else {"connected": False, "mode": "BINANCE_FUTURES_LIVE"},
             "reconciliation": getattr(app.state, "live_risk_reconciliation", None),
