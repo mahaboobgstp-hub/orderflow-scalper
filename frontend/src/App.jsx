@@ -137,11 +137,11 @@ export default function App() {
       return;
     }
     setRefreshingEvidence(true);
-    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Binance Demo positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness", "Execution environment status"];
+    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Selected Binance positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness", "Execution environment status"];
     try {
       const results = await Promise.allSettled([
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
-        api("/api/phase6-demo/positions"), api("/api/control/status"), api("/api/control/events"),
+        api("/api/execution/positions"), api("/api/control/status"), api("/api/control/events"),
         api("/api/phase6-demo/positions"), api("/api/monitoring/events?limit=100"),
         api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT"), api("/api/execution-environments/status")
       ]);
@@ -391,7 +391,7 @@ export default function App() {
   }
 
   const openPositions = demoAccount?.positions || [];
-  const closed = history?.closed_trades || [];
+  const closed = demoAccount?.closed_trades || history?.closed_trades || [];
   const totalPnl = Number(demoAccount?.realized_pnl || 0) + Number(demoAccount?.unrealized_pnl || 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
   const demoStreamRows = Object.values(marketObs?.primary_binance_demo_stream?.symbol_status || {});
@@ -733,7 +733,7 @@ export default function App() {
     </>;
   }
   function renderPositions() {
-    return <>{header("Positions & Trades","Binance Futures Demo account positions and trade history")}<div className="panel"><div className="panel-title"><h2>Open Binance Demo Positions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open Binance Demo positions.</div>:openPositions.map(p=><div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="position-grid"><span>Entry<b>{value(p.entryPrice)}</b></span><span>Mark<b>{value(p.markPrice)}</b></span><span>Quantity<b>{value(p.positionAmt)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div>)}</div><div className="panel"><h2>Closed Trade History</h2>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="list-row" key={t.idempotency_key||i}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Demo trade · {timeText(t.closed_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small></div></div>)}</div></>;
+    return <>{header("Positions & Trades",`Binance Futures ${selectedLive?"Live":"Demo"} account positions and trade history`)}<div className="panel"><div className="panel-title"><h2>Open Binance {selectedLive?"Live":"Demo"} Positions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open Binance {selectedLive?"Live":"Demo"} positions.</div>:openPositions.map(p=><div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="position-grid"><span>Entry<b>{value(p.entryPrice)}</b></span><span>Mark<b>{value(p.markPrice)}</b></span><span>Quantity<b>{value(p.positionAmt)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div>)}</div><div className="panel"><h2>Closed Trade History</h2>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="list-row" key={t.idempotency_key||i}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>{selectedLive?"Live":"Demo"} trade · {timeText(t.closed_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small></div></div>)}</div></>;
   }
   function renderWatchlist() {
     const list=control?.watchlist||[];
