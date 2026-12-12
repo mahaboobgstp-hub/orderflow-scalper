@@ -29,6 +29,8 @@ class AutonomousPaperRuntime:
         self.live_risk_storage_ready=False
         self.live_risk_reconciliation={"attempted":False,"complete":False,"reason":"LIVE_ROUTER_NOT_CERTIFIED"}
         self.live_read_only_preflight=None
+        self.live_user_stream_monitor=None
+        self.live_startup_recovery_status={"attempted":False,"complete":False,"reason":"LIVE_STARTUP_RECOVERY_NOT_ATTEMPTED"}
         self._last_demo_attempt_by_symbol={}
         self.config=dict(config); self.watchlist=list(watchlist); self.broader_symbol=broader_symbol
         # Deployment facts are injected by main.py; defaults remain fail-closed.
