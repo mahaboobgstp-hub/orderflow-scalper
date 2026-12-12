@@ -1,0 +1,28 @@
+name: Stage 2 Live Demo Market Data Certification
+on:
+  pull_request:
+    paths:
+      - "backend/app/market_data/backend_stream.py"
+      - "backend/app/market_data/multi_symbol_feeder.py"
+      - "backend/app/stage2_cert_server.py"
+      - "backend/scripts/certify_stage2_demo.py"
+      - "backend/tests/test_phase1_feed_diagnostics.py"
+      - "backend/tests/test_multi_symbol_feeder_status.py"
+      - "backend/tests/test_unbounded_market_pipeline.py"
+      - ".github/workflows/stage2-market-data-certification.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stage2-live-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run read-only live Binance Futures Demo Stage 2 certification in Singapore
+        env:
+          STAGE2_CERT_URL: "https://orderflow-stage2-cert-sg.onrender.com/result"
+        run: python backend/scripts/certify_stage2_demo.py
