@@ -222,11 +222,12 @@ class MultiSymbolOrderBookFeeder:
             if not all_symbols:
                 await asyncio.sleep(0.05)
                 continue
-            # Keep snapshot concurrency and bootstrap batches aligned. A batch
-            # of four matches the bounded REST snapshot semaphore, avoiding a
-            # serial REST round-trip per symbol while preserving a strict
-            # sequence-verified barrier before the next batch is admitted.
-            bootstrap_batch_size = 4
+            # Bootstrap one new symbol per group at a time. Eight groups can
+            # still make progress concurrently, while this avoids admitting 32
+            # first-wave consumers that would wait behind the four-slot REST
+            # snapshot semaphore and overflow their depth queues before sync.
+            # Keep the bounded sequence-verified barrier before each next symbol.
+            bootstrap_batch_size = 1
             symbols = all_symbols[:bootstrap_batch_size]
             streams = {symbol: self.streams[symbol] for symbol in symbols}
             members = set(symbols)
