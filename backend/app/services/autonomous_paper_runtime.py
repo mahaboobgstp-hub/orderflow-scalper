@@ -142,10 +142,12 @@ class AutonomousPaperRuntime:
         }
         execution_readiness=self._automatic_demo_execution_readiness(ledger_status)
         closed_trades = []
+        performance_query_status = "UNAVAILABLE"
         ledger = getattr(self, "demo_risk_ledger", None)
         if ledger is not None and hasattr(ledger, "closed_trades_today"):
             try:
                 closed_trades = ledger.closed_trades_today()
+                performance_query_status = "AVAILABLE"
             except Exception as exc:
                 logger.warning("Demo closed-trade performance query unavailable: %s", type(exc).__name__)
         valid_pnls = []
@@ -160,7 +162,8 @@ class AutonomousPaperRuntime:
         losses = sum(1 for pnl in valid_pnls if pnl < 0)
         breakeven = sum(1 for pnl in valid_pnls if pnl == 0)
         trade_performance = {
-            "source": "POSTGRES_CLOSED_TRADES_UTC_DAY",
+            "source": "POSTGRES_CLOSED_TRADES_UTC_DAY" if performance_query_status == "AVAILABLE" else "UNAVAILABLE",
+            "query_status": performance_query_status,
             "period": "UTC_DAY_TO_DATE",
             "closed_trades": len(valid_pnls),
             "winning_trades": wins,
