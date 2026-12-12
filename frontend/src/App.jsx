@@ -79,6 +79,8 @@ export default function App() {
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
   const [activityFilter, setActivityFilter] = useState("ALL");
+  const [livePanel, setLivePanel] = useState("overview");
+  const [selectedOpportunity, setSelectedOpportunity] = useState(null);
   const [liveStatusUpdated, setLiveStatusUpdated] = useState(null);
   const [liveStatusError, setLiveStatusError] = useState("");
   const base = apiBase.trim().replace(/\/$/, "");
@@ -563,109 +565,89 @@ export default function App() {
   function renderActivity() {
     const runtime=decisionStatus?.runtime || {};
     const decisions=[...(runtime.recent_decisions||[])].slice().reverse();
-    const filtered=activityFilter==="ALL" ? decisions : activityFilter==="BUY_SELL" ? decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase())) : decisions.filter(d=>String(d.decision||"").toUpperCase()===activityFilter);
-    const layerInfo={
-      order_book_imbalance:["Order Book Imbalance","Bid vs ask depth pressure"],
-      absorption:["Absorption","Aggressive flow versus price response"],
-      liquidity_breakout:["Liquidity Breakout","Break or reclaim of liquidity zones"],
-      aggressive_order_flow:["Aggressive Order Flow","Market-buy and market-sell activity"],
-      momentum:["Momentum","Directional price and activity acceleration"],
-      spread_liquidity:["Spread & Liquidity","Execution friction and available depth"],
-      volatility_regime:["Volatility Regime","Closed 1-minute candles classify LOW / NORMAL / HIGH volatility; no directional vote"],
-      broader_market_context:["Broader Market Context","BTC / market-wide directional context"],
-      risk_execution:["Risk & Execution Gate","Risk limits and entry permission"],
-    };
-    const decisionLayers=(d)=>Object.keys(layerInfo).map((key)=>[key,(d.layers||{})[key]||{direction:"N/A",score:null,confidence:null,available:false,reasons:[],data:{},_missing:true}]);
-    const layerSummary=(d)=>{
-      const ls=decisionLayers(d).map((entry)=>entry[1]);
-      return {available:ls.filter((l)=>l.available).length,unavailable:ls.filter((l)=>!l.available&&!l._missing).length,
-        missing:ls.filter((l)=>l._missing).length,
-        buy:ls.filter((l)=>l.available&&l.direction==="BUY").length,sell:ls.filter((l)=>l.available&&l.direction==="SELL").length,
-        neutral:ls.filter((l)=>l.available&&l.direction==="NEUTRAL"&&!["risk_execution","spread_liquidity","volatility_regime"].includes(l.layer)).length,
-        block:ls.filter((l)=>l.data?.gate_status==="BLOCK"||l.direction==="BLOCK").length};
-    };
-    const decisionTime=runtime.last_scan_time ? timeText(runtime.last_scan_time) : "Last scan time unavailable";
+    const opportunities=decisions.filter(d=>["BUY","SELL","WATCH","HOLD"].includes(String(d.decision||"").toUpperCase()));
     const scan=runtime.last_scan_summary||{};
     const progress=runtime.scan_progress||{};
-    const liveElapsedSeconds=progress.status==="COMPLETED"?progress.duration_seconds:progress.started_at?Math.max(0,Date.now()/1000-Number(progress.started_at)):progress.elapsed_seconds;
-    const completedDuration=scan.scan_duration_seconds??runtime.last_scan_duration_seconds??runtime.scan_duration_seconds;
-    const durationLabel=completedDuration!=null&&Number.isFinite(Number(completedDuration))?Number(completedDuration).toFixed(2)+" sec":"Not completed yet";
-    const bookReadiness=scan.order_book_readiness||{};
-    const decisionSummary=scan.decision_summary||{};
-    const rejectedEvidence=scan.evidence_rejected||{};
+    const stage1=runtime.pipeline?.stage1_universe||{};
+    const stage2=runtime.pipeline?.stage2_eligibility||{};
+    const stage3Count=scan.order_book_readiness?.requested??scan.shortlist_count??stage2.count??"--";
+    const stage3Done=scan.decision_summary?.evaluated??runtime.decision_count??"--";
+    const isRunning=["RUNNING","ACTIVE"].includes(String(runtime.state||control?.engine_state||"").toUpperCase());
+    const wallet=demoAccount?.account?.total_wallet_balance;
+    const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.total_maint_margin;
+    const layers=[
+      ["Order Book Imbalance","Bid vs ask depth pressure"],
+      ["Absorption","Aggressive flow versus price response"],
+      ["Liquidity Breakout","Break or reclaim of liquidity zones"],
+      ["Aggressive Order Flow","Market-buy and market-sell activity"],
+      ["Momentum","Directional price and activity acceleration"],
+      ["Spread & Liquidity","Execution friction and available depth"],
+      ["Volatility Regime","Closed-candle volatility classification"],
+      ["Broader Market Context","BTC and market-wide directional context"],
+      ["Risk & Execution Gate","Risk limits and entry permission"]
+    ];
+    const selected=selectedOpportunity||opportunities[0]||null;
+    const decisionLayers=selected?layers.map(([label],i)=>{const key=["order_book_imbalance","absorption","liquidity_breakout","aggressive_order_flow","momentum","spread_liquidity","volatility_regime","broader_market_context","risk_execution"][i];return {key,label,detail:layers[i][1],data:selected.layers?.[key]||{}};}):[];
+    const stageRow=(number,title,metric,sub,when,done)=> <div className="approved-stage-row" key={number}><span className="approved-stage-number">{number}</span><div className="approved-stage-copy"><b>{title}</b><strong>{metric}</strong><small>{sub}</small></div><div className="approved-stage-meta"><span className={"approved-stage-state "+(done?"ready":"")}>{done?"●":"○"} {done?"READY":"WAITING"}</span><small>{when}</small></div></div>;
     return <>
-      {header("Live Trading","Four-stage market pipeline · Binance Futures Demo")}
-      <div className="panel pipeline-overview">
-        <div className="panel-title"><h2>Pipeline Schedule</h2><span className={"status-chip "+(connected&&isLiveFeed?"good":"negative")}>{connected&&isLiveFeed?"API + MARKET FEED ACTIVE":"API / MARKET FEED DISCONNECTED"}</span></div>
-        <div className="pipeline-stage-grid">
-          <div className="pipeline-stage"><b>Stage 1 · Universe</b><strong>{runtime.pipeline?.stage1_universe?.count??"--"} pairs</strong><small>Every 3 hours</small><small>Last: {timeText(runtime.pipeline?.stage1_universe?.last_success_at)}</small><small>Next: {timeText(runtime.pipeline?.stage1_universe?.next_scan_at)}</small>{runtime.pipeline?.stage1_universe?.error&&<small className="negative">Refresh error: {runtime.pipeline.stage1_universe.error}</small>}</div>
-          <div className="pipeline-stage"><b>Stage 2 · Eligibility</b><strong>{runtime.pipeline?.stage2_eligibility?.count??"--"} eligible</strong><small>Every 3 minutes</small><small>From {runtime.pipeline?.stage2_eligibility?.universe_count??"--"} universe pairs</small><small>Last: {timeText(runtime.pipeline?.stage2_eligibility?.last_success_at)}</small><small>Next: {timeText(runtime.pipeline?.stage2_eligibility?.next_scan_at)}</small>{runtime.pipeline?.stage2_eligibility?.error&&<small className="negative">Refresh error: {runtime.pipeline.stage2_eligibility.error}</small>}</div>
-          <div className="pipeline-stage"><b>Stage 3 · Nine-layer engine</b><strong>30-second cycle</strong><small>Monitored: {scan.order_book_readiness?.requested??scan.shortlist_count??"--"}</small><small>Evaluated: {scan.decision_summary?.evaluated??runtime.decision_count??"--"}</small><small>Feed: {isLiveFeed?"Connected":"Not healthy"}</small></div>
-          <div className="pipeline-stage"><b>Stage 4 · Order lifecycle</b><strong>Immediate</strong><small>Qualified signals handed to guarded execution</small><small>Positions: {openPositions.length}</small><button className="btn small secondary" onClick={()=>setPage("positions")}>View positions</button></div>
-        </div>
+      {header("Live","Four-stage market pipeline · Binance Futures Demo")}
+      <div className="approved-live-toolbar">
+        <div className="approved-engine-state"><span className={"dot "+(isRunning?"green":"red")}/><div><b>{isRunning?"Auto Trading Active":"Auto Trading Inactive"}</b><small>Nine-layer engine · autonomous market monitoring</small></div></div>
+        <button className={"approved-toggle "+(isRunning?"on":"")} onClick={()=>command(isRunning?"PAUSE":String(runtime.state||"").toUpperCase()==="PAUSED"?"RESUME":"START")} disabled={busy||!connected||!control?.autonomous_engine_integrated} aria-label={isRunning?"Pause automatic trading":"Start automatic trading"}><span/></button>
       </div>
-      <div className="stats-grid">
-        {stat("Eligible Pairs",runtime.pipeline?.stage2_eligibility?.count??"--","Stage 2 output")}
-        {stat("Opportunities",runtime.recent_decisions?.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase())).length??0,"Current nine-layer directional decisions")}
-        {stat("Active Positions",openPositions.length,"Open Binance Futures Demo positions")}
-        {stat("Today's P&L",totalPnl,"Demo account realized + unrealized")}
+      <div className="approved-account-strip">
+        <div><small>Balance</small><b>{wallet!=null?money(wallet):"--"}</b></div>
+        <div><small>In Use</small><b>{inUse!=null?money(inUse):"--"}</b></div>
+        <div><small>Today's P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div>
       </div>
-      <div className="stats-grid">
-        {stat("Runtime State",liveStatusError?"STALE":runtime.state||"Unavailable","Autonomous Binance Futures Demo runtime")}
-        {stat("Decision Count",runtime.decision_count??"--","Runtime decision records")}
-        {stat("Last Scan",decisionTime,"Latest completed scan timestamp")}
-        {stat("Scan Duration",durationLabel,"Time taken by the latest completed scan")}
-        {stat("Mode",runtime.mode||"BINANCE_FUTURES_DEMO_ONLY","Binance Futures Demo only")}
-      </div>
-      <div className="panel"><div className="panel-title"><h2>Current Scan Integrity</h2><span className="subtle">Updated {timeText(liveStatusUpdated)} · {liveStatusError?"STALE · "+liveStatusError:"Polling every 2 seconds"}</span></div>
-        <div className="list-row"><b>Current scan status</b><span className={"status-chip "+(progress.status==="COMPLETED"?"good":progress.status==="ERROR"?"bad":"")}>{progress.status||"WAITING"}</span></div>
-        <div className="list-row"><b>Current scan stage</b><span>{progress.stage||"Waiting for next scan"}</span></div>
-        <div className="stats-grid">
-          {stat("Current Scan ID",progress.scan_id||scan.scan_id||"--","Active or latest scan")}
-          {stat("Symbols Evaluated",progress.completed_symbols??scan.scan_completed??"--","Decisions published incrementally")}
-          {stat("Symbols In Scope",progress.total_symbols??scan.shortlist_count??"--","Qualified symbols for this cycle")}
-          {stat("Elapsed Time",liveElapsedSeconds!=null&&Number.isFinite(Number(liveElapsedSeconds))?Number(liveElapsedSeconds).toFixed(2)+" sec":"--","Current scan runtime")}
-        </div>
-        <div className="subtle">Last completed scan duration: {durationLabel}</div>
-        <div className="list-row"><b>Scan ID</b><span>{scan.scan_id||"No completed scan reported"}</span></div>
-        <div className="list-row"><b>Demo account risk snapshot</b><span>{scan.demo_risk_snapshot_status||"NOT REPORTED"}</span></div>
-        <div className="stats-grid">
-          {stat("Universe Size",scan.universe_size??scan.scanned??"--","Symbols discovered by market scanner")}
-          {stat("Scan Attempted",scan.scan_attempted??"--","Symbols submitted to order-book readiness")}
-          {stat("Scan Completed",scan.scan_completed??decisionSummary.evaluated??"--","Nine-layer evaluations completed")}
-          {stat("Scan Failed",scan.scan_failed??"--","Ready symbols without a completed decision")}
-          {stat("Remaining",scan.scan_remaining??"--","Symbols not yet attempted in this cycle")}
-          {stat("Qualified Candidates",scan.candidate_count??"--","Scanner-qualified candidates")}
-          {stat("Order Books Ready",bookReadiness.ready??0,"Fresh and synchronized after this scan boundary")}
-          {stat("Waiting / Rejected",bookReadiness.waiting??0,"Not evaluated without current-cycle evidence")}
-        </div>
-        <div className="list-row"><b>Order books requested</b><span>{bookReadiness.requested??0}</span></div>
-        <div className="list-row"><b>Nine-layer decisions</b><span>{decisionSummary.evaluated??0} · BUY {decisionSummary.buy??0} · SELL {decisionSummary.sell??0} · HOLD {decisionSummary.hold??0}</span></div>
-        <div className="list-row"><b>Evidence rejected</b><span>{Object.keys(rejectedEvidence).length} symbols</span></div>
-        {Object.keys(rejectedEvidence).length>0&&<div className="diagnostic">{JSON.stringify(rejectedEvidence,null,2)}</div>}
-      </div>
-      <div className="panel">
-        <div className="panel-title"><h2>Recent Nine-Layer Decisions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
-        <div className="control-buttons">
-          <label>Filter decisions <select value={activityFilter} onChange={e=>setActivityFilter(e.target.value)}><option value="ALL">All</option><option value="BUY">BUY</option><option value="SELL">SELL</option><option value="BUY_SELL">BUY &amp; SELL</option><option value="HOLD">HOLD</option><option value="REJECT">REJECTED</option></select></label>
-          <span className="subtle">Auto-refreshes with backend polling · displayed decisions are real backend responses, not sample data.</span>
-        </div>
-        {!connected ? <div className="empty-state">Connect to the backend to load decision traces.</div> : filtered.length===0 ? <div className="empty-state">No decisions for this filter yet. The engine may be stopped, scanning may be unavailable, or the current scan produced no records.</div> : filtered.map((d,i)=><div className="decision-card" key={d.symbol+"-"+i}>
-          <div className="decision-head"><div><b>{d.symbol||"Unknown symbol"}</b><small>{timeText(d.evaluated_at||runtime.last_scan_time)} · Binance Futures Demo</small></div><span className={"status-chip "+(["BUY","SELL"].includes(String(d.decision).toUpperCase())?"paper":"")}>{String(d.decision||"UNKNOWN").toUpperCase()==="REJECT"?"REJECTED":String(d.decision||"UNKNOWN").toUpperCase()}</span></div>
-          <details className="decision-details"><summary>Expand · View all nine-layer details</summary>
-          <div className="decision-metrics"><span>Score <b>{value(d.score)}</b></span><span>Consensus <b>{d.consensus_ratio==null?"--":(Number(d.consensus_ratio)*100).toFixed(1)+"%"}</b></span><span>Directional layers <b>{d.directional_layers_available??"--"}/{d.minimum_layers_required??"--"} min</b></span><span>Decision eligible <b>{typeof d.entry_eligible==="boolean"?(d.entry_eligible?"YES":"NO"):"UNKNOWN"}</b></span></div>
-          <div className="layer-summary"><span>Available <b>{layerSummary(d).available}/9</b></span><span>Unavailable <b>{layerSummary(d).unavailable}</b></span><span>Missing <b>{layerSummary(d).missing}</b></span><span>BUY <b>{layerSummary(d).buy}</b></span><span>SELL <b>{layerSummary(d).sell}</b></span><span>Neutral <b>{layerSummary(d).neutral}</b></span><span>Blocks <b>{layerSummary(d).block}</b></span></div><div className="layer-grid">{decisionLayers(d).map(([key,l])=>{const isRiskGate=["risk_execution","spread_liquidity"].includes(key);const isVolatility=key==="volatility_regime";const gateStatus=l.data?.gate_status||(l.direction==="BLOCK"?"BLOCK":l.available?"PASS":"UNKNOWN");return <div className="layer-card" key={key}><b>{layerInfo[key]?.[0]||key.replaceAll("_"," ")}</b><small className="layer-purpose">{isRiskGate?"Permission check only · never determines BUY/SELL":layerInfo[key]?.[1]||"Decision evidence"}</small><span className={"status-chip "+(isRiskGate?(gateStatus==="PASS"?"good":"negative"):l.direction==="BUY"?"paper":l.direction==="SELL"?"negative":"")}>{l._missing?"MISSING":isRiskGate?"GATE "+gateStatus:isVolatility?(l.data?.regime||"UNAVAILABLE"):l.direction||"N/A"}</span>{isRiskGate?<small>Directional contribution <strong>0</strong> · Direction <strong>NONE</strong> · {l._missing?"Missing output":l.available?"Gate evaluated":"Unavailable"} · Confidence <strong>{l.confidence??"--"}</strong></small>:isVolatility?<small>Directional contribution <strong>0</strong> · Confidence <strong>{l.confidence??"--"}</strong> · {l._missing?"Missing output":l.available?"Candle evidence available":"Candle evidence unavailable"}</small>:<small>Score <strong>{l.score??"--"}</strong> · Confidence <strong>{l.confidence??"--"}</strong> · {l._missing?"Missing output":l.available?"Available":"Unavailable"}</small>}{!isRiskGate&&!isVolatility&&l.score!=null&&<div className="layer-score-track"><div className={"layer-score-fill "+(Number(l.score)>=0?"buy":"sell")} style={{width:(Math.min(100,Math.abs(Number(l.score))))+"%"}}/></div>}<p>{l._missing?"Layer output missing from backend decision record":(l.reasons||[]).join(" · ")||"No explanation supplied"}</p>{isRiskGate&&gateStatus==="BLOCK"&&<p className="negative">Blockers: {(l.data?.blockers||[]).join(", ")||"Risk permission not granted"}</p>}{l.data&&Object.keys(l.data).length>0&&<details><summary>Layer data</summary><pre className="diagnostic">{JSON.stringify(l.data,null,2)}</pre></details>}</div>})}</div>
-          <div className="decision-outcome"><b>Backend records:</b> Decision {d.decision_persistence?.status||"NOT REPORTED"}{d.decision_persistence?.record_id?" · ID "+d.decision_persistence.record_id:""} · Signal {d.signal_persistence?.status||"NOT REPORTED"}{d.signal_persistence?.record_id?" · ID "+d.signal_persistence.record_id:""}</div><div className="decision-outcome"><b>Binance Demo execution:</b> {d.demo_execution?.status||"Not attempted"}{d.demo_execution?.reason? " — "+d.demo_execution.reason:""}{d.demo_execution?.blockers?.length? " · Blockers: "+d.demo_execution.blockers.join(", "):""}</div>
-          <details><summary>Full decision data</summary><pre className="diagnostic">{JSON.stringify(d,null,2)}</pre></details>
-          </details>
-        </div>)}
-      </div>
-      <div className="panel"><div className="panel-title"><h2>Backend / Operator Events</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{displayEvents.length===0?<div className="empty-state">No events recorded.</div>:displayEvents.map((e,i)=><div className="event-row full" key={i}><span className="event-time">{timeText(e.timestamp)}</span><b>{labelEvent(e)}</b><small>{JSON.stringify(e.details||{})}</small></div>)}</div>
-      <div className="notice">The list contains every symbol evaluated in the latest completed scan cycle. Older cycles remain subject to backend decision-history retention/API limits.</div>
+      <section className="approved-panel">
+        <div className="approved-panel-heading"><div><span className="approved-section-icon">▤</span><h2>Trading Pipeline</h2></div><button className="approved-text-button" onClick={()=>setLivePanel("stages")}>Stage details ↗</button></div>
+        {livePanel==="stages" ? <>
+          <div className="approved-subview-heading"><button className="approved-back" onClick={()=>setLivePanel("overview")}>← Back</button><b>Pipeline · Stage Details</b></div>
+          <div className="approved-stage-detail">
+            <div className="approved-stage-detail-head"><span>01</span><div><b>Stage 1 · Universe</b><small>Market universe discovery</small></div><strong>{stage1.count??"--"}</strong></div>
+            <div className="approved-stage-detail-grid"><div><small>Schedule</small><b>Every 3 hours</b></div><div><small>Last completed</small><b>{timeText(stage1.last_success_at)}</b></div><div><small>Next scheduled</small><b>{timeText(stage1.next_scan_at)}</b></div><div><small>Universe pairs</small><b>{stage1.count??"--"}</b></div></div>
+            <div className="approved-stage-result"><span className="dot green"/> Universe scan status · {stage1.error?"ERROR":"Completed / latest result available"}</div>
+          </div>
+          <div className="approved-stage-detail">
+            <div className="approved-stage-detail-head"><span>02</span><div><b>Stage 2 · Eligibility</b><small>Market filtering &amp; qualification</small></div><strong>{stage2.count??"--"}</strong></div>
+            <div className="approved-stage-detail-grid"><div><small>Schedule</small><b>Every 3 minutes</b></div><div><small>Universe input</small><b>{stage2.universe_count??"--"}</b></div><div><small>Last completed</small><b>{timeText(stage2.last_success_at)}</b></div><div><small>Next scheduled</small><b>{timeText(stage2.next_scan_at)}</b></div></div>
+            <div className="approved-stage-result"><span className="dot green"/> Eligibility filtering · {stage2.error?"ERROR":"Latest result available"}</div>
+          </div>
+          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated","Monitored: "+stage3Count+" · Feed: "+(isLiveFeed?"Connected":"Not ready"),"Every 30 sec",isLiveFeed)}
+          {stageRow("04","Stage 4 · Order Lifecycle","Immediate","Qualified signals handed to guarded execution","Immediate",true)}
+        </> : <>
+          {stageRow("01","Stage 1 · Universe",(stage1.count??"--")+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
+          {stageRow("02","Stage 2 · Eligibility",(stage2.count??"--")+" eligible","Market filtering &amp; qualification", "Every 3 minutes",!!stage2.last_success_at)}
+          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated","Monitored: "+stage3Count+" · "+(isLiveFeed?"Feed connected":"Feed not ready"),"Every 30 sec",isLiveFeed)}
+          {stageRow("04","Stage 4 · Order Lifecycle","Immediate","Qualified signals handed to guarded execution","Immediate",true)}
+        </>}
+        <div className="approved-pipeline-footer"><span>Pipeline flow</span><b>{stage1.count??"--"} pairs → {stage2.count??"--"} eligible → {stage3Done} evaluations → {openPositions.length} active positions</b></div>
+      </section>
+      {livePanel==="opportunity"&&selected ? <section className="approved-panel">
+        <div className="approved-subview-heading"><button className="approved-back" onClick={()=>setLivePanel("overview")}>← Opportunities</button><b>Nine-Layer Analysis</b></div>
+        <div className="approved-opportunity-title"><div><b>{selected.symbol||"Unknown symbol"}</b><small>{timeText(selected.evaluated_at||runtime.last_scan_time)} · Binance Futures Demo</small></div><span className={"approved-signal "+(String(selected.decision).toUpperCase()==="BUY"?"buy":"sell")}>{String(selected.decision||"HOLD").toUpperCase()}</span></div>
+        <div className="approved-opportunity-summary"><div><small>Total Score</small><b>{value(selected.score)}</b></div><div><small>Consensus</small><b>{selected.consensus_ratio==null?"--":(Number(selected.consensus_ratio)*100).toFixed(1)+"%"}</b></div><div><small>Decision</small><b>{String(selected.decision||"--").toUpperCase()}</b></div></div>
+        <div className="approved-layer-list">{decisionLayers.map((layer,i)=>{const d=layer.data||{};const direction=String(d.direction||"N/A").toUpperCase();return <div className="approved-layer-row" key={layer.key}><span className="approved-layer-index">{i+1}</span><div className="approved-layer-main"><b>{layer.label}</b><small>{layer.detail}</small><small>{(d.reasons||[]).join(" · ")||d.reason||"Layer evidence returned by backend"}</small></div><div className="approved-layer-result"><b>{direction}</b><small>{d.score??"--"}</small></div></div>})}</div>
+        <div className="approved-stage-result">Execution eligibility: <b>{selected.entry_eligible===true?"ELIGIBLE":"NOT ELIGIBLE / NOT CONFIRMED"}</b> · Risk and execution gate remains authoritative.</div>
+      </section> : livePanel==="opportunity" ? <section className="approved-panel"><div className="approved-subview-heading"><button className="approved-back" onClick={()=>setLivePanel("overview")}>← Opportunities</button><b>Nine-Layer Analysis</b></div><div className="empty-state">No opportunity details are currently available from the backend.</div></section> : <section className="approved-panel">
+        <div className="approved-panel-heading"><div><span className="approved-section-icon">⌁</span><h2>Live Opportunities ({opportunities.length})</h2></div><span className="approved-muted">Latest engine decisions</span></div>
+        {opportunities.length===0?<div className="empty-state">No current opportunities. The list will populate from actual backend decisions when available.</div>:<div className="approved-opportunity-list">
+          <div className="approved-opportunity-header"><span>Pair</span><span>Signal</span><span>Conf.</span><span>Price</span></div>
+          {opportunities.slice(0,14).map((d,i)=><button className="approved-opportunity-row" key={(d.symbol||"symbol")+"-"+i} onClick={()=>{setSelectedOpportunity(d);setLivePanel("opportunity");}}><b>{d.symbol||"--"}</b><span className={"approved-signal "+(String(d.decision).toUpperCase()==="BUY"?"buy":String(d.decision).toUpperCase()==="SELL"?"sell":"watch")}>{String(d.decision||"HOLD").toUpperCase()}</span><b>{d.consensus_ratio==null?(d.confidence!=null?Math.round(Number(d.confidence)*100)+"%":"--"):(Number(d.consensus_ratio)*100).toFixed(0)+"%"}</b><span>{value(d.price??d.current_price??d.mark_price)}</span><span className="approved-row-chevron">›</span></button>)}
+        </div>}
+      </section>}
+      <div className="approved-live-footer"><span className={"dot "+(liveStatusError?"red":"green")}/><span>{liveStatusError?"Live status delayed: "+liveStatusError:"Live data · refreshed "+timeText(liveStatusUpdated)}</span><button className="approved-text-button" onClick={refreshAll}>Refresh</button></div>
     </>;
   }
   function renderPositions() {
-    return <>{header("Positions & Trades","Binance Futures Demo account positions and trade history")}<div className="panel"><div className="panel-title"><h2>Open Binance Demo Positions</h2><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>{openPositions.length===0?<div className="empty-state">No open Binance Demo positions.</div>:openPositions.map(p=><div className="position-card" key={p.position_id||p.symbol}><div className="position-head"><b>{p.symbol}</b><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="position-grid"><span>Entry<b>{value(p.entryPrice)}</b></span><span>Mark<b>{value(p.markPrice)}</b></span><span>Quantity<b>{value(p.positionAmt)}</b></span><span>Leverage<b>{value(p.leverage)}x</b></span></div><div className="list-row"><b>Unrealized P&L</b><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div>)}</div><div className="panel"><h2>Closed Trade History</h2>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="list-row" key={t.idempotency_key||i}><div><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Demo trade · {timeText(t.closed_ms)}</small></div><div className="align-right"><b className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</b><small>Exit {value(t.exit_price)}</small></div></div>)}</div></>;
+    return <>{header("Positions","Open Binance Futures Demo positions and closed trades")}
+      <div className="approved-position-summary"><div><small>Active Positions</small><b>{openPositions.length}</b></div><div><small>Total P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
+      <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">▣</span><h2>Active Positions ({openPositions.length})</h2></div><span className="positive">{money(totalPnl)}</span></div>
+        {openPositions.length===0?<div className="empty-state">No open Binance Futures Demo positions.</div>:openPositions.map(p=><div className="approved-position-card" key={p.position_id||p.symbol}><div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Mark</small><b>{value(p.markPrice)}</b></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div></div>)}
+      </section>
+      <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">◷</span><h2>Closed Trade History</h2></div></div>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="approved-stage-row" key={t.idempotency_key||i}><div className="approved-stage-copy"><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Closed {timeText(t.closed_ms)}</small></div><div className="approved-stage-meta"><strong className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</strong><small>Exit {value(t.exit_price)}</small></div></div>)}</section>
+    </>;
   }
   function renderWatchlist() {
     const list=control?.watchlist||[];
