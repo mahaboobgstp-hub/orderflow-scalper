@@ -118,3 +118,59 @@ class BinanceDemoUserDataMonitor:
             "reservation_event_processing": self.on_event is not None,
             "entry_fill_event_processor": self.on_event is not None,
         }
+
+
+
+class BinanceLiveUserDataMonitor(BinanceDemoUserDataMonitor):
+    """Independent Live private stream; disconnect handling remains reservation-scoped."""
+
+    def __init__(self, *, client, on_event=None, on_disconnect=None, reconnect_delay: float = 3.0):
+        import re
+        self._live_stream_url_builder = lambda key: ("wss://fstream.binance.com/ws/" + str(key).strip() if re.fullmatch(r"[A-Za-z0-9_-]{20,256}", str(key or "").strip()) else (_ for _ in ()).throw(RuntimeError("Invalid Binance Live listenKey.")))
+        super().__init__(client=client, on_event=on_event, on_disconnect=on_disconnect, reconnect_delay=reconnect_delay)
+
+    async def run(self):
+        while not self._stop.is_set():
+            try:
+                self._listen_key = await self.client.create_user_data_listen_key()
+                url = self._live_stream_url_builder(self._listen_key)
+                parsed = urlparse(url)
+                if parsed.scheme != "wss" or parsed.hostname != "fstream.binance.com" or parsed.path != "/ws/" + self._listen_key or parsed.query or parsed.fragment:
+                    raise RuntimeError("Unsafe Binance Live private user-stream host")
+                async with websockets.connect(url, ping_interval=20, ping_timeout=20, close_timeout=5) as socket:
+                    self.connected = True
+                    self.last_error = None
+                    logger.info("Binance Live private user stream connected")
+                    keepalive = asyncio.create_task(self._keepalive())
+                    try:
+                        async for raw in socket:
+                            if self._stop.is_set():
+                                break
+                            event = json.loads(raw)
+                            if isinstance(event, dict):
+                                await self._handle_event(event)
+                        if not self._stop.is_set():
+                            await self._notify_disconnect()
+                    finally:
+                        keepalive.cancel()
+                        try:
+                            await keepalive
+                        except asyncio.CancelledError:
+                            pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = type(exc).__name__
+                logger.warning("Binance Live private user stream disconnected: %s", type(exc).__name__)
+                if not self._stop.is_set():
+                    await self._notify_disconnect()
+            finally:
+                self.connected = False
+            if not self._stop.is_set():
+                await asyncio.sleep(self.reconnect_delay)
+
+    def status(self):
+        result = super().status()
+        result["mode"] = "BINANCE_FUTURES_LIVE"
+        result["stream_host"] = "fstream.binance.com"
+        return result
