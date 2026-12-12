@@ -575,7 +575,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                 return {"synchronized": True, "stale": False, "integrity_error": None, "received_timestamp_ms": 1000, "sequence": 77}
         published_books = []
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: published_books.append(book))
-        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600}, [], feeder=feeder, market_data=FakeMarketData())
+        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600, "stage3_batch_mode_enabled": False}, [], feeder=feeder, market_data=FakeMarketData())
         runtime._running = True
         runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT"}], "market_breadth": None}
         runtime._capture_cycle_evidence = lambda symbols, scan_id, started: {"snapshots": {"BTCUSDT": {"provenance": {"book_update_id": 77}}}}
@@ -626,7 +626,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             await release_provider.wait()
             return {"available_balance": 1000}
         runtime = AutonomousPaperRuntime(
-            EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600},
+            EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600, "stage3_batch_mode_enabled": False},
             [], feeder=feeder, market_data=market_data, demo_account_provider=account_snapshot,
         )
         runtime._running = True
@@ -674,7 +674,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             def get_book(self, exchange, symbol):
                 return {"synchronized": False, "stale": True, "integrity_error": None, "received_timestamp_ms": 1000, "sequence": 77}
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
-        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600}, [], feeder=feeder, market_data=FakeMarketData())
+        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600, "stage3_batch_mode_enabled": False}, [], feeder=feeder, market_data=FakeMarketData())
         runtime._running = True
         runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT"}], "market_breadth": None}
         runtime._capture_cycle_evidence = lambda symbols, scan_id, started: {"snapshots": {"BTCUSDT": {"provenance": {"book_update_id": 77}}}}
@@ -704,7 +704,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             def get_book(self, exchange, symbol):
                 return {"synchronized": True, "stale": True, "integrity_error": None, "received_timestamp_ms": 1000, "sequence": 88}
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
-        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600}, [], feeder=feeder, market_data=StaleMarketData())
+        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600, "stage3_batch_mode_enabled": False}, [], feeder=feeder, market_data=StaleMarketData())
         runtime._running = True
         runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT"}], "market_breadth": None}
         evaluated = []
@@ -734,7 +734,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             def get_book(self, exchange, symbol):
                 return {"synchronized": True, "stale": False, "integrity_error": None, "received_timestamp_ms": 1000, "sequence": 99}
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
-        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600, "stage3_symbol_min_interval_ms": 0}, [], feeder=feeder, market_data=FreshMarketData())
+        runtime = AutonomousPaperRuntime(EmptyScanner(), EmptyPaperEngine(), {"run_duration_seconds": 3600, "stage3_symbol_min_interval_ms": 0, "stage3_batch_mode_enabled": False}, [], feeder=feeder, market_data=FreshMarketData())
         runtime._running = True
         runtime._stage2_snapshot = {"markets": [{"symbol": "BTCUSDT"}], "market_breadth": None}
         runtime._capture_cycle_evidence = lambda symbols, scan_id, started: {"snapshots": {"BTCUSDT": {"provenance": {"book_update_id": 99}}}}
