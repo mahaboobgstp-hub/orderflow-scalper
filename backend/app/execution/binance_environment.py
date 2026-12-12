@@ -33,6 +33,12 @@ class BinanceEnvironmentConfig:
     router_certified: bool = False
     schema_isolation_certified: bool = False
 
+    def __post_init__(self) -> None:
+        if self.environment is BinanceExecutionEnvironment.LIVE and not (
+            self.server_execution_requested and self.router_certified and self.schema_isolation_certified
+        ):
+            object.__setattr__(self, "execution_enabled", False)
+
     @property
     def is_live(self) -> bool:
         return self.environment is BinanceExecutionEnvironment.LIVE
