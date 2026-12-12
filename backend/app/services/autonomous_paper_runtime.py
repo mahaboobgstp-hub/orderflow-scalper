@@ -194,7 +194,7 @@ class AutonomousPaperRuntime:
             "scan_progress":dict(self._scan_progress) if isinstance(self._scan_progress,dict) else None,
             "scan_duration_seconds":self._scan_duration_seconds,
             "last_scan_duration_seconds":self._last_scan_duration_seconds,
-            "scanner_interval_seconds":30,
+            "scanner_interval_seconds": self._stage3_batch_interval_seconds,
             "pipeline": {
                 "stage1_universe": {"interval_seconds": self._stage1_interval_seconds,
                     "count": int((self._stage1_universe or {}).get("count", 0)),
