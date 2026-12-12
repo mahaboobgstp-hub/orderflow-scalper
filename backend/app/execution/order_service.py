@@ -248,8 +248,14 @@ class DemoOrderService:
         return self._decimal(rows[0].get("positionAmt", 0), "exchange position amount")
 
     def _risk_action(self, method_name: str, *args, **kwargs):
+        started = time.perf_counter()
         try:
-            return getattr(self.risk_ledger, method_name)(*args, **kwargs)
+            result = getattr(self.risk_ledger, method_name)(*args, **kwargs)
+            logger.info(
+                "DEMO_RISK_LEDGER operation=%s elapsed_ms=%.2f outcome=OK",
+                method_name, (time.perf_counter() - started) * 1000,
+            )
+            return result
         except ReservationRejected as exc:
             raise OrderRejected(str(exc)) from exc
         except sqlite3.Error as exc:
@@ -651,8 +657,11 @@ class DemoOrderService:
         execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict:
         """Run the full entry/fill/SL/TP lifecycle under the shared state lock."""
+        lifecycle_started = time.perf_counter()
+        outcome = "ERROR"
         async with self._exchange_state_lock:
-            return await self._execute_protected_demo_order_locked(
+            try:
+                result = await self._execute_protected_demo_order_locked(
                 idempotency_key=idempotency_key,
                 client_order_id=client_order_id,
                 symbol=symbol,
@@ -669,8 +678,16 @@ class DemoOrderService:
                 max_slippage_pct=max_slippage_pct,
                 preflight_timeout_seconds=preflight_timeout_seconds,
                 submission_deadline_ms=submission_deadline_ms,
-                execution_mode=execution_mode,
-            )
+                    execution_mode=execution_mode,
+                )
+                outcome = str(result.get("status", "UNKNOWN")) if isinstance(result, dict) else "UNKNOWN"
+                return result
+            finally:
+                logger.info(
+                    "DEMO_ORDER_LIFECYCLE symbol=%s mode=%s outcome=%s elapsed_ms=%.2f",
+                    str(symbol or "").upper(), execution_mode, outcome,
+                    (time.perf_counter() - lifecycle_started) * 1000,
+                )
 
     async def _execute_protected_demo_order_locked(
         self,
@@ -735,6 +752,7 @@ class DemoOrderService:
         preflight_deadline = preflight_started + timeout_seconds
 
         async def preflight_call(stage: str, awaitable):
+            stage_started = time.perf_counter()
             remaining = preflight_deadline - time.monotonic()
             if remaining <= 0:
                 raise OrderRejected(
@@ -742,7 +760,12 @@ class DemoOrderService:
                     f"({timeout_seconds:.2f}s budget)."
                 )
             try:
-                return await asyncio.wait_for(awaitable, timeout=remaining)
+                result = await asyncio.wait_for(awaitable, timeout=remaining)
+                logger.info(
+                    "DEMO_EXECUTION_STAGE stage=%s symbol=%s elapsed_ms=%.2f outcome=OK",
+                    stage, sym, (time.perf_counter() - stage_started) * 1000,
+                )
+                return result
             except asyncio.TimeoutError as exc:
                 elapsed = time.monotonic() - preflight_started
                 logger.exception(
