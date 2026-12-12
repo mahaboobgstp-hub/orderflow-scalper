@@ -721,8 +721,6 @@ async def lifespan(app: FastAPI):
     runtime.live_risk_reconciliation = app.state.live_risk_reconciliation
     runtime.live_user_stream_monitor = app.state.live_user_data_monitor
     runtime.live_read_only_preflight = app.state.live_read_only_preflight
-    runtime.live_execution_router_ready = False
-
     async def verify_binance_environment_switch(target_environment: str):
         """Both accounts must be flat and have no active orders/reservations before switching."""
         environments = [
@@ -760,6 +758,19 @@ async def lifespan(app: FastAPI):
             return False
 
     runtime.environment_switch_guard = verify_binance_environment_switch
+
+    if operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE":
+        if runtime.live_execution_router_ready is True:
+            try:
+                await runtime.switch_market_data_environment("BINANCE_FUTURES_LIVE")
+            except RuntimeError:
+                logger.exception("Persisted Live environment could not be restored safely; falling back to Demo")
+                operator_control_state["config"].update({"execution_environment":"BINANCE_FUTURES_DEMO","entry_mode":"AUTONOMOUS_DEMO","live_auto_execution_enabled":False})
+                runtime.apply_config(operator_control_state["config"])
+        else:
+            logger.warning("Persisted Live environment is locked because the Live router is not certified; using Demo")
+            operator_control_state["config"].update({"execution_environment":"BINANCE_FUTURES_DEMO","entry_mode":"AUTONOMOUS_DEMO","live_auto_execution_enabled":False})
+            runtime.apply_config(operator_control_state["config"])
     # Expose the durable Demo execution ledger and startup reconciliation to the
     # guarded operator reset path; runtime risk uses the authenticated Demo account.
     runtime.demo_risk_ledger=app.state.demo_risk_ledger
