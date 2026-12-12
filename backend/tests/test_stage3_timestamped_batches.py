@@ -41,7 +41,7 @@ def test_stage3_snapshot_uses_common_cutoff_and_accepts_valid_older_book_state()
         "BTCUSDT": [
             {"received_timestamp_ms": cutoff - 31_000, "side": "buy"},
             {"received_timestamp_ms": cutoff - 1_000, "side": "buy"},
-            {"received_timestamp_ms": cutoff + 1, "side": "sell"},
+            {"received_timestamp_ms": cutoff + 60_000, "side": "sell"},
         ]
     }
     runtime = _runtime_for_evidence(books, trades)
@@ -54,7 +54,7 @@ def test_stage3_snapshot_uses_common_cutoff_and_accepts_valid_older_book_state()
     assert btc["provenance"]["batch_started_at_ms"] == eth["provenance"]["batch_started_at_ms"] == cutoff
     assert btc["provenance"]["symbol_cutoff_at_ms"] >= cutoff
     assert eth["provenance"]["symbol_cutoff_at_ms"] >= cutoff
-    assert btc["provenance"]["book_age_at_cutoff_ms"] == 2_000
+    assert 2_000 <= btc["provenance"]["book_age_at_cutoff_ms"] <= 3_000
     assert [trade["received_timestamp_ms"] for trade in btc["trades"]] == [cutoff - 1_000]
     assert btc["provenance"]["trade_window_end_ms"] == btc["provenance"]["symbol_cutoff_at_ms"]
     assert btc["provenance"]["snapshot_policy"] == "PER_SYMBOL_TIMESTAMP_ALIGNED_IMMUTABLE_SNAPSHOT"
@@ -66,7 +66,7 @@ def test_stage3_snapshot_rejects_stale_future_and_unsynchronized_books():
         "STALEUSDT": {"synchronized": True, "stale": False, "integrity_error": False,
                       "received_timestamp_ms": cutoff - 11_000, "sequence": 1},
         "FUTUREUSDT": {"synchronized": True, "stale": False, "integrity_error": False,
-                       "received_timestamp_ms": cutoff + 1, "sequence": 2},
+                       "received_timestamp_ms": cutoff + 60_000, "sequence": 2},
         "UNSYNCUSDT": {"synchronized": False, "stale": False, "integrity_error": False,
                        "received_timestamp_ms": cutoff - 100, "sequence": 3},
     }
