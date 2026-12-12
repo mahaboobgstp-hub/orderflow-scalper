@@ -34,6 +34,7 @@ class AutonomousPaperRuntime:
         self._pending_persistence_by_symbol={}
         self._execution_queue=asyncio.Queue(maxsize=100)
         self._execution_worker_task=None
+        self._execution_worker_tasks=[]
         self._execution_symbols_inflight=set()
         self._persistence_task=None
         self._scan_progress=None
@@ -293,7 +294,7 @@ class AutonomousPaperRuntime:
         self._running=True; self._paused=False; self._started_at=time.time()
         self._stage_task=asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task=asyncio.create_task(self._stage3_event_loop())
-        self._execution_worker_task=asyncio.create_task(self._execution_worker())
+        self._start_execution_workers()
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
         """Return durable operator session intent; never persist monotonic clock values."""
@@ -339,12 +340,22 @@ class AutonomousPaperRuntime:
         self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
-        self._execution_worker_task = asyncio.create_task(self._execution_worker())
+        self._start_execution_workers()
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
         return True
 
 
+
+    def _start_execution_workers(self):
+        """Run a small bounded Stage 4 pool so short-lived candidates do not queue behind network I/O."""
+        worker_count = max(1, min(8, int(self.config.get("stage4_execution_workers", 4))))
+        self._execution_worker_tasks = [
+            asyncio.create_task(self._execution_worker())
+            for _ in range(worker_count)
+        ]
+        # Keep the legacy singular status field populated for older status consumers.
+        self._execution_worker_task = self._execution_worker_tasks[0] if self._execution_worker_tasks else None
 
     async def _execution_worker(self):
         """Stage 4 worker: consume qualified signals independently of Stage 3 evaluation."""
@@ -750,8 +761,8 @@ class AutonomousPaperRuntime:
         self._running=False; self._paused=False
         self._run_deadline_monotonic=None; self._run_expires_at=None
         self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
-        tasks=[self._task,self._stage_task,self._stage3_event_task,self._execution_worker_task]
-        self._task=None; self._stage_task=None; self._stage3_event_task=None; self._execution_worker_task=None
+        tasks=[self._task,self._stage_task,self._stage3_event_task,*self._execution_worker_tasks]
+        self._task=None; self._stage_task=None; self._stage3_event_task=None; self._execution_worker_task=None; self._execution_worker_tasks=[]
         for task in tasks:
             if task and task is not asyncio.current_task():
                 task.cancel()
