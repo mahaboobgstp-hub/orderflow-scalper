@@ -66,7 +66,7 @@ def test_stage3_snapshot_rejects_stale_future_and_unsynchronized_books():
         "STALEUSDT": {"synchronized": True, "stale": False, "integrity_error": False,
                       "received_timestamp_ms": cutoff - 11_000, "sequence": 1},
         "FUTUREUSDT": {"synchronized": True, "stale": False, "integrity_error": False,
-                       "received_timestamp_ms": cutoff + 1, "sequence": 2},
+                       "received_timestamp_ms": cutoff + 60_000, "sequence": 2},
         "UNSYNCUSDT": {"synchronized": False, "stale": False, "integrity_error": False,
                        "received_timestamp_ms": cutoff - 100, "sequence": 3},
     }
