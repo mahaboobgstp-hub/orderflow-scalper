@@ -313,7 +313,7 @@ def test_stage2_applies_all_five_market_filters_and_reports_rejections(monkeypat
         if path.endswith("/ticker/24hr"): return tickers
         if path.endswith("/ticker/bookTicker"): return books
         if path.endswith("/klines"):
-            now = 1_800_000_000_000
+            now = int(__import__("time").time() * 1000)
             return [[now - (60-i)*60_000, "100", "101", "99", "100.5", "10",
                      now - (60-i)*60_000 + 59_999] for i in range(60)]
         raise AssertionError(path)
