@@ -301,6 +301,8 @@ class AutonomousPaperRuntime:
             raise RuntimeError("STOP_AUTONOMOUS_RUNTIME_BEFORE_ENVIRONMENT_SWITCH")
         if selected == "BINANCE_FUTURES_LIVE" and self.live_execution_router_ready is not True:
             raise RuntimeError("BINANCE_LIVE_EXECUTION_ROUTER_NOT_CERTIFIED")
+        if selected == "BINANCE_FUTURES_LIVE" and getattr(self, "live_schema_isolation_certified", False) is not True:
+            raise RuntimeError("BINANCE_LIVE_SCHEMA_ISOLATION_NOT_CERTIFIED")
         if self.feeder is None or self.scanner is None:
             raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
         feeder_environment, scanner_base_url = endpoints[selected]
@@ -335,8 +337,10 @@ class AutonomousPaperRuntime:
         previous_environment = self.config.get("execution_environment", "BINANCE_FUTURES_DEMO")
         if previous_environment == "BINANCE_FUTURES_LIVE" and selected == "BINANCE_FUTURES_DEMO":
             ledger = getattr(self, "live_risk_ledger", None)
-            if ledger is not None:
+            if ledger is not None and getattr(self, "live_schema_isolation_certified", False) is True:
                 ledger.set_kill_switch(True, "LIVE_ENVIRONMENT_DESELECTED")
+            elif ledger is not None:
+                logger.warning("Skipped Live kill-switch ledger write while schema isolation is uncertified; server-side Live execution remains disabled.")
         if self.feeder is None or self.scanner is None:
             raise RuntimeError("MARKET_DATA_ENVIRONMENT_SWITCH_UNAVAILABLE")
         feeder_environment, scanner_base_url = endpoints[selected]
