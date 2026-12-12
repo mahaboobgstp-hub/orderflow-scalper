@@ -47,6 +47,7 @@ def test_live_environment_requires_its_own_server_flag_and_credentials(monkeypat
     monkeypatch.setenv("BINANCE_LIVE_API_SECRET", "live-secret")
     monkeypatch.setenv("BINANCE_LIVE_EXECUTION_ENABLED", "true")
     monkeypatch.setenv("BINANCE_LIVE_ROUTER_CERTIFIED", "true")
+    monkeypatch.setenv("BINANCE_LIVE_SCHEMA_ISOLATION_CERTIFIED", "true")
 
     config = load_binance_environment("BINANCE_FUTURES_LIVE")
 
@@ -54,6 +55,7 @@ def test_live_environment_requires_its_own_server_flag_and_credentials(monkeypat
     assert config.execution_enabled is True
     assert config.server_execution_requested is True
     assert config.router_certified is True
+    assert config.schema_isolation_certified is True
     config.require_execution_ready()
 
 
@@ -95,6 +97,23 @@ def test_live_server_flag_alone_cannot_enable_order_mutations(monkeypatch):
 
     assert config.server_execution_requested is True
     assert config.router_certified is False
+    assert config.execution_enabled is False
+    with pytest.raises(BinanceEnvironmentConfigurationError):
+        config.require_execution_ready()
+
+
+def test_live_schema_isolation_certification_is_required_even_when_other_flags_are_true(monkeypatch):
+    monkeypatch.setenv("BINANCE_LIVE_API_KEY", "live-key")
+    monkeypatch.setenv("BINANCE_LIVE_API_SECRET", "live-secret")
+    monkeypatch.setenv("BINANCE_LIVE_EXECUTION_ENABLED", "true")
+    monkeypatch.setenv("BINANCE_LIVE_ROUTER_CERTIFIED", "true")
+    monkeypatch.delenv("BINANCE_LIVE_SCHEMA_ISOLATION_CERTIFIED", raising=False)
+
+    config = load_binance_environment(BinanceExecutionEnvironment.LIVE)
+
+    assert config.server_execution_requested is True
+    assert config.router_certified is True
+    assert config.schema_isolation_certified is False
     assert config.execution_enabled is False
     with pytest.raises(BinanceEnvironmentConfigurationError):
         config.require_execution_ready()
