@@ -50,7 +50,7 @@ def test_valid_buy_signal_becomes_read_only_demo_candidate():
     assert candidate["side"] == "BUY"
     assert candidate["reference_price"] == 100000
     assert candidate["created_at_ms"] == 1000
-    assert candidate["expires_at_ms"] == 6000
+    assert candidate["expires_at_ms"] == 31000
     assert candidate["execution_authorized"] is False
     assert candidate["order_placement_attempted"] is False
     assert candidate["live_execution_enabled"] is False
@@ -119,7 +119,9 @@ def test_market_event_changes_candidate_identity():
     assert first["candidate_id"] != second["candidate_id"]
 
 
-def test_candidate_ttl_is_clamped_and_status_is_explicitly_read_only():
+def test_candidate_ttl_defaults_to_thirty_seconds_and_is_bounded():
+    default_engine = SignalToTradeEngine()
+    assert default_engine.status()["candidate_ttl_ms"] == 30000
     engine = SignalToTradeEngine({"candidate_ttl_ms": 999999})
     assert engine.status()["candidate_ttl_ms"] == 30000
     assert engine.status()["exchange_order_submission"] is False
