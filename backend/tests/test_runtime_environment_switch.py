@@ -119,7 +119,7 @@ def build_live_ready_runtime():
     runtime.live_risk_storage_ready = True
     runtime.live_risk_ledger = FakeLiveLedger(active=False)
     runtime.live_risk_reconciliation = {"complete": True}
-    runtime.live_read_only_preflight = {"read_only_preflight_passed": True}
+    runtime.live_read_only_preflight = {"read_only_preflight_passed": True, "position_mode": "ONE_WAY"}
     runtime.live_user_stream_monitor = FakeStreamMonitor()
     return runtime
 
@@ -215,3 +215,24 @@ async def test_switching_back_to_demo_does_not_write_live_ledger_before_schema_c
 
     assert result["environment"] == "BINANCE_FUTURES_DEMO"
     assert runtime.live_risk_ledger.kill_switch_calls == []
+
+
+
+def test_live_autonomous_readiness_fails_closed_when_schema_isolation_uncertified():
+    runtime = build_live_ready_runtime()
+    runtime.live_schema_isolation_certified = False
+
+    result = runtime._automatic_live_execution_readiness()
+
+    assert result["enabled"] is False
+    assert "LIVE_SCHEMA_ISOLATION_NOT_CERTIFIED" in result["blockers"]
+
+
+def test_live_autonomous_readiness_fails_closed_when_account_is_not_one_way():
+    runtime = build_live_ready_runtime()
+    runtime.live_read_only_preflight["position_mode"] = "HEDGE"
+
+    result = runtime._automatic_live_execution_readiness()
+
+    assert result["enabled"] is False
+    assert "BINANCE_LIVE_ONE_WAY_POSITION_MODE_REQUIRED" in result["blockers"]
