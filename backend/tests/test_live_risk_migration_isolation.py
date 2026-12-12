@@ -25,6 +25,8 @@ def test_corrective_migration_repairs_and_verifies_live_function_and_trigger_iso
     assert "LIVE_RISK_FUNCTION_PREFIX_ISOLATION_FAILED" in sql
     assert "LIVE_RISK_FUNCTIONS_MUST_SCHEMA_QUALIFY_LIVE_OBJECTS" in sql
     assert "LIVE_RISK_TRIGGER_FUNCTION_ISOLATION_FAILED" in sql
+    assert "LIVE_PROTECTIVE_ORDER_CONFLICT_ALIAS_INVALID" in sql
+    assert "as live_protection" in sql
     assert "public.live_execution_risk_after_close()" in sql
     assert "public.live_execution_risk_clear_stale_cooldown_fields()" in sql
     assert "public.live_execution_risk_after_reservation_update()" in sql
