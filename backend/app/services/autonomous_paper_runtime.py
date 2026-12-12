@@ -421,9 +421,9 @@ class AutonomousPaperRuntime:
                     discovered = await self.scanner.discover_universe()
                     if (not isinstance(discovered, dict)
                             or not isinstance(discovered.get("symbols"), list)
-                            or not discovered.get("symbols")
-                            or not isinstance(discovered.get("markets"), list)):
-                        raise RuntimeError("Stage 1 returned an empty or invalid eligible-symbol snapshot")
+                            or not isinstance(discovered.get("markets"), list)
+                            or int(discovered.get("universe_count", 0) or 0) <= 0):
+                        raise RuntimeError("Stage 1 returned an invalid contract-universe snapshot")
 
                     # The operator's minimum score is part of Stage 1 eligibility,
                     # not a Stage 2 market-data operation.
@@ -433,9 +433,10 @@ class AutonomousPaperRuntime:
                         if isinstance(row, dict)
                         and float(row.get("suitability_score", 0) or 0) >= min_score
                     ]
-                    if not eligible_markets:
-                        raise RuntimeError("Stage 1 produced no symbols meeting the configured eligibility score")
-                    eligible_symbols = sorted({str(row["symbol"]).upper() for row in eligible_markets})
+                    eligible_symbols = sorted({
+                        str(row["symbol"]).upper() for row in eligible_markets
+                        if isinstance(row.get("symbol"), str) and row.get("symbol")
+                    })
                     universe = {
                         **discovered,
                         "symbols": eligible_symbols,
