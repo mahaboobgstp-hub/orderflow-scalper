@@ -121,7 +121,7 @@ def test_market_event_changes_candidate_identity():
 
 def test_candidate_ttl_is_clamped_and_status_is_explicitly_read_only():
     engine = SignalToTradeEngine({"candidate_ttl_ms": 999999})
-    assert engine.status()["candidate_ttl_ms"] == 30000
+    assert engine.status()["candidate_ttl_ms"] == 5000
     assert engine.status()["exchange_order_submission"] is False
     assert engine.status()["paper_order_submission"] is False
 
