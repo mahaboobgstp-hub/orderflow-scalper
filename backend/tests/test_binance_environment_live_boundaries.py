@@ -1,0 +1,96 @@
+import pytest
+
+from app.execution.binance_environment import BinanceEnvironmentConfig, BinanceExecutionEnvironment
+from app.execution.binance_live_client import BinanceLiveClient, BinanceLiveError
+from app.execution.binance_user_data_monitor import BinanceLiveUserDataMonitor
+from app.market_data.backend_stream import BinanceOrderBookStream
+from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
+from app.services.coin_scanner import CoinMarketScanner
+
+
+class FakeLiveClient:
+    def __init__(self):
+        self.base_url = "https://demo-fapi.binance.com"
+        self.api_key = "demo"
+        self.api_secret = "demo"
+
+    async def get_account(self):
+        return {"canTrade": True}
+
+    async def place_market_order(self, **kwargs):
+        return {"orderId": 123}
+
+
+def config(enabled=False):
+    return BinanceEnvironmentConfig(
+        environment=BinanceExecutionEnvironment.LIVE,
+        base_url="https://fapi.binance.com",
+        api_key="live-key",
+        api_secret="live-secret",
+        execution_enabled=enabled,
+    )
+
+
+@pytest.mark.asyncio
+async def test_live_read_only_account_preflight_is_allowed_when_execution_disabled():
+    client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
+    assert await client.get_account() == {"canTrade": True}
+
+
+@pytest.mark.asyncio
+async def test_live_order_mutation_is_blocked_at_adapter_when_server_flag_off():
+    client = BinanceLiveClient(config=config(False), client_factory=FakeLiveClient)
+    with pytest.raises(BinanceLiveError, match="disabled by the server"):
+        await client.place_market_order(symbol="BTCUSDT", side="BUY", quantity="0.001")
+
+
+@pytest.mark.asyncio
+async def test_live_order_mutation_requires_server_flag_even_with_live_credentials():
+    client = BinanceLiveClient(config=config(True), client_factory=FakeLiveClient)
+    assert await client.place_market_order(symbol="BTCUSDT", side="BUY", quantity="0.001") == {"orderId": 123}
+
+
+def test_live_private_stream_is_bound_to_official_host_and_valid_listen_key():
+    monitor = BinanceLiveUserDataMonitor(
+        client=object(), on_event=None, on_disconnect=None
+    )
+    assert monitor._live_stream_url_builder("A" * 24) == "wss://fstream.binance.com/ws/" + "A" * 24
+    with pytest.raises(RuntimeError, match="Invalid Binance Live listenKey"):
+        monitor._live_stream_url_builder("bad/key")
+
+
+def test_market_data_stream_accepts_only_matching_official_endpoint_pairs():
+    live = BinanceOrderBookStream(
+        symbol="BTCUSDT",
+        rest_base_url="https://fapi.binance.com",
+        websocket_base_url="wss://fstream.binance.com",
+    )
+    assert live.rest_base_url == "https://fapi.binance.com"
+    assert live.websocket_base_url == "wss://fstream.binance.com"
+    with pytest.raises(ValueError, match="Unsupported Binance Futures market-data"):
+        BinanceOrderBookStream(
+            symbol="BTCUSDT",
+            rest_base_url="https://fapi.binance.com",
+            websocket_base_url="wss://demo-fstream.binance.com",
+        )
+
+
+@pytest.mark.asyncio
+async def test_feeder_switches_endpoints_without_changing_its_identity():
+    feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+    identity = id(feeder)
+    assert feeder.environment == "DEMO"
+    await feeder.set_environment("LIVE")
+    assert id(feeder) == identity
+    assert feeder.environment == "LIVE"
+    assert feeder.rest_base_url == "https://fapi.binance.com"
+    assert feeder.websocket_base_url == "wss://fstream.binance.com"
+    await feeder.set_environment("DEMO")
+    assert feeder.environment == "DEMO"
+
+
+def test_scanner_uses_demo_by_default_and_validates_live_host():
+    assert CoinMarketScanner().base_url == "https://demo-fapi.binance.com"
+    assert CoinMarketScanner(base_url="https://fapi.binance.com").base_url == "https://fapi.binance.com"
+    with pytest.raises(ValueError, match="Unsupported Binance USD-M Futures"):
+        CoinMarketScanner(base_url="https://attacker.example")
