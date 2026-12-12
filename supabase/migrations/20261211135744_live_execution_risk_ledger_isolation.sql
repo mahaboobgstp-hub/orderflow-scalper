@@ -49,7 +49,7 @@ begin
     v_definition := regexp_replace(
       v_definition,
       '(^|[^a-zA-Z0-9_])execution_risk_',
-      '\1live_execution_risk_',
+      '\1public.live_execution_risk_',
       'g'
     );
     execute format(
@@ -81,7 +81,7 @@ begin
     v_definition := regexp_replace(
       v_definition,
       '(^|[^a-zA-Z0-9_])execution_risk_',
-      '\1live_execution_risk_',
+      '\1public.live_execution_risk_',
       'g'
     );
     v_definition := replace(v_definition, '7319061201', '7319061202');
@@ -108,7 +108,7 @@ begin
     v_definition := regexp_replace(
       v_definition,
       '(^|[^a-zA-Z0-9_])execution_risk_',
-      '\1live_execution_risk_',
+      '\1public.live_execution_risk_',
       'g'
     );
     execute v_definition;
