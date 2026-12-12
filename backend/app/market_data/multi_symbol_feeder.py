@@ -653,7 +653,7 @@ class MultiSymbolOrderBookFeeder:
         self.rest_base_url, self.websocket_base_url = endpoints[selected]
         if self.on_environment_change is not None:
             changed = self.on_environment_change(selected)
-            if asyncio.iscoroutine(changed):
+            if inspect.isawaitable(changed):
                 await changed
         result = await self.set_symbols(symbols) if symbols else {"active": []}
         return {"environment": self.environment, "restarted": True, **result}
