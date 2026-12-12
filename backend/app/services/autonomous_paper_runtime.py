@@ -571,7 +571,7 @@ class AutonomousPaperRuntime:
             if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
                 return
             scan_id = uuid.uuid4().hex
-            trade_window_ms = max(1000, int(float(self.config.get("stage3_trade_window_seconds", 30)) * 1000))
+            trade_window_ms = max(1000, int(float(getattr(self, "config", {}).get("stage3_trade_window_seconds", 30)) * 1000))
             evidence = self._capture_cycle_evidence(
                 [symbol], scan_id, max(0, int(time.time() * 1000) - trade_window_ms)
             )
@@ -789,7 +789,7 @@ class AutonomousPaperRuntime:
         """Freeze per-symbol market evidence against one common batch cutoff."""
         cutoff_ms = int(cutoff_at_ms)
         trade_window_ms = max(1000, int(float(self.config.get("stage3_trade_window_seconds", 30)) * 1000))
-        max_book_age_ms = max(1000, int(float(self.config.get("stage3_max_book_age_seconds", 10)) * 1000))
+        max_book_age_ms = max(1000, int(float(getattr(self, "config", {}).get("stage3_max_book_age_seconds", 10)) * 1000))
         snapshots, rejected = {}, {}
         for raw_symbol in symbols:
             symbol = str(raw_symbol).upper()
