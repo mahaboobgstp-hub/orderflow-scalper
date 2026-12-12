@@ -24,6 +24,7 @@ def test_corrective_migration_repairs_and_verifies_live_function_and_trigger_iso
     sql = CORRECTIVE_MIGRATION.read_text(encoding="utf-8")
     assert "regexp_replace(" in sql
     assert "'(^|[^a-zA-Z0-9_.])execution_risk_'" in sql
+    assert "'public[.]execution_risk_'" in sql
     assert "LIVE_RISK_FUNCTION_PREFIX_ISOLATION_FAILED" in sql
     assert "LIVE_RISK_FUNCTIONS_MUST_SCHEMA_QUALIFY_LIVE_OBJECTS" in sql
     assert "LIVE_RISK_TRIGGER_FUNCTION_ISOLATION_FAILED" in sql
