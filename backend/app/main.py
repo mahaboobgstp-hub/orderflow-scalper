@@ -1331,6 +1331,8 @@ async def connect_binance_live_private_stream(confirm_live: bool = Query(default
     control_auth(x_control_token)
     if confirm_live is not True:
         raise HTTPException(status_code=422, detail="Explicit Live reconciliation and private-stream connection confirmation is required.")
+    if operator_control_state["config"].get("execution_environment") != "BINANCE_FUTURES_LIVE":
+        raise HTTPException(status_code=423, detail="Select the certified Binance Live environment before connecting its private stream.")
     if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
         raise HTTPException(status_code=423, detail="Run and pass the read-only Live account preflight first.")
     service = getattr(app.state, "live_order_service", None)
