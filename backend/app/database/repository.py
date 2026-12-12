@@ -125,6 +125,19 @@ class OrderFlowRepository:
         except Exception:
             return False
 
+    async def live_trade_audit(self, *, idempotency_key: str, symbol: str, side: str, candidate_id: str | None,
+                               execution_status: str, config_version: int | None,
+                               decision_snapshot: dict[str, Any]) -> bool:
+        """Persist exact config and decision evidence in the isolated Live audit table."""
+        try:
+            await self.db.upsert("live_trade_audit", {"idempotency_key": idempotency_key, "symbol": symbol.upper(),
+                "side": side.upper(), "candidate_id": candidate_id, "execution_status": execution_status,
+                "config_version": config_version, "decision_snapshot": decision_snapshot,
+                "updated_at": datetime.now(timezone.utc).isoformat()}, on_conflict="idempotency_key")
+            return True
+        except Exception:
+            return False
+
     async def decision(self, symbol: str, decision: str, *, score: float | None = None,
                       layers: dict[str, Any] | list[Any] | None = None,
                       rationale: dict[str, Any] | list[Any] | None = None,

@@ -18,6 +18,10 @@ class OrderRejected(ValueError):
 
 
 class DemoOrderService:
+    @property
+    def mode_label(self) -> str:
+        return "BINANCE_FUTURES_LIVE" if getattr(self.client, "base_url", "") == "https://fapi.binance.com" else "BINANCE_FUTURES_DEMO_ONLY"
+
     def __init__(self, *, client=None, risk_ledger=None):
         self.client = client or BinanceDemoClient()
         self.risk_ledger = risk_ledger or SQLiteRiskLedger()
@@ -498,7 +502,7 @@ class DemoOrderService:
                 str(row.get("exchange_order_id") or "") == str(order_id)
                 or (client_order_id and str(row.get("client_order_id") or "") == client_order_id)
             )
-            and str(row.get("execution_mode") or "").upper() == "MANUAL_DEMO"
+            and str(row.get("execution_mode") or "").upper() in {"MANUAL_DEMO", "MANUAL_LIVE"}
         ]
         if not matches:
             return {"status": "IGNORED", "reason": "NO_MATCHING_MANUAL_DEMO_ENTRY"}
@@ -1132,7 +1136,7 @@ class DemoOrderService:
             raise OrderRejected("Both protective orders are not exchange-confirmed; execution halted.")
         return {
             "status": "PROTECTED",
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": self.mode_label,
             "order": final_order,
             "reservation": self.risk_ledger.get_reservation(idempotency_key),
             "protection": coverage,
@@ -1212,7 +1216,7 @@ class DemoOrderService:
             result = self.close_position_confirmed(idempotency_key, net_pnl=float(net_pnl), now_ms=now_ms)
             return {
                 "status": "CLOSED",
-                "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                "mode": self.mode_label,
                 "symbol": symbol,
                 "position_side": position_side,
                 "closed_quantity": float(executed),
@@ -1621,6 +1625,7 @@ class DemoOrderService:
             row for row in reservations
             if str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() != "MANUAL_DEMO"
         ]
+        autonomous_reservations = autonomous_reservation_rows
         if not getattr(self.client, "api_key", None) or not getattr(self.client, "api_secret", None):
             # Manual-only reservations remain isolated: missing credentials make
             # those individual orders unresolved, but must not trip the global
@@ -1632,7 +1637,7 @@ class DemoOrderService:
                 except Exception:
                     pass
             diagnostic = {"attempted": False, "complete": False, "failures": ["BINANCE_DEMO_CREDENTIALS_UNAVAILABLE"], "autonomous_failures": [], "historical_breach_read_error": None, "historical_resolution_read_error": None, "account_state_mismatches": []}
-            logger.warning("Binance Demo REST reconciliation result: %s", diagnostic)
+            logger.warning("Binance REST reconciliation result: %s", diagnostic)
             return {"attempted": False, "complete": False, "reconciled": 0, "failures": diagnostic["failures"], "kill_switch_cleared": False}
         try:
             account_positions = await self.client.get_position_risk()
@@ -1680,7 +1685,7 @@ class DemoOrderService:
                 return {
                     "attempted": True, "complete": False, "reconciled": 0,
                     "failures": [orphan_failure], "kill_switch_cleared": False,
-                    "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                    "mode": self.mode_label,
                 }
             # Do not return early: historical CLOSED reservations with breach
             # markers must still be audited when there are no active reservations.
@@ -2278,7 +2283,7 @@ class DemoOrderService:
             "historical_resolution_read_error": historical_resolution_read_error,
             "failures": failures,
             "kill_switch_cleared": kill_switch_cleared,
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": self.mode_label,
         }
         # Emit only bounded, non-secret reconciliation evidence. Keep account
         # mismatches explicit so operators can distinguish position/order drift
@@ -2356,7 +2361,7 @@ class DemoOrderService:
             raise OrderRejected("Historical breach cannot be resolved while active conditional orders remain.")
 
         snapshot = {
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": self.mode_label,
             "verified_at_ms": now_ms,
             "symbol": symbol,
             "reservation_status": str(row["status"]),

@@ -78,9 +78,9 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.runtime.applied["demo_auto_execution_enabled"])
         self.assertTrue(self.runtime.applied["exchange_enabled"]["binance"])
 
-    async def test_autonomous_optional_notional_guards_default_unchecked_and_persist_independently(self):
-        self.assertFalse(controls.state["config"]["enforce_single_position_notional"])
-        self.assertFalse(controls.state["config"]["enforce_total_exposure"])
+    async def test_autonomous_notional_guards_default_checked_and_persist_independently(self):
+        self.assertTrue(controls.state["config"]["enforce_single_position_notional"])
+        self.assertTrue(controls.state["config"]["enforce_total_exposure"])
         request = controls.ConfigRequest(config={
             "enforce_single_position_notional": True,
             "enforce_total_exposure": False,
@@ -130,6 +130,8 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seeded["requested_leverage"], 3)
         self.assertEqual(seeded["max_trades_per_day"], 3)
         self.assertFalse(seeded["demo_auto_execution_enabled"])
+        self.assertTrue(seeded["enforce_single_position_notional"])
+        self.assertTrue(seeded["enforce_total_exposure"])
 
     async def test_requested_leverage_rejects_fractional_multiplier(self):
         from fastapi import HTTPException
@@ -156,8 +158,8 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["loaded"])
         self.assertEqual(result["version"], 2)
         self.assertEqual(controls.state["config"]["initial_stop_loss_pct"], 1.4)
-        self.assertFalse(controls.state["config"]["enforce_single_position_notional"])
-        self.assertFalse(controls.state["config"]["enforce_total_exposure"])
+        self.assertTrue(controls.state["config"]["enforce_single_position_notional"])
+        self.assertTrue(controls.state["config"]["enforce_total_exposure"])
         self.assertEqual(self.runtime.applied["entry_mode"], "AUTONOMOUS_DEMO")
 
 

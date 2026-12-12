@@ -6,6 +6,7 @@ implementation. This module manages symbol streams only; it never places orders.
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections import deque
 import hashlib
 import json
@@ -28,7 +29,18 @@ class MultiSymbolOrderBookFeeder:
         on_trade: Callable[[dict[str, Any]], None] | None = None,
         max_symbols: int | None = None,
         max_concurrent_handshakes: int = 4,
+        environment: str = "DEMO",
+        on_environment_change: Callable[[str], Any] | None = None,
     ):
+        self.on_environment_change = on_environment_change
+        self.environment = str(environment or "DEMO").strip().upper()
+        endpoints = {
+            "DEMO": ("https://demo-fapi.binance.com", "wss://demo-fstream.binance.com"),
+            "LIVE": ("https://fapi.binance.com", "wss://fstream.binance.com"),
+        }
+        if self.environment not in endpoints:
+            raise ValueError("Unsupported Binance Futures feeder environment.")
+        self.rest_base_url, self.websocket_base_url = endpoints[self.environment]
         self.on_book = on_book
         self.on_trade = on_trade
         self.max_symbols = max(1, int(max_symbols)) if max_symbols is not None else None
@@ -167,9 +179,19 @@ class MultiSymbolOrderBookFeeder:
                     continue
 
                 for symbol in added:
-                    self.streams[symbol] = BinanceOrderBookStream(
-                        symbol=symbol, on_book=self._handle_book_update, on_trade=self.on_trade,
-                    )
+                    stream_kwargs = {
+                        "symbol": symbol,
+                        "on_book": self._handle_book_update,
+                        "on_trade": self.on_trade,
+                    }
+                    # Test doubles and compatible adapters may expose only the
+                    # original constructor. Pass environment endpoints only when
+                    # the active stream implementation explicitly supports them.
+                    stream_parameters = inspect.signature(BinanceOrderBookStream).parameters
+                    if "rest_base_url" in stream_parameters and "websocket_base_url" in stream_parameters:
+                        stream_kwargs["rest_base_url"] = self.rest_base_url
+                        stream_kwargs["websocket_base_url"] = self.websocket_base_url
+                    self.streams[symbol] = BinanceOrderBookStream(**stream_kwargs)
                 self._group_symbols[group_id] = list(new_symbols)
                 update_queue = self._group_update_queues.get(group_id)
                 if update_queue is None or group_id not in self._group_tasks or self._group_tasks[group_id].done():
@@ -294,7 +316,7 @@ class MultiSymbolOrderBookFeeder:
                 for symbol in symbols:
                     lower = symbol.lower()
                     stream_names.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
-                stream_url = "wss://demo-fstream.binance.com/stream?streams=" + "/".join(stream_names)
+                stream_url = self.websocket_base_url + "/stream?streams=" + "/".join(stream_names)
                 # Reserve global bootstrap capacity before opening this group's
                 # socket. Otherwise groups waiting for a snapshot slot still receive
                 # depth events and can overflow their per-symbol queues.
@@ -613,6 +635,28 @@ class MultiSymbolOrderBookFeeder:
             self._group_update_queues.clear()
             for stream in streams:
                 await stream.stop()
+
+    async def set_environment(self, environment: str) -> dict[str, Any]:
+        """Switch public market-data endpoints while preserving current subscriptions."""
+        selected = str(environment or "").strip().upper()
+        endpoints = {
+            "DEMO": ("https://demo-fapi.binance.com", "wss://demo-fstream.binance.com"),
+            "LIVE": ("https://fapi.binance.com", "wss://fstream.binance.com"),
+        }
+        if selected not in endpoints:
+            raise ValueError("Unsupported Binance Futures feeder environment.")
+        if selected == self.environment:
+            return {"environment": self.environment, "restarted": False, "active": sorted(self.streams)}
+        symbols = sorted(self.streams)
+        await self.stop()
+        self.environment = selected
+        self.rest_base_url, self.websocket_base_url = endpoints[selected]
+        if self.on_environment_change is not None:
+            changed = self.on_environment_change(selected)
+            if inspect.isawaitable(changed):
+                await changed
+        result = await self.set_symbols(symbols) if symbols else {"active": []}
+        return {"environment": self.environment, "restarted": True, **result}
 
     @staticmethod
     def _stream_diagnostics(stream: BinanceOrderBookStream, now: float) -> dict[str, Any]:
