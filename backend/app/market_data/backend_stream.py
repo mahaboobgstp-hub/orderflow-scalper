@@ -169,6 +169,12 @@ class BinanceOrderBookStream:
         if self.successful_connection_count > 1:
             self.reconnect_count += 1
             self.last_reconnect_at = now
+        # A new acknowledged subscription is not ready until its own snapshot
+        # has been bridged; never reuse a previous connection's readiness.
+        self.synchronized = False
+        self._synchronized_event.clear()
+        self.synchronized_since = None
+        self.last_book_update_at = None
         self.last_error = None
 
     def _record_disconnect(self, reason: str):
