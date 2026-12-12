@@ -39,6 +39,37 @@ class BinanceDemoClient:
         self._exchange_info_cached_at = 0.0
         self._exchange_info_cache_ttl_seconds = 60.0
         self._exchange_info_lock = asyncio.Lock()
+        # Reuse keep-alive connections across the multi-request order lifecycle.
+        # The client is lazy so unit tests and read-only construction do not
+        # allocate sockets until the first HTTP request.
+        self._http_client: httpx.AsyncClient | None = None
+        self._http_client_lock = asyncio.Lock()
+
+    async def _get_http_client(self) -> httpx.AsyncClient:
+        client = self._http_client
+        if client is not None and not getattr(client, "is_closed", False):
+            return client
+        async with self._http_client_lock:
+            client = self._http_client
+            if client is None or getattr(client, "is_closed", False):
+                self._http_client = httpx.AsyncClient(
+                    timeout=httpx.Timeout(20.0, connect=12.0),
+                    limits=httpx.Limits(
+                        max_connections=24,
+                        max_keepalive_connections=12,
+                        keepalive_expiry=30.0,
+                    ),
+                )
+            return self._http_client
+
+    async def aclose(self) -> None:
+        """Close the pooled HTTP transport during application shutdown."""
+        client = self._http_client
+        self._http_client = None
+        if client is not None and not getattr(client, "is_closed", False):
+            close = getattr(client, "aclose", None)
+            if close is not None:
+                await close()
 
     def _require_credentials(self):
         if not self.api_key or not self.api_secret:
@@ -62,9 +93,11 @@ class BinanceDemoClient:
             if not force and self._server_time_synced_at and now - self._server_time_synced_at < 300:
                 return self._server_time_offset_ms
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
-                    started_ms = time.time() * 1000
-                    response = await client.get(f"{self.base_url}/fapi/v1/time")
+                client = await self._get_http_client()
+                started_ms = time.time() * 1000
+                response = await asyncio.wait_for(
+                    client.get(f"{self.base_url}/fapi/v1/time"), timeout=8.0
+                )
                     response.raise_for_status()
                     payload = response.json()
                     finished_ms = time.time() * 1000
@@ -129,8 +162,8 @@ class BinanceDemoClient:
             ).hexdigest()
             url = f"{self.base_url}{path}?{query}&signature={signature}"
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=12.0)) as client:
-                    response = await client.request(verb, url, headers=headers)
+                client = await self._get_http_client()
+                response = await client.request(verb, url, headers=headers)
             except httpx.TimeoutException as exc:
                 last_error = exc
                 network_attempt += 1
@@ -177,9 +210,11 @@ class BinanceDemoClient:
         url = f"{self.base_url}{path}"
 
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.get(url, params=params or {})
-        except httpx.TimeoutException as exc:
+            client = await self._get_http_client()
+            response = await asyncio.wait_for(
+                client.get(url, params=params or {}), timeout=10.0
+            )
+        except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
             raise BinanceDemoError("Binance Demo public request timed out.") from exc
         except httpx.RequestError as exc:
             raise BinanceDemoError("Binance Demo public network request failed.") from exc
@@ -236,8 +271,11 @@ class BinanceDemoClient:
 
     async def create_user_data_listen_key(self) -> str:
         self._require_credentials()
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post(f"{self.base_url}/fapi/v1/listenKey", headers={"X-MBX-APIKEY": self.api_key})
+        client = await self._get_http_client()
+        response = await asyncio.wait_for(
+            client.post(f"{self.base_url}/fapi/v1/listenKey", headers={"X-MBX-APIKEY": self.api_key}),
+            timeout=10.0,
+        )
         if response.is_error:
             raise BinanceDemoError(f"Binance Demo listenKey creation failed ({response.status_code}).")
         payload = response.json()
@@ -248,8 +286,11 @@ class BinanceDemoClient:
 
     async def keepalive_user_data_listen_key(self, listen_key: str) -> None:
         self._require_credentials()
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.put(f"{self.base_url}/fapi/v1/listenKey", params={"listenKey": listen_key}, headers={"X-MBX-APIKEY": self.api_key})
+        client = await self._get_http_client()
+        response = await asyncio.wait_for(
+            client.put(f"{self.base_url}/fapi/v1/listenKey", params={"listenKey": listen_key}, headers={"X-MBX-APIKEY": self.api_key}),
+            timeout=10.0,
+        )
         if response.is_error:
             raise BinanceDemoError(f"Binance Demo listenKey keepalive failed ({response.status_code}).")
 
