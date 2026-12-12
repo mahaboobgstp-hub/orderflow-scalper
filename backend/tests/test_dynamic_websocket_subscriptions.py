@@ -59,14 +59,43 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.001)
             self.assertEqual(peak_active_slots, 4)
             self.assertEqual(feeder._bootstrap_in_use, 4)
-            self.assertGreater(
-                sum(1 for waiter in feeder._bootstrap_condition._waiters if not waiter.done()),
-                0,
-            )
+            self.assertGreater(len(feeder._bootstrap_waiters), 0)
         finally:
             release.set()
             await asyncio.gather(*tasks)
         self.assertEqual(feeder._bootstrap_in_use, 0)
+        self.assertEqual(len(feeder._bootstrap_waiters), 0)
+
+    async def test_bootstrap_admission_is_fifo_for_waiting_batches(self):
+        feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+        await feeder._acquire_bootstrap_slots(2)
+        order = []
+
+        async def waiter(label):
+            await feeder._acquire_bootstrap_slots(2)
+            order.append(label)
+            await feeder._release_bootstrap_slots(2)
+
+        first = asyncio.create_task(waiter("first"))
+        second = asyncio.create_task(waiter("second"))
+        try:
+            for _ in range(100):
+                if len(feeder._bootstrap_waiters) == 2:
+                    break
+                await asyncio.sleep(0.001)
+            self.assertEqual(len(feeder._bootstrap_waiters), 2)
+            await feeder._release_bootstrap_slots(2)
+            await asyncio.gather(first, second)
+        finally:
+            for task in (first, second):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+            if feeder._bootstrap_in_use:
+                await feeder._release_bootstrap_slots(feeder._bootstrap_in_use)
+        self.assertEqual(order, ["first", "second"])
+        self.assertEqual(feeder._bootstrap_in_use, 0)
+        self.assertEqual(len(feeder._bootstrap_waiters), 0)
 
     async def test_membership_delta_is_queued_without_restarting_group_task(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
