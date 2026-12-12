@@ -61,6 +61,17 @@ class BinanceDemoUserDataMonitor:
             except Exception:
                 logger.exception("Binance Demo private-stream disconnect handler failed")
 
+    async def _handle_event(self, event: dict):
+        if not isinstance(event, dict):
+            return
+        event_type = str(event.get("e") or "")
+        self.last_event = {"event": event_type, "event_time": event.get("E")}
+        logger.info("Binance Live private user-stream event received: event=%s event_time=%s", event_type or "UNKNOWN", event.get("E"))
+        if event_type in {"ORDER_TRADE_UPDATE", "ALGO_UPDATE"} and self.on_event is not None:
+            await self.on_event(event)
+        if event_type in {"ORDER_TRADE_UPDATE", "ACCOUNT_UPDATE", "ALGO_UPDATE"} and self.on_reconcile is not None:
+            await self.on_reconcile("LIVE_PRIVATE_" + event_type)
+
     async def run(self):
         while not self._stop.is_set():
             try:
@@ -124,8 +135,9 @@ class BinanceDemoUserDataMonitor:
 class BinanceLiveUserDataMonitor(BinanceDemoUserDataMonitor):
     """Independent Live private stream; disconnect handling remains reservation-scoped."""
 
-    def __init__(self, *, client, on_event=None, on_disconnect=None, reconnect_delay: float = 3.0):
+    def __init__(self, *, client, on_event=None, on_disconnect=None, on_reconcile=None, reconnect_delay: float = 3.0):
         import re
+        self.on_reconcile = on_reconcile
         self._live_stream_url_builder = lambda key: ("wss://fstream.binance.com/ws/" + str(key).strip() if re.fullmatch(r"[A-Za-z0-9_-]{20,256}", str(key or "").strip()) else (_ for _ in ()).throw(RuntimeError("Invalid Binance Live listenKey.")))
         super().__init__(client=client, on_event=on_event, on_disconnect=on_disconnect, reconnect_delay=reconnect_delay)
 
