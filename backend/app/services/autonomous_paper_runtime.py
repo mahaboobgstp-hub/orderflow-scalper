@@ -1,6 +1,6 @@
 """Operator-controlled nine-layer runtime for Binance Futures Demo execution."""
 from __future__ import annotations
-import asyncio, time, logging, math, uuid
+import asyncio, time, logging, math, uuid, copy
 from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
@@ -818,7 +818,7 @@ class AutonomousPaperRuntime:
                 and math.isfinite(float(t["received_timestamp_ms"]))
                 and window_start_ms <= float(t["received_timestamp_ms"]) <= cutoff_ms]
             snapshots[symbol] = {
-                "book": dict(book), "trades": trades,
+                "book": copy.deepcopy(book), "trades": copy.deepcopy(trades),
                 "provenance": {"scan_id": scan_id, "batch_id": scan_id,
                     "batch_cutoff_at_ms": cutoff_ms, "book_received_at_ms": int(received_ms),
                     "book_age_at_cutoff_ms": age_ms, "book_update_id": book.get("sequence"),
