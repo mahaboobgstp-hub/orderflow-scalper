@@ -384,7 +384,9 @@ async def activate_risk_kill_switch(x_control_token: str | None = Header(default
 
     demo_ledger = getattr(runtime, "demo_risk_ledger", None)
     if demo_ledger is None or getattr(runtime, "demo_risk_storage_ready", False) is not True:
-        raise HTTPException(status_code=503, detail="Verified PostgreSQL Demo risk storage is unavailable; halt was not changed.")
+        # Preserve fail-closed behavior when durable state cannot be checked.
+        engine.set_kill_switch(True, "OPERATOR_CONTROL_PANEL_PERSISTENT_HALT_STORAGE_UNAVAILABLE")
+        raise HTTPException(status_code=503, detail="Verified PostgreSQL Demo risk storage is unavailable; halt is active in memory but persistence could not be confirmed.")
     try:
         switch_status = demo_ledger.kill_switch_status() if callable(getattr(demo_ledger, "kill_switch_status", None)) else {"enabled": True}
         if switch_status.get("enabled", True) is False:
