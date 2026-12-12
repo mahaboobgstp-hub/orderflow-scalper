@@ -283,7 +283,7 @@ export default function App() {
       setNotice(result.protection_verified ? `Manual ${selectedLive?"Live":"Demo"} position opened and both Binance Algo protections independently verified.` : "Execution response received, but protection verification is not confirmed.");
       await refreshAll();
     } catch (error) {
-      setManualDemoResult({status:"FAILED_OR_BLOCKED",error:error?.message||"Manual Demo request failed"});
+      setManualDemoResult({status:"FAILED_OR_BLOCKED",error:error?.message||"Manual Binance request failed"});
       setNotice(error?.message||"Manual Demo request failed");
       await refreshAll();
     } finally { setManualDemoBusy(false); }
