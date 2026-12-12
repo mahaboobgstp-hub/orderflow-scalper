@@ -1,6 +1,4 @@
-"""Binance Futures Demo coin universe and scalping suitability scanner.
-Public Demo REST only; no live market host, private endpoint, or order route.
-"""
+"""Binance USD-M Futures coin universe and scalping suitability scanner."""
 from __future__ import annotations
 import asyncio
 import math
@@ -20,7 +18,22 @@ class CoinMarketScanner:
         max_24h_range_pct: float = 35.0,
         shortlist_for_activity: int | None = None,
         request_timeout: float = 8.0,
+        base_url: str = BASE_URL,
     ):
+        from urllib.parse import urlparse
+        parsed = urlparse(str(base_url or "").strip())
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in {"demo-fapi.binance.com", "fapi.binance.com"}
+            or parsed.port is not None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in {"", "/"}
+        ):
+            raise ValueError("Unsupported Binance USD-M Futures scanner endpoint.")
+        self.base_url = str(base_url).rstrip("/")
         self.min_quote_volume_usdt = min_quote_volume_usdt
         self.max_spread_pct = max_spread_pct
         self.min_24h_range_pct = min_24h_range_pct
@@ -35,7 +48,7 @@ class CoinMarketScanner:
         last_error = None
         for attempt in range(3):
             try:
-                response = await client.get(self.BASE_URL + path, params=params)
+                response = await client.get(self.base_url + path, params=params)
                 status = getattr(response, "status_code", 200)
                 if status == 429 or status >= 500:
                     response.raise_for_status()
@@ -175,8 +188,8 @@ class CoinMarketScanner:
         breadth_changes = [row["price_change_24h_pct"] for row in markets]
         btc = next((row for row in markets if row["symbol"] == "BTCUSDT"), None)
         return {
-            "scanner": "stage1_demo_universe_eligibility",
-            "exchange": "binance_usdm_demo",
+            "scanner": "stage1_binance_usdm_universe_eligibility",
+            "exchange": "binance_usdm",
             "refreshed_at_ms": int(time.time() * 1000),
             "universe_count": len(universe_symbols),
             "total_symbols_scanned": len(markets),
@@ -263,7 +276,7 @@ class CoinMarketScanner:
         breadth_changes = [value for value in breadth_changes if math.isfinite(value)]
         btc = next((row for row in markets if row["symbol"] == "BTCUSDT"), None)
         return {
-            "scanner": "stage2_market_eligibility", "exchange": "binance_usdm_demo",
+            "scanner": "stage2_market_eligibility", "exchange": "binance_usdm",
             "scanned_at_ms": int(time.time() * 1000), "universe_count": len(symbols),
             "total_symbols_scanned": len(markets), "candidate_count": len(candidates),
             "selected_count": len(candidates), "markets": candidates,
@@ -442,7 +455,7 @@ class CoinMarketScanner:
             result = {
                 "scanner": "phase4_coin_market_selection",
                 "market_breadth": market_breadth,
-                "exchange": "binance_usdm_demo",
+                "exchange": "binance_usdm",
                 "scanned_at_ms": int(time.time() * 1000),
                 "total_symbols_scanned": len(markets),
                 "candidate_count": len(candidates),
