@@ -936,7 +936,7 @@ async def execution_environments_status():
             "private_stream": monitor.status() if monitor is not None else {"connected": False, "mode": "BINANCE_FUTURES_LIVE"},
             "reconciliation": getattr(app.state, "live_risk_reconciliation", None),
             "execution_router_ready": bool(getattr(runtime, "live_execution_router_ready", False)),
-            "execution_armed": live_kill.get("active") is False,
+            "execution_armed": live_kill.get("active") is False and bool(getattr(app.state, "live_server_execution_enabled", False)) and bool(getattr(runtime, "live_execution_router_ready", False)) and (getattr(app.state, "live_risk_reconciliation", {}) or {}).get("complete") is True,
             "last_read_only_preflight": getattr(app.state, "live_read_only_preflight", None),
         },
     }
