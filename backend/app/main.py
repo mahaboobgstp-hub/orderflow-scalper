@@ -735,6 +735,7 @@ async def lifespan(app: FastAPI):
     runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot,live_execution_callback=execute_autonomous_live_candidate,live_account_provider=load_binance_live_runtime_risk_snapshot,live_risk_engine=app.state.live_risk_management_engine); app.state.autonomous_paper_runtime=runtime
     runtime.live_risk_ledger = app.state.live_risk_ledger
     runtime.live_risk_storage_ready = app.state.live_risk_storage_ready
+    runtime.live_schema_isolation_certified = bool(app.state.live_schema_isolation_certified_flag)
     runtime.live_risk_engine = app.state.live_risk_management_engine
     runtime.live_execution_server_enabled = app.state.live_server_execution_enabled
     runtime.live_risk_reconciliation = app.state.live_risk_reconciliation
@@ -742,6 +743,9 @@ async def lifespan(app: FastAPI):
     runtime.live_read_only_preflight = app.state.live_read_only_preflight
     async def verify_binance_environment_switch(target_environment: str):
         """Both accounts must be flat and have no active orders/reservations before switching."""
+        if str(target_environment or "").upper() == "BINANCE_FUTURES_LIVE" and not app.state.live_schema_isolation_certified_flag:
+            logger.warning("Environment switch blocked: Live schema isolation is not certified")
+            return False
         environments = [
             ("DEMO", app.state.demo_order_service, app.state.demo_risk_ledger, app.state.demo_risk_storage_ready),
             ("LIVE", app.state.live_order_service, app.state.live_risk_ledger, app.state.live_risk_storage_ready),
