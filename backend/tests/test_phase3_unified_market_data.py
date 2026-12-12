@@ -146,11 +146,16 @@ def test_binance_stream_subscription_resets_previous_readiness():
     stream._record_synchronized()
     assert stream._synchronized_event.is_set()
 
+    connection_count = stream.successful_connection_count
+    reconnect_count = stream.reconnect_count
     stream._record_subscription_success()
     assert stream.connected
     assert not stream.synchronized
     assert not stream._synchronized_event.is_set()
     assert stream.last_book_update_at is None
+    # A SUBSCRIBE acknowledgement does not represent a new WebSocket connection.
+    assert stream.successful_connection_count == connection_count
+    assert stream.reconnect_count == reconnect_count
 
 
 def test_bootstrap_batches_are_sorted_unique_and_bounded():
