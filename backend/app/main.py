@@ -1607,8 +1607,8 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
     # startup reconciliation gate. Keep the durable per-order reservation,
     # authoritative exchange outcome checks, risk sizing, and SL/TP verification
     # inside DemoOrderService; these protect this individual manual test.
-    if not storage_ready or storage_provider != expected_provider or risk_ledger is None or service is None:
-        raise HTTPException(status_code=423, detail=f"Verified isolated Binance {selected} PostgreSQL risk ledger and client are required.")
+    if not storage_ready or storage_provider != expected_provider or risk_ledger is None or service is None or risk_engine is None:
+        raise HTTPException(status_code=423, detail=f"Verified isolated Binance {selected} PostgreSQL risk ledger, risk engine and client are required.")
     config = operator_control_state.get("config", {})
     client = service.client
     if client.base_url != expected_base_url:
@@ -1674,6 +1674,8 @@ async def _manual_execution_for_environment(request: ManualDemoExecutionRequest,
         if not math.isfinite(rr) or rr < min_rr:
             raise HTTPException(status_code=422, detail=f"Risk/reward {rr:.3f} is below configured minimum {min_rr:.3f}.")
         max_leverage = min(5, max(1, int(config.get("max_leverage", 5)))) if is_live else 20  # Live starts with a 5x ceiling.
+        if is_live and int(request.leverage) > max_leverage:
+            raise HTTPException(status_code=422, detail=f"Live leverage is limited to {max_leverage}x during initial rollout.")
         requested_leverage = min(int(request.leverage), max_leverage, int(bracket.get("max_leverage", 1)))
         if requested_leverage < 1:
             raise HTTPException(status_code=422, detail="No valid leverage is available for this symbol/notional tier.")
