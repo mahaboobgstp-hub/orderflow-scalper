@@ -49,6 +49,41 @@ def test_stage1_discovers_and_filters_eligible_contracts_without_order_book_call
     assert result["refreshed_at_ms"] > 0
 
 
+def test_stage1_can_publish_zero_eligible_symbols_without_retaining_stale_feed_membership():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    class EmptyScanner:
+        async def discover_universe(self):
+            return {"symbols": [], "count": 0, "universe_count": 3, "markets": []}
+
+    class RecordingFeeder:
+        def __init__(self):
+            self.subscriptions = []
+
+        async def set_symbols(self, symbols):
+            self.subscriptions.append(list(symbols))
+
+    async def exercise():
+        feeder = RecordingFeeder()
+        runtime = AutonomousPaperRuntime(EmptyScanner(), None, {}, [], feeder=feeder)
+        runtime._feed_subscription_symbols = ("BTCUSDT", "ETHUSDT")
+        runtime._running = True
+        task = asyncio.create_task(runtime._stage_refresh_loop())
+        await asyncio.sleep(0.05)
+        runtime._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert feeder.subscriptions == [[]]
+        assert runtime._stage1_error is None
+        assert runtime._stage1_universe["symbols"] == []
+        assert runtime._stage2_snapshot["markets"] == []
+
+    run(exercise())
+
+
 def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
     from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
