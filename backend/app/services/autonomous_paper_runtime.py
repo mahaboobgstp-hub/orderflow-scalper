@@ -785,21 +785,21 @@ class AutonomousPaperRuntime:
         return {"ready": sorted(ready), "waiting": sorted(set(requested) - ready)}
 
     def _capture_cycle_evidence(self, symbols, scan_id, batch_started_at_ms):
-        """Freeze one timestamp-aligned snapshot per symbol within a shared batch.
+        """Freeze every symbol against one immutable, common batch cutoff.
 
-        Order-book history is not retained as a full replay log, so each symbol
-        gets its own cutoff at the instant its synchronized book is read. Trades
-        are bounded to that same symbol cutoff. All nine layers for that symbol
-        then consume this immutable snapshot under one batch ID.
+        The latest normalized book and bounded trade buffer are read per symbol,
+        but no per-symbol wall-clock is allowed to move the evidence boundary.
+        A book or trade received after the shared cutoff is excluded/rejected;
+        every accepted symbol and all nine decision layers therefore refer to
+        the same five-second batch timeline.
         """
-        batch_start_ms = int(batch_started_at_ms)
+        batch_cutoff_ms = int(batch_started_at_ms)
         trade_window_ms = max(1000, int(float(getattr(self, "config", {}).get("stage3_trade_window_seconds", 30)) * 1000))
         max_book_age_ms = max(1000, int(float(getattr(self, "config", {}).get("stage3_max_book_age_seconds", 10)) * 1000))
         snapshots, rejected = {}, {}
         for raw_symbol in symbols:
             symbol = str(raw_symbol).upper()
             book = self.market_data.get_book("binance", symbol) if self.market_data else None
-            symbol_cutoff_ms = int(time.time() * 1000)
             if not isinstance(book, dict):
                 rejected[symbol] = "BOOK_MISSING"
                 continue
@@ -810,34 +810,34 @@ class AutonomousPaperRuntime:
             if not isinstance(received_ms, (int, float)) or not math.isfinite(float(received_ms)):
                 rejected[symbol] = "BOOK_TIMESTAMP_MISSING"
                 continue
-            age_ms = symbol_cutoff_ms - int(received_ms)
+            age_ms = batch_cutoff_ms - int(received_ms)
             if age_ms < 0:
-                rejected[symbol] = "BOOK_TIMESTAMP_IN_FUTURE"
+                rejected[symbol] = "BOOK_TIMESTAMP_AFTER_BATCH_CUTOFF"
                 continue
             if age_ms > max_book_age_ms:
                 rejected[symbol] = "BOOK_EXCEEDS_BATCH_FRESHNESS_LIMIT"
                 continue
             recent = self.market_data.get_recent_trades("binance", symbol, 500) if self.market_data else []
-            window_start_ms = symbol_cutoff_ms - trade_window_ms
+            window_start_ms = batch_cutoff_ms - trade_window_ms
             trades = [dict(t) for t in recent if isinstance(t, dict)
                 and isinstance(t.get("received_timestamp_ms"), (int, float))
                 and math.isfinite(float(t["received_timestamp_ms"]))
-                and window_start_ms <= float(t["received_timestamp_ms"]) <= symbol_cutoff_ms]
+                and window_start_ms <= float(t["received_timestamp_ms"]) <= batch_cutoff_ms]
             snapshots[symbol] = {
                 "book": copy.deepcopy(book), "trades": copy.deepcopy(trades),
                 "provenance": {
                     "scan_id": scan_id, "batch_id": scan_id,
-                    "batch_started_at_ms": batch_start_ms,
-                    "symbol_cutoff_at_ms": symbol_cutoff_ms,
+                    "batch_started_at_ms": batch_cutoff_ms,
+                    "symbol_cutoff_at_ms": batch_cutoff_ms,
                     "book_received_at_ms": int(received_ms), "book_age_at_cutoff_ms": age_ms,
                     "book_update_id": book.get("sequence"),
                     "trade_window_start_ms": window_start_ms,
-                    "trade_window_end_ms": symbol_cutoff_ms,
-                    "trade_count": len(trades), "captured_at_ms": symbol_cutoff_ms,
-                    "snapshot_policy": "PER_SYMBOL_TIMESTAMP_ALIGNED_IMMUTABLE_SNAPSHOT",
+                    "trade_window_end_ms": batch_cutoff_ms,
+                    "trade_count": len(trades), "captured_at_ms": batch_cutoff_ms,
+                    "snapshot_policy": "COMMON_BATCH_CUTOFF_IMMUTABLE_SNAPSHOT",
                 },
             }
-        return {"snapshots": snapshots, "rejected": rejected, "captured_at_ms": int(time.time() * 1000)}
+        return {"snapshots": snapshots, "rejected": rejected, "captured_at_ms": batch_cutoff_ms}
 
     def _evaluate_symbol(self, market, broader_context, evidence_snapshot=None, demo_risk_snapshot=None):
         symbol = str(market.get("symbol", "")).upper()
