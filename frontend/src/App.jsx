@@ -59,6 +59,7 @@ export default function App() {
   const [liveActionResult, setLiveActionResult] = useState(null);
   const [liveActionBusy, setLiveActionBusy] = useState(false);
   const [control, setControl] = useState(null);
+  const selectedLive = control?.config?.execution_environment === "BINANCE_FUTURES_LIVE";
   const [events, setEvents] = useState([]);
   const [scanner, setScanner] = useState(null);
   const [imbalanceSymbol, setImbalanceSymbol] = useState("BTCUSDT");
@@ -243,6 +244,7 @@ export default function App() {
     } catch (e) { setNotice(e.message); }
     finally { setBusy(false); }
   }
+  useEffect(() => { setManualDemo(prev=>({...prev,confirm_demo_only:false,confirm_live:false})); },[selectedLive]);
   useEffect(() => {
     const symbol=String(manualDemo.symbol||"").trim().toUpperCase();
     const amount=Number(manualDemo.amount_usdt), leverage=Number(manualDemo.leverage);
@@ -392,7 +394,6 @@ export default function App() {
   const closed = history?.closed_trades || [];
   const totalPnl = Number(demoAccount?.realized_pnl || 0) + Number(demoAccount?.unrealized_pnl || 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
-  const selectedLive = control?.config?.execution_environment === "BINANCE_FUTURES_LIVE";
   const demoStreamRows = Object.values(marketObs?.primary_binance_demo_stream?.symbol_status || {});
   const isLiveFeed = demoStreamRows.some(x=>x.connected && x.synchronized && !x.stale && x.book_valid);
   const opportunities = scanner?.markets || scanner?.coins || scanner?.results || scanner?.data || [];
