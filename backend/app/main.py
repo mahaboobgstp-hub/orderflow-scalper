@@ -748,7 +748,19 @@ async def lifespan(app: FastAPI):
     runtime.live_risk_storage_ready=app.state.live_risk_storage_ready
     runtime.live_execution_server_enabled=app.state.live_server_execution_enabled
     runtime.live_risk_reconciliation=app.state.live_risk_reconciliation
-    runtime.live_execution_router_ready=False
+    # Structural router certification is separate from account health. The
+    # runtime readiness gate still independently requires the server flag,
+    # verified ledger, clear persistent halt, complete reconciliation and a
+    # currently connected private stream before any Live entry is permitted.
+    runtime.live_execution_router_ready = bool(
+        runtime.live_execution_callback is not None
+        and runtime.live_risk_engine is not None
+        and app.state.live_order_service is not None
+        and app.state.live_binance_client is not None
+        and app.state.live_risk_ledger is not None
+        and app.state.live_phase6_risk_engine is not None
+        and app.state.live_risk_storage_ready is True
+    )
 
     async def validate_binance_environment_switch(target_environment: str):
         """Both accounts must be exchange-flat and ledger-flat before changing destinations."""
