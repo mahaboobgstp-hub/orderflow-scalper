@@ -906,10 +906,10 @@ async def lifespan(app: FastAPI):
         cooldown_watchdog_task=asyncio.create_task(run_consecutive_loss_cooldown_watchdog())
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
-        # If Live was explicitly armed before a process restart, automatically recover
-        # its read-only account state, ledger and private stream. Any uncertainty
-        # persists a Live-only halt; the startup path never submits a new order.
-        app.state.live_startup_recovery = {"attempted": False, "complete": False, "reason": "LIVE_NOT_PREVIOUSLY_ARMED_OR_SCHEMA_OR_ROUTER_UNAVAILABLE"}
+        # Recover the Live account, ledger and private stream after restart whenever
+        # schema isolation is certified. Preserve any existing halt; this path never
+        # clears the kill switch or submits a new entry.
+        app.state.live_startup_recovery = {"attempted": False, "complete": False, "reason": "LIVE_SCHEMA_ROUTER_OR_LEDGER_UNAVAILABLE"}
         live_kill_state = {"active": True, "reason": "LIVE_KILL_SWITCH_STATUS_UNAVAILABLE"}
         if app.state.live_risk_ledger is not None and app.state.live_risk_storage_ready:
             try:
@@ -924,7 +924,7 @@ async def lifespan(app: FastAPI):
             and app.state.live_credentials_configured
             and app.state.live_order_service is not None
             and app.state.live_user_data_monitor is not None
-            and live_kill_state.get("active") is False
+            and live_kill_state.get("reason") != "LIVE_KILL_SWITCH_STATUS_UNAVAILABLE"
         ):
             app.state.live_startup_recovery = {"attempted":True,"complete":False,"reason":"RECOVERY_IN_PROGRESS"}
             try:
@@ -964,7 +964,7 @@ async def lifespan(app: FastAPI):
                     "available_balance_usdt":available,
                     "position_mode":"ONE_WAY","open_position_count":len(positions),
                     "open_positions":positions,"open_order_count":len(open_orders),
-                    "live_risk_ledger_ready":True,"live_kill_switch_active":False,
+                    "live_risk_ledger_ready":True,"live_kill_switch_active":bool(live_kill_state.get("active") is True),
                     "server_order_execution_enabled":bool(app.state.live_server_execution_enabled),
                     "execution_router_ready":True,"arm_eligible":False,
                     "orders_submitted":0,"orders_cancelled":0,
@@ -988,12 +988,17 @@ async def lifespan(app: FastAPI):
                     raise RuntimeError("LIVE_STARTUP_PRIVATE_STREAM_NOT_CONNECTED")
                 current_reconciliation = app.state.live_risk_reconciliation or {}
                 current_kill = app.state.live_risk_ledger.kill_switch_status()
-                if current_reconciliation.get("complete") is not True or current_kill.get("active") is not False:
-                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_RECOVERY_NOT_VERIFIED")
-                    raise RuntimeError("LIVE_STARTUP_RECOVERY_NOT_VERIFIED")
+                initial_kill_active = live_kill_state.get("active") is True
+                if current_reconciliation.get("complete") is not True:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_RECONCILIATION_INCOMPLETE")
+                    raise RuntimeError("LIVE_STARTUP_RECONCILIATION_INCOMPLETE")
+                if (current_kill.get("active") is True) != initial_kill_active:
+                    app.state.live_risk_ledger.set_kill_switch(True, "LIVE_STARTUP_KILL_SWITCH_STATE_CHANGED")
+                    raise RuntimeError("LIVE_STARTUP_KILL_SWITCH_STATE_CHANGED")
                 app.state.live_startup_recovery = {
                     "attempted":True,"complete":True,"reason":"RECOVERED",
                     "private_stream_connected":True,"reconciliation_complete":True,
+                    "kill_switch_active":initial_kill_active,
                     "open_position_count":len(positions),"open_order_count":len(open_orders),
                 }
                 logger.info("Binance Live startup recovery completed; prior explicit arm state preserved")
