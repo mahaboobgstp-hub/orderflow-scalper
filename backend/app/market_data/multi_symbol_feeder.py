@@ -40,6 +40,9 @@ class MultiSymbolOrderBookFeeder:
         self._group_stop_events: dict[int, asyncio.Event] = {}
         self._group_update_queues: dict[int, asyncio.Queue] = {}
         self._book_update_queue: asyncio.Queue = asyncio.Queue(maxsize=2048)
+        self._depth_queues: dict[str, asyncio.Queue] = {}
+        self._depth_queue_overflow_count = 0
+        self._last_depth_queue_overflow: dict[str, Any] | None = None
         self._subscription_command_count = 0
         self._subscription_ack_count = 0
         self._subscription_error_count = 0
@@ -183,12 +186,16 @@ class MultiSymbolOrderBookFeeder:
         """Await the next synchronized per-symbol book update."""
         return await self._book_update_queue.get()
 
-    @staticmethod
-    def _enqueue_depth_event(event_queue: asyncio.Queue, event: dict[str, Any], symbol: str) -> None:
+    def _enqueue_depth_event(self, event_queue: asyncio.Queue, event: dict[str, Any], symbol: str) -> None:
         """Enqueue without growing memory; overflow forces caller resynchronization."""
         try:
             event_queue.put_nowait(event)
         except asyncio.QueueFull as exc:
+            self._depth_queue_overflow_count += 1
+            self._last_depth_queue_overflow = {
+                "symbol": symbol, "queue_depth": event_queue.qsize(),
+                "queue_capacity": event_queue.maxsize, "occurred_at_ms": int(time.time() * 1000),
+            }
             raise RuntimeError(f"Depth event backlog exceeded for {symbol}; forcing safe resynchronization") from exc
 
     async def _run_group_forever(
@@ -210,6 +217,7 @@ class MultiSymbolOrderBookFeeder:
                 continue
             members = set(symbols)
             queues = {symbol: asyncio.Queue(maxsize=128) for symbol in symbols}
+            self._depth_queues.update(queues)
             consumers: dict[str, asyncio.Task] = {}
             consumer_failure = asyncio.Event()
             reader_task = None
@@ -369,6 +377,7 @@ class MultiSymbolOrderBookFeeder:
                                         await asyncio.gather(task, return_exceptions=True)
                                     stream = streams.pop(symbol, None)
                                     queues.pop(symbol, None)
+                                    self._depth_queues.pop(symbol, None)
                                     if stream:
                                         stream._record_disconnect("dynamic_unsubscribe")
                                         await stream.stop()
@@ -384,6 +393,7 @@ class MultiSymbolOrderBookFeeder:
                                     # after Binance acknowledges SUBSCRIBE below.
                                     streams[symbol] = stream
                                     queues[symbol] = asyncio.Queue(maxsize=128)
+                                    self._depth_queues[symbol] = queues[symbol]
                                     start_consumer(symbol)
                                 subscribed = sorted(symbol for symbol in additions if symbol in streams)
                                 params = []
@@ -440,6 +450,9 @@ class MultiSymbolOrderBookFeeder:
                 pending = [task for task in (reader_task, update_task, *consumers.values()) if task]
                 if pending:
                     await asyncio.gather(*pending, return_exceptions=True)
+                for symbol, queue in queues.items():
+                    if self._depth_queues.get(symbol) is queue:
+                        self._depth_queues.pop(symbol, None)
             if not stop_event.is_set():
                 await asyncio.sleep(2.0)
                 # A membership change may have arrived during reconnect backoff.
@@ -590,6 +603,14 @@ class MultiSymbolOrderBookFeeder:
         memory = self._process_memory_diagnostics()
         return {
             "process_memory": memory,
+            "depth_queue_diagnostics": {
+                "active_queue_count": len(self._depth_queues),
+                "total_depth": sum(queue.qsize() for queue in self._depth_queues.values()),
+                "total_capacity": sum(queue.maxsize for queue in self._depth_queues.values()),
+                "max_queue_depth": max((queue.qsize() for queue in self._depth_queues.values()), default=0),
+                "overflow_count": self._depth_queue_overflow_count,
+                "last_overflow": self._last_depth_queue_overflow,
+            },
             "book_storage": {
                 "active_symbol_count": len(selected_streams),
                 "bid_level_count": bid_levels,
