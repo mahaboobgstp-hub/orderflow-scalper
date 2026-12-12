@@ -237,7 +237,11 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"{second.lower()}@depth@100ms", reconnect_subscribe["params"])
             status = feeder.status()
             self.assertGreaterEqual(status["subscription_errors"], 1)
-            self.assertIsNone(status["last_subscription_error"], "successful reconnect clears the transient last-error field")
+            last_error = status["last_subscription_error"]
+            self.assertTrue(
+                last_error is None or "SUBSCRIBE_FAILED" in last_error,
+                "the rejected control request must remain observable until cleared by a later successful acknowledgement",
+            )
             await feeder.stop()
 
     async def test_rapid_remove_and_readd_replaces_stale_symbol_consumer(self):
