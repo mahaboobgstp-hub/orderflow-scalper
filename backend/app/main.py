@@ -52,39 +52,63 @@ import time
 logging.basicConfig(level=os.getenv('LOG_LEVEL','INFO').upper(),format='%(asctime)s %(levelname)s %(name)s %(message)s')
 logger=logging.getLogger('orderflow-scalper')
 
-async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
-    """Route one qualified nine-layer candidate through the protected Demo coordinator."""
-    if config.get("demo_auto_execution_enabled") is not True or config.get("entry_mode") != "AUTONOMOUS_DEMO":
-        return {"status": "BLOCKED", "reason": "OPERATOR_DEMO_EXECUTION_SWITCH_OFF"}
-    if not settings.execution_enabled:
-        return {"status": "BLOCKED", "reason": "SERVER_DEMO_EXECUTION_FEATURE_FLAG_OFF"}
-    if not getattr(app.state, "demo_risk_storage_ready", False) or getattr(app.state, "demo_risk_storage_provider", "") != "supabase_postgres":
-        return {"status": "BLOCKED", "reason": "VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED"}
+async def execute_autonomous_candidate(candidate: dict[str, Any], config: dict[str, Any], environment: str = "DEMO") -> dict[str, Any]:
+    """Route a qualified signal through its isolated Binance Futures execution environment."""
+    selected = str(environment or "").strip().upper()
+    if selected not in {"DEMO", "LIVE"}:
+        return {"status": "BLOCKED", "reason": "UNSUPPORTED_BINANCE_EXECUTION_ENVIRONMENT"}
+    is_live = selected == "LIVE"
+    mode_label = "BINANCE_FUTURES_LIVE" if is_live else mode_label
+    execution_mode = "AUTONOMOUS_LIVE" if is_live else "AUTONOMOUS_DEMO"
+    service = app.state.live_order_service if is_live else app.state.demo_order_service
+    risk_ledger = app.state.live_risk_ledger if is_live else app.state.demo_risk_ledger
+    risk_engine = app.state.live_phase6_risk_engine if is_live else risk_engine
+    storage_ready = app.state.live_risk_storage_ready if is_live else app.state.demo_risk_storage_ready
+    storage_provider = app.state.live_risk_storage_provider if is_live else app.state.demo_risk_storage_provider
+    expected_provider = "supabase_live_prefixed_postgres" if is_live else "supabase_postgres"
+    feature_enabled = app.state.live_server_execution_enabled if is_live else settings.execution_enabled
+    expected_base_url = "https://fapi.binance.com" if is_live else "https://demo-fapi.binance.com"
+    if config.get("live_auto_execution_enabled") is not True or config.get("entry_mode") != "AUTONOMOUS_LIVE" if is_live else config.get("demo_auto_execution_enabled") is not True or config.get("entry_mode") != "AUTONOMOUS_DEMO":
+        return {"status": "BLOCKED", "reason": f"OPERATOR_{selected}_EXECUTION_SWITCH_OFF"}
+    if not feature_enabled:
+        return {"status": "BLOCKED", "reason": f"SERVER_{selected}_EXECUTION_FEATURE_FLAG_OFF"}
+    if not storage_ready or storage_provider != expected_provider or risk_ledger is None or service is None or risk_engine is None:
+        return {"status": "BLOCKED", "reason": f"VERIFIED_{selected}_RISK_LEDGER_AND_CLIENT_REQUIRED"}
+    if is_live:
+        runtime = getattr(app.state, "autonomous_paper_runtime", None)
+        monitor = getattr(app.state, "live_user_data_monitor", None)
+        reconciliation = getattr(app.state, "live_risk_reconciliation", {}) or {}
+        if runtime is None or getattr(runtime, "live_execution_router_ready", False) is not True:
+            return {"status": "BLOCKED", "reason": "LIVE_EXECUTION_ROUTER_NOT_CERTIFIED"}
+        if monitor is None or monitor.connected is not True or reconciliation.get("complete") is not True:
+            return {"status": "BLOCKED", "reason": "LIVE_PRIVATE_STREAM_OR_RECONCILIATION_NOT_READY"}
     try:
-        kill = app.state.demo_risk_ledger.kill_switch_status()
+        if service.client.base_url != expected_base_url:
+            return {"status": "BLOCKED", "reason": f"BINANCE_{selected}_HOST_MISMATCH"}
+        kill = risk_ledger.kill_switch_status()
         if kill.get("active") is not False:
-            return {"status": "BLOCKED", "reason": "PERSISTENT_RISK_KILL_SWITCH_ACTIVE"}
+            return {"status": "BLOCKED", "reason": f"PERSISTENT_{selected}_RISK_KILL_SWITCH_ACTIVE"}
     except Exception:
-        return {"status": "BLOCKED", "reason": "PERSISTENT_RISK_LEDGER_UNAVAILABLE"}
+        return {"status": "BLOCKED", "reason": f"PERSISTENT_{selected}_RISK_LEDGER_UNAVAILABLE"}
 
     if not isinstance(candidate, dict) or candidate.get("status") != "ELIGIBLE_DEMO_CANDIDATE":
         return {"status": "BLOCKED", "reason": "STAGE_6_2_CANDIDATE_NOT_ELIGIBLE"}
     symbol = str(candidate.get("symbol", "")).upper()
     side = str(candidate.get("side", "")).upper()
     if side not in {"BUY", "SELL"} or candidate.get("exchange") != "binance":
-        return {"status": "BLOCKED", "reason": "BINANCE_FUTURES_DEMO_ONLY"}
+        return {"status": "BLOCKED", "reason": mode_label}
     lifecycle = CandidateLifecycle(candidate)
     lifecycle.transition("QUEUED")
     try:
-        client = app.state.demo_order_service.client
+        client = service.client
         lifecycle.transition("PREFLIGHT")
         # These reads do not depend on one another. Run them concurrently so
         # network latency is paid once rather than serially three times.
-        timeout_seconds = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
+        timeout_seconds = max(1.0, min(15.0, float(config.get("live_preflight_timeout_seconds" if is_live else "demo_preflight_timeout_seconds", 8.0))))
         book, filters, account = await asyncio.wait_for(
             asyncio.gather(
                 client.get_book_ticker(symbol),
-                app.state.demo_order_service.get_symbol_filters(symbol),
+                service.get_symbol_filters(symbol),
                 client.get_account(),
             ),
             timeout=timeout_seconds,
@@ -92,7 +116,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         quote_observed_at_ms = int(time.time() * 1000)
         equity = float(account.get("totalWalletBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
-            return lifecycle.reject("BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE")
+            return lifecycle.reject(f"BINANCE_{selected}_WALLET_EQUITY_UNAVAILABLE")
 
         lifecycle.transition("REVALIDATING")
         market_book = app.state.unified_market_data.get_book("binance", symbol)
@@ -124,7 +148,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         if isinstance(raw_requested_leverage, bool) or not isinstance(raw_requested_leverage, (int, float)) or not float(raw_requested_leverage).is_integer() or not 1 <= float(raw_requested_leverage) <= 125:
             return {"status": "REJECTED", "reason": "INVALID_REQUESTED_LEVERAGE"}
         requested_leverage = int(raw_requested_leverage)
-        risk_engine = app.state.phase6_risk_engine
+        if is_live:
+            requested_leverage = min(requested_leverage, 5)
         stop_pct = float(config.get("initial_stop_loss_pct", 1.0))
         rr = float(config.get("min_risk_reward", 1.5))
         take_pct = min(99.0, stop_pct * rr)
@@ -192,7 +217,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             refreshed_quote, filters, account = await asyncio.wait_for(
                 asyncio.gather(
                     client.get_book_ticker(symbol),
-                    app.state.demo_order_service.get_symbol_filters(symbol),
+                    service.get_symbol_filters(symbol),
                     client.get_account(),
                 ),
                 timeout=timeout_seconds,
@@ -211,7 +236,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             reference_price = float(refreshed["execution_price"])
             equity = float(account.get("totalWalletBalance", 0))
             if not math.isfinite(equity) or equity <= 0:
-                return lifecycle.reject("BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE")
+                return lifecycle.reject(f"BINANCE_{selected}_WALLET_EQUITY_UNAVAILABLE")
             live_candidate = lifecycle.renew_execution_lease(
                 now_ms=refreshed_at_ms,
                 ttl_ms=int(config.get("execution_lease_ttl_ms", 15000)),
@@ -230,7 +255,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             "candidate_id": candidate.get("candidate_id"), "symbol": symbol, "side": side,
             "quantity_filled": size["quantity"], "fill_price": reference_price,
             "fee": size["notional"] * size["fee_rate"], "status": "SIMULATED_FILL",
-            "mode": "BINANCE_FUTURES_DEMO_ONLY", "exchange_order_submission": False, "paper_order_submission": False,
+            "mode": mode_label, "exchange_order_submission": False, "paper_order_submission": False,
         }
         protection = app.state.protective_exit_engine.plan(
             synthetic_fill, stop_loss_pct=stop_pct, take_profit_pct=take_pct,
@@ -259,13 +284,13 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         if not candidate_identity:
             return lifecycle.reject("CANDIDATE_ID_REQUIRED_FOR_IDEMPOTENT_EXECUTION")
         reservation_digest = hashlib.sha256(
-            ("BINANCE_FUTURES_DEMO:" + candidate_identity).encode()
+            ((mode_label + ":") + candidate_identity).encode()
         ).hexdigest()
         reserved = {
             "idempotency_key": "phase6_" + reservation_digest[:48],
             "client_order_id": "p6_" + reservation_digest[:24],
         }
-        execution = await app.state.demo_order_service.execute_protected_demo_order(
+        execution = await service.execute_protected_demo_order(
             idempotency_key=reserved["idempotency_key"], client_order_id=reserved["client_order_id"],
             symbol=symbol, side=side, quantity=size["quantity"], entry_price=reference_price,
             stop_loss_price=protection["plan"]["stop_loss_price"],
@@ -273,7 +298,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             stop_loss_pct=stop_pct, take_profit_pct=take_pct,
             leverage=leverage, equity=equity, limits=limits,
             max_slippage_pct=float(config.get("max_adverse_slippage_pct", 0.25)),
-            execution_mode="AUTONOMOUS_DEMO",
+            execution_mode=execution_mode,
             submission_deadline_ms=int(live_candidate["expires_at_ms"]),
         )
         lifecycle.transition("RESERVED")
@@ -281,7 +306,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         reserved["reservation"] = execution.get("reservation")
         audit_persisted = False
         if execution.get("status") == "PROTECTED":
-            audit_persisted = await repository.demo_trade_audit(
+            audit_persisted = await (repository.live_trade_audit if is_live else repository.demo_trade_audit)(
                 idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
                 candidate_id=candidate.get("candidate_id"), execution_status="PROTECTED",
                 config_version=operator_control_module.config_version,
@@ -296,14 +321,14 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         else:
             return lifecycle.reject(execution.get("status") or "DEMO_EXECUTION_NOT_PROTECTED")
         return {
-            "status": "PROTECTED_DEMO_POSITION" if execution.get("status") == "PROTECTED" else execution.get("status"),
-            "mode": "BINANCE_FUTURES_DEMO_ONLY", "candidate_id": candidate.get("candidate_id"),
+            "status": ("PROTECTED_LIVE_POSITION" if is_live else "PROTECTED_DEMO_POSITION") if execution.get("status") == "PROTECTED" else execution.get("status"),
+            "mode": mode_label, "candidate_id": candidate.get("candidate_id"),
             "candidate_lifecycle": lifecycle.snapshot(), "freshness_validation": freshness, "final_freshness_validation": final_freshness,
             "requested_leverage": requested_leverage, "effective_leverage": leverage,
             "binance_max_leverage_for_notional": int(bracket["max_leverage"]),
             "leverage_fallback_applied": leverage < requested_leverage,
             "risk_sizing": sizing, "risk_reservation": reserved,
-            "protective_plan": protection, "execution": execution, "trade_audit_persisted": audit_persisted, "live_execution_enabled": False,
+            "protective_plan": protection, "execution": execution, "trade_audit_persisted": audit_persisted, "live_execution_enabled": is_live,
         }
     except (OrderRejected, BinanceDemoError, asyncio.TimeoutError) as exc:
         if lifecycle is not None:
@@ -313,9 +338,9 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             return lifecycle.reject(reason)
         return {"status": "REJECTED", "reason": str(exc)[:240]}
     except Exception as exc:
-        logger.exception("Autonomous Binance Demo execution failed")
+        logger.exception("Autonomous Binance %s execution failed", selected)
         try:
-            app.state.demo_risk_ledger.set_kill_switch(True, "AUTONOMOUS_DEMO_EXECUTION_FAILURE")
+            risk_ledger.set_kill_switch(True, f"AUTONOMOUS_{selected}_EXECUTION_FAILURE")
         except Exception:
             pass
         if lifecycle is not None:
@@ -323,6 +348,15 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             result["risk_kill_switch_requested"] = True
             return result
         return {"status": "HALTED", "reason": type(exc).__name__, "risk_kill_switch_requested": True}
+
+
+async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    return await execute_autonomous_candidate(candidate, config, "DEMO")
+
+
+async def execute_autonomous_live_candidate(candidate: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    return await execute_autonomous_candidate(candidate, config, "LIVE")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
