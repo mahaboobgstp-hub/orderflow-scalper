@@ -762,7 +762,7 @@ async def lifespan(app: FastAPI):
     if operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE":
         if runtime.live_execution_router_ready is True:
             try:
-                await runtime.switch_market_data_environment("BINANCE_FUTURES_LIVE")
+                await runtime.restore_market_data_environment("BINANCE_FUTURES_LIVE")
             except RuntimeError:
                 logger.exception("Persisted Live environment could not be restored safely; falling back to Demo")
                 operator_control_state["config"].update({"execution_environment":"BINANCE_FUTURES_DEMO","entry_mode":"AUTONOMOUS_DEMO","live_auto_execution_enabled":False})
