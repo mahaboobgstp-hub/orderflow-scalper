@@ -192,7 +192,13 @@ async def engine_command(request: EngineCommandRequest, x_control_token: str | N
             runtime.resume()
             state["engine_state"] = "RUNNING"
         elif command == "EMERGENCY_HALT":
-            if runtime._selected_execution_is_live():
+            selected_environment_check = getattr(runtime, "_selected_execution_is_live", None)
+            selected_live = (
+                bool(selected_environment_check())
+                if callable(selected_environment_check)
+                else state.get("mode") == "BINANCE_FUTURES_LIVE"
+            )
+            if selected_live:
                 live_ledger = getattr(runtime, "live_risk_ledger", None)
                 if live_ledger is None or getattr(runtime, "live_schema_isolation_certified", False) is not True:
                     raise RuntimeError("LIVE_PERSISTENT_KILL_SWITCH_UNAVAILABLE_OR_SCHEMA_UNCERTIFIED")
