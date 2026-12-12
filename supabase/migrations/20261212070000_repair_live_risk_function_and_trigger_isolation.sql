@@ -82,7 +82,7 @@ begin
     where n.nspname='public'
       and c.relname like 'live_execution_risk_%'
       and not t.tgisinternal
-      and pg_get_triggerdef(t.oid) ~ 'EXECUTE FUNCTION[[:space:]]+(public\\.)?execution_risk_'
+      and pg_get_triggerdef(t.oid) ~ 'EXECUTE FUNCTION[[:space:]]+(public\.)?execution_risk_'
   ) then
     raise exception 'LIVE_RISK_TRIGGER_FUNCTION_ISOLATION_FAILED';
   end if;
