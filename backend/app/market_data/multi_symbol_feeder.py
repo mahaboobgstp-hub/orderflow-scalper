@@ -227,7 +227,10 @@ class MultiSymbolOrderBookFeeder:
             # four-slot snapshot semaphore limits REST pressure. Every wave still
             # waits for sequence-verified books before the next wave is admitted.
             bootstrap_batch_size = 2
-            symbols = all_symbols[:bootstrap_batch_size]
+            # Keep reconnect bootstrap deterministic: the first symbol is
+            # established by the URL, and all later members—including those
+            # restored after a reconnect—must use acknowledged SUBSCRIBE waves.
+            symbols = all_symbols[:1]
             streams = {symbol: self.streams[symbol] for symbol in symbols}
             members = set(symbols)
             queues = {symbol: asyncio.Queue(maxsize=128) for symbol in symbols}
