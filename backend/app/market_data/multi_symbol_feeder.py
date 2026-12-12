@@ -210,11 +210,16 @@ class MultiSymbolOrderBookFeeder:
             symbols = list(self._group_symbols.get(group_id, symbols))
             if not symbols:
                 return
-            streams = {symbol: self.streams[symbol] for symbol in symbols if symbol in self.streams}
-            symbols = sorted(streams)
-            if not symbols:
+            all_symbols = sorted(symbol for symbol in symbols if symbol in self.streams)
+            if not all_symbols:
                 await asyncio.sleep(0.05)
                 continue
+            # Bootstrap only a small first batch on the URL. Remaining symbols
+            # are subscribed in acknowledged batches after each batch has
+            # sequence-verified REST/WebSocket readiness.
+            bootstrap_batch_size = 8
+            symbols = all_symbols[:bootstrap_batch_size]
+            streams = {symbol: self.streams[symbol] for symbol in symbols}
             members = set(symbols)
             queues = {symbol: asyncio.Queue(maxsize=128) for symbol in symbols}
             self._depth_queues.update(queues)
@@ -384,35 +389,47 @@ class MultiSymbolOrderBookFeeder:
                                 members.difference_update(removals)
 
                             if additions:
-                                for symbol in additions:
-                                    stream = self.streams.get(symbol)
-                                    if stream is None:
-                                        continue
-                                    # Buffer events and prepare the per-symbol snapshot
-                                    # consumer first. Connection readiness is recorded only
-                                    # after Binance acknowledges SUBSCRIBE below.
-                                    streams[symbol] = stream
-                                    queues[symbol] = asyncio.Queue(maxsize=128)
-                                    self._depth_queues[symbol] = queues[symbol]
-                                    start_consumer(symbol)
-                                subscribed = sorted(symbol for symbol in additions if symbol in streams)
-                                params = []
-                                for symbol in subscribed:
-                                    lower = symbol.lower()
-                                    params.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
-                                if params:
-                                    await send_control("SUBSCRIBE", params, request_id)
-                                    request_id += 1
+                                # Bound the number of symbols entering snapshot
+                                # synchronization simultaneously. Wait for a valid
+                                # sequence bridge before admitting the next batch.
+                                for offset in range(0, len(additions), bootstrap_batch_size):
+                                    batch = additions[offset:offset + bootstrap_batch_size]
+                                    subscribed = []
+                                    for symbol in batch:
+                                        stream = self.streams.get(symbol)
+                                        if stream is None:
+                                            continue
+                                        streams[symbol] = stream
+                                        queues[symbol] = asyncio.Queue(maxsize=128)
+                                        self._depth_queues[symbol] = queues[symbol]
+                                        subscribed.append(symbol)
+                                    params = []
                                     for symbol in subscribed:
-                                        streams[symbol]._record_subscription_success()
-                                        # If the first bridge raced ahead of the
-                                        # acknowledgement, publish the now-authorized
-                                        # synchronized snapshot exactly at readiness.
-                                        streams[symbol]._emit_book_snapshot()
-                                members.update(symbol for symbol in additions if symbol in streams)
+                                        lower = symbol.lower()
+                                        params.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
+                                    if params:
+                                        await send_control("SUBSCRIBE", params, request_id)
+                                        request_id += 1
+                                        for symbol in subscribed:
+                                            streams[symbol]._record_subscription_success()
+                                            start_consumer(symbol)
+                                            streams[symbol]._emit_book_snapshot()
+                                        members.update(subscribed)
+                                        await asyncio.gather(*(
+                                            streams[symbol].wait_until_synchronized(timeout=60.0)
+                                            for symbol in subscribed
+                                        ))
+                                        logger.info(
+                                            "BINANCE_DEMO_BOOTSTRAP_BATCH_READY group=%s ready=%s group_ready=%s group_total=%s",
+                                            group_id, len(subscribed), len(members), len(self._group_symbols.get(group_id, [])),
+                                        )
 
                     reader_task = asyncio.create_task(dispatch_events())
                     update_task = asyncio.create_task(apply_membership_updates())
+                    if len(all_symbols) > len(members):
+                        # Kick off the staged initial bootstrap; the update worker
+                        # owns all SUBSCRIBE acknowledgements and queue lifecycle.
+                        await update_queue.put(list(self._group_symbols.get(group_id, all_symbols)))
                     failure_waiter = asyncio.create_task(consumer_failure.wait())
                     try:
                         done, _ = await asyncio.wait(
