@@ -33,5 +33,5 @@ async def test_get_all_open_orders_fails_closed_on_malformed_algo_response(monke
         return [] if endpoint.endswith("/openOrders") else {"unexpected": "object"}
 
     monkeypatch.setattr(client, "_signed_request", fake_signed_request)
-    with pytest.raises(BinanceDemoError, match="all-symbol response shape"):
+    with pytest.raises(BinanceDemoError, match="Unexpected account open-orders response shape"):
         await client.get_all_open_orders()
