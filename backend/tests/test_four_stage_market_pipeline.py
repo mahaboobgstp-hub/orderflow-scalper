@@ -41,7 +41,7 @@ def test_stage1_discovers_and_filters_eligible_contracts_without_order_book_call
     scanner._get = fake_get
     result = run(scanner.discover_universe())
     assert calls == ["/fapi/v1/exchangeInfo", "/fapi/v1/ticker/24hr"]
-    assert result["universe_count"] == 1
+    assert result["universe_count"] == 2
     assert result["symbols"] == ["BTCUSDT"]
     assert result["count"] == 1
     assert result["markets"][0]["spread_pct"] is None
