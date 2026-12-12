@@ -1025,6 +1025,8 @@ async def arm_binance_live_execution(request: LiveArmRequest, x_control_token: s
     control_auth(x_control_token)
     if request.confirm_live is not True:
         raise HTTPException(status_code=422, detail="Explicit real-money Binance Live arming confirmation is required.")
+    if operator_control_state["config"].get("execution_environment") != "BINANCE_FUTURES_LIVE":
+        raise HTTPException(status_code=423, detail="Select the certified Binance Live environment before arming.")
     runtime = getattr(app.state, "autonomous_paper_runtime", None)
     ledger = getattr(app.state, "live_risk_ledger", None)
     service = getattr(app.state, "live_order_service", None)
@@ -1049,6 +1051,8 @@ async def arm_binance_live_execution(request: LiveArmRequest, x_control_token: s
             timeout=10.0,
         )
         wallet = float(account.get("totalWalletBalance", 0))
+        if account.get("canTrade") is not True:
+            raise HTTPException(status_code=423, detail="Binance Live account does not report Futures trading permission.")
         if not math.isfinite(wallet) or wallet <= 0:
             raise HTTPException(status_code=423, detail="Live Futures wallet equity is unavailable.")
         if mode.get("dualSidePosition") is not False:
