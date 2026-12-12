@@ -255,8 +255,16 @@ class MultiSymbolOrderBookFeeder:
                 # socket. Otherwise groups waiting for a snapshot slot still receive
                 # depth events and can overflow their per-symbol queues.
                 initial_bootstrap_slots = 0
+                logger.info(
+                    "BINANCE_DEMO_BOOTSTRAP_SLOT_WAIT group=%s phase=initial available=%s",
+                    group_id, self.bootstrap_semaphore._value,
+                )
                 await self.bootstrap_semaphore.acquire()
                 initial_bootstrap_slots = 1
+                logger.info(
+                    "BINANCE_DEMO_BOOTSTRAP_SLOT_GRANTED group=%s phase=initial available=%s",
+                    group_id, self.bootstrap_semaphore._value,
+                )
                 async with self.connection_semaphore:
                     websocket_connection = await websockets.connect(
                         stream_url, ping_interval=20, ping_timeout=20,
@@ -426,8 +434,16 @@ class MultiSymbolOrderBookFeeder:
                                             stream = self.streams.get(symbol)
                                             if stream is None:
                                                 continue
+                                            logger.info(
+                                                "BINANCE_DEMO_BOOTSTRAP_SLOT_WAIT group=%s phase=dynamic symbol=%s available=%s",
+                                                group_id, symbol, self.bootstrap_semaphore._value,
+                                            )
                                             await self.bootstrap_semaphore.acquire()
                                             admitted_slots += 1
+                                            logger.info(
+                                                "BINANCE_DEMO_BOOTSTRAP_SLOT_GRANTED group=%s phase=dynamic symbol=%s available=%s",
+                                                group_id, symbol, self.bootstrap_semaphore._value,
+                                            )
                                             streams[symbol] = stream
                                             queues[symbol] = asyncio.Queue(maxsize=128)
                                             self._depth_queues[symbol] = queues[symbol]
@@ -471,6 +487,10 @@ class MultiSymbolOrderBookFeeder:
                         for _ in range(initial_bootstrap_slots):
                             self.bootstrap_semaphore.release()
                         initial_bootstrap_slots = 0
+                        logger.info(
+                            "BINANCE_DEMO_BOOTSTRAP_SLOT_RELEASED group=%s phase=initial available=%s",
+                            group_id, self.bootstrap_semaphore._value,
+                        )
                     logger.info(
                         "BINANCE_DEMO_BOOTSTRAP_INITIAL_READY group=%s ready=%s group_total=%s",
                         group_id, len(symbols), len(all_symbols),
@@ -715,6 +735,14 @@ class MultiSymbolOrderBookFeeder:
             "observed_at_ms": int(now * 1000),
             "max_symbols": self.max_symbols,
             "max_concurrent_handshakes": self.max_concurrent_handshakes,
+            "bootstrap_admission": {
+                "capacity": 4,
+                "available_slots": self.bootstrap_semaphore._value,
+                "waiting_groups_or_symbols": sum(
+                    1 for waiter in (self.bootstrap_semaphore._waiters or ())
+                    if not waiter.done()
+                ),
+            },
             "subscription_architecture": "BINANCE_COMBINED_STREAMS_DYNAMIC_SUBSCRIBE_UNSUBSCRIBE",
             "subscription_commands": self._subscription_command_count,
             "subscription_acknowledgements": self._subscription_ack_count,
