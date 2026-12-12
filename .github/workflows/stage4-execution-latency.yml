@@ -1,5 +1,9 @@
 name: Stage 4 Execution Latency Regression
 on:
+  push:
+    branches:
+      - stage4-latency-ci
+      - redesign-four-stage-market-pipeline
   pull_request:
     paths:
       - "backend/app/execution/binance_demo_client.py"
