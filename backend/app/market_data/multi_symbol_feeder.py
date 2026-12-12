@@ -217,7 +217,7 @@ class MultiSymbolOrderBookFeeder:
             # Bootstrap only a small first batch on the URL. Remaining symbols
             # are subscribed in acknowledged batches after each batch has
             # sequence-verified REST/WebSocket readiness.
-            bootstrap_batch_size = 8
+            bootstrap_batch_size = 1
             symbols = all_symbols[:bootstrap_batch_size]
             streams = {symbol: self.streams[symbol] for symbol in symbols}
             members = set(symbols)
@@ -618,8 +618,27 @@ class MultiSymbolOrderBookFeeder:
         bid_levels = sum(len(stream.bids) for stream in selected_streams.values())
         ask_levels = sum(len(stream.asks) for stream in selected_streams.values())
         memory = self._process_memory_diagnostics()
+        synchronized_symbols = sum(
+            1 for stream in selected_streams.values()
+            if stream.connected and stream.synchronized and stream.last_update_id is not None
+        )
+        fresh_symbols = sum(
+            1 for stream in selected_streams.values()
+            if stream.connected and stream.synchronized
+            and stream.last_book_update_at is not None
+            and now - stream.last_book_update_at <= stream.stale_after_seconds
+        )
         return {
             "process_memory": memory,
+            "bootstrap_readiness": {
+                "requested_symbols": len(selected_streams),
+                "synchronized_symbols": synchronized_symbols,
+                "fresh_symbols": fresh_symbols,
+                "pending_or_unready_symbols": max(0, len(selected_streams) - synchronized_symbols),
+                "all_symbols_synchronized": bool(selected_streams) and synchronized_symbols == len(selected_streams),
+                "all_symbols_fresh": bool(selected_streams) and fresh_symbols == len(selected_streams),
+                "batch_size_per_group": 1,
+            },
             "depth_queue_diagnostics": {
                 "active_queue_count": len(self._depth_queues),
                 "total_depth": sum(queue.qsize() for queue in self._depth_queues.values()),
