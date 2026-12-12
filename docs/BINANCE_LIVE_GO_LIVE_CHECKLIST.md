@@ -94,6 +94,8 @@ All default to false. Do not use the flags as substitutes for the evidence descr
 - [ ] Verify scanner-to-signal-to-risk-to-order routing uses the shared strategy engine and isolated Live risk engine.
 - [ ] Verify every fill receives independently verified SL/TP protection.
 - [ ] Verify disconnects, incomplete reconciliation, exposure breaches and restart uncertainty persist a Live-only halt.
+- [ ] Verify at least 10 consecutive full-universe scan cycles have stable duration, no progressive slowdown or growing queue backlog, and complete within the configured scan interval or an explicitly approved target.
+- [ ] Confirm the always-on Render instance has sustained CPU and memory headroom under the full 526+ symbol workload; do not certify Live on the current 512 MiB Free instance.
 - [ ] Review the first session's ledger, exchange orders, fills, realized/unrealized P&L and reconciliation evidence before increasing exposure.
 
 ## Non-negotiable boundaries
