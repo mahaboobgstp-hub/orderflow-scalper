@@ -636,7 +636,66 @@ async def lifespan(app: FastAPI):
             "fee_rate":0.0004,"observed_at_ms":int(time.time()*1000),
         }
 
-    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot); app.state.autonomous_paper_runtime=runtime
+    async def load_binance_live_runtime_risk_snapshot():
+        """Read Live account, positions and only the Live-prefixed durable ledger."""
+        if not app.state.live_risk_storage_ready or app.state.live_risk_storage_provider != "supabase_live_prefixed_postgres":
+            raise RuntimeError("VERIFIED_BINANCE_LIVE_RISK_LEDGER_REQUIRED")
+        if app.state.live_order_service is None:
+            raise RuntimeError("BINANCE_LIVE_CREDENTIALS_UNAVAILABLE")
+        client = app.state.live_order_service.client
+        account = await client.get_account()
+        exchange_positions = await client.get_position_risk()
+        ledger_state = await asyncio.to_thread(app.state.live_risk_ledger.status)
+        reservations = ledger_state.get("reservations", []) if isinstance(ledger_state, dict) else []
+        closed_rows = ledger_state.get("closed_trades", []) if isinstance(ledger_state, dict) else []
+        closed_rows = sorted((row for row in closed_rows if isinstance(row, dict)), key=lambda row: int(row.get("closed_ms") or 0))
+        active_by_symbol = {}
+        for row in reservations:
+            if isinstance(row, dict):
+                active_by_symbol.setdefault(str(row.get("symbol", "")).upper(), []).append(row)
+        positions = {}
+        for row in exchange_positions:
+            if not isinstance(row, dict):
+                continue
+            symbol = str(row.get("symbol", "")).upper()
+            try:
+                amount = float(row.get("positionAmt", 0))
+                entry = float(row.get("entryPrice", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(amount) or abs(amount) <= 1e-12:
+                continue
+            rows_for_symbol = active_by_symbol.get(symbol, [])
+            reservation = next((item for item in reversed(rows_for_symbol) if str(item.get("status", "")).upper() in {"OPEN", "PARTIAL"}), None)
+            try:
+                stop = float(reservation.get("stop_loss_price", 0)) if reservation else 0.0
+            except (TypeError, ValueError, OverflowError):
+                stop = 0.0
+            positions[symbol] = {
+                "entry_price": entry, "stop_loss_price": stop, "quantity": abs(amount),
+                "side": "long" if amount > 0 else "short",
+            }
+        closed_trades = []
+        orders = []
+        for row in closed_rows:
+            if isinstance(row, dict):
+                closed_trades.append({"net_pnl": row.get("net_pnl"), "closed_at_ms": row.get("closed_ms")})
+                orders.append({"status": "FILLED", "created_at_ms": row.get("closed_ms"), "symbol": str(row.get("symbol", "")).upper()})
+        for row in reservations:
+            if isinstance(row, dict):
+                orders.append({"status": str(row.get("status", "")).upper(), "created_at_ms": row.get("created_ms"), "symbol": str(row.get("symbol", "")).upper(), "side": str(row.get("side", "")).upper()})
+        wallet = float(account.get("totalWalletBalance", 0))
+        margin = float(account.get("totalMarginBalance", wallet))
+        equity = margin if math.isfinite(margin) and margin > 0 else wallet
+        if not math.isfinite(equity) or equity <= 0 or not math.isfinite(wallet) or wallet <= 0:
+            raise RuntimeError("BINANCE_LIVE_EQUITY_UNAVAILABLE")
+        return {
+            "account_equity": equity, "risk_limit_basis_equity": wallet,
+            "positions": positions, "closed_trades": closed_trades, "orders": orders,
+            "fee_rate": 0.0004, "observed_at_ms": int(time.time() * 1000),
+        }
+
+    runtime=AutonomousPaperRuntime(app.state.coin_scanner,app.state.paper_trading_engine,operator_control_state["config"],operator_control_state["watchlist"],market_data=app.state.unified_market_data,feeder=app.state.multi_symbol_feeder,imbalance=app.state.imbalance_detector,absorption=app.state.absorption_detector,zones=app.state.liquidity_zone_detector,trade_flow=app.state.trade_flow_momentum_detector,risk_engine=app.state.risk_management_engine,decision_engine=decision_engine,repository=repository,validation_session=validation_session,demo_execution_callback=execute_autonomous_demo_candidate,demo_account_provider=load_binance_demo_runtime_risk_snapshot,live_execution_callback=execute_autonomous_live_candidate,live_account_provider=load_binance_live_runtime_risk_snapshot,live_risk_engine=app.state.live_risk_management_engine); app.state.autonomous_paper_runtime=runtime
     runtime.live_risk_ledger = app.state.live_risk_ledger
     runtime.live_risk_storage_ready = app.state.live_risk_storage_ready
     runtime.live_risk_engine = app.state.live_risk_management_engine
