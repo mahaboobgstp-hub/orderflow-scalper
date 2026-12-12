@@ -50,6 +50,13 @@ async def load_persisted_config():
             merged[nested_key] = {**defaults, **saved}
         state["config"].clear()
         state["config"].update(merged)
+        # Stage 2 eligibility thresholds are fixed to the agreed operating values.
+        # Migrate legacy persisted 10M volume defaults to the required 5M minimum.
+        state["config"]["min_24h_volume_usd"] = 5_000_000
+        state["config"].setdefault("max_spread_pct", 0.12)
+        state["config"].setdefault("min_24h_range_pct", 1.0)
+        state["config"].setdefault("max_24h_range_pct", 35.0)
+        state["config"].setdefault("min_suitability_score", 70)
         # Migrate legacy saved Paper/Manual modes to the sole supported mode.
         state["config"]["entry_mode"] = "AUTONOMOUS_DEMO"
         state["config"]["exchange_enabled"] = {**state["config"].get("exchange_enabled", {}), "binance": True, "bybit": False, "delta": False}
@@ -97,7 +104,11 @@ state: dict[str, Any] = {
         "demo_auto_execution_enabled": False,
         "min_opportunity_score": 70,
         "min_liquidity_usd": 50000,
-        "min_24h_volume_usd": 10000000,
+        "min_24h_volume_usd": 5000000,
+        "max_spread_pct": 0.12,
+        "min_24h_range_pct": 1.0,
+        "max_24h_range_pct": 35.0,
+        "min_suitability_score": 70,
         "scanner_interval_seconds": 30,
         "run_duration_seconds": 604800,
         "max_watchlist_symbols": 30,
