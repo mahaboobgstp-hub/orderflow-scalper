@@ -978,7 +978,7 @@ async def lifespan(app: FastAPI):
                     "private_stream_connected":bool(app.state.live_user_data_monitor and app.state.live_user_data_monitor.connected),
                 }
                 logger.exception("Binance Live startup recovery failed closed")
-        await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':operator_control_state['config'].get('execution_environment','BINANCE_FUTURES_DEMO'),'live_execution_armed':bool(app.state.live_server_execution_enabled and runtime.live_execution_router_ready and (app.state.live_risk_reconciliation or {}).get('complete') is True and app.state.live_user_data_monitor is not None and app.state.live_user_data_monitor.connected and (app.state.live_read_only_preflight or {}).get('read_only_preflight_passed') is True and app.state.live_risk_ledger is not None and app.state.live_risk_ledger.kill_switch_status().get('active') is False)})
+        await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':operator_control_state['config'].get('execution_environment','BINANCE_FUTURES_DEMO'),'live_startup_recovery_complete':bool((app.state.live_startup_recovery or {}).get('complete'))})
         yield
     except Exception as exc:
         app.state.monitoring_service.record('ERROR','startup_or_runtime_error',{'error_type':type(exc).__name__})
@@ -1221,7 +1221,7 @@ async def execution_environments_status():
             "private_stream": monitor.status() if monitor is not None else {"connected": False, "mode": "BINANCE_FUTURES_LIVE"},
             "reconciliation": getattr(app.state, "live_risk_reconciliation", None),
             "execution_router_ready": bool(getattr(runtime, "live_execution_router_ready", False)),
-            "execution_armed": live_kill.get("active") is False and bool(getattr(app.state, "live_server_execution_enabled", False)) and bool(getattr(runtime, "live_execution_router_ready", False)) and (getattr(app.state, "live_risk_reconciliation", {}) or {}).get("complete") is True and bool(monitor and monitor.connected) and (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is True,
+            "execution_armed": operator_control_state["config"].get("execution_environment") == "BINANCE_FUTURES_LIVE" and live_kill.get("active") is False and bool(getattr(app.state, "live_server_execution_enabled", False)) and bool(getattr(runtime, "live_execution_router_ready", False)) and (getattr(app.state, "live_risk_reconciliation", {}) or {}).get("complete") is True and bool(monitor and monitor.connected) and (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is True,
             "last_read_only_preflight": getattr(app.state, "live_read_only_preflight", None),
         "startup_recovery": getattr(app.state, "live_startup_recovery", {"attempted":False,"complete":False,"reason":"NOT_AVAILABLE"}),
         },
