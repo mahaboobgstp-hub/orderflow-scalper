@@ -156,6 +156,8 @@ class AutonomousPaperRuntime:
             blockers.append("OPERATOR_LIVE_EXECUTION_SWITCH_OFF")
         if self.config.get("exchange_enabled", {}).get("binance", True) is not True:
             blockers.append("BINANCE_LIVE_MARKET_FEED_DISABLED")
+        if getattr(self, "live_schema_isolation_certified", False) is not True:
+            blockers.append("LIVE_SCHEMA_ISOLATION_NOT_CERTIFIED")
         if self.live_execution_server_enabled is not True:
             blockers.append("SERVER_LIVE_EXECUTION_FEATURE_FLAG_OFF")
         if self.live_execution_callback is None:
@@ -179,6 +181,8 @@ class AutonomousPaperRuntime:
         preflight=getattr(self,"live_read_only_preflight",None) or {}
         if preflight.get("read_only_preflight_passed") is not True:
             blockers.append("BINANCE_LIVE_READ_ONLY_PREFLIGHT_NOT_PASSED")
+        if preflight.get("position_mode") != "ONE_WAY":
+            blockers.append("BINANCE_LIVE_ONE_WAY_POSITION_MODE_REQUIRED")
         stream=getattr(self,"live_user_stream_monitor",None)
         if stream is None or getattr(stream,"connected",False) is not True:
             blockers.append("BINANCE_LIVE_PRIVATE_STREAM_DISCONNECTED")
