@@ -1339,8 +1339,11 @@ async def connect_binance_live_private_stream(confirm_live: bool = Query(default
         raise HTTPException(status_code=423, detail="Live database trigger/function isolation is not certified. Apply and independently audit the corrective Live migration before reconciliation or private-stream connection.")
     if operator_control_state["config"].get("execution_environment") != "BINANCE_FUTURES_LIVE":
         raise HTTPException(status_code=423, detail="Select the certified Binance Live environment before connecting its private stream.")
-    if (getattr(app.state, "live_read_only_preflight", None) or {}).get("read_only_preflight_passed") is not True:
+    live_preflight = getattr(app.state, "live_read_only_preflight", None) or {}
+    if live_preflight.get("read_only_preflight_passed") is not True:
         raise HTTPException(status_code=423, detail="Run and pass the read-only Live account preflight first.")
+    if live_preflight.get("position_mode") != "ONE_WAY":
+        raise HTTPException(status_code=423, detail="Binance Live must be in one-way position mode before private-stream reconciliation.")
     service = getattr(app.state, "live_order_service", None)
     ledger = getattr(app.state, "live_risk_ledger", None)
     monitor = getattr(app.state, "live_user_data_monitor", None)
