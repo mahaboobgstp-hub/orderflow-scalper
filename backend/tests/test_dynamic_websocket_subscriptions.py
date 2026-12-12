@@ -21,6 +21,13 @@ async def _fake_synchronized_consumer(self, event_queue, snapshot_semaphore=None
 
 
 class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
+    def test_bootstrap_batches_are_bounded_to_two_symbols_and_preserve_membership(self):
+        symbols = [f"T{i:03d}USDT" for i in range(17)]
+        batches = list(MultiSymbolOrderBookFeeder._bootstrap_batches(symbols, batch_size=2))
+        self.assertTrue(all(1 <= len(batch) <= 2 for batch in batches))
+        self.assertEqual([symbol for batch in batches for symbol in batch], sorted(symbols))
+        self.assertEqual(len({symbol for batch in batches for symbol in batch}), len(symbols))
+
     async def test_default_handshake_concurrency_matches_snapshot_capacity(self):
         feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
         self.assertEqual(feeder.max_concurrent_handshakes, 4)
