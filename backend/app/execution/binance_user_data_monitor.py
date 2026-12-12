@@ -150,11 +150,11 @@ class BinanceLiveUserDataMonitor(BinanceDemoUserDataMonitor):
                 if parsed.scheme != "wss" or parsed.hostname != "fstream.binance.com" or parsed.path != "/ws/" + self._listen_key or parsed.query or parsed.fragment:
                     raise RuntimeError("Unsafe Binance Live private user-stream host")
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20, close_timeout=5) as socket:
-                    self.connected = True
                     self.last_error = None
-                    logger.info("Binance Live private user stream connected")
+                    logger.info("Binance Live private user stream connected; verifying reconciliation before marking ready")
                     if self.on_reconcile is not None:
                         await self.on_reconcile("LIVE_PRIVATE_STREAM_CONNECTED")
+                    self.connected = True
                     keepalive = asyncio.create_task(self._keepalive())
                     try:
                         async for raw in socket:
