@@ -43,6 +43,29 @@ class UnboundedMarketPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sum(len(group) for group in feeder._group_symbols.values()), 75)
             await feeder.stop()
 
+    async def test_same_membership_restarts_a_group_whose_task_exited(self):
+        with patch("app.market_data.multi_symbol_feeder.BinanceOrderBookStream", FakeStream):
+            feeder = MultiSymbolOrderBookFeeder(on_book=lambda book: None)
+
+            async def fake_group_runner(group_id, group_symbols, stop_event, update_queue):
+                await stop_event.wait()
+
+            feeder._run_group_forever = fake_group_runner
+            symbols = ["BTCUSDT", "ETHUSDT"]
+            await feeder.set_symbols(symbols)
+            group_id = next(iter(feeder._group_tasks))
+            original_task = feeder._group_tasks[group_id]
+            original_task.cancel()
+            await asyncio.gather(original_task, return_exceptions=True)
+
+            result = await feeder.set_symbols(symbols)
+            replacement_task = feeder._group_tasks[group_id]
+            self.assertIsNot(replacement_task, original_task)
+            self.assertFalse(replacement_task.done())
+            self.assertEqual(result["active"], sorted(symbols))
+            self.assertEqual(feeder._group_symbols[group_id], sorted(symbols))
+            await feeder.stop()
+
     async def test_scanner_returns_all_candidates_when_limit_is_omitted(self):
         symbols = [f"T{i:03d}USDT" for i in range(125)]
         scanner = CoinMarketScanner(min_quote_volume_usdt=1_000_000)
