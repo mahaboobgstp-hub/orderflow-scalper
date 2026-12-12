@@ -18,7 +18,6 @@ async def _fake_synchronized_consumer(self, event_queue, snapshot_semaphore=None
         "U": 100, "u": 101, "pu": 100,
         "b": [["100", "2.5"]], "a": [],
     })
-    await asyncio.Event().wait()
 
 
 class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
@@ -90,6 +89,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             return socket
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
             await _fake_synchronized_consumer(self, event_queue, snapshot_semaphore)
+            await asyncio.Event().wait()
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
             await feeder.set_symbols([first])
             await asyncio.wait_for(socket.connected.wait(), timeout=1)
@@ -103,7 +103,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.01)
             self.assertTrue(feeder.streams[second].connected)
-            self.assertFalse(feeder.streams[second].synchronized)
+            self.assertTrue(feeder.streams[second].synchronized, "test consumer completed the sequence bridge")
             self.assertIsNone(await feeder.streams[second].get_order_book())
             await feeder.set_symbols([first])
             unsubscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
@@ -161,6 +161,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             urls.append(url)
             return sockets[min(len(urls) - 1, 1)]
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            await _fake_synchronized_consumer(self, event_queue, snapshot_semaphore)
             await asyncio.Event().wait()
 
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
