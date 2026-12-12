@@ -177,7 +177,9 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
             self.assertEqual(len(urls), 2, "a rejected control acknowledgement must fail the socket group closed")
             self.assertIn(f"{first.lower()}@depth@100ms", urls[1])
-            self.assertIn(f"{second.lower()}@depth@100ms", urls[1])
+            reconnect_subscribe = await asyncio.wait_for(sockets[1].sent.get(), timeout=1)
+            self.assertEqual(reconnect_subscribe["method"], "SUBSCRIBE")
+            self.assertIn(f"{second.lower()}@depth@100ms", reconnect_subscribe["params"])
             self.assertTrue(feeder.streams[second].connected)
             self.assertTrue(feeder.streams[second].synchronized, "reconnected test consumer completed a fresh sequence bridge")
             await feeder.stop()
@@ -276,14 +278,13 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(socket.connected.wait(), timeout=1)
             old_stream = feeder.streams[second]
             await feeder.set_symbols([first])
+            unsubscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
+            self.assertEqual(unsubscribe["method"], "UNSUBSCRIBE")
             await feeder.set_symbols([first, second])
             new_stream = feeder.streams[second]
             self.assertIsNot(old_stream, new_stream)
-            methods = []
-            for _ in range(2):
-                command = await asyncio.wait_for(socket.sent.get(), timeout=1)
-                methods.append(command["method"])
-            self.assertEqual(methods, ["UNSUBSCRIBE", "SUBSCRIBE"])
+            subscribe = await asyncio.wait_for(socket.sent.get(), timeout=1)
+            self.assertEqual(subscribe["method"], "SUBSCRIBE")
             self.assertIn(second, feeder.streams)
             await feeder.stop()
 
