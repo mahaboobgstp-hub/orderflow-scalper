@@ -215,6 +215,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             connect_calls.append(socket)
             return socket
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            await _fake_synchronized_consumer(self, event_queue, snapshot_semaphore)
             await asyncio.Event().wait()
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
             await feeder.set_symbols([first])
@@ -261,6 +262,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
         async def fake_connect(*args, **kwargs):
             return socket
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            await _fake_synchronized_consumer(self, event_queue, snapshot_semaphore)
             await asyncio.Event().wait()
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
             await feeder.set_symbols([first, second])
@@ -312,6 +314,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             connect_urls.append(url)
             return sockets[min(len(connect_urls) - 1, 1)]
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            await _fake_synchronized_consumer(self, event_queue, snapshot_semaphore)
             await asyncio.Event().wait()
 
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
@@ -414,6 +417,7 @@ class DynamicSubscriptionMembershipTests(unittest.IsolatedAsyncioTestCase):
             connect_urls.append(url)
             return sockets[min(len(connect_urls) - 1, 1)]
         async def fake_consume(self, event_queue, snapshot_semaphore=None):
+            await _fake_synchronized_consumer(self, event_queue, snapshot_semaphore)
             await asyncio.Event().wait()
         with patch("app.market_data.multi_symbol_feeder.websockets.connect", fake_connect), patch.object(BinanceOrderBookStream, "consume_external_events", fake_consume):
             await feeder.set_symbols([first])
