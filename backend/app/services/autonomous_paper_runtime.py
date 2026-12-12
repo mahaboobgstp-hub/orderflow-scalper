@@ -46,7 +46,7 @@ class AutonomousPaperRuntime:
         self._feed_subscription_symbols=()
         # Independent stage clocks: a slow Stage 3 cycle never shifts Stage 1/2 deadlines.
         self._stage1_interval_seconds = 3 * 60 * 60
-        self._stage2_interval_seconds = 3 * 60
+        self._stage2_interval_seconds = 0  # event-driven: Stage 1 membership changes only
         self._stage1_universe = None
         self._stage2_snapshot = None
         self._stage1_last_success_at = None
@@ -194,6 +194,7 @@ class AutonomousPaperRuntime:
                 "stage2_eligibility": {"interval_seconds": self._stage2_interval_seconds,
                     "count": len((self._stage2_snapshot or {}).get("markets", [])),
                     "universe_count": int((self._stage2_snapshot or {}).get("universe_count", 0)),
+                    "refresh_mode": "STAGE1_MEMBERSHIP_EVENTS_ONLY",
                     "last_success_at": self._stage2_last_success_at,
                     "next_scan_at": (time.time() + max(0.0, self._stage2_next_due_monotonic - time.monotonic())) if self._stage2_last_success_at else None,
                     "duration_seconds": self._stage2_last_duration_seconds, "error": self._stage2_error},
@@ -404,7 +405,7 @@ class AutonomousPaperRuntime:
         return True
 
     async def _stage_refresh_loop(self):
-        """Refresh Stage 1/2 on independent clocks, outside the Stage 3 scan loop."""
+        """Stage 1 discovers eligible symbols; Stage 2 only acquires their live feed."""
         while self._running:
             if self._finish_if_expired():
                 return
@@ -413,57 +414,91 @@ class AutonomousPaperRuntime:
             if self._stage1_universe is None or now >= self._stage1_next_due_monotonic:
                 started = time.monotonic()
                 try:
-                    universe = await self.scanner.discover_universe()
-                    if not isinstance(universe, dict) or not universe.get("symbols"):
-                        raise RuntimeError("Stage 1 returned an empty or invalid contract universe")
+                    if hasattr(self.scanner, "min_quote_volume_usdt"):
+                        self.scanner.min_quote_volume_usdt = max(
+                            0.0, float(self.config.get("min_24h_volume_usd", 1_000_000))
+                        )
+                    discovered = await self.scanner.discover_universe()
+                    if (not isinstance(discovered, dict)
+                            or not isinstance(discovered.get("symbols"), list)
+                            or not discovered.get("symbols")
+                            or not isinstance(discovered.get("markets"), list)):
+                        raise RuntimeError("Stage 1 returned an empty or invalid eligible-symbol snapshot")
+
+                    # The operator's minimum score is part of Stage 1 eligibility,
+                    # not a Stage 2 market-data operation.
+                    min_score = float(self.config.get("min_suitability_score", 70))
+                    eligible_markets = [
+                        row for row in discovered["markets"]
+                        if isinstance(row, dict)
+                        and float(row.get("suitability_score", 0) or 0) >= min_score
+                    ]
+                    if not eligible_markets:
+                        raise RuntimeError("Stage 1 produced no symbols meeting the configured eligibility score")
+                    eligible_symbols = sorted({str(row["symbol"]).upper() for row in eligible_markets})
+                    universe = {
+                        **discovered,
+                        "symbols": eligible_symbols,
+                        "count": len(eligible_symbols),
+                        "markets": eligible_markets,
+                        "eligible_count": len(eligible_symbols),
+                    }
                     self._stage1_universe = universe
                     self._stage1_last_success_at = time.time()
                     self._stage1_next_due_monotonic = time.monotonic() + self._stage1_interval_seconds
                     self._stage1_last_duration_seconds = round(time.monotonic() - started, 3)
                     self._stage1_error = None
                     stage1_changed = True
-                    logger.info("Stage 1 refreshed: %s contracts in %.3fs", universe.get("count", len(universe.get("symbols", []))), self._stage1_last_duration_seconds)
+                    logger.info(
+                        "Stage 1 eligible universe refreshed: %s/%s symbols in %.3fs",
+                        len(eligible_symbols), universe.get("universe_count", 0),
+                        self._stage1_last_duration_seconds,
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     self._stage1_error = type(exc).__name__ + ": " + str(exc)[:180]
-                    logger.exception("Stage 1 refresh failed; retaining last-known-good universe")
+                    logger.exception("Stage 1 refresh failed; retaining last-known-good eligible universe")
+
             now = time.monotonic()
-            if self._stage1_universe is not None and (self._stage2_snapshot is None or stage1_changed or now >= self._stage2_next_due_monotonic):
+            desired_symbols = tuple(sorted(set((self._stage1_universe or {}).get("symbols", []))))
+            if self._stage1_universe is not None and (
+                self._stage2_snapshot is None
+                or stage1_changed
+                or desired_symbols != self._feed_subscription_symbols
+                or now >= self._stage2_next_due_monotonic
+            ):
                 started = time.monotonic()
                 try:
-                    if hasattr(self.scanner, "min_quote_volume_usdt"):
-                        self.scanner.min_quote_volume_usdt = max(0.0, float(self.config.get("min_24h_volume_usd", 1_000_000)))
-                    eligibility = await self.scanner.filter_universe(self._stage1_universe)
-                    if not isinstance(eligibility, dict) or not isinstance(eligibility.get("markets"), list):
-                        raise RuntimeError("Stage 2 returned an invalid eligibility snapshot")
-                    # Apply Stage 2 membership immediately. Changed eligibility is
-                    # sent to the feeder now; unchanged books stay synchronized.
-                    if self.feeder:
-                        min_score = float(self.config.get("min_suitability_score", 70))
-                        eligible_for_feed = [
-                            row for row in eligibility["markets"]
-                            if isinstance(row, dict) and float(row.get("suitability_score", 0) or 0) >= min_score
-                        ]
-                        feed_symbols = self._select_order_book_feed_symbols(eligible_for_feed)
-                        desired_membership = tuple(sorted(set(feed_symbols)))
-                        if desired_membership != self._feed_subscription_symbols:
-                            await self.feeder.set_symbols(feed_symbols)
-                            self._feed_subscription_symbols = desired_membership
-                            self._last_feed_subscription_refresh_monotonic = time.monotonic()
-                    # Publish eligibility only after the matching feed membership
-                    # update succeeds; otherwise retain the last-known-good pair.
-                    self._stage2_snapshot = eligibility
+                    feed_symbols = list(desired_symbols)
+                    # Stage 2 performs no discovery or ticker filtering. It receives
+                    # the final Stage 1 symbol list and manages only live market data.
+                    if self.feeder and desired_symbols != self._feed_subscription_symbols:
+                        await self.feeder.set_symbols(feed_symbols)
+                        self._feed_subscription_symbols = desired_symbols
+                        self._last_feed_subscription_refresh_monotonic = time.monotonic()
+
+                    # Stage 3 consumes Stage 1's eligibility metadata alongside
+                    # synchronized live books/trades supplied by the Stage 2 feeder.
+                    self._stage2_snapshot = {
+                        **self._stage1_universe,
+                        "markets": list(self._stage1_universe.get("markets", [])),
+                        "universe_count": self._stage1_universe.get("universe_count", 0),
+                    }
                     self._stage2_last_success_at = time.time()
-                    self._stage2_next_due_monotonic = time.monotonic() + self._stage2_interval_seconds
+                    self._stage2_next_due_monotonic = float("inf")
                     self._stage2_last_duration_seconds = round(time.monotonic() - started, 3)
                     self._stage2_error = None
-                    logger.info("Stage 2 refreshed: %s/%s eligible in %.3fs", len(eligibility["markets"]), eligibility.get("universe_count", 0), self._stage2_last_duration_seconds)
+                    logger.info(
+                        "Stage 2 feed membership accepted: %s eligible symbols handed to live market data",
+                        len(feed_symbols),
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     self._stage2_error = type(exc).__name__ + ": " + str(exc)[:180]
-                    logger.exception("Stage 2 refresh failed; retaining last-known-good eligibility snapshot")
+                    self._stage2_next_due_monotonic = time.monotonic() + 15.0
+                    logger.exception("Stage 2 feed handoff failed; retaining last-known-good snapshot")
             await asyncio.sleep(15.0 if self._stage1_error or self._stage2_error else 2.0)
 
     async def _stage3_event_loop(self):
