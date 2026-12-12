@@ -59,6 +59,7 @@ export default function App() {
   const [executionPositions, setExecutionPositions] = useState(null);
   const [liveActionResult, setLiveActionResult] = useState(null);
   const [liveActionBusy, setLiveActionBusy] = useState(false);
+  const [positionCloseBusyKey, setPositionCloseBusyKey] = useState("");
   const [control, setControl] = useState(null);
   const selectedLive = control?.config?.execution_environment === "BINANCE_FUTURES_LIVE";
   const [events, setEvents] = useState([]);
@@ -375,6 +376,27 @@ export default function App() {
       setNotice(e.message);
       await refreshAll();
     } finally { setBusy(false); }
+  }
+
+  async function closeSelectedPosition(idempotencyKey, symbol) {
+    if (!idempotencyKey) return;
+    const environment = selectedLive ? "Binance Futures Live" : "Binance Futures Demo";
+    const warning = selectedLive
+      ? `REAL-MONEY ACTION: Close the protected ${symbol} ${environment} position using a reduce-only order?`
+      : `Close the protected ${symbol} ${environment} position?`;
+    if (!window.confirm(warning)) return;
+    setPositionCloseBusyKey(idempotencyKey); setNotice("");
+    try {
+      const result = await api("/api/execution/close-position", {
+        method:"POST",
+        body:JSON.stringify({idempotency_key:idempotencyKey,confirm_live:selectedLive})
+      });
+      setNotice(result?.status ? `${environment} close result: ${result.status}` : `${environment} close request completed.`);
+      await refreshAll();
+    } catch (error) {
+      setNotice(error?.message||`${environment} close failed; verify the exchange position before retrying.`);
+      await refreshAll();
+    } finally { setPositionCloseBusyKey(""); }
   }
 
   async function saveConfig() {
@@ -728,10 +750,13 @@ export default function App() {
     </>;
   }
   function renderPositions() {
+    const activeReservations=selectedLive?(executionPositions?.active_reservations||[]):(demoAccount?.active_reservations||[]);
+    const liveStatus=executionEnvironmentStatus?.live||{};
+    const liveCloseReady=liveStatus.schema_isolation_certified_flag===true&&liveStatus.execution_router_ready===true&&liveStatus.last_read_only_preflight?.read_only_preflight_passed===true&&liveStatus.private_stream?.connected===true&&liveStatus.reconciliation?.complete===true;
     return <>{header("Positions",`Open Binance Futures ${selectedLive?"Live":"Demo"} positions and closed trades`)}
       <div className="approved-position-summary"><div><small>Active Positions</small><b>{openPositions.length}</b></div><div><small>Total P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
       <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">▣</span><h2>Active Positions ({openPositions.length})</h2></div><span className="positive">{money(totalPnl)}</span></div>
-        {openPositions.length===0?<div className="empty-state">No open Binance Futures {selectedLive?"Live":"Demo"} positions.</div>:openPositions.map(p=><div className="approved-position-card" key={p.position_id||p.symbol}><div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Mark</small><b>{value(p.markPrice)}</b></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div></div>)}
+        {openPositions.length===0?<div className="empty-state">No open Binance Futures {selectedLive?"Live":"Demo"} positions.</div>:openPositions.map(p=>{const lots=activeReservations.filter(r=>String(r.symbol||"").toUpperCase()===String(p.symbol||"").toUpperCase());return <div className="approved-position-card" key={p.position_id||p.symbol}><div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Mark</small><b>{value(p.markPrice)}</b></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div><div className="reservation-list">{lots.length===0?<small>No matching app-managed reservation. Manage this position directly in Binance.</small>:lots.map(lot=><div className="approved-stage-row" key={lot.idempotency_key}><div className="approved-stage-copy"><b>{String(lot.side||"").toUpperCase()} · {lot.status}</b><small>SL {value(lot.stop_loss_price)} · TP {value(lot.take_profit_price)} · {lot.execution_mode||"managed"}</small></div><button className="btn danger small" onClick={()=>closeSelectedPosition(lot.idempotency_key,p.symbol)} disabled={!lot.idempotency_key||lot.status!=="OPEN"||(selectedLive&&!liveCloseReady)||positionCloseBusyKey===lot.idempotency_key}>{positionCloseBusyKey===lot.idempotency_key?"Closing…":"Close protected lot"}</button></div>)}</div></div>})}
       </section>
       <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">◷</span><h2>Closed Trade History</h2></div></div>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="approved-stage-row" key={t.idempotency_key||i}><div className="approved-stage-copy"><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Closed {timeText(t.closed_ms)}</small></div><div className="approved-stage-meta"><strong className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</strong><small>Exit {value(t.exit_price)}</small></div></div>)}</section>
     </>;
