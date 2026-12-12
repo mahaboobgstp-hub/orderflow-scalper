@@ -185,4 +185,6 @@ class BinanceLiveUserDataMonitor(BinanceDemoUserDataMonitor):
         result = super().status()
         result["mode"] = "BINANCE_FUTURES_LIVE"
         result["stream_host"] = "fstream.binance.com"
+        result["global_reconciliation_enabled"] = self.on_reconcile is not None
+        result["reconciliation_on_connect_and_events"] = self.on_reconcile is not None
         return result
