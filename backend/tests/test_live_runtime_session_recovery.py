@@ -199,3 +199,35 @@ async def test_live_session_cannot_restore_when_current_environment_is_demo(monk
     assert restored is False
     assert runtime._running is False
     assert created == []
+
+
+@pytest.mark.asyncio
+async def test_live_session_restore_rejects_future_start_timestamp(monkeypatch):
+    runtime = build_live_runtime()
+    session = live_session()
+    now = datetime.now(timezone.utc)
+    session["started_at"] = (now + timedelta(minutes=5)).isoformat()
+    session["expires_at"] = (now + timedelta(minutes=30)).isoformat()
+    created = fake_task_scheduler(monkeypatch)
+
+    restored = await runtime.restore_session(session)
+
+    assert restored is False
+    assert runtime._running is False
+    assert created == []
+
+
+@pytest.mark.asyncio
+async def test_live_session_restore_rejects_expiry_beyond_declared_duration(monkeypatch):
+    runtime = build_live_runtime()
+    session = live_session()
+    now = datetime.now(timezone.utc)
+    session["started_at"] = (now - timedelta(hours=2)).isoformat()
+    session["expires_at"] = (now + timedelta(minutes=30)).isoformat()
+    created = fake_task_scheduler(monkeypatch)
+
+    restored = await runtime.restore_session(session)
+
+    assert restored is False
+    assert runtime._running is False
+    assert created == []
