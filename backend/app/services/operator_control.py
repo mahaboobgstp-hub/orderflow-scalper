@@ -305,6 +305,13 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         pass
     if next_config.get("entry_mode") == "AUTONOMOUS_DEMO" and next_config.get("exchange_enabled", {}).get("binance") is not True:
         raise HTTPException(status_code=422, detail="Binance feed must remain enabled in AUTONOMOUS_DEMO entry mode.")
+    old_environment = state["config"].get("execution_environment", "BINANCE_FUTURES_DEMO")
+    environment_changed = next_config.get("execution_environment", old_environment) != old_environment
+    if environment_changed and runtime is not None:
+        try:
+            await runtime.switch_market_data_environment(next_config["execution_environment"])
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     if config_store is None:
         raise HTTPException(status_code=503, detail="Supabase operator configuration storage is unavailable; settings were not changed.")
     async with _config_lock:
@@ -334,6 +341,11 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
                     except Exception as cleanup_exc:
                         logger.warning("Could not deactivate older config version %s: %s", row.get("version"), type(cleanup_exc).__name__)
         except Exception as exc:
+            if environment_changed and runtime is not None:
+                try:
+                    await runtime.switch_market_data_environment(old_environment)
+                except Exception:
+                    logger.exception("Could not restore prior market-data environment after config persistence failure")
             raise HTTPException(status_code=503, detail=f"Could not persist operator configuration; settings were not applied ({type(exc).__name__}).") from exc
     if runtime is not None:
         runtime.apply_config(state["config"])
