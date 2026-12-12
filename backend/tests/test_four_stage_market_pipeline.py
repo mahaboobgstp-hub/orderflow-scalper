@@ -40,12 +40,11 @@ def test_stage1_discovers_and_filters_eligible_contracts_without_order_book_call
 
     scanner._get = fake_get
     result = run(scanner.discover_universe())
-    assert calls == ["/fapi/v1/exchangeInfo", "/fapi/v1/ticker/24hr"]
+    assert calls == ["/fapi/v1/exchangeInfo"]
     assert result["universe_count"] == 2
-    assert result["symbols"] == ["BTCUSDT"]
-    assert result["count"] == 1
-    assert result["markets"][0]["spread_pct"] is None
-    assert result["criteria"]["spread_filter"] == "DEFERRED_TO_STAGE3_LIVE_MARKET_DATA"
+    assert result["symbols"] == ["BTCUSDT", "ETHUSDT"]
+    assert result["count"] == result["universe_count"]
+    assert result["criteria"]["market_quality_filtering"] == "DEFERRED_TO_STAGE2"
     assert result["refreshed_at_ms"] > 0
 
 
@@ -106,7 +105,11 @@ def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
 
         async def filter_universe(self, universe):
             self.filter_calls += 1
-            raise AssertionError("Stage 2 must not run market eligibility filtering")
+            return {
+                "scanner": "stage2_market_eligibility", "universe_count": len(universe["symbols"]),
+                "symbols": ["BTCUSDT"], "markets": [{"symbol": "BTCUSDT", "spread_pct": 0.01}],
+                "candidate_count": 1, "selected_count": 1, "rejection_counts": {},
+            }
 
     class RecordingFeeder:
         def __init__(self):
@@ -129,16 +132,17 @@ def test_stage1_handoff_is_the_only_trigger_for_stage2_feed_membership():
         except asyncio.CancelledError:
             pass
         assert scanner.universe_calls == 1
-        assert scanner.filter_calls == 0
-        assert feeder.subscriptions == [["BTCUSDT", "ETHUSDT"]]
+        assert scanner.filter_calls == 1
+        assert feeder.subscriptions == [["BTCUSDT"]]
         assert runtime._stage1_interval_seconds == 3 * 60 * 60
-        assert runtime._stage2_interval_seconds == 0
+        assert runtime._stage2_interval_seconds == 3 * 60
         assert runtime._stage1_last_success_at is not None
         assert runtime._stage2_last_success_at is not None
         assert runtime._stage2_snapshot["universe_count"] == 10
-        assert runtime._stage2_snapshot["symbols"] == ["BTCUSDT", "ETHUSDT"]
+        assert runtime._stage2_snapshot["symbols"] == ["BTCUSDT"]
         assert runtime._stage1_universe["candidate_count"] == 2
         assert runtime._stage1_universe["selected_count"] == 2
+        assert runtime._stage2_next_due_monotonic > 0
 
     run(exercise())
 
@@ -152,8 +156,12 @@ def test_stage2_subscription_failure_obeys_retry_backoff():
         async def discover_universe(self):
             return {
                 "symbols": ["BTCUSDT"], "count": 1, "universe_count": 1,
-                "markets": [{"symbol": "BTCUSDT", "suitability_score": 90}],
+                "markets": [{"symbol": "BTCUSDT"}],
             }
+
+        async def filter_universe(self, universe):
+            return {"symbols": ["BTCUSDT"], "markets": [{"symbol": "BTCUSDT"}],
+                    "universe_count": 1, "candidate_count": 1}
 
     class FailingFeeder:
         def __init__(self):
@@ -189,7 +197,7 @@ def test_stage2_event_driven_status_has_no_fake_next_scan_timestamp():
     runtime._stage2_last_success_at = 123.0
     runtime._stage2_next_due_monotonic = None
     status = runtime.status()
-    assert status["pipeline"]["stage2_eligibility"]["refresh_mode"] == "STAGE1_MEMBERSHIP_EVENTS_ONLY"
+    assert status["pipeline"]["stage2_eligibility"]["refresh_mode"] == "STAGE2_MARKET_FILTERS_EVERY_180_SECONDS"
     assert status["pipeline"]["stage2_eligibility"]["next_scan_at"] is None
 
 
