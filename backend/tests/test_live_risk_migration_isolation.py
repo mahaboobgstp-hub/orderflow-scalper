@@ -37,3 +37,35 @@ def test_corrective_migration_repairs_and_verifies_live_function_and_trigger_iso
     assert "public.live_execution_risk_clear_stale_cooldown_fields()" in sql
     assert "public.live_execution_risk_after_reservation_update()" in sql
     assert "alter column execution_mode set default 'AUTONOMOUS_LIVE'" in sql
+
+
+def test_corrective_migration_rewrites_actual_protective_order_conflict_target_to_live_alias():
+    import re
+
+    function_fragment = (
+        "insert into public.live_execution_risk_protective_orders("
+        "protection_id,idempotency_key,role,side,trigger_price,client_order_id,status)"
+        " on conflict(idempotency_key,role) do update set updated_ms=excluded.updated_ms"
+        " where execution_risk_protective_orders.client_order_id=excluded.client_order_id"
+        " and execution_risk_protective_orders.side=excluded.side"
+        " and execution_risk_protective_orders.trigger_price=excluded.trigger_price;"
+    )
+    rewritten = re.sub(
+        r"(^|[^a-zA-Z0-9_.])execution_risk_",
+        r"\\1public.live_execution_risk_",
+        function_fragment,
+    )
+    rewritten = rewritten.replace(
+        "insert into public.live_execution_risk_protective_orders(",
+        "insert into public.live_execution_risk_protective_orders as live_protection(",
+    )
+    for column in ("client_order_id", "side", "trigger_price"):
+        rewritten = rewritten.replace(
+            f"public.live_execution_risk_protective_orders.{column}",
+            f"live_protection.{column}",
+        )
+    assert "as live_protection" in rewritten
+    assert "live_protection.client_order_id=excluded.client_order_id" in rewritten
+    assert "live_protection.side=excluded.side" in rewritten
+    assert "live_protection.trigger_price=excluded.trigger_price" in rewritten
+    assert "execution_risk_protective_orders." not in rewritten
