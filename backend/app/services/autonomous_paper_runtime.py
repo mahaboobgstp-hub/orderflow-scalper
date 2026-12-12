@@ -1251,7 +1251,7 @@ class AutonomousPaperRuntime:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
                             # Stage 3 publishes immediately; Stage 4 updates this row asynchronously.
                             self._decisions=list(decision_rows)
-                    self._stage3_pending_symbols = set(feed_readiness.get("waiting", [])) | set(cycle_evidence.get("rejected", {}).keys())
+                    self._stage3_pending_symbols = set(feed_symbols) - set(self._stage3_unique_evaluated_symbols)
                     self._stage3_stale_symbols = {symbol for symbol, reason in cycle_evidence.get("rejected", {}).items() if "FRESH" in str(reason) or "STALE" in str(reason)}
                     self._decisions=list(self._last_decisions_by_symbol.values())[-200:]
                     # Publish scan freshness as soon as market evaluation completes;
