@@ -570,11 +570,19 @@ export default function App() {
     const progress=runtime.scan_progress||{};
     const stage1=runtime.pipeline?.stage1_universe||{};
     const stage2=runtime.pipeline?.stage2_eligibility||{};
-    const stage3Count=scan.order_book_readiness?.requested??scan.shortlist_count??stage2.count??"--";
+    const universeCount=stage2.universe_count??stage1.count??"--";
+    const stage2Count=stage2.count??"--";
+    const stage3Count=scan.order_book_readiness?.requested??scan.shortlist_count??stage2Count;
     const stage3Done=scan.decision_summary?.evaluated??runtime.decision_count??"--";
+    const identifiedDecisions=decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase()));
+    const stage3OpportunityCount=identifiedDecisions.length;
+    const longOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
+    const shortOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="SELL").length;
+    const executedPositionCount=openPositions.length+closed.length;
     const isRunning=["RUNNING","ACTIVE"].includes(String(runtime.state||control?.engine_state||"").toUpperCase());
     const wallet=demoAccount?.account?.total_wallet_balance;
     const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.total_maint_margin;
+    const stage2NextScheduled=stage2.next_scan_at || (stage2.last_success_at ? new Date(new Date(stage2.last_success_at).getTime()+180000).toISOString() : null);
     const layers=[
       ["Order Book Imbalance","Bid vs ask depth pressure"],
       ["Absorption","Aggressive flow versus price response"],
@@ -599,29 +607,43 @@ export default function App() {
         <div><small>In Use</small><b>{inUse!=null?money(inUse):"--"}</b></div>
         <div><small>Today's P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div>
       </div>
+      <div className="approved-performance-strip" aria-label="Trading performance summary">
+        <div><b>{stage3OpportunityCount}</b><small>Identified</small></div>
+        <div><b>{executedPositionCount}</b><small>Executed</small></div>
+        <div><b>{openPositions.length}</b><small>Active</small></div>
+        <div><b>{closed.length}</b><small>Closed</small></div>
+      </div>
       <section className="approved-panel">
         <div className="approved-panel-heading"><div><span className="approved-section-icon">▤</span><h2>Trading Pipeline</h2></div><button className="approved-text-button" onClick={()=>setLivePanel("stages")}>Stage details ↗</button></div>
         {livePanel==="stages" ? <>
           <div className="approved-subview-heading"><button className="approved-back" onClick={()=>setLivePanel("overview")}>← Back</button><b>Pipeline · Stage Details</b></div>
           <div className="approved-stage-detail">
-            <div className="approved-stage-detail-head"><span>01</span><div><b>Stage 1 · Universe</b><small>Market universe discovery</small></div><strong>{stage1.count??"--"}</strong></div>
-            <div className="approved-stage-detail-grid"><div><small>Schedule</small><b>Every 3 hours</b></div><div><small>Last completed</small><b>{timeText(stage1.last_success_at)}</b></div><div><small>Next scheduled</small><b>{timeText(stage1.next_scan_at)}</b></div><div><small>Universe pairs</small><b>{stage1.count??"--"}</b></div></div>
+            <div className="approved-stage-detail-head"><span>01</span><div><b>Stage 1 · Universe</b><small>Market universe discovery</small></div><strong>{universeCount}</strong></div>
+            <div className="approved-stage-detail-grid"><div><small>Schedule</small><b>Every 3 hours</b></div><div><small>Last completed</small><b>{timeText(stage1.last_success_at)}</b></div><div><small>Next scheduled</small><b>{timeText(stage1.next_scan_at)}</b></div><div><small>Tradable pairs discovered</small><b>{universeCount}</b></div></div>
             <div className="approved-stage-result"><span className="dot green"/> Universe scan status · {stage1.error?"ERROR":"Completed / latest result available"}</div>
           </div>
           <div className="approved-stage-detail">
-            <div className="approved-stage-detail-head"><span>02</span><div><b>Stage 2 · Eligibility</b><small>Market filtering &amp; qualification</small></div><strong>{stage2.count??"--"}</strong></div>
-            <div className="approved-stage-detail-grid"><div><small>Schedule</small><b>Every 3 minutes</b></div><div><small>Universe input</small><b>{stage2.universe_count??"--"}</b></div><div><small>Last completed</small><b>{timeText(stage2.last_success_at)}</b></div><div><small>Next scheduled</small><b>{timeText(stage2.next_scan_at)}</b></div></div>
+            <div className="approved-stage-detail-head"><span>02</span><div><b>Stage 2 · Eligibility</b><small>Dynamic market filtering &amp; qualification</small></div><strong>{stage2Count}</strong></div>
+            <div className="approved-stage-detail-grid"><div><small>Schedule</small><b>Every 3 minutes</b></div><div><small>Universe input</small><b>{universeCount}</b></div><div><small>Last completed</small><b>{timeText(stage2.last_success_at)}</b></div><div><small>Next scheduled</small><b>{timeText(stage2NextScheduled)}</b></div></div>
             <div className="approved-stage-result"><span className="dot green"/> Eligibility filtering · {stage2.error?"ERROR":"Latest result available"}</div>
           </div>
-          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated","Monitored: "+stage3Count+" · Feed: "+(isLiveFeed?"Connected":"Not ready"),"Every 30 sec",isLiveFeed)}
-          {stageRow("04","Stage 4 · Order Lifecycle","Immediate","Qualified signals handed to guarded execution","Immediate",true)}
+          <div className="approved-stage-detail">
+            <div className="approved-stage-detail-head"><span>03</span><div><b>Stage 3 · Nine-Layer Engine</b><small>Signal evaluation and opportunity detection</small></div><strong>{stage3Done}</strong></div>
+            <div className="approved-stage-detail-grid"><div><small>Eligible pairs monitored</small><b>{stage3Count}</b></div><div><small>Pairs evaluated</small><b>{stage3Done}</b></div><div><small>Opportunities identified</small><b>{stage3OpportunityCount}</b></div><div><small>Long / Short signals</small><b>{longOpportunityCount} / {shortOpportunityCount}</b></div></div>
+            <div className="approved-stage-result"><span className={"dot "+(isLiveFeed?"green":"red")}/> Market feed · {isLiveFeed?"Connected":"Not ready"} · Live refresh time is shown below Live Opportunities.</div>
+          </div>
+          <div className="approved-stage-detail">
+            <div className="approved-stage-detail-head"><span>04</span><div><b>Stage 4 · Order Lifecycle</b><small>Qualified signals handed to guarded execution</small></div><strong>Immediate</strong></div>
+            <div className="approved-stage-detail-grid"><div><small>Qualified signals received</small><b>{stage3OpportunityCount}</b></div><div><small>Positions executed</small><b>{executedPositionCount}</b></div><div><small>Active positions</small><b>{openPositions.length}</b></div><div><small>Closed positions</small><b>{closed.length}</b></div></div>
+            <div className="approved-stage-result">Execution and position totals reflect the position and closed-trade records already returned by the backend.</div>
+          </div>
         </> : <>
-          {stageRow("01","Stage 1 · Universe",(stage1.count??"--")+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
-          {stageRow("02","Stage 2 · Eligibility",(stage2.count??"--")+" eligible","Market filtering &amp; qualification", "Every 3 minutes",!!stage2.last_success_at)}
-          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated","Monitored: "+stage3Count+" · "+(isLiveFeed?"Feed connected":"Feed not ready"),"Every 30 sec",isLiveFeed)}
-          {stageRow("04","Stage 4 · Order Lifecycle","Immediate","Qualified signals handed to guarded execution","Immediate",true)}
+          {stageRow("01","Stage 1 · Universe",universeCount+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
+          {stageRow("02","Stage 2 · Eligibility",stage2Count+" eligible","Market filtering &amp; qualification", "Every 3 minutes",!!stage2.last_success_at)}
+          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",stage3OpportunityCount+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"Every 30 sec",isLiveFeed)}
+          {stageRow("04","Stage 4 · Order Lifecycle",executedPositionCount+" positions executed",openPositions.length+" active · "+closed.length+" closed","Immediate",true)}
         </>}
-        <div className="approved-pipeline-footer"><span>Pipeline flow</span><b>{stage1.count??"--"} pairs → {stage2.count??"--"} eligible → {stage3Done} evaluations → {openPositions.length} active positions</b></div>
+        <div className="approved-pipeline-footer"><span>Pipeline flow</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluations → {executedPositionCount} executed positions ({openPositions.length} active)</b></div>
       </section>
       {livePanel==="all-opportunities" ? <section className="approved-panel">
         <div className="approved-subview-heading"><button className="approved-back" onClick={()=>setLivePanel("overview")}>← Live overview</button><b>All Live Opportunities ({opportunities.length})</b></div>
