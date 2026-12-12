@@ -416,18 +416,6 @@ class AutonomousPaperRuntime:
             if self._stage1_universe is None or now >= self._stage1_next_due_monotonic:
                 started = time.monotonic()
                 try:
-                    if hasattr(self.scanner, "min_quote_volume_usdt"):
-                        self.scanner.min_quote_volume_usdt = max(
-                            0.0, float(self.config.get("min_24h_volume_usd", 5_000_000))
-                        )
-                    if hasattr(self.scanner, "max_spread_pct"):
-                        self.scanner.max_spread_pct = max(0.0, float(self.config.get("max_spread_pct", 0.12)))
-                    if hasattr(self.scanner, "min_24h_range_pct"):
-                        self.scanner.min_24h_range_pct = max(0.0, float(self.config.get("min_24h_range_pct", 1.0)))
-                    if hasattr(self.scanner, "max_24h_range_pct"):
-                        self.scanner.max_24h_range_pct = max(0.0, float(self.config.get("max_24h_range_pct", 35.0)))
-                    if hasattr(self.scanner, "min_suitability_score"):
-                        self.scanner.min_suitability_score = max(0.0, float(self.config.get("min_suitability_score", 70)))
                     discovered = await self.scanner.discover_universe()
                     if (not isinstance(discovered, dict)
                             or not isinstance(discovered.get("symbols"), list)
@@ -460,6 +448,18 @@ class AutonomousPaperRuntime:
             if stage2_due:
                 started = time.monotonic()
                 try:
+                    # Stage 1 only discovers contracts. Configure all five market
+                    # eligibility thresholds immediately before Stage 2 filtering.
+                    if hasattr(self.scanner, "min_quote_volume_usdt"):
+                        self.scanner.min_quote_volume_usdt = max(0.0, float(self.config.get("min_24h_volume_usd", 5_000_000)))
+                    if hasattr(self.scanner, "max_spread_pct"):
+                        self.scanner.max_spread_pct = max(0.0, float(self.config.get("max_spread_pct", 0.12)))
+                    if hasattr(self.scanner, "min_24h_range_pct"):
+                        self.scanner.min_24h_range_pct = max(0.0, float(self.config.get("min_24h_range_pct", 1.0)))
+                    if hasattr(self.scanner, "max_24h_range_pct"):
+                        self.scanner.max_24h_range_pct = max(0.0, float(self.config.get("max_24h_range_pct", 35.0)))
+                    if hasattr(self.scanner, "min_suitability_score"):
+                        self.scanner.min_suitability_score = max(0.0, float(self.config.get("min_suitability_score", 70)))
                     if self._stage1_universe.get("symbols"):
                         stage2_result = await self.scanner.filter_universe(self._stage1_universe)
                     else:
