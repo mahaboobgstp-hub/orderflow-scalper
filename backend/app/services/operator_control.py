@@ -244,7 +244,9 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
         "cooldown_seconds": (0, 86400), "trailing_stop_pct": (0.05, 50),
         "trailing_take_profit_activation_pct": (0.05, 50), "trailing_take_profit_pct": (0.05, 50),
         "min_opportunity_score": (0, 100), "min_liquidity_usd": (0, 10000000000),
-        "min_24h_volume_usd": (0, 10000000000), "scanner_interval_seconds": (5, 600),
+        "min_24h_volume_usd": (0, 10000000000), "max_spread_pct": (0.001, 5.0),
+        "min_24h_range_pct": (0, 100), "max_24h_range_pct": (0.1, 500),
+        "min_suitability_score": (0, 100), "scanner_interval_seconds": (5, 600),
         "max_watchlist_symbols": (1, 200),
     }
     enum_choices = {
