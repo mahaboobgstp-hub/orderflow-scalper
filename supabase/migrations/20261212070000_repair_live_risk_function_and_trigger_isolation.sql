@@ -95,7 +95,7 @@ begin
     where n.nspname='public'
       and p.prokind='f'
       and p.proname like 'live_execution_risk_%'
-      and (pg_get_functiondef(p.oid) ~ '(^|[^a-zA-Z0-9_.])execution_risk_' or pg_get_functiondef(p.oid) ~ 'public\\.execution_risk_')
+      and (pg_get_functiondef(p.oid) ~ '(^|[^a-zA-Z0-9_.])execution_risk_' or pg_get_functiondef(p.oid) ~ 'public[.]execution_risk_')
   ) then
     raise exception 'LIVE_RISK_FUNCTION_PREFIX_ISOLATION_FAILED';
   end if;
