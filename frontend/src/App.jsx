@@ -400,11 +400,13 @@ export default function App() {
     catch(e){setNotice(e.message)} finally {setBusy(false)}
   }
 
-  const openPositions = demoAccount?.positions || [];
-  const closed = history?.closed_trades || [];
-  const totalPnl = Number(demoAccount?.realized_pnl || 0) + Number(demoAccount?.unrealized_pnl || 0);
+  const selectedAccount = selectedLive ? executionPositions : demoAccount;
+  const openPositions = selectedAccount?.positions || [];
+  const closed = selectedLive ? (executionPositions?.closed_trades || []) : (history?.closed_trades || []);
+  const totalPnl = Number(selectedAccount?.realized_pnl || 0) + Number(selectedAccount?.unrealized_pnl || 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
-  const demoStreamRows = Object.values(marketObs?.primary_binance_demo_stream?.symbol_status || {});
+  const selectedPrimaryStream = selectedLive ? marketObs?.primary_binance_stream : marketObs?.primary_binance_demo_stream;
+  const demoStreamRows = Object.values(selectedPrimaryStream?.symbol_status || {});
   const isLiveFeed = demoStreamRows.some(x=>x.connected && x.synchronized && !x.stale && x.book_valid);
   const opportunities = scanner?.markets || scanner?.coins || scanner?.results || scanner?.data || [];
   const displayEvents = useMemo(()=>events.slice(0,60),[events]);
@@ -476,7 +478,7 @@ export default function App() {
           </>}
         </div>
         {selectedLive?<label className="toggle-row"><span>I explicitly confirm this is a Binance Futures Live order and may open a real-money position.</span><input type="checkbox" checked={manualDemo.confirm_live} onChange={e=>setManualDemo(p=>({...p,confirm_live:e.target.checked}))}/></label>:<label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>}
-        <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
+        <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable quote for the selected Binance environment using your percentages.</div>
         <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||(selectedLive?(!manualDemo.confirm_live||!live.execution_armed):!manualDemo.confirm_demo_only)||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0||manualContractLoading||manualContractRules?.valid!==true}>{manualDemoBusy?"Submitting & verifying protections…":`Execute Manual ${selectedLive?"Live":"Demo"} Protection Test`}</button>
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
         {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?`Both protective orders are confirmed by Binance ${selectedLive?"Live":"Demo"}.`:manualDemoResult.error||"Review the execution result; protection is not certified."}</div><pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
@@ -501,7 +503,7 @@ export default function App() {
     const unified=payload.unified_market_data||{};
     const books=unified.books||{};
     const bookSymbols=Object.keys(books).filter(key=>key.startsWith("binance:")).map(key=>key.split(":")[1]).sort();
-    const primary=payload.primary_binance_demo_stream||{};
+    const primary=selectedLive?(payload.primary_binance_stream||{}):(payload.primary_binance_demo_stream||{});
     const primarySymbols=Object.values(primary.symbol_status||{});
     const healthyPrimary=primarySymbols.filter(x=>x.connected&&x.synchronized&&!x.stale&&x.book_valid);
     const stalePrimary=primarySymbols.filter(x=>x.stale||!x.connected||!x.synchronized);
@@ -602,13 +604,13 @@ export default function App() {
       {header("Dashboard","A concise live view of the trading system")}
       <div className="status-strip">
         <div><span className={connected?"dot green":"dot red"}/><b>{connected?"Backend reachable":"Backend unavailable"}</b></div>
-        <span className="status-chip">{engineLabel}</span><span className="status-chip">BINANCE FUTURES DEMO ONLY</span>
+        <span className="status-chip">{engineLabel}</span><span className="status-chip">{selectedLive?"BINANCE FUTURES LIVE":"BINANCE FUTURES DEMO"}</span>
       </div>
       {!connected && <div className="notice warning">Backend is not connected. Enter the API URL under Controls & Settings. No Binance Futures Demo data or engine state is available yet.</div>}
       {diagnostics && diagnostics.status !== "ok" && <div className="notice warning">Backend reports degraded component initialization. Check Diagnostics.</div>}
       <div className="stats-grid">
-        {stat("Total P&L", money(totalPnl), "Realized + unrealized from Binance Demo account", totalPnl>=0?"positive":"negative")}
-        {stat("Open Positions", openPositions.length, "Binance Demo positions")}
+        {stat("Total P&L", money(totalPnl), "Realized + unrealized from selected Binance account", totalPnl>=0?"positive":"negative")}
+        {stat("Open Positions", openPositions.length, selectedLive?"Binance Live positions":"Binance Demo positions")}
         {stat("Qualified Scanner Results", scanner?.candidate_count ?? opportunities.length, "Candidate coins returned")}
         {stat("Closed Trades", closed.length, "History returned by backend")}
       </div>
@@ -625,7 +627,7 @@ export default function App() {
       </div>
       <div className="split-grid">
         <div className="panel"><div className="panel-title"><h2>Open Positions</h2><button className="link-button" onClick={()=>setPage("positions")}>View all</button></div>
-          {openPositions.length===0 ? <div className="empty-state">No open Binance Demo positions returned.</div> : openPositions.slice(0,5).map(p=><div className="list-row" key={p.symbol}><div><b>{p.symbol}</b><small>{String(p.side||"").toUpperCase()} · {p.quantity}</small></div><div className="align-right"><b>{money(p.unRealizedProfit)}</b><small>Mark: {value(p.markPrice)}</small></div></div>)}
+          {openPositions.length===0 ? <div className="empty-state">No open Binance {selectedLive?"Live":"Demo"} positions returned.</div> : openPositions.slice(0,5).map(p=><div className="list-row" key={p.symbol}><div><b>{p.symbol}</b><small>{String(p.side||(Number(p.positionAmt)>=0?"LONG":"SHORT")).toUpperCase()} · {p.quantity??p.positionAmt}</small></div><div className="align-right"><b>{money(p.unRealizedProfit)}</b><small>Mark: {value(p.markPrice)}</small></div></div>)}
         </div>
         <div className="panel"><div className="panel-title"><h2>Backend & Feed</h2><button className="link-button" onClick={()=>setPage("controls")}>Details</button></div>
           <div className="list-row"><div><b>API Health</b><small>Last refresh {timeText(Date.now())}</small></div><span className={connected?"status-chip good":"status-chip bad"}>{connected?"OK":"OFFLINE"}</span></div>
@@ -722,10 +724,10 @@ export default function App() {
     </>;
   }
   function renderPositions() {
-    return <>{header("Positions","Open Binance Futures Demo positions and closed trades")}
+    return <>{header("Positions",`Open Binance Futures ${selectedLive?"Live":"Demo"} positions and closed trades`)}
       <div className="approved-position-summary"><div><small>Active Positions</small><b>{openPositions.length}</b></div><div><small>Total P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
       <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">▣</span><h2>Active Positions ({openPositions.length})</h2></div><span className="positive">{money(totalPnl)}</span></div>
-        {openPositions.length===0?<div className="empty-state">No open Binance Futures Demo positions.</div>:openPositions.map(p=><div className="approved-position-card" key={p.position_id||p.symbol}><div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Mark</small><b>{value(p.markPrice)}</b></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div></div>)}
+        {openPositions.length===0?<div className="empty-state">No open Binance Futures {selectedLive?"Live":"Demo"} positions.</div>:openPositions.map(p=><div className="approved-position-card" key={p.position_id||p.symbol}><div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Mark</small><b>{value(p.markPrice)}</b></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div></div>)}
       </section>
       <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">◷</span><h2>Closed Trade History</h2></div></div>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="approved-stage-row" key={t.idempotency_key||i}><div className="approved-stage-copy"><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Closed {timeText(t.closed_ms)}</small></div><div className="approved-stage-meta"><strong className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</strong><small>Exit {value(t.exit_price)}</small></div></div>)}</section>
     </>;
@@ -776,7 +778,7 @@ export default function App() {
       </div>
       <div className="panel"><div className="panel-title"><h2>Risk & Position Limits</h2><span className="subtle">Range-validated by backend</span></div><div className="settings-grid">{CONFIG_FIELDS.map(([key,label,min,max,step])=><label key={key}>{label}<input type="number" min={min} max={max} step={step} value={cfg[key]??""} onChange={e=>setConfigDraft(prev=>({...prev,[key]:Number(e.target.value)}))}/></label>)}</div><div className="toggle-grid"><label className="toggle-row"><span>Apply single-position notional limit to automatic entries</span><input type="checkbox" checked={cfg.enforce_single_position_notional===true} onChange={e=>setConfigDraft(prev=>({...prev,enforce_single_position_notional:e.target.checked}))}/></label><label className="toggle-row"><span>Apply total account-exposure limit to automatic entries</span><input type="checkbox" checked={cfg.enforce_total_exposure===true} onChange={e=>setConfigDraft(prev=>({...prev,enforce_total_exposure:e.target.checked}))}/></label></div><p className="subtle">These optional caps apply to automatic entries in the selected Binance environment when checked. Live execution remains independently gated by its certified risk engine. Per-trade loss sizing, daily loss, aggregate stop-risk, available margin, exchange filters, leverage limits and mandatory SL/TP protection remain active regardless.</p><div className="toggle-grid">{["trailing_stop_enabled","trailing_take_profit_enabled","break_even_enabled"].map(k=><label className="toggle-row" key={k}><span>{k.replaceAll("_"," ")}</span><input type="checkbox" checked={Boolean(cfg[k])} onChange={e=>setConfigDraft(prev=>({...prev,[k]:e.target.checked}))}/></label>)}</div><button className="btn primary wide" onClick={saveConfig} disabled={busy||!connected}>Save Risk & Management Settings</button><p className="subtle">Risk checks use the authenticated Binance Demo wallet, live Demo positions and durable PostgreSQL risk ledger. If Demo account or ledger data is unavailable, new entries are blocked.</p></div>
       <div className="panel"><h2>Market Data Source</h2>
-        <div className="list-row"><b>Supported venue</b><span>BINANCE FUTURES DEMO ONLY</span></div>
+        <div className="list-row"><b>Supported venue</b><span>{selectedLive?"BINANCE FUTURES LIVE":"BINANCE FUTURES DEMO"}</span></div>
         <div className="list-row"><b>Combined stream groups</b><span>{marketObs?.primary_binance_stream?.websocket_group_count??marketObs?.primary_binance_demo_stream?.websocket_group_count??0}</span></div>
         <div className="list-row"><b>Qualified symbols subscribed</b><span>{marketObs?.primary_binance_stream?.active_symbols?.length??marketObs?.primary_binance_demo_stream?.active_symbols?.length??0}</span></div>
         <div className="list-row"><b>Healthy synchronized books</b><span>{marketObs?.summary?.healthy_feed_count??0}</span></div>
@@ -787,5 +789,5 @@ export default function App() {
   }
 
   const pages={dashboard:renderDashboard,marketdata:renderMarketData,test:renderTestCenter,activity:renderActivity,positions:renderPositions,watchlist:renderWatchlist,controls:renderControls};
-  return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Remote Operator Console · Binance Futures Demo only</footer></main><nav className="mobile-nav">{NAV.filter(n=>["dashboard","marketdata","activity","positions","controls"].includes(n.key)).map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span>{n.icon}</span><small>{n.key==="marketdata"?"Feed":n.key==="activity"?"Live":n.key==="positions"?"Positions":n.key==="controls"?"Control":"Dashboard"}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
+  return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Remote Operator Console · {selectedLive?"Binance Futures Live · guarded":"Binance Futures Demo"}</footer></main><nav className="mobile-nav">{NAV.filter(n=>["dashboard","marketdata","activity","positions","controls"].includes(n.key)).map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span>{n.icon}</span><small>{n.key==="marketdata"?"Feed":n.key==="activity"?"Live":n.key==="positions"?"Positions":n.key==="controls"?"Control":"Dashboard"}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
 }
