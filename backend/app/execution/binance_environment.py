@@ -29,6 +29,8 @@ class BinanceEnvironmentConfig:
     api_key: str
     api_secret: str
     execution_enabled: bool
+    server_execution_requested: bool = False
+    router_certified: bool = False
 
     @property
     def is_live(self) -> bool:
@@ -109,5 +111,10 @@ def load_binance_environment(
         base_url=base_url,
         api_key=os.getenv("BINANCE_LIVE_API_KEY", "").strip(),
         api_secret=os.getenv("BINANCE_LIVE_API_SECRET", "").strip(),
-        execution_enabled=_as_bool(os.getenv("BINANCE_LIVE_EXECUTION_ENABLED"), False),
+        execution_enabled=(
+            _as_bool(os.getenv("BINANCE_LIVE_EXECUTION_ENABLED"), False)
+            and _as_bool(os.getenv("BINANCE_LIVE_ROUTER_CERTIFIED"), False)
+        ),
+        server_execution_requested=_as_bool(os.getenv("BINANCE_LIVE_EXECUTION_ENABLED"), False),
+        router_certified=_as_bool(os.getenv("BINANCE_LIVE_ROUTER_CERTIFIED"), False),
     )
