@@ -448,23 +448,28 @@ class PostgresRiskLedger:
             raise PostgresRiskLedgerError("Concurrent simulated-position update detected; stale mutation rejected.")
         return True
 
-    def status(self, now_ms=None):
-        # Risk sizing needs the current UTC day's realized outcomes, not the
-        # entire lifetime trade history. Returning every historical close on
-        # every Stage 3 risk snapshot caused unbounded response/memory growth.
+    def closed_trades_today(self, now_ms=None):
+        """Fetch only today's UTC closed-trade outcomes for reporting."""
         now = int(now_ms if now_ms is not None else self._now_ms())
         utc_day_start = datetime.fromtimestamp(now / 1000, timezone.utc).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
         day_start_ms = int(utc_day_start.timestamp() * 1000)
-        active = self.get_open_positions()
         closed = self._request("GET", "execution_risk_closed_trades",
                                params={
                                    "select": "symbol,net_pnl,closed_ms",
                                    "closed_ms": f"gte.{day_start_ms}",
                                    "order": "closed_ms.asc",
                                })
+        return closed or []
+
+    def status(self, now_ms=None):
+        # Risk sizing needs the current UTC day's realized outcomes, not the
+        # entire lifetime trade history. Returning every historical close on
+        # every Stage 3 risk snapshot caused unbounded response/memory growth.
+        active = self.get_open_positions()
+        closed = self.closed_trades_today(now_ms=now_ms)
         control = self.kill_switch_status()
         return {"kill_switch": control, "active_reservations": len(active),
                 "open_positions": sum(1 for row in active if row["status"] == "OPEN"),
-                "reservations": active, "closed_trades": closed or []}
+                "reservations": active, "closed_trades": closed}
