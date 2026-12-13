@@ -4,21 +4,9 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'backend/**/*protect*'
-      - 'backend/**/*exit*'
-      - 'backend/tests/test_protective_exit.py'
-      - '.github/workflows/phase6-4-protective-exit-certification.yml'
-      - 'backend/requirements.txt'
   pull_request:
     branches:
       - main
-    paths:
-      - 'backend/**/*protect*'
-      - 'backend/**/*exit*'
-      - 'backend/tests/test_protective_exit.py'
-      - '.github/workflows/phase6-4-protective-exit-certification.yml'
-      - 'backend/requirements.txt'
   workflow_dispatch:
 
 permissions:
