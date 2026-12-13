@@ -4,25 +4,9 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'backend/**/*recovery*'
-      - 'backend/**/*coordinator*'
-      - 'backend/**/*safety*'
-      - 'backend/tests/test_stage6_1_coordinator.py'
-      - 'backend/tests/test_stage6_1_safety.py'
-      - '.github/workflows/phase6-8-failure-recovery-certification.yml'
-      - 'backend/requirements.txt'
   pull_request:
     branches:
       - main
-    paths:
-      - 'backend/**/*recovery*'
-      - 'backend/**/*coordinator*'
-      - 'backend/**/*safety*'
-      - 'backend/tests/test_stage6_1_coordinator.py'
-      - 'backend/tests/test_stage6_1_safety.py'
-      - '.github/workflows/phase6-8-failure-recovery-certification.yml'
-      - 'backend/requirements.txt'
   workflow_dispatch:
 
 permissions:
