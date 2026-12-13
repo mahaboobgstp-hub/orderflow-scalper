@@ -2,24 +2,28 @@ name: Phase 6.8 Failure Recovery Certification
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - "backend/**"
+      - "backend/app/main.py"
+      - "backend/app/execution/**"
+      - "backend/tests/test_stage6_1_coordinator.py"
+      - "backend/tests/test_stage6_1_safety.py"
+      - "backend/requirements.txt"
       - ".github/workflows/phase6-8-failure-recovery-certification.yml"
   pull_request:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - "backend/**"
+      - "backend/app/main.py"
+      - "backend/app/execution/**"
+      - "backend/tests/test_stage6_1_coordinator.py"
+      - "backend/tests/test_stage6_1_safety.py"
+      - "backend/requirements.txt"
       - ".github/workflows/phase6-8-failure-recovery-certification.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Cancel stale commits for this certification only. Keep the Phase 6.8
-# certification independent from Phase 6.7 and preserve its targeted gate.
 concurrency:
   group: phase-6-8-failure-recovery-${{ github.ref }}
   cancel-in-progress: true
@@ -30,10 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
@@ -42,8 +44,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt pytest
-      # Backend CI owns compileall and the complete pytest suite. This
-      # workflow retains only the Phase 6.8-specific certification tests.
       - name: Run Stage 6.8 failure and recovery tests
         working-directory: backend
         env:
