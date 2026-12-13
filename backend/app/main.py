@@ -52,7 +52,7 @@ logger=logging.getLogger('orderflow-scalper')
 
 
 def _demo_preflight_timeout_seconds(config: dict[str, Any]) -> float:
-    """One bounded timeout policy shared by manual and autonomous Demo execution."""
+    """One bounded timeout policy for autonomous Binance Demo execution."""
     try:
         configured = float(config.get("demo_preflight_timeout_seconds", 8.0))
     except (TypeError, ValueError):
