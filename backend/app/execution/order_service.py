@@ -348,19 +348,34 @@ class DemoOrderService:
         if not rows:
             return {"status": "IGNORED", "reason": "NO_OPEN_RESERVATIONS_FOR_SYMBOL", "symbol": symbol}
 
-        # A fully flat exchange position is handled by the existing strict close
-        # reconciler, which also verifies terminal protective-order states before
-        # recording closure. This processor is for partial exits only.
-        exchange_amount = self._decimal(
-            await self._symbol_position_amount_or_flat(symbol),
-            "Binance net position amount",
-        )
-        flat_tolerance = max(
-            Decimal("1e-10"),
-            sum((self._decimal(row.get("filled_quantity", 0), "filled quantity") for row in rows), Decimal("0")) * Decimal("1e-8"),
-        )
-        if abs(exchange_amount) <= flat_tolerance:
-            return {"status": "DEFERRED_TO_FLAT_CLOSE_RECONCILIATION", "symbol": symbol}
+        # A flat Binance position is the event-driven trigger for immediate,
+        # symbol-scoped reservation closure. Reuse the same strict close workflow
+        # as manual execution; never launch account-wide reconciliation here.
+        async with self._exchange_state_lock:
+            exchange_amount = self._decimal(
+                await self._symbol_position_amount_or_flat(symbol),
+                "Binance net position amount",
+            )
+            flat_tolerance = max(
+                Decimal("1e-10"),
+                sum((self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)), "remaining quantity") for row in rows), Decimal("0")) * Decimal("1e-8"),
+            )
+            if abs(exchange_amount) <= flat_tolerance:
+                # The reconciler re-reads all same-symbol lots and independently
+                # verifies complete Binance trade history, zero net position,
+                # no open standard/Algo orders, and terminal protection states.
+                # It allocates FIFO exits and closes every fully exited lot.
+                result = await self._reconcile_external_flattened_position(rows[0])
+                closed = result.get("closed_reservations", [])
+                logger.info(
+                    "EVENT_DRIVEN_RESERVATION_RECONCILIATION symbol=%s status=%s closed_count=%s",
+                    symbol, result.get("status"), len(closed),
+                )
+                return {
+                    **result,
+                    "trigger": "BINANCE_PRIVATE_ORDER_TRADE_UPDATE",
+                    "latency_target": "SECONDS",
+                }
 
         now_ms = int(time.time() * 1000)
         oldest_created = min(int(row.get("created_ms") or 0) for row in rows)
