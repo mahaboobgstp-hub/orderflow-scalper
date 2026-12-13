@@ -89,8 +89,11 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         )
         quote_observed_at_ms = int(time.time() * 1000)
         equity = float(account.get("totalWalletBalance", 0))
+        available_balance = float(account.get("availableBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
             return lifecycle.reject("BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE")
+        if not math.isfinite(available_balance) or available_balance <= 0:
+            return lifecycle.reject("BINANCE_DEMO_AVAILABLE_BALANCE_UNAVAILABLE")
 
         lifecycle.transition("REVALIDATING")
         market_book = app.state.unified_market_data.get_book("binance", symbol)
@@ -123,13 +126,14 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             return {"status": "REJECTED", "reason": "INVALID_REQUESTED_LEVERAGE"}
         requested_leverage = int(raw_requested_leverage)
         risk_engine = app.state.phase6_risk_engine
-        stop_pct = float(config.get("initial_stop_loss_pct", 1.0))
-        rr = float(config.get("min_risk_reward", 1.5))
-        take_pct = min(99.0, stop_pct * rr)
-        # Let the risk engine calculate the largest quantity allowed by the
-        # operator risk budget and notional cap. A global base-asset quantity
-        # ceiling is not portable across symbols (especially low-priced contracts).
-        # The exchange-specific max_quantity filter is enforced in Phase6RiskEngine.
+        stop_pct = float(config.get("initial_stop_loss_pct", 0.25))
+        take_pct = float(config.get("take_profit_pct", 0.5))
+        margin_allocation_pct = float(config.get("margin_allocation_pct", 10.0))
+        if not math.isfinite(margin_allocation_pct) or not 0 < margin_allocation_pct <= 100:
+            return lifecycle.reject("INVALID_MARGIN_ALLOCATION_PERCENT")
+        # Target margin is a percentage of Binance's currently available balance.
+        # Quantity is then bounded again by the independent Phase 6 stop-risk
+        # budget and exchange filters; this target never bypasses risk controls.
         requested_qty = None
         now_ms = int(time.time() * 1000)
 
@@ -157,6 +161,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 max_risk_per_trade_pct=float(config.get("risk_per_trade_pct", 0.5)),
             )
             risk_engine.limits = limits
+            requested_qty = (available_balance * margin_allocation_pct / 100.0 * leverage) / reference_price
             sizing = risk_engine.calculate(
                 live_candidate, account_equity=equity, stop_loss_pct=stop_pct,
                 leverage=leverage, requested_quantity=requested_qty,
@@ -167,12 +172,16 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 rejection = lifecycle.reject("PHASE_6_6_RISK_SIZING_REJECTED")
                 rejection["risk_sizing"] = sizing
                 rejection["risk_configuration"] = {
-                    "account_equity": equity, "risk_per_trade_pct": limits.max_risk_per_trade_pct,
+                    "account_equity": equity, "available_balance": available_balance,
+                    "margin_allocation_pct": margin_allocation_pct,
+                    "risk_per_trade_pct": limits.max_risk_per_trade_pct,
                     "max_position_notional_pct": limits.max_position_notional_pct,
                     "requested_quantity_cap": requested_qty, "exchange_max_quantity": filters.get("max_quantity"),
                     "min_quantity": filters.get("min_quantity"), "min_notional": filters.get("min_notional"),
                     "quantity_step": filters.get("quantity_step"), "stop_loss_pct": stop_pct,
                     "leverage": leverage,
+                    "requested_margin_cash": available_balance * margin_allocation_pct / 100.0,
+                    "requested_quantity": requested_qty,
                 }
                 return rejection
             size = sizing["sizing"]
@@ -208,8 +217,11 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 return lifecycle.reject(refreshed.get("reason", "CANDIDATE_REVALIDATION_FAILED"))
             reference_price = float(refreshed["execution_price"])
             equity = float(account.get("totalWalletBalance", 0))
+            available_balance = float(account.get("availableBalance", 0))
             if not math.isfinite(equity) or equity <= 0:
                 return lifecycle.reject("BINANCE_DEMO_WALLET_EQUITY_UNAVAILABLE")
+            if not math.isfinite(available_balance) or available_balance <= 0:
+                return lifecycle.reject("BINANCE_DEMO_AVAILABLE_BALANCE_UNAVAILABLE")
             live_candidate = lifecycle.renew_execution_lease(
                 now_ms=refreshed_at_ms,
                 ttl_ms=int(config.get("execution_lease_ttl_ms", 15000)),
@@ -285,6 +297,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 config_version=operator_control_module.config_version,
                 decision_snapshot={"candidate":candidate,"operator_config":config,
                     "requested_leverage":requested_leverage,"effective_leverage":leverage,
+                    "margin_allocation_pct":margin_allocation_pct,
+                    "available_balance_at_entry":available_balance,
                     "binance_max_leverage_for_notional":int(bracket["max_leverage"]),
                     "risk_sizing":sizing,"protective_plan":protection,"risk_reservation":reserved,
                     "execution":execution,"entry_reference_price":reference_price,"equity_at_entry":equity,
@@ -298,6 +312,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             "mode": "BINANCE_FUTURES_DEMO_ONLY", "candidate_id": candidate.get("candidate_id"),
             "candidate_lifecycle": lifecycle.snapshot(), "freshness_validation": freshness, "final_freshness_validation": final_freshness,
             "requested_leverage": requested_leverage, "effective_leverage": leverage,
+            "margin_allocation_pct": margin_allocation_pct,
+            "available_balance_at_entry": available_balance,
             "binance_max_leverage_for_notional": int(bracket["max_leverage"]),
             "leverage_fallback_applied": leverage < requested_leverage,
             "risk_sizing": sizing, "risk_reservation": reserved,
