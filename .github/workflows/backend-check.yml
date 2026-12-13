@@ -3,14 +3,19 @@ on:
   push:
     branches: [main]
     paths:
-      - "backend/**"
+      - "backend/app/services/imbalance_detector.py"
+      - "backend/tests/test_phase5_imbalance_detector.py"
+      - "backend/requirements.txt"
       - ".github/workflows/backend-check.yml"
   pull_request:
+    branches: [main]
     paths:
-      - "backend/**"
+      - "backend/app/services/imbalance_detector.py"
+      - "backend/tests/test_phase5_imbalance_detector.py"
+      - "backend/requirements.txt"
       - ".github/workflows/backend-check.yml"
 
-# Keep only the newest run for this workflow/ref; stale commits are superseded.
+# Keep only the newest Layer 1 regression run for this workflow/ref.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -18,20 +23,20 @@ concurrency:
 jobs:
   backend-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt pytest
-      - name: Compile backend modules
-        run: python -m compileall -q backend/app
-      # The full backend suite runs once in Backend CI. Keep this workflow's
-      # independent Layer 1 regression check as a fast, focused guard.
+      # Full backend compilation and regression are owned by Backend CI.
+      # This workflow remains a fast independent Layer 1 regression guard.
       - name: Run Layer 1 imbalance tests independently
         working-directory: backend
         env:
