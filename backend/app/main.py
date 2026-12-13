@@ -340,6 +340,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    autonomous_reconciliation_task = None
     app.state.monitoring_service=MonitoringService()
     app.state.database=database
     await database.start()
@@ -593,10 +594,32 @@ async def lifespan(app: FastAPI):
                 )
             except ValueError as exc:
                 logger.info("L2_ABSORPTION_PROBE symbol=BTCUSDT score_available=False reason=%s buffered_trades=%s",str(exc),len(probe_trades))
+    async def run_autonomous_reservation_reconciliation():
+        # Startup recovery plus bounded periodic recovery repairs missed private-stream
+        # events. The service scopes every pass to autonomous lots and skips symbols
+        # that also contain active manual reservations.
+        while True:
+            try:
+                if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
+                    report = await app.state.demo_order_service.reconcile_autonomous_open_reservations()
+                    app.state.demo_reservation_reconciliation = report
+                    logger.info(
+                        "AUTONOMOUS_RESERVATION_RECOVERY status=%s scanned=%s reconciled=%s skipped=%s unresolved=%s",
+                        report.get("status"), report.get("scanned_symbols"), report.get("reconciled_symbols"),
+                        report.get("skipped_symbols"), report.get("unresolved_symbols"),
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Autonomous reservation recovery cycle failed; unresolved state remains fail-closed")
+            await asyncio.sleep(30)
+
     try:
         await feeder.start(operator_control_state["watchlist"]); await manager.start()
         if app.state.demo_risk_storage_ready and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
             await app.state.binance_user_data_monitor.start()
+        if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres" and getattr(app.state.demo_order_service.client, "api_key", None) and getattr(app.state.demo_order_service.client, "api_secret", None):
+            autonomous_reconciliation_task = asyncio.create_task(run_autonomous_reservation_reconciliation(), name="autonomous-reservation-reconciliation")
 
         # Restore only an unexpired session that the operator explicitly
         # started. Durable PostgreSQL ledger recovery and market-data startup
@@ -654,6 +677,10 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        if autonomous_reconciliation_task is not None:
+            autonomous_reconciliation_task.cancel()
+            try: await autonomous_reconciliation_task
+            except asyncio.CancelledError: pass
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
         if absorption_probe_task is not None:
