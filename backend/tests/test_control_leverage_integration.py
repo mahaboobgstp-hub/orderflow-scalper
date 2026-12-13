@@ -217,7 +217,7 @@ async def test_shared_demo_preflight_snapshot_runs_reads_concurrently_and_uses_o
     assert elapsed < 0.10
 
 
-def test_manual_and_autonomous_demo_preflight_share_timeout_policy():
+def test_autonomous_demo_preflight_timeout_policy_is_bounded():
     assert main_module._demo_preflight_timeout_seconds({}) == 8.0
     assert main_module._demo_preflight_timeout_seconds({"demo_preflight_timeout_seconds": 3.5}) == 3.5
     assert main_module._demo_preflight_timeout_seconds({"demo_preflight_timeout_seconds": 0}) == 1.0
