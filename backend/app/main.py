@@ -50,6 +50,51 @@ import time
 logging.basicConfig(level=os.getenv('LOG_LEVEL','INFO').upper(),format='%(asctime)s %(levelname)s %(name)s %(message)s')
 logger=logging.getLogger('orderflow-scalper')
 
+
+def _demo_preflight_timeout_seconds(config: dict[str, Any]) -> float:
+    """One bounded timeout policy shared by manual and autonomous Demo execution."""
+    try:
+        configured = float(config.get("demo_preflight_timeout_seconds", 8.0))
+    except (TypeError, ValueError):
+        configured = 8.0
+    if not math.isfinite(configured):
+        configured = 8.0
+    return max(1.0, min(15.0, configured))
+
+
+async def _run_demo_preflight_stage(stage: str, awaitable, timeout_seconds: float):
+    """Bound and time a Binance Demo read; log the exact stage on timeout."""
+    started = time.perf_counter()
+    try:
+        return await asyncio.wait_for(awaitable, timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        logger.warning("Binance Demo preflight timeout stage=%s timeout_seconds=%.2f elapsed_ms=%.1f", stage, timeout_seconds, (time.perf_counter() - started) * 1000)
+        raise
+    finally:
+        logger.debug("Binance Demo preflight stage=%s elapsed_ms=%.1f", stage, (time.perf_counter() - started) * 1000)
+
+
+async def _demo_preflight_snapshot(client, order_service, symbol: str, timeout_seconds: float):
+    """Fetch executable book, exchange filters and account snapshot concurrently."""
+    return await _run_demo_preflight_stage(
+        "book_filters_account",
+        asyncio.gather(
+            client.get_book_ticker(symbol),
+            order_service.get_symbol_filters(symbol),
+            client.get_account(),
+        ),
+        timeout_seconds,
+    )
+
+
+async def _demo_preflight_leverage_bracket(client, symbol: str, notional: float, timeout_seconds: float):
+    """Resolve symbol/notional leverage tier under the same bounded timeout."""
+    return await _run_demo_preflight_stage(
+        "leverage_bracket",
+        client.get_leverage_bracket_for_notional(symbol=symbol, notional=notional),
+        timeout_seconds,
+    )
+
 async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
     """Route one qualified nine-layer candidate through the protected Demo coordinator."""
     if config.get("demo_auto_execution_enabled") is not True or config.get("entry_mode") != "AUTONOMOUS_DEMO":
@@ -78,14 +123,9 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         lifecycle.transition("PREFLIGHT")
         # These reads do not depend on one another. Run them concurrently so
         # network latency is paid once rather than serially three times.
-        timeout_seconds = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
-        book, filters, account = await asyncio.wait_for(
-            asyncio.gather(
-                client.get_book_ticker(symbol),
-                app.state.demo_order_service.get_symbol_filters(symbol),
-                client.get_account(),
-            ),
-            timeout=timeout_seconds,
+        timeout_seconds = _demo_preflight_timeout_seconds(config)
+        book, filters, account = await _demo_preflight_snapshot(
+            client, app.state.demo_order_service, symbol, timeout_seconds
         )
         quote_observed_at_ms = int(time.time() * 1000)
         equity = float(account.get("totalWalletBalance", 0))
@@ -185,9 +225,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
                 }
                 return rejection
             size = sizing["sizing"]
-            bracket = await asyncio.wait_for(
-                client.get_leverage_bracket_for_notional(symbol=symbol, notional=float(size["notional"])),
-                timeout=timeout_seconds,
+            bracket = await _demo_preflight_leverage_bracket(
+                client, symbol, float(size["notional"]), timeout_seconds
             )
             effective = min(requested_leverage, int(bracket["max_leverage"]), leverage)
             if effective == leverage:
@@ -196,13 +235,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             # A bracket lookup can itself be slow. Before another sizing pass,
             # refresh the independent preflight inputs and grant a new lease
             # only if the original directional signal still matches fresh data.
-            refreshed_quote, filters, account = await asyncio.wait_for(
-                asyncio.gather(
-                    client.get_book_ticker(symbol),
-                    app.state.demo_order_service.get_symbol_filters(symbol),
-                    client.get_account(),
-                ),
-                timeout=timeout_seconds,
+            refreshed_quote, filters, account = await _demo_preflight_snapshot(
+                client, app.state.demo_order_service, symbol, timeout_seconds
             )
             refreshed_at_ms = int(time.time() * 1000)
             refreshed_book = app.state.unified_market_data.get_book("binance", symbol)
@@ -249,7 +283,9 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         if protection.get("status") != "PROTECTION_PLANNED":
             return lifecycle.reject("PROTECTIVE_PLAN_REJECTED")
         lifecycle.transition("FINAL_REVALIDATION")
-        final_quote = await asyncio.wait_for(client.get_book_ticker(symbol), timeout=timeout_seconds)
+        final_quote = await _run_demo_preflight_stage(
+            "final_quote_revalidation", client.get_book_ticker(symbol), timeout_seconds
+        )
         final_observed_at_ms = int(time.time() * 1000)
         final_book = app.state.unified_market_data.get_book("binance", symbol)
         final_drift_limit = max(0.05, min(max_drift, float(config.get("candidate_final_price_drift_pct", 0.2))))
@@ -1334,12 +1370,10 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
     symbol = request.symbol.upper()
     side = request.side.upper()
     try:
-        timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
-        book, filters, account = await asyncio.wait_for(asyncio.gather(
-            client.get_book_ticker(symbol),
-            app.state.demo_order_service.get_symbol_filters(symbol),
-            client.get_account(),
-        ), timeout=timeout)
+        timeout = _demo_preflight_timeout_seconds(config)
+        book, filters, account = await _demo_preflight_snapshot(
+            client, app.state.demo_order_service, symbol, timeout
+        )
         equity = float(account.get("totalWalletBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
             raise HTTPException(status_code=503, detail="Binance Demo wallet equity is unavailable.")
@@ -1380,9 +1414,8 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             if units != units.to_integral_value():
                 raise HTTPException(status_code=422, detail=f"{label} price does not match Binance tick size {tick}.")
         requested_notional = request.amount_usdt * int(request.leverage)
-        bracket = await asyncio.wait_for(
-            client.get_leverage_bracket_for_notional(symbol=symbol, notional=requested_notional),
-            timeout=timeout,
+        bracket = await _demo_preflight_leverage_bracket(
+            client, symbol, requested_notional, timeout
         )
         stop_pct = abs(entry - stop) / entry * 100
         risk_cash = abs(entry - stop)
