@@ -2023,7 +2023,9 @@ async def paper_submit_order(request:PaperOrderRequest):
     side=request.side.lower()
     if side not in ("long","short") or (side=="long" and request.stop_loss_price>=request.price) or (side=="short" and request.stop_loss_price<=request.price):
         raise HTTPException(status_code=422,detail="Stop-loss must be on the protective side of the entry price.")
-    config=operator_control_state["config"]
+    # Keep the legacy /api/paper simulator's historical 10% account-exposure guard
+    # isolated from the Control-tab percentage used by autonomous Binance Demo entries.
+    config={**operator_control_state["config"], "max_total_exposure_pct":10.0}
     actual_risk=abs(request.price-request.stop_loss_price)*request.quantity+request.quantity*(request.price+request.stop_loss_price)*paper_engine.fee_rate
     notional=request.price*request.quantity
     account=paper_engine.account()
