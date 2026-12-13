@@ -183,3 +183,43 @@ async def test_autonomous_final_quote_timeout_occurs_before_coordinator_reservat
     assert result["status"] == "REJECTED"
     assert result["reason"] == "BINANCE_PREFLIGHT_TIMEOUT"
     assert order_service.execution_args is None
+
+
+@pytest.mark.asyncio
+async def test_shared_demo_preflight_snapshot_runs_reads_concurrently_and_uses_one_timeout():
+    import time
+
+    class ConcurrentPreflightClient(FakeDemoClient):
+        async def get_book_ticker(self, symbol):
+            await asyncio.sleep(0.04)
+            return await super().get_book_ticker(symbol)
+
+        async def get_account(self):
+            await asyncio.sleep(0.04)
+            return await super().get_account()
+
+    class ConcurrentPreflightOrderService(FakeDemoOrderService):
+        async def get_symbol_filters(self, symbol):
+            await asyncio.sleep(0.04)
+            return await super().get_symbol_filters(symbol)
+
+    client = ConcurrentPreflightClient()
+    service = ConcurrentPreflightOrderService(client)
+    started = time.perf_counter()
+    book, filters, account = await main_module._demo_preflight_snapshot(
+        client, service, "ALTUSDT", main_module._demo_preflight_timeout_seconds({"demo_preflight_timeout_seconds": 1})
+    )
+    elapsed = time.perf_counter() - started
+
+    assert book["symbol"] == "ALTUSDT"
+    assert filters["price_tick"] == 0.1
+    assert account["availableBalance"] == "800"
+    assert elapsed < 0.10
+
+
+def test_manual_and_autonomous_demo_preflight_share_timeout_policy():
+    assert main_module._demo_preflight_timeout_seconds({}) == 8.0
+    assert main_module._demo_preflight_timeout_seconds({"demo_preflight_timeout_seconds": 3.5}) == 3.5
+    assert main_module._demo_preflight_timeout_seconds({"demo_preflight_timeout_seconds": 0}) == 1.0
+    assert main_module._demo_preflight_timeout_seconds({"demo_preflight_timeout_seconds": 99}) == 15.0
+    assert main_module._demo_preflight_timeout_seconds({"demo_preflight_timeout_seconds": "invalid"}) == 8.0
