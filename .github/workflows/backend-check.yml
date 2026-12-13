@@ -9,9 +9,16 @@ on:
     paths:
       - "backend/**"
       - ".github/workflows/backend-check.yml"
+
+# Keep only the newest run for this workflow/ref; stale commits are superseded.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -23,13 +30,10 @@ jobs:
           pip install -r backend/requirements.txt pytest
       - name: Compile backend modules
         run: python -m compileall -q backend/app
+      # The full backend suite runs once in Backend CI. Keep this workflow's
+      # independent Layer 1 regression check as a fast, focused guard.
       - name: Run Layer 1 imbalance tests independently
         working-directory: backend
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: pytest -q tests/test_phase5_imbalance_detector.py
-      - name: Run backend tests
-        working-directory: backend
-        env:
-          PYTHONPATH: ${{ github.workspace }}/backend
-        run: pytest -q tests
