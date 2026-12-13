@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: phase-6-6-risk-management-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   risk-management:
