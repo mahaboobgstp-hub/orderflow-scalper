@@ -80,8 +80,9 @@ state: dict[str, Any] = {
         "risk_per_trade_pct": 0.5,
         "max_daily_loss_pct": 1.0,
         "max_open_positions": 10,
-        "max_leverage": 3,  # legacy paper-risk cap; synchronized with requested_leverage for older clients
-        "requested_leverage": 3,
+        "max_leverage": 20,
+        "requested_leverage": 20,
+        "margin_allocation_pct": 10.0,
         "max_total_exposure_pct": 100.0,
         "max_position_notional_pct": 10.0,
         "enforce_single_position_notional": False,
@@ -89,8 +90,9 @@ state: dict[str, Any] = {
         "max_total_open_risk_pct": 0.5,
         "max_trades_per_day": 3,
         "max_consecutive_losses": 2,
-        "initial_stop_loss_pct": 1.0,
-        "min_risk_reward": 1.5,
+        "initial_stop_loss_pct": 0.25,
+        "take_profit_pct": 0.5,
+        "min_risk_reward": 2.0,
         "cooldown_seconds": 300,
         "same_symbol_cooldown_seconds": 120,
         "trailing_stop_enabled": True,
@@ -238,7 +240,8 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
     allowed = set(state["config"])
     numeric_limits = {
         "risk_per_trade_pct": (0.01, 5), "max_daily_loss_pct": (0.1, 20),
-        "max_open_positions": (1, 10), "same_symbol_cooldown_seconds": (0, 3600), "max_leverage": (1, 5), "requested_leverage": (1, 125),
+        "max_open_positions": (1, 10), "same_symbol_cooldown_seconds": (0, 3600), "max_leverage": (1, 125), "requested_leverage": (1, 125),
+        "margin_allocation_pct": (0.1, 100), "take_profit_pct": (0.05, 50),
         "max_total_exposure_pct": (1, 100), "max_position_notional_pct": (1, 100), "max_total_open_risk_pct": (0.1, 20), "max_trades_per_day": (1, 500),
         "max_consecutive_losses": (1, 20), "initial_stop_loss_pct": (0.05, 20), "min_risk_reward": (0.1, 20),
         "cooldown_seconds": (0, 86400), "trailing_stop_pct": (0.05, 50),
