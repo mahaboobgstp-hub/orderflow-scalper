@@ -1791,11 +1791,16 @@ class DemoOrderService:
                 row = self.risk_ledger.get_reservation(key)
                 if row is None:
                     raise OrderRejected("Persisted reservation disappeared during reconciliation.")
-                if str(row.get("status") or "").upper() == "CLOSED" and self._decimal(row.get("remaining_quantity", 0), "closed remaining quantity") > max(Decimal("1e-10"), self._decimal(row.get("filled_quantity", 0), "closed filled quantity") * Decimal("1e-8")):
-                    recovery = await self._reconcile_external_flattened_position(row)
-                    refreshed = self.risk_ledger.get_reservation(key)
-                    if not refreshed or self._decimal(refreshed.get("remaining_quantity", 0), "recovered remaining quantity") > max(Decimal("1e-10"), self._decimal(refreshed.get("filled_quantity", 0), "recovered filled quantity") * Decimal("1e-8")):
-                        raise OrderRejected("Closed reservation still has unallocated exchange exposure after recovery.")
+                if str(row.get("status") or "").upper() == "CLOSED":
+                    closed_remaining = self._decimal(row.get("remaining_quantity", 0), "closed remaining quantity")
+                    closed_tolerance = max(Decimal("1e-10"), self._decimal(row.get("filled_quantity", 0), "closed filled quantity") * Decimal("1e-8"))
+                    if closed_remaining > closed_tolerance:
+                        await self._reconcile_external_flattened_position(row)
+                        refreshed = self.risk_ledger.get_reservation(key)
+                        if not refreshed or self._decimal(refreshed.get("remaining_quantity", 0), "recovered closed quantity") > max(Decimal("1e-10"), self._decimal(refreshed.get("filled_quantity", 0), "recovered filled quantity") * Decimal("1e-8")):
+                            raise OrderRejected("Closed reservation still has unallocated exchange exposure after recovery.")
+                    # A fully allocated CLOSED reservation is terminal. Do not
+                    # query its original entry order as if it were still pending.
                     reconciled += 1
                     if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
                         manual_reconciled += 1
