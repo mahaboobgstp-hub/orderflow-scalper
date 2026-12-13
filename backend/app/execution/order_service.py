@@ -25,6 +25,11 @@ class DemoOrderService:
         # while independent symbols may execute concurrently. Same-symbol work
         # remains serialized to prevent conflicting one-way positions.
         self._reconciliation_lock = asyncio.Lock()
+        # Private-stream flat-position reconciliation can run while the
+        # account-wide restart reconciler owns _reconciliation_lock. Keep a
+        # distinct lock to serialize exchange-state close transitions without
+        # recursively acquiring the restart lock.
+        self._exchange_state_lock = asyncio.Lock()
         self._lifecycle_condition = asyncio.Condition()
         self._active_lifecycles = 0
         self._reconciliation_active = False
