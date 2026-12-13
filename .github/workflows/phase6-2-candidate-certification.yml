@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: phase-6-2-candidate-certification-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   candidate-qualification:
