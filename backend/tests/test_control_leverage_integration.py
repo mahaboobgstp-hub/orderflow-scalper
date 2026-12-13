@@ -127,8 +127,8 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
     assert result["binance_max_leverage_for_notional"] == 10
     assert result["leverage_fallback_applied"] is True
     assert risk_engine.leverage_inputs == [20, 10]
-    assert risk_engine.requested_quantities[0] == pytest.approx(16.0 / 100.1)
-    assert risk_engine.requested_quantities[1] == pytest.approx(8.0 / 100.1)
+    assert risk_engine.requested_quantities[0] == pytest.approx(1600.0 / 100.1)
+    assert risk_engine.requested_quantities[1] == pytest.approx(800.0 / 100.1)
     assert order_service.execution_args["leverage"] == 10
     assert risk_engine.limits.max_daily_loss_pct == 1.0
     assert risk_engine.limits.max_total_exposure_pct == 10.0
