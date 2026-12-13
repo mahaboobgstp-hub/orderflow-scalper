@@ -3,24 +3,31 @@ name: Backend infrastructure checks
 on:
   push:
     branches: [main]
+    paths:
+      - "backend/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/backend-infrastructure-checks.yml"
   pull_request:
     branches: [main]
+    paths:
+      - "backend/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/backend-infrastructure-checks.yml"
+
+# Do not spend a runner building an image for a superseded commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt pytest
-      - name: Compile backend Python files
-        run: python -m compileall -q backend/app backend/tests
-      - name: Run repository contract tests
-        env:
-          PYTHONPATH: backend
-        run: pytest -q backend/tests
+      # Backend compilation and pytest are covered by Backend CI and
+      # Backend Compile and Test. This workflow owns the Docker build gate.
       - name: Build Docker image
         run: docker build -t orderflow-scalper-backend:ci .
