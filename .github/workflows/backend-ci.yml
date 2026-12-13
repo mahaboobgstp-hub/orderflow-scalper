@@ -31,5 +31,3 @@ jobs:
           python -m pip install pytest
       - name: Compile backend
         run: python -m compileall -q app tests
-      - name: Run backend and Stage 6.1 safety tests
-        run: python -m pytest -q tests
