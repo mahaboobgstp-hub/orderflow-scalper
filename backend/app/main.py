@@ -144,8 +144,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         for _ in range(5):
             limits = RiskLimits(
                 max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
-                max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
-                max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+                max_total_exposure_pct=float(config.get("max_total_exposure_pct", 100.0)),
+                max_position_notional_pct=float(config.get("max_position_notional_pct", 10.0)),
                 enforce_single_position_notional=config.get("enforce_single_position_notional", False) is True,
                 enforce_total_exposure=config.get("enforce_total_exposure", False) is True,
                 max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
