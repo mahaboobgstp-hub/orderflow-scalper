@@ -82,7 +82,7 @@ state: dict[str, Any] = {
         "max_open_positions": 10,
         "max_leverage": 3,  # legacy paper-risk cap; synchronized with requested_leverage for older clients
         "requested_leverage": 3,
-        "max_total_exposure_pct": 10.0,
+        "max_total_exposure_pct": 100.0,
         "max_position_notional_pct": 10.0,
         "enforce_single_position_notional": False,
         "enforce_total_exposure": False,
