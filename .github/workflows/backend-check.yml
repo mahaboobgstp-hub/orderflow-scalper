@@ -9,6 +9,10 @@ on:
     paths:
       - "backend/**"
       - ".github/workflows/backend-check.yml"
+concurrency:
+  group: backend-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend-check:
     runs-on: ubuntu-latest
