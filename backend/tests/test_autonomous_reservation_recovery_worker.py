@@ -8,7 +8,10 @@ class FakeLedger:
         self.rows = rows
 
     def get_open_positions(self):
-        return [dict(row) for row in self.rows]
+        return [dict(row) for row in self.rows if row.get("status") != "CLOSED"]
+
+    def get_exit_recovery_positions(self):
+        return [dict(row) for row in self.rows if row.get("status") == "CLOSED"]
 
 
 @pytest.mark.asyncio
@@ -39,6 +42,7 @@ async def test_periodic_recovery_skips_symbol_with_manual_autonomous_overlap():
     ledger = FakeLedger([
         {"symbol": "BTCUSDT", "status": "OPEN", "execution_mode": "AUTONOMOUS_DEMO", "filled_quantity": 1},
         {"symbol": "BTCUSDT", "status": "OPEN", "execution_mode": "MANUAL_DEMO", "filled_quantity": 0.5},
+        {"symbol": "BTCUSDT", "status": "CLOSED", "execution_mode": "MANUAL_DEMO", "filled_quantity": 3, "remaining_quantity": 0.25},
     ])
     service = DemoOrderService(client=object(), risk_ledger=ledger)
     calls = []
