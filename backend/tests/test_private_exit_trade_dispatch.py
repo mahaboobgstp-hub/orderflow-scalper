@@ -117,3 +117,38 @@ async def test_private_order_dispatch_routes_unmatched_entry_event_to_exit_recon
     assert result["entry"]["status"] == "IGNORED"
     assert result["exit"]["status"] == "RECONCILED"
     assert ledger.exits[0]["trade_id"] == "2"
+
+@pytest.mark.asyncio
+async def test_flat_private_exit_event_immediately_runs_symbol_scoped_reservation_close():
+    now_ms = int(time.time() * 1000)
+    row = _row(now_ms)
+    row["remaining_quantity"] = 0.0
+    ledger = FakeLedger([row])
+
+    class FlatClient(FakeBinanceClient):
+        async def get_position_risk(self, *, symbol=None):
+            return []
+
+    service = DemoOrderService(client=FlatClient([]), risk_ledger=ledger)
+    calls = []
+
+    async def close_symbol_reservations(reservation):
+        calls.append(reservation["symbol"])
+        return {
+            "status": "CLOSED",
+            "symbol": reservation["symbol"],
+            "closed_reservations": [{"idempotency_key": reservation["idempotency_key"], "status": "CLOSED"}],
+        }
+
+    service._reconcile_external_flattened_position = close_symbol_reservations
+
+    result = await service.process_private_order_event({
+        "e": "ORDER_TRADE_UPDATE",
+        "o": {"s": "BTCUSDT", "i": 200, "c": "exit-client"},
+    })
+
+    assert result["entry"]["status"] == "IGNORED"
+    assert result["exit"]["status"] == "CLOSED"
+    assert result["exit"]["trigger"] == "BINANCE_PRIVATE_ORDER_TRADE_UPDATE"
+    assert result["exit"]["latency_target"] == "SECONDS"
+    assert calls == ["BTCUSDT"]
