@@ -30,6 +30,7 @@ class DemoOrderService:
         self._reconciliation_active = False
         self._reconciliation_waiters = 0
         self._symbol_locks = {}
+        self._exchange_state_lock = asyncio.Lock()
 
     def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO") -> dict:
         """Atomic service-level reservation; this does not submit an exchange order."""
@@ -482,6 +483,56 @@ class DemoOrderService:
             "symbol": symbol, "exit_trade_count": len(allocations),
             "allocations": allocations, "history_complete": True,
             "source": "BINANCE_DEMO_USER_TRADES",
+        }
+
+    async def reconcile_autonomous_open_reservations(self, *, now_ms: int | None = None) -> dict:
+        """Recover autonomous filled lots from Binance Demo history without touching manual lots.
+
+        Symbols containing any manual reservation are deliberately skipped because
+        one-way net positions cannot be safely attributed across execution modes.
+        """
+        reader = getattr(self.risk_ledger, "get_open_positions", None)
+        if not callable(reader):
+            raise OrderRejected("Durable reservation reader is unavailable.")
+        rows = reader()
+        if not isinstance(rows, list):
+            raise OrderRejected("Durable reservation snapshot is malformed.")
+        active = [
+            row for row in rows
+            if isinstance(row, dict)
+            and str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "AUTONOMOUS_DEMO"
+            and str(row.get("status") or "").upper() == "OPEN"
+            and self._decimal(row.get("filled_quantity", 0), "durable filled quantity") > 0
+        ]
+        manual_symbols = {
+            str(row.get("symbol") or "").upper() for row in rows
+            if isinstance(row, dict)
+            and str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
+            and str(row.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
+        }
+        symbols = sorted({str(row.get("symbol") or "").upper() for row in active if row.get("symbol")})
+        results = []
+        for symbol in symbols:
+            if symbol in manual_symbols:
+                results.append({"symbol": symbol, "status": "SKIPPED", "reason": "MANUAL_AUTONOMOUS_SYMBOL_OVERLAP"})
+                continue
+            try:
+                result = await self.process_exit_trade_event({
+                    "e": "ORDER_TRADE_UPDATE",
+                    "o": {"s": symbol, "x": "TRADE", "X": "TRADE"},
+                })
+                results.append({"symbol": symbol, **result})
+            except Exception as exc:
+                logger.exception("AUTONOMOUS_RESERVATION_RECOVERY_FAILED symbol=%s", symbol)
+                results.append({"symbol": symbol, "status": "UNRESOLVED", "reason": type(exc).__name__})
+        return {
+            "status": "COMPLETE" if all(item.get("status") not in {"UNRESOLVED"} for item in results) else "PARTIAL",
+            "scanned_symbols": len(symbols),
+            "reconciled_symbols": sum(1 for item in results if item.get("status") in {"RECONCILED", "CLOSED", "NO_EXIT_TRADES"}),
+            "skipped_symbols": sum(1 for item in results if item.get("status") == "SKIPPED"),
+            "unresolved_symbols": sum(1 for item in results if item.get("status") == "UNRESOLVED"),
+            "results": results,
+            "source": "BINANCE_DEMO_PERIODIC_AUTONOMOUS_RECOVERY",
         }
 
     async def process_private_order_event(self, event: dict) -> dict:
