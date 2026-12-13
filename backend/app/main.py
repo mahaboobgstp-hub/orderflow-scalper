@@ -1381,8 +1381,9 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             raise HTTPException(status_code=422, detail="No valid leverage is available for this symbol/notional tier.")
         limits = RiskLimits(
             max_daily_loss_pct=float(config.get("max_daily_loss_pct", 2.0)),
-            max_total_exposure_pct=float(config.get("max_total_exposure_pct", 25.0)),
-            max_position_notional_pct=float(config.get("max_position_notional_pct", 25.0)),
+            # Manual Test-panel checkbox limits remain isolated from Control-tab automatic settings.
+            max_total_exposure_pct=10.0,
+            max_position_notional_pct=10.0,
             enforce_single_position_notional=request.enforce_single_position_notional,
             enforce_total_exposure=request.enforce_total_exposure,
             max_total_open_risk_pct=float(config.get("max_total_open_risk_pct", 3.0)),
