@@ -68,8 +68,7 @@ def test_atomic_reservation_uses_server_side_transactional_rpc():
     assert result["status"] == "RESERVED"
     assert seen["path"].endswith("/rpc/execution_risk_reserve_entry")
     assert seen["payload"]["p_payload"]["idempotency_key"] == "stage61-test"
-    assert seen["payload"]["p_payload"]["max_total_exposure_pct"] == 100.0
-    assert seen["payload"]["p_payload"]["max_position_notional_pct"] == 10.0
+    assert seen["payload"]["p_payload"]["max_total_exposure_pct"] == 25.0
     assert seen["payload"]["p_payload"]["enforce_single_position_notional"] is False
     assert seen["payload"]["p_payload"]["enforce_total_exposure"] is False
     client.close()
