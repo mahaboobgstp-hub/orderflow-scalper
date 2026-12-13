@@ -11,9 +11,16 @@ on:
       - ".github/workflows/backend-ci.yml"
 permissions:
   contents: read
+
+# A newer commit on the same PR/branch supersedes its older full-suite run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend
