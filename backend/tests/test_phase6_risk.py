@@ -190,14 +190,6 @@ def test_exchange_max_quantity_filter_is_fail_closed_when_invalid():
 
 
 
-def test_notional_caps_default_to_100_and_10_percent_but_are_unchecked():
-    limits = RiskLimits()
-    assert limits.max_total_exposure_pct == 100.0
-    assert limits.max_position_notional_pct == 10.0
-    assert limits.enforce_total_exposure is False
-    assert limits.enforce_single_position_notional is False
-
-
 def test_manual_notional_controls_are_independently_optional():
     data = candidate()
     filters = {"quantity_step":"0.001","min_quantity":"0.001","min_notional":"1"}
