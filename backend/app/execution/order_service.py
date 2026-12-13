@@ -504,11 +504,22 @@ class DemoOrderService:
             and str(row.get("status") or "").upper() == "OPEN"
             and self._decimal(row.get("filled_quantity", 0), "durable filled quantity") > 0
         ]
+        manual_rows = [row for row in rows if isinstance(row, dict)
+                       and str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"]
+        recovery_reader = getattr(self.risk_ledger, "get_exit_recovery_positions", None)
+        if callable(recovery_reader):
+            manual_rows.extend(
+                row for row in recovery_reader()
+                if isinstance(row, dict)
+                and str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
+                and str(row.get("status") or "").upper() == "CLOSED"
+                and self._decimal(row.get("remaining_quantity", 0), "manual residual quantity") > Decimal("1e-10")
+            )
         manual_symbols = {
-            str(row.get("symbol") or "").upper() for row in rows
-            if isinstance(row, dict)
-            and str(row.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO"
-            and str(row.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
+            str(row.get("symbol") or "").upper() for row in manual_rows
+            if str(row.get("status") or "").upper() in {"RESERVED", "SUBMITTED", "UNKNOWN", "PARTIAL", "OPEN"}
+            or (str(row.get("status") or "").upper() == "CLOSED"
+                and self._decimal(row.get("remaining_quantity", 0), "manual residual quantity") > Decimal("1e-10"))
         }
         symbols = sorted({str(row.get("symbol") or "").upper() for row in active if row.get("symbol")})
         results = []
