@@ -11,7 +11,10 @@ on:
       - ".github/workflows/backend-ci.yml"
 permissions:
   contents: read
-jobs:
+
+concurrency:
+  group: backend-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: truejobs:
   backend-tests:
     runs-on: ubuntu-latest
     defaults:
