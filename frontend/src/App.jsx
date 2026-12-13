@@ -136,7 +136,7 @@ export default function App() {
       return;
     }
     setRefreshingEvidence(true);
-    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Binance Demo positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness"];
+    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Binance Demo positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "24-hour performance", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness"];
     try {
       const results = await Promise.allSettled([
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
@@ -579,7 +579,7 @@ export default function App() {
     const stage3UniqueEvaluated=runtime.pipeline?.stage3_unique_symbols_evaluated??scan.decision_summary?.evaluated??runtime.decision_count??"--";
     const stage3Pending=runtime.pipeline?.stage3_pending_symbols??scan.scan_remaining??0;
     const stage3Stale=runtime.pipeline?.stage3_stale_symbols??0;
-    const stage3Done=stage3UniqueEvaluated;
+    const stage3Done=scan.decision_summary?.evaluated??stage3UniqueEvaluated;
     const identifiedDecisions=decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase()));
     const stage3OpportunityCount=identifiedDecisions.length;
     const longOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
@@ -589,6 +589,8 @@ export default function App() {
     const batchOpportunities=batchDecisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase()));
     const batchExecuted=batchOpportunities.filter(d=>String(d.demo_execution?.status||"").toUpperCase()==="PROTECTED_DEMO_POSITION");
     const batchRejected=batchOpportunities.filter(d=>{const s=String(d.demo_execution?.status||"").toUpperCase();return /REJECT|BLOCK|ERROR|FAIL|EXPIRED|CANCELLED|UNKNOWN/.test(s);});
+    const batchBuyCount=batchOpportunities.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
+    const batchSellCount=batchOpportunities.filter(d=>String(d.decision||"").toUpperCase()==="SELL").length;
     const batchExecutedSymbols=new Set(batchExecuted.map(d=>String(d.symbol||"").toUpperCase()));
     const batchActiveCount=openPositions.filter(p=>batchExecutedSymbols.has(String(p.symbol||"").toUpperCase())).length;
     const executedPositionCount=batchExecuted.length;
@@ -651,7 +653,7 @@ export default function App() {
           </div>
           <div className="approved-stage-detail">
             <div className="approved-stage-detail-head"><span>03</span><div><b>Stage 3 · Nine-Layer Engine</b><small>Signal evaluation and opportunity detection</small></div><strong>{stage3Done}</strong></div>
-            <div className="approved-stage-detail-grid"><div><small>Eligible pairs monitored</small><b>{stage3Count}</b></div><div><small>Unique pairs evaluated</small><b>{stage3Done}</b></div><div><small>Opportunities identified</small><b>{stage3OpportunityCount}</b></div><div><small>Long / Short signals</small><b>{longOpportunityCount} / {shortOpportunityCount}</b></div></div>
+            <div className="approved-stage-detail-grid"><div><small>Eligible pairs monitored</small><b>{stage3Count}</b></div><div><small>Unique pairs evaluated</small><b>{stage3Done}</b></div><div><small>Opportunities identified</small><b>{batchOpportunities.length}</b></div><div><small>Buy / Sell signals</small><b>{batchBuyCount} / {batchSellCount}</b></div></div>
             <div className="approved-stage-result"><span className={"dot "+(isLiveFeed?"green":"red")}/> Continuous market feed · {isLiveFeed?"Connected":"Not ready"} · 5-second batches · {stage3BatchEvaluations} batch evaluations · {stage3Pending} pending · {stage3Stale} stale</div>
           </div>
           <div className="approved-stage-detail">
@@ -662,7 +664,7 @@ export default function App() {
         </> : <>
           {stageRow("01","Stage 1 · Universe",universeCount+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
           {stageRow("02","Stage 2 · Eligibility",stage2Count+" eligible","Market filtering &amp; qualification", "Every 3 minutes",!!stage2.last_success_at)}
-          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",stage3OpportunityCount+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"5-sec batches",isLiveFeed)}
+          {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",batchOpportunities.length+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"5-sec batches",isLiveFeed)}
           {stageRow("04","Stage 4 · Order Lifecycle",batchExecuted.length+" positions executed",batchOpportunities.length+" opportunities · "+batchRejected.length+" rejected · "+batchActiveCount+" active","Immediate",true)}
         </>}
         <div className="approved-pipeline-footer"><span>Pipeline flow · current batch</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluated → {batchOpportunities.length} opportunities → {batchExecuted.length} executed → {batchActiveCount} active</b></div>
