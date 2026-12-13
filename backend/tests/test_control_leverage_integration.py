@@ -14,7 +14,7 @@ class FakeDemoClient:
         return {"symbol": symbol, "bidPrice": "99.9", "askPrice": "100.1"}
 
     async def get_account(self):
-        return {"totalWalletBalance": "1000"}
+        return {"totalWalletBalance": "1000", "availableBalance": "800"}
 
     async def get_leverage_bracket_for_notional(self, *, symbol, notional):
         self.bracket_calls.append((symbol, notional))
@@ -34,9 +34,11 @@ class FakeRiskEngine:
     def __init__(self):
         self.limits = None
         self.leverage_inputs = []
+        self.requested_quantities = []
 
     def calculate(self, candidate, *, account_equity, stop_loss_pct, leverage, requested_quantity, filters, now_ms, max_adverse_slippage_pct=0.25):
         self.leverage_inputs.append(leverage)
+        self.requested_quantities.append(requested_quantity)
         quantity = 1.0 if leverage == 20 else 0.5
         return {
             "status": "SIZED",
@@ -104,8 +106,10 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
             "demo_auto_execution_enabled": True,
             "entry_mode": "AUTONOMOUS_DEMO",
             "requested_leverage": 20,
-            "initial_stop_loss_pct": 1.0,
-            "min_risk_reward": 1.5,
+            "initial_stop_loss_pct": 0.25,
+            "take_profit_pct": 0.5,
+            "margin_allocation_pct": 10.0,
+            "min_risk_reward": 2.0,
             "risk_per_trade_pct": 0.5,
             "max_daily_loss_pct": 1.0,
             "max_open_positions": 1,
@@ -123,6 +127,8 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
     assert result["binance_max_leverage_for_notional"] == 10
     assert result["leverage_fallback_applied"] is True
     assert risk_engine.leverage_inputs == [20, 10]
+    assert risk_engine.requested_quantities[0] == pytest.approx(16.0 / 100.1)
+    assert risk_engine.requested_quantities[1] == pytest.approx(8.0 / 100.1)
     assert order_service.execution_args["leverage"] == 10
     assert risk_engine.limits.max_daily_loss_pct == 1.0
     assert risk_engine.limits.max_total_exposure_pct == 10.0
@@ -167,7 +173,7 @@ async def test_autonomous_final_quote_timeout_occurs_before_coordinator_reservat
         },
         {
             "demo_auto_execution_enabled": True, "entry_mode": "AUTONOMOUS_DEMO",
-            "requested_leverage": 20, "initial_stop_loss_pct": 1.0, "min_risk_reward": 1.5,
+            "requested_leverage": 20, "initial_stop_loss_pct": 0.25, "take_profit_pct": 0.5, "margin_allocation_pct": 10.0, "min_risk_reward": 2.0,
             "risk_per_trade_pct": 0.5, "max_daily_loss_pct": 1.0, "max_open_positions": 1,
             "max_total_exposure_pct": 10.0, "max_position_notional_pct": 10.0,
             "max_total_open_risk_pct": 0.5, "max_trades_per_day": 3,
