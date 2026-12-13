@@ -52,6 +52,7 @@ export default function App() {
   const [history, setHistory] = useState(null);
   const [testOrders, setTestOrders] = useState(null);
   const [decisionStatus, setDecisionStatus] = useState(null);
+  const [performance24h, setPerformance24h] = useState(null);
   const [persistenceStatus, setPersistenceStatus] = useState(null);
   const [riskStatus, setRiskStatus] = useState(null);
   const [demoStatus, setDemoStatus] = useState(null);
@@ -141,9 +142,9 @@ export default function App() {
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
         api("/api/phase6-demo/positions"), api("/api/control/status"), api("/api/control/events"),
         api("/api/phase6-demo/positions"), api("/api/monitoring/events?limit=100"),
-        api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT")
+        api("/api/decision-engine/status"), api("/api/decision-engine/performance?hours=24"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT")
       ]);
-      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,persist,risk,feed,demo] = results;
+      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,performance,persist,risk,feed,demo] = results;
       if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
@@ -162,6 +163,7 @@ export default function App() {
       setEvents([...controlEvents,...monitoringEvents].sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)).slice(0,100));
       setHistory(tradeHistory.status==="fulfilled" ? tradeHistory.value : null);
       setDecisionStatus(decision.status==="fulfilled" ? decision.value : null);
+      setPerformance24h(performance.status==="fulfilled" ? performance.value : null);
       setPersistenceStatus(persist.status==="fulfilled" ? persist.value : null);
       setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
       setMarketObs(feed.status==="fulfilled" ? feed.value : null);
@@ -582,7 +584,21 @@ export default function App() {
     const stage3OpportunityCount=identifiedDecisions.length;
     const longOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
     const shortOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="SELL").length;
-    const executedPositionCount=openPositions.length+closed.length;
+    const latestBatchId=runtime.last_scan_summary?.scan_id || decisions.find(d=>d.market_evidence?.scan_id)?.market_evidence?.scan_id || null;
+    const batchDecisions=latestBatchId ? decisions.filter(d=>d.market_evidence?.scan_id===latestBatchId) : [];
+    const batchOpportunities=batchDecisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase()));
+    const batchExecuted=batchOpportunities.filter(d=>String(d.demo_execution?.status||"").toUpperCase()==="PROTECTED_DEMO_POSITION");
+    const batchRejected=batchOpportunities.filter(d=>{const s=String(d.demo_execution?.status||"").toUpperCase();return /REJECT|BLOCK|ERROR|FAIL|EXPIRED|CANCELLED|UNKNOWN/.test(s);});
+    const batchExecutedSymbols=new Set(batchExecuted.map(d=>String(d.symbol||"").toUpperCase()));
+    const batchActiveCount=openPositions.filter(p=>batchExecutedSymbols.has(String(p.symbol||"").toUpperCase())).length;
+    const executedPositionCount=batchExecuted.length;
+    const performance=performance24h||{};
+    const perfBuy=Number(performance.identified?.buy||0), perfSell=Number(performance.identified?.sell||0);
+    const perfExecutedBuy=Number(performance.executed?.buy||0), perfExecutedSell=Number(performance.executed?.sell||0);
+    const perfExecutedTotal=Number(performance.executed?.total??(perfExecutedBuy+perfExecutedSell));
+    const perfActive=Number(performance.active_positions??openPositions.length);
+    const perfClosed=Number(performance.closed_positions_24h??0);
+    const perfRejected=Number(performance.opportunities_rejected??0);
     const isRunning=["RUNNING","ACTIVE"].includes(String(runtime.state||control?.engine_state||"").toUpperCase());
     const wallet=demoAccount?.account?.total_wallet_balance;
     const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.total_maint_margin;
@@ -611,11 +627,13 @@ export default function App() {
         <div><small>In Use</small><b>{inUse!=null?money(inUse):"--"}</b></div>
         <div><small>Today's P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div>
       </div>
-      <div className="approved-performance-strip" aria-label="Trading performance summary">
-        <div><b>{stage3OpportunityCount}</b><small>Identified</small></div>
-        <div><b>{executedPositionCount}</b><small>Executed</small></div>
-        <div><b>{openPositions.length}</b><small>Active</small></div>
-        <div><b>{closed.length}</b><small>Closed</small></div>
+      <div className="approved-performance-strip" aria-label="Trading performance summary · last 24 hours">
+        <div><b>{performance24h ? perfBuy : "--"}</b><small>Buy Identified · 24h</small></div>
+        <div><b>{performance24h ? perfSell : "--"}</b><small>Sell Identified · 24h</small></div>
+        <div><b>{performance24h ? perfExecutedTotal : "--"}</b><small>Executed · 24h<br/>Buy {performance24h ? perfExecutedBuy : "--"} / Sell {performance24h ? perfExecutedSell : "--"}</small></div>
+        <div><b>{openPositions.length}</b><small>Active · Current</small></div>
+        <div><b>{performance24h ? perfClosed : "--"}</b><small>Closed · 24h</small></div>
+        <div><b>{performance24h ? perfRejected : "--"}</b><small>Opportunities Rejected · 24h</small></div>
       </div>
       <section className="approved-panel">
         <div className="approved-panel-heading"><div><span className="approved-section-icon">▤</span><h2>Trading Pipeline</h2></div><button className="approved-text-button" onClick={()=>setLivePanel("stages")}>Stage details ↗</button></div>
@@ -637,17 +655,17 @@ export default function App() {
             <div className="approved-stage-result"><span className={"dot "+(isLiveFeed?"green":"red")}/> Continuous market feed · {isLiveFeed?"Connected":"Not ready"} · 5-second batches · {stage3BatchEvaluations} batch evaluations · {stage3Pending} pending · {stage3Stale} stale</div>
           </div>
           <div className="approved-stage-detail">
-            <div className="approved-stage-detail-head"><span>04</span><div><b>Stage 4 · Order Lifecycle</b><small>Qualified signals handed to guarded execution</small></div><strong>Immediate</strong></div>
-            <div className="approved-stage-detail-grid"><div><small>Qualified signals received</small><b>{stage3OpportunityCount}</b></div><div><small>Positions executed</small><b>{executedPositionCount}</b></div><div><small>Active positions</small><b>{openPositions.length}</b></div><div><small>Closed positions</small><b>{closed.length}</b></div></div>
-            <div className="approved-stage-result">Execution and position totals reflect the position and closed-trade records already returned by the backend.</div>
+            <div className="approved-stage-detail-head"><span>04</span><div><b>Stage 4 · Order Lifecycle</b><small>Qualified signals handed to guarded execution · current batch only</small></div><strong>Immediate</strong></div>
+            <div className="approved-stage-detail-grid"><div><small>Opportunities identified</small><b>{batchOpportunities.length}</b></div><div><small>Positions executed</small><b>{batchExecuted.length}</b></div><div><small>Opportunities rejected</small><b>{batchRejected.length}</b></div><div><small>Active positions from batch</small><b>{batchActiveCount}</b></div></div>
+            <div className="approved-stage-result">Counts are scoped to batch {latestBatchId || "not yet available"}; lifetime totals are not used.</div>
           </div>
         </> : <>
           {stageRow("01","Stage 1 · Universe",universeCount+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
           {stageRow("02","Stage 2 · Eligibility",stage2Count+" eligible","Market filtering &amp; qualification", "Every 3 minutes",!!stage2.last_success_at)}
           {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",stage3OpportunityCount+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"5-sec batches",isLiveFeed)}
-          {stageRow("04","Stage 4 · Order Lifecycle",executedPositionCount+" positions executed",openPositions.length+" active · "+closed.length+" closed","Immediate",true)}
+          {stageRow("04","Stage 4 · Order Lifecycle",batchExecuted.length+" positions executed",batchOpportunities.length+" opportunities · "+batchRejected.length+" rejected · "+batchActiveCount+" active","Immediate",true)}
         </>}
-        <div className="approved-pipeline-footer"><span>Pipeline flow</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluations → {executedPositionCount} executed positions ({openPositions.length} active)</b></div>
+        <div className="approved-pipeline-footer"><span>Pipeline flow · current batch</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluated → {batchOpportunities.length} opportunities → {batchExecuted.length} executed → {batchActiveCount} active</b></div>
       </section>
       {livePanel==="all-opportunities" ? <section className="approved-panel">
         <div className="approved-subview-heading"><button className="approved-back" onClick={()=>setLivePanel("overview")}>← Live overview</button><b>All Live Opportunities ({opportunities.length})</b></div>
