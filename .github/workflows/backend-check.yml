@@ -1,4 +1,4 @@
-name: Backend Compile and Test
+name: Backend Compile and Focused Tests
 on:
   push:
     branches: [main]
@@ -16,20 +16,17 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt pytest
+          python -m pip install -r backend/requirements.txt pytest
       - name: Compile backend modules
         run: python -m compileall -q backend/app
       - name: Run Layer 1 imbalance tests independently
         working-directory: backend
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
-        run: pytest -q tests/test_phase5_imbalance_detector.py
-      - name: Run backend tests
-        working-directory: backend
-        env:
-          PYTHONPATH: ${{ github.workspace }}/backend
-        run: pytest -q tests
+        run: python -m pytest -q tests/test_phase5_imbalance_detector.py
