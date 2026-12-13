@@ -1370,10 +1370,12 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
     symbol = request.symbol.upper()
     side = request.side.upper()
     try:
-        timeout = _demo_preflight_timeout_seconds(config)
-        book, filters, account = await _demo_preflight_snapshot(
-            client, app.state.demo_order_service, symbol, timeout
-        )
+        timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
+        book, filters, account = await asyncio.wait_for(asyncio.gather(
+            client.get_book_ticker(symbol),
+            app.state.demo_order_service.get_symbol_filters(symbol),
+            client.get_account(),
+        ), timeout=timeout)
         equity = float(account.get("totalWalletBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
             raise HTTPException(status_code=503, detail="Binance Demo wallet equity is unavailable.")
@@ -1414,8 +1416,9 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             if units != units.to_integral_value():
                 raise HTTPException(status_code=422, detail=f"{label} price does not match Binance tick size {tick}.")
         requested_notional = request.amount_usdt * int(request.leverage)
-        bracket = await _demo_preflight_leverage_bracket(
-            client, symbol, requested_notional, timeout
+        bracket = await asyncio.wait_for(
+            client.get_leverage_bracket_for_notional(symbol=symbol, notional=requested_notional),
+            timeout=timeout,
         )
         stop_pct = abs(entry - stop) / entry * 100
         risk_cash = abs(entry - stop)
