@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: phase-6-4-protective-exit-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   protective-exit:
