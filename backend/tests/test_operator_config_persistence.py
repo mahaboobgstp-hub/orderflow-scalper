@@ -81,6 +81,8 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_autonomous_optional_notional_guards_default_unchecked_and_persist_independently(self):
         self.assertFalse(controls.state["config"]["enforce_single_position_notional"])
         self.assertFalse(controls.state["config"]["enforce_total_exposure"])
+        self.assertEqual(controls.state["config"]["max_total_exposure_pct"], 100.0)
+        self.assertEqual(controls.state["config"]["max_position_notional_pct"], 10.0)
         request = controls.ConfigRequest(config={
             "enforce_single_position_notional": True,
             "enforce_total_exposure": False,
