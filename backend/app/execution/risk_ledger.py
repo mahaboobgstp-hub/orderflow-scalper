@@ -33,8 +33,8 @@ class ReservationRejected(RiskLedgerError):
 @dataclass(frozen=True)
 class RiskLimits:
     max_daily_loss_pct: float = 2.0
-    max_total_exposure_pct: float = 25.0
-    max_position_notional_pct: float = 25.0
+    max_total_exposure_pct: float = 100.0
+    max_position_notional_pct: float = 10.0
     max_total_open_risk_pct: float = 3.0
     max_trades_per_day: int = 20
     max_open_positions: int = 10
@@ -42,8 +42,8 @@ class RiskLimits:
     max_consecutive_losses: int = 3
     max_leverage: float = 5.0
     max_risk_per_trade_pct: float = 0.5
-    enforce_single_position_notional: bool = True
-    enforce_total_exposure: bool = True
+    enforce_single_position_notional: bool = False
+    enforce_total_exposure: bool = False
 
     def __post_init__(self):
         percent_limits = {
