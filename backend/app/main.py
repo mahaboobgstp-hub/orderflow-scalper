@@ -997,6 +997,64 @@ async def latest_scan_monitoring(x_control_token: str | None = Header(default=No
 async def decision_engine_status():
     return {"engine":"nine_layer_decision_engine","mode":"BINANCE_FUTURES_DEMO_ONLY","live_exchange_execution":False,"decision_engine_config":app.state.nine_layer_decision_engine.config,"runtime":app.state.autonomous_paper_runtime.status()}
 
+@app.get("/api/decision-engine/performance")
+async def decision_engine_performance(hours: int = Query(default=24, ge=1, le=24)):
+    """Read-only rolling performance summary from durable decision and trade history."""
+    from datetime import datetime, timedelta, timezone
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    try:
+        rows = await database.select(
+            "decision_logs",
+            columns="id,symbol,decision,created_at,rationale,market_context",
+            filters={"created_at": "gte." + since},
+            limit=500,
+            order="created_at.desc",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Historical decision reporting is unavailable: " + type(exc).__name__)
+    # Keep the latest durable state for each Stage 3 opportunity in its scan batch.
+    latest = {}
+    for row in rows or []:
+        context = row.get("market_context") if isinstance(row.get("market_context"), dict) else {}
+        scan_id = context.get("scan_id") or "unbatched"
+        key = (str(scan_id), str(row.get("symbol") or "").upper())
+        if key not in latest:
+            latest[key] = row
+    identified = {"buy": 0, "sell": 0}
+    executed = {"buy": 0, "sell": 0}
+    rejected = 0
+    for row in latest.values():
+        side = str(row.get("decision") or "").upper()
+        if side not in {"BUY", "SELL"}:
+            continue
+        key = side.lower()
+        identified[key] += 1
+        rationale = row.get("rationale") if isinstance(row.get("rationale"), dict) else {}
+        execution = rationale.get("demo_execution") if isinstance(rationale.get("demo_execution"), dict) else {}
+        status = str(execution.get("status") or "").upper()
+        if status == "PROTECTED_DEMO_POSITION":
+            executed[key] += 1
+        elif any(token in status for token in ("REJECT", "BLOCK", "ERROR", "FAIL", "EXPIRED", "CANCELLED", "UNKNOWN")):
+            rejected += 1
+    try:
+        closed_rows = await database.select(
+            "trade_history", columns="id,created_at", filters={"created_at": "gte." + since},
+            limit=500, order="created_at.desc"
+        )
+        closed_24h = len(closed_rows or [])
+    except Exception:
+        closed_24h = None
+    return {
+        "window_hours": hours,
+        "since": since,
+        "identified": identified,
+        "executed": {"buy": executed["buy"], "sell": executed["sell"], "total": executed["buy"] + executed["sell"]},
+        "opportunities_rejected": rejected,
+        "closed_positions_24h": closed_24h,
+        "source": "durable_decision_logs_and_trade_history",
+        "deduplication": "latest decision per scan_id and symbol",
+    }
+
 @app.get("/api/signal-to-trade/status")
 async def signal_to_trade_status():
     runtime=app.state.autonomous_paper_runtime
