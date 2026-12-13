@@ -4,11 +4,35 @@ on:
   push:
     branches:
       - main
-      - stage6-1-safety-audit
+    paths:
+      - 'backend/app/**/risk*'
+      - 'backend/app/**/execution/**'
+      - 'backend/app/**/coordinator*'
+      - 'backend/app/**/safety*'
+      - 'backend/app/**/auth*'
+      - 'backend/tests/test_stage6_1_*.py'
+      - 'backend/tests/test_phase6_risk.py'
+      - 'backend/tests/test_protective_exit.py'
+      - 'backend/tests/test_position_manager.py'
+      - 'backend/tests/test_stage6_7_demo_client.py'
+      - '.github/workflows/stage6-1-certification.yml'
+      - 'backend/requirements.txt'
   pull_request:
     branches:
       - main
-      - stage6-1-safety-audit
+    paths:
+      - 'backend/app/**/risk*'
+      - 'backend/app/**/execution/**'
+      - 'backend/app/**/coordinator*'
+      - 'backend/app/**/safety*'
+      - 'backend/app/**/auth*'
+      - 'backend/tests/test_stage6_1_*.py'
+      - 'backend/tests/test_phase6_risk.py'
+      - 'backend/tests/test_protective_exit.py'
+      - 'backend/tests/test_position_manager.py'
+      - 'backend/tests/test_stage6_7_demo_client.py'
+      - '.github/workflows/stage6-1-certification.yml'
+      - 'backend/requirements.txt'
   workflow_dispatch:
 
 permissions:
