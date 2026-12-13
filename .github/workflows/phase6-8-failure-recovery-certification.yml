@@ -4,17 +4,25 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/phase6-8-failure-recovery-certification.yml"
   pull_request:
     branches:
       - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/phase6-8-failure-recovery-certification.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Cancel stale commits for this certification only. Keep the Phase 6.8
+# certification independent from Phase 6.7 and preserve its targeted gate.
 concurrency:
   group: phase-6-8-failure-recovery-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   failure-recovery:
@@ -34,16 +42,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt pytest
-      - name: Compile backend
-        working-directory: backend
-        run: python -m compileall -q app
+      # Backend CI owns compileall and the complete pytest suite. This
+      # workflow retains only the Phase 6.8-specific certification tests.
       - name: Run Stage 6.8 failure and recovery tests
         working-directory: backend
         env:
           PYTHONPATH: .
         run: python -m pytest -q tests/test_stage6_1_coordinator.py tests/test_stage6_1_safety.py
-      - name: Run complete backend regression suite
-        working-directory: backend
-        env:
-          PYTHONPATH: .
-        run: python -m pytest -q tests
