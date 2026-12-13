@@ -4,9 +4,23 @@ on:
   push:
     branches:
       - main
+    paths:
+      - 'backend/**/*signal*'
+      - 'backend/**/*candidate*'
+      - 'backend/tests/test_signal_to_trade.py'
+      - 'backend/tests/test_autonomous_paper_runtime_integration.py'
+      - '.github/workflows/phase6-2-candidate-certification.yml'
+      - 'backend/requirements.txt'
   pull_request:
     branches:
       - main
+    paths:
+      - 'backend/**/*signal*'
+      - 'backend/**/*candidate*'
+      - 'backend/tests/test_signal_to_trade.py'
+      - 'backend/tests/test_autonomous_paper_runtime_integration.py'
+      - '.github/workflows/phase6-2-candidate-certification.yml'
+      - 'backend/requirements.txt'
   workflow_dispatch:
 
 permissions:
