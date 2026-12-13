@@ -15,9 +15,17 @@ on:
       - "backend/app/execution/postgres_risk_ledger.py"
       - "backend/tests/test_manual_demo_batch.py"
       - ".github/workflows/manual-demo-isolation.yml"
+
+# Preserve the dedicated manual-isolation gate, while cancelling only an
+# older run of this same workflow for the same PR/branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   manual-demo-isolation:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
