@@ -2,13 +2,23 @@ name: Stage 6.1 Safety Certification
 
 on:
   push:
-    branches:
-      - main
-      - stage6-1-safety-audit
+    branches: [main]
+    paths:
+      - "backend/app/main.py"
+      - "backend/app/execution/**"
+      - "backend/tests/test_stage6_1_coordinator.py"
+      - "backend/tests/test_stage6_1_safety.py"
+      - "backend/requirements.txt"
+      - ".github/workflows/stage6-1-certification.yml"
   pull_request:
-    branches:
-      - main
-      - stage6-1-safety-audit
+    branches: [main]
+    paths:
+      - "backend/app/main.py"
+      - "backend/app/execution/**"
+      - "backend/tests/test_stage6_1_coordinator.py"
+      - "backend/tests/test_stage6_1_safety.py"
+      - "backend/requirements.txt"
+      - ".github/workflows/stage6-1-certification.yml"
   workflow_dispatch:
 
 permissions:
@@ -16,18 +26,16 @@ permissions:
 
 concurrency:
   group: stage6-1-certification-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   backend-regression:
-    name: Backend safety and regression suite
+    name: Stage 6.1 targeted safety certification
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
@@ -36,8 +44,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt pytest
-      - name: Run complete backend test suite
+      # Backend CI owns the complete backend regression suite. This
+      # workflow independently retains the Stage 6.1 safety-specific tests.
+      - name: Run Stage 6.1 coordinator and safety tests
         working-directory: backend
         env:
           PYTHONPATH: .
-        run: python -m pytest -q tests
+        run: python -m pytest -q tests/test_stage6_1_coordinator.py tests/test_stage6_1_safety.py
