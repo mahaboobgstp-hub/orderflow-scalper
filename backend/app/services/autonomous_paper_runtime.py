@@ -147,6 +147,23 @@ class AutonomousPaperRuntime:
             blockers.append("RISK_ENGINE_STATUS_UNAVAILABLE")
         return {"enabled":not blockers,"blockers":blockers}
 
+    def _stage4_worker_snapshot(self):
+        """Return durable, read-only worker-pool telemetry for the latest scan snapshot."""
+        active_tasks = sum(1 for task in self._execution_worker_tasks if not task.done())
+        busy_workers = sum(1 for state in self._stage4_worker_runtime.values() if state.get("state") == "BUSY")
+        idle_workers = sum(1 for state in self._stage4_worker_runtime.values() if state.get("state") == "IDLE")
+        return {
+            "configured_workers": self._stage4_worker_limit,
+            "active_worker_tasks": active_tasks,
+            "busy_workers": busy_workers,
+            "idle_workers": idle_workers,
+            "queue_depth": self._execution_queue.qsize(),
+            "queue_capacity": self._execution_queue.maxsize,
+            "workers": {str(worker_id + 1): dict(state)
+                        for worker_id, state in self._stage4_worker_runtime.items()},
+            "observed_at_ms": int(time.time() * 1000),
+        }
+
     def status(self):
         # Reuse one durable snapshot within this response. Never share this
         # snapshot across requests or entry attempts; risk gates stay fresh.
@@ -236,7 +253,8 @@ class AutonomousPaperRuntime:
             "stage4_active_worker_count":sum(1 for task in self._execution_worker_tasks if not task.done()),
             "stage4_busy_worker_count":sum(1 for state in self._stage4_worker_runtime.values() if state.get("state")=="BUSY"),
             "stage4_idle_worker_count":sum(1 for state in self._stage4_worker_runtime.values() if state.get("state")=="IDLE"),
-            "stage4_workers":{str(worker_id):dict(state) for worker_id,state in self._stage4_worker_runtime.items()},
+            "stage4_workers":{str(worker_id + 1):dict(state) for worker_id,state in self._stage4_worker_runtime.items()},
+            "stage4_worker_snapshot":self._stage4_worker_snapshot(),
             "stage4_symbols_inflight":sorted(self._execution_symbols_inflight),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
@@ -1378,7 +1396,8 @@ class AutonomousPaperRuntime:
                             "exchange_order_attempts":"REQUIRES_STAGE4_EXECUTION_AUDIT",
                             "confirmed_fills":"REQUIRES_EXCHANGE_FILL_RECONCILIATION",
                             "closed_trade_outcomes":"SEE_DEMO_TRADE_PERFORMANCE_FROM_POSTGRES_LEDGER"
-                        }}
+                        },
+                        "stage4_workers":self._stage4_worker_snapshot()}
                     self._last_scan["scan_count"]=self._scan_count
                     self._last_scan["last_scan_at"]=scan_at
                     self._last_scan["persistence_status"]="PERSISTED" if self.repository else "NOT_CONFIGURED"
