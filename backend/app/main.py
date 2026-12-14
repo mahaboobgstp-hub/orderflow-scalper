@@ -1435,8 +1435,11 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
     side = request.side.upper()
     try:
         timeout = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
+        # Manual execution is operator-initiated, so tolerate a transient
+        # Demo best-bid/ask delay without weakening freshness or failing open.
+        # Keep the quote bounded and within the existing overall preflight cap.
         book, filters, account = await asyncio.wait_for(asyncio.gather(
-            client.get_book_ticker(symbol),
+            client.get_book_ticker(symbol, timeout_seconds=min(5.0, timeout)),
             app.state.demo_order_service.get_symbol_filters(symbol),
             client.get_account(),
         ), timeout=timeout)
