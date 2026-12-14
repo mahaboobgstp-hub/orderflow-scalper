@@ -66,6 +66,8 @@ class AutonomousPaperRuntime:
         self._stage3_last_evaluated_at_by_symbol = {}
         self._stage3_demo_risk_snapshot = None
         self._stage3_demo_risk_snapshot_at_monotonic = 0.0
+        self._stage3_demo_risk_snapshot_lock = asyncio.Lock()
+        self._stage3_demo_risk_snapshot_retry_after_monotonic = 0.0
         self._stage3_worker_count = 0
         self._stage3_worker_limit = max(1, min(32, int(self.config.get("stage3_max_concurrent_symbols", 8))))
         self._stage3_batch_interval_seconds = 5
@@ -109,6 +111,38 @@ class AutonomousPaperRuntime:
             return {**kill, "verified": True}
         except Exception:
             return {"active": True, "reason": "PERSISTENT_RISK_LEDGER_UNAVAILABLE", "verified": False}
+
+    async def _get_stage3_demo_risk_snapshot(self):
+        """Single-flight, five-second cache for the authenticated Demo risk snapshot."""
+        if self.demo_account_provider is None:
+            return None
+        now = time.monotonic()
+        snapshot = self._stage3_demo_risk_snapshot
+        if snapshot is not None and now - self._stage3_demo_risk_snapshot_at_monotonic <= 5.0:
+            return snapshot
+        if now < self._stage3_demo_risk_snapshot_retry_after_monotonic:
+            raise RuntimeError("BINANCE_DEMO_RISK_SNAPSHOT_REFRESH_BACKOFF")
+        async with self._stage3_demo_risk_snapshot_lock:
+            now = time.monotonic()
+            snapshot = self._stage3_demo_risk_snapshot
+            if snapshot is not None and now - self._stage3_demo_risk_snapshot_at_monotonic <= 5.0:
+                return snapshot
+            if now < self._stage3_demo_risk_snapshot_retry_after_monotonic:
+                raise RuntimeError("BINANCE_DEMO_RISK_SNAPSHOT_REFRESH_BACKOFF")
+            try:
+                refreshed = await self.demo_account_provider()
+                if not isinstance(refreshed, dict):
+                    raise RuntimeError("BINANCE_DEMO_RISK_SNAPSHOT_INVALID")
+            except Exception:
+                # Coalesce failures too: do not let every Stage 3 worker retry
+                # the same slow signed Binance endpoints in a tight sequence.
+                self._stage3_demo_risk_snapshot_retry_after_monotonic = time.monotonic() + 5.0
+                raise
+            self._stage3_demo_risk_snapshot = refreshed
+            # Start the cache lifetime after the network request has completed.
+            self._stage3_demo_risk_snapshot_at_monotonic = time.monotonic()
+            self._stage3_demo_risk_snapshot_retry_after_monotonic = 0.0
+            return refreshed
 
     def _automatic_demo_execution_readiness(self, ledger_status=None):
         """Report the same fail-closed gates used by the Demo entry callback.
@@ -674,14 +708,10 @@ class AutonomousPaperRuntime:
                     shared_risk_snapshot = None
                     if self.demo_account_provider is not None:
                         try:
-                            now_monotonic = time.monotonic()
-                            if now_monotonic - self._stage3_demo_risk_snapshot_at_monotonic >= 1.0:
-                                self._stage3_demo_risk_snapshot = await self.demo_account_provider()
-                                self._stage3_demo_risk_snapshot_at_monotonic = now_monotonic
-                            shared_risk_snapshot = self._stage3_demo_risk_snapshot
+                            shared_risk_snapshot = await self._get_stage3_demo_risk_snapshot()
                         except Exception as exc:
-                            # Fail closed for this update. A later book event will
-                            # retry with a fresh account/risk snapshot.
+                            # Fail closed for this update. The single-flight
+                            # refresh/backoff prevents concurrent retry storms.
                             self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
                             continue
                     await evaluate_update(update, shared_risk_snapshot)
@@ -1183,7 +1213,7 @@ class AutonomousPaperRuntime:
                     demo_risk_snapshot_status = "NOT_CONFIGURED"
                     if self.demo_account_provider is not None:
                         try:
-                            demo_risk_snapshot = await self.demo_account_provider()
+                            demo_risk_snapshot = await self._get_stage3_demo_risk_snapshot()
                             demo_risk_snapshot_status = "CONNECTED"
                         except Exception as demo_account_exc:
                             demo_risk_snapshot_status = f"UNAVAILABLE_FAIL_CLOSED:{type(demo_account_exc).__name__}"
