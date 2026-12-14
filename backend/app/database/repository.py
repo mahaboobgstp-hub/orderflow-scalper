@@ -294,3 +294,21 @@ repository = OrderFlowRepository()
             return rows if isinstance(rows, list) else []
         except Exception:
             return None
+
+
+    async def update_momentum_survival_stage4_outcome(self, sample_id: str, status: str,
+                                                       outcome: dict[str, Any] | None = None) -> bool:
+        """Attach the actual Stage 4 disposition to its originating research sample."""
+        if not sample_id:
+            return False
+        try:
+            await self.db.update(
+                "momentum_survival_samples",
+                {"stage4_status": str(status or "UNKNOWN")[:64],
+                 "stage4_outcome": outcome or {},
+                 "updated_at": datetime.now(timezone.utc).isoformat()},
+                filters={"id": f"eq.{sample_id}"},
+            )
+            return True
+        except Exception:
+            return False
