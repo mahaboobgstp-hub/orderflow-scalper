@@ -1,3 +1,5 @@
+import pytest
+
 from app.database.repository import OrderFlowRepository
 
 
@@ -24,6 +26,7 @@ class FakeDatabase:
         }]
 
 
+@pytest.mark.asyncio
 async def test_save_momentum_sample_persists_origin_without_order_side_effects():
     db = FakeDatabase()
     repo = OrderFlowRepository(db)
@@ -39,6 +42,7 @@ async def test_save_momentum_sample_persists_origin_without_order_side_effects()
     assert db.inserted[0][1]["label_status"] == "PENDING"
 
 
+@pytest.mark.asyncio
 async def test_complete_momentum_sample_is_idempotently_scoped_to_pending_row():
     db = FakeDatabase()
     repo = OrderFlowRepository(db)
@@ -54,6 +58,7 @@ async def test_complete_momentum_sample_is_idempotently_scoped_to_pending_row():
     assert payload["labelled_at_ms"] == 61000
 
 
+@pytest.mark.asyncio
 async def test_load_momentum_samples_is_limited_to_completed_same_symbol_rows():
     db = FakeDatabase()
     repo = OrderFlowRepository(db)
@@ -65,6 +70,7 @@ async def test_load_momentum_samples_is_limited_to_completed_same_symbol_rows():
     assert args["limit"] == 500
 
 
+@pytest.mark.asyncio
 async def test_history_load_failure_is_not_reported_as_empty_history():
     class FailingDatabase(FakeDatabase):
         async def select(self, table, **kwargs):
@@ -74,6 +80,7 @@ async def test_history_load_failure_is_not_reported_as_empty_history():
     assert await repo.load_momentum_survival_samples("SOLUSDT") is None
 
 
+@pytest.mark.asyncio
 async def test_stage4_outcome_is_saved_without_touching_order_records():
     db = FakeDatabase()
     repo = OrderFlowRepository(db)
