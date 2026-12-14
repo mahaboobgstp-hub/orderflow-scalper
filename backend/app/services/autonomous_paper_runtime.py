@@ -1153,14 +1153,15 @@ class AutonomousPaperRuntime:
                 "spread_pct":((ask-bid)/mid*100) if mid>0 and ask>bid else market.get("spread_pct"),
             }
             observed_at=book.get("received_timestamp_ms")
-            if isinstance(observed_at,(int,float)) and mid>0:
+            momentum_queue=getattr(self,"_momentum_queue",None)
+            if isinstance(observed_at,(int,float)) and mid>0 and momentum_queue is not None:
                 try:
-                    self._momentum_queue.put_nowait({
+                    momentum_queue.put_nowait({
                         "kind":"observe","symbol":symbol,"timestamp_ms":int(observed_at),
                         "price":mid,"features":momentum_features,
                     })
                 except asyncio.QueueFull:
-                    self._momentum_queue_dropped += 1
+                    self._momentum_queue_dropped=getattr(self,"_momentum_queue_dropped",0)+1
         cfg=self.config
         if isinstance(demo_risk_snapshot, dict):
             try:
@@ -1211,13 +1212,15 @@ class AutonomousPaperRuntime:
         result["exchange"]=exchange; result["price"]=market.get("last_price")
         if result.get("decision") in ("BUY","SELL"):
             prediction_at=int(book.get("received_timestamp_ms") or time.time()*1000) if isinstance(book,dict) else int(time.time()*1000)
-            try:
-                self._momentum_queue.put_nowait({
-                    "kind":"predict","symbol":symbol,"side":result["decision"],
-                    "features":momentum_features,"timestamp_ms":prediction_at,
-                })
-            except asyncio.QueueFull:
-                self._momentum_queue_dropped += 1
+            momentum_queue=getattr(self,"_momentum_queue",None)
+            if momentum_queue is not None:
+                try:
+                    momentum_queue.put_nowait({
+                        "kind":"predict","symbol":symbol,"side":result["decision"],
+                        "features":momentum_features,"timestamp_ms":prediction_at,
+                    })
+                except asyncio.QueueFull:
+                    self._momentum_queue_dropped=getattr(self,"_momentum_queue_dropped",0)+1
             result["momentum_survival"]=self.momentum_survival_engine.latest_prediction(
                 symbol,result["decision"],now_ms=prediction_at,max_age_ms=10000,
             )
@@ -1260,15 +1263,17 @@ class AutonomousPaperRuntime:
                 "market_evidence":dict(provenance) if isinstance(provenance,dict) else {},
                 "stage4_status":"CANDIDATE_QUALIFIED" if isinstance(candidate,dict) else "NOT_QUALIFIED",
             }
-            try:
-                self._momentum_queue.put_nowait({
-                    "kind":"candidate","symbol":symbol,"side":result["decision"],
-                    "timestamp_ms":origin_at,"sample_id":sample_id,"metadata":metadata,
-                })
-                if isinstance(candidate,dict):
-                    candidate["momentum_sample_id"]=sample_id
-            except asyncio.QueueFull:
-                self._momentum_queue_dropped += 1
+            momentum_queue=getattr(self,"_momentum_queue",None)
+            if momentum_queue is not None:
+                try:
+                    momentum_queue.put_nowait({
+                        "kind":"candidate","symbol":symbol,"side":result["decision"],
+                        "timestamp_ms":origin_at,"sample_id":sample_id,"metadata":metadata,
+                    })
+                    if isinstance(candidate,dict):
+                        candidate["momentum_sample_id"]=sample_id
+                except asyncio.QueueFull:
+                    self._momentum_queue_dropped=getattr(self,"_momentum_queue_dropped",0)+1
         if isinstance(candidate,dict) and isinstance(result.get("momentum_survival"),dict):
             # Audit metadata only: Stage 4 deliberately ignores it until prediction
             # calibration and out-of-sample certification are complete.
