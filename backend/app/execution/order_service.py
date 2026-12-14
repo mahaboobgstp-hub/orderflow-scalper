@@ -783,7 +783,7 @@ class DemoOrderService:
         # The preflight budget is a TOTAL wall-clock budget, not a fresh timeout
         # for every sequential Binance request. Independent read-only checks run
         # concurrently and every failure retains its exact stage and exception.
-        timeout_seconds = max(1.0, min(15.0, float(preflight_timeout_seconds)))
+        timeout_seconds = max(0.1, min(3.0, float(preflight_timeout_seconds)))
         preflight_started = time.monotonic()
         preflight_deadline = preflight_started + timeout_seconds
 
