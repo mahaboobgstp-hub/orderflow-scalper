@@ -78,3 +78,16 @@ def test_invalid_direction_does_not_generate_prediction():
 def test_invalid_prices_are_rejected(price):
     engine = MomentumSurvivalEngine()
     assert engine.observe("BTCUSDT", 10000, price, features())["accepted"] is False
+
+
+def test_cached_prediction_is_available_only_after_async_cache_update():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    feed(engine, count=220)
+    cached = engine.predict_and_cache("SOLUSDT", "BUY", features(), now_ms=2_100_000)
+    assert cached["status"] == "RESEARCH_READY"
+    fresh = engine.latest_prediction("SOLUSDT", "BUY", now_ms=2_105_000, max_age_ms=10000)
+    assert fresh["cache_status"] == "FRESH"
+    assert fresh["age_ms"] == 5000
+    stale = engine.latest_prediction("SOLUSDT", "BUY", now_ms=2_120_001, max_age_ms=10000)
+    assert stale["status"] == "STALE"
+    assert stale["execution_authorized"] is False
