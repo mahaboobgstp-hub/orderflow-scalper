@@ -321,8 +321,8 @@ async def test_restart_reconciles_manually_closed_demo_position_from_complete_tr
     service = DemoOrderService(client=ExternallyClosedClient(), risk_ledger=ledger)
     result = await service.reconcile_persisted_state()
     assert result["complete"] is True, result
-    assert result["manual_reconciled"] == 1
-    assert result["manual_failures"] == []
+    assert result["autonomous_reconciled"] == 1
+    assert result["autonomous_failures"] == []
     assert ledger.get_reservation("manual-close-reconcile")["status"] == "CLOSED"
     assert ledger.kill_switch_status()["active"] is True
     assert result["kill_switch_cleared"] is False
