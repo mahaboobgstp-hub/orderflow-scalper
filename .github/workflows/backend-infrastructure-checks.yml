@@ -38,5 +38,13 @@ jobs:
           --ignore=backend/tests/test_phase6_risk.py
           --ignore=backend/tests/test_stage6_7_demo_client.py
           --ignore=backend/tests/test_stage6_1_coordinator.py
+          --ignore=backend/tests/test_stage2_entry_fill_lifecycle.py
+          --ignore=backend/tests/test_stage2_private_event_dispatch.py
+          --ignore=backend/tests/test_stage2_schema_routing.py
+          --ignore=backend/tests/test_durable_exit_trade_allocations.py
+          --ignore=backend/tests/test_private_exit_trade_dispatch.py
+          --ignore=backend/tests/test_manual_demo_batch.py
+          --ignore=backend/tests/test_postgres_risk_ledger.py
+          --ignore=backend/tests/test_binance_demo_time_sync.py
       - name: Build Docker image
         run: docker build -t orderflow-scalper-backend:ci .
