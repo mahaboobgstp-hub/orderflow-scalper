@@ -188,7 +188,7 @@ class MomentumSurvivalEngine:
         return {
             "engine": "momentum_survival",
             "version": 1,
-            "status": "READY" if ready else "WARMING_UP",
+            "status": "RESEARCH_READY" if ready else "WARMING_UP",
             "reason": None if ready else "INSUFFICIENT_LABELLED_SAME_SYMBOL_HISTORY",
             "mode": "SHADOW_ONLY",
             "symbol": symbol,
