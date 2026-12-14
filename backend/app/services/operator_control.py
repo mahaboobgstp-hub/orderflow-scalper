@@ -81,7 +81,9 @@ state: dict[str, Any] = {
         "max_daily_loss_pct": 1.0,
         "max_open_positions": 10,
         "max_leverage": 20,
-        "requested_leverage": 20,
+        # Keep autonomous execution at a conservative startup request; the
+        # independent max_leverage field remains the operator-set ceiling.
+        "requested_leverage": 3,
         "margin_allocation_pct": 10.0,
         "max_total_exposure_pct": 100.0,
         "max_position_notional_pct": 10.0,
