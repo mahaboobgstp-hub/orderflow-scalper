@@ -51,6 +51,7 @@ class MomentumSurvivalEngine:
         self._observations = 0
         self._labelled = 0
         self._rejected_gaps = 0
+        self._latest_predictions: dict[tuple[str, str], dict[str, Any]] = {}
 
     @staticmethod
     def _normalize_features(features: dict[str, Any] | None) -> dict[str, float]:
@@ -206,6 +207,34 @@ class MomentumSurvivalEngine:
                 "This engine is shadow-only and does not alter Stage 4 orders or risk controls.",
             ],
         }
+
+    def predict_and_cache(self, symbol: str, side: str, features: dict[str, Any] | None = None,
+                          now_ms: int | None = None) -> dict[str, Any]:
+        result = self.predict(symbol, side, features, now_ms)
+        key = (str(symbol or "").strip().upper(), str(side or "").strip().upper())
+        self._latest_predictions[key] = result
+        return result
+
+    def latest_prediction(self, symbol: str, side: str, now_ms: int | None = None,
+                           max_age_ms: int = 10000) -> dict[str, Any]:
+        key = (str(symbol or "").strip().upper(), str(side or "").strip().upper())
+        cached = self._latest_predictions.get(key)
+        if cached is None:
+            return {
+                "engine": "momentum_survival", "status": "WARMING_UP",
+                "reason": "NO_ASYNC_PREDICTION_AVAILABLE", "mode": "SHADOW_ONLY",
+                "execution_authorized": False,
+            }
+        now = int(now_ms if now_ms is not None else time.time() * 1000)
+        age = max(0, now - int(cached.get("generated_at_ms", 0)))
+        if age > max(1000, int(max_age_ms)):
+            return {
+                "engine": "momentum_survival", "status": "STALE",
+                "reason": "PREDICTION_EXCEEDED_MAX_AGE", "mode": "SHADOW_ONLY",
+                "symbol": key[0], "side": key[1], "age_ms": age,
+                "execution_authorized": False,
+            }
+        return {**cached, "age_ms": age, "cache_status": "FRESH"}
 
     def status(self) -> dict[str, Any]:
         return {
