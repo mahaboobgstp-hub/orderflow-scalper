@@ -843,9 +843,12 @@ class DemoOrderService:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
 
-        await preflight_call("EXCHANGE_SYMBOL_RULES", self._validate_exchange_rules(sym, qty))
-        protection_filters = await preflight_call("PROTECTION_PRICE_TICK", self.get_symbol_filters(sym))
-        mode, position_amount, open_orders, quote = await preflight_batch([
+        # All independent read-only Binance preflight checks share one bounded
+        # deadline and run concurrently. Serial symbol-rule/filter reads used to
+        # consume the same short execution window before position/book checks.
+        _, protection_filters, mode, position_amount, open_orders, quote = await preflight_batch([
+            ("EXCHANGE_SYMBOL_RULES", self._validate_exchange_rules(sym, qty)),
+            ("PROTECTION_PRICE_TICK", self.get_symbol_filters(sym)),
             ("POSITION_MODE", self.client.get_position_mode()),
             ("POSITION_RISK", self._symbol_position_amount_or_flat(sym)),
             ("OPEN_ORDERS_STANDARD_AND_ALGO", self.client.get_open_orders(symbol=sym)),

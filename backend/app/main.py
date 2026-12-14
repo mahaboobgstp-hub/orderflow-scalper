@@ -76,18 +76,30 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
     try:
         client = app.state.demo_order_service.client
         lifecycle.transition("PREFLIGHT")
-        # These reads do not depend on one another. Run them concurrently so
-        # network latency is paid once rather than serially three times.
+        dispatch = candidate.get("_stage4_dispatch") if isinstance(candidate.get("_stage4_dispatch"), dict) else {}
+        validation_started_at_ms = int(time.time() * 1000)
+        validation_started_ns = time.perf_counter_ns()
+        # Timestamp the quote when the quote request itself completes. Do not
+        # let slower, independent account/filter reads falsely age the signal.
+        async def fetch_quote_with_observed_at():
+            quote = await client.get_book_ticker(symbol)
+            return quote, int(time.time() * 1000)
+
         timeout_seconds = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
-        book, filters, account = await asyncio.wait_for(
+        (book, quote_observed_at_ms), filters, account = await asyncio.wait_for(
             asyncio.gather(
-                client.get_book_ticker(symbol),
+                fetch_quote_with_observed_at(),
                 app.state.demo_order_service.get_symbol_filters(symbol),
                 client.get_account(),
             ),
             timeout=timeout_seconds,
         )
-        quote_observed_at_ms = int(time.time() * 1000)
+        logger.info(
+            "STAGE4_QUOTE_OBSERVED symbol=%s worker_id=%s queue_wait_ms=%s validation_start_to_quote_ms=%.3f quote_observed_at_ms=%d expires_at_ms=%s",
+            symbol, dispatch.get("worker_id"), dispatch.get("queue_wait_ms"),
+            max(0.0, (time.perf_counter_ns() - validation_started_ns) / 1_000_000),
+            quote_observed_at_ms, candidate.get("expires_at_ms"),
+        )
         equity = float(account.get("totalWalletBalance", 0))
         available_balance = float(account.get("availableBalance", 0))
         if not math.isfinite(equity) or equity <= 0:
@@ -109,7 +121,20 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             return lifecycle.reject(freshness.get("reason", "CANDIDATE_FRESHNESS_REVALIDATION_FAILED"))
         signal_expires_at_ms = candidate.get("expires_at_ms")
         if isinstance(signal_expires_at_ms, bool) or not isinstance(signal_expires_at_ms, (int, float)) or quote_observed_at_ms > int(signal_expires_at_ms):
+            logger.warning(
+                "STAGE4_SIGNAL_EXPIRED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s validation_start_at_ms=%d quote_observed_at_ms=%d expires_at_ms=%s",
+                symbol, candidate.get("candidate_id"), dispatch.get("worker_id"),
+                dispatch.get("queue_wait_ms"), dispatch.get("candidate_age_at_pickup_ms"),
+                validation_started_at_ms, quote_observed_at_ms, signal_expires_at_ms,
+            )
             return lifecycle.reject("SIGNAL_EXPIRED_BEFORE_EXECUTION_VALIDATION")
+        logger.info(
+            "STAGE4_SIGNAL_VALIDATED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s validation_to_quote_ms=%.3f remaining_ttl_ms=%d",
+            symbol, candidate.get("candidate_id"), dispatch.get("worker_id"),
+            dispatch.get("queue_wait_ms"), dispatch.get("candidate_age_at_pickup_ms"),
+            max(0.0, (time.perf_counter_ns() - validation_started_ns) / 1_000_000),
+            int(signal_expires_at_ms) - quote_observed_at_ms,
+        )
         reference_price = float(freshness["execution_price"])
         # The original signal expiry is retained for audit. Only a successful
         # live quote + synchronized-book revalidation grants a short execution

@@ -913,6 +913,18 @@ async def test_direct_protected_execution_preflight_timeout_creates_no_reservati
             await asyncio.sleep(0.05)
             raise asyncio.TimeoutError("preflight timed out")
 
+        async def get_position_mode(self):
+            return {"dualSidePosition": False}
+
+        async def get_position_risk(self, **kwargs):
+            return []
+
+        async def get_open_orders(self, **kwargs):
+            return []
+
+        async def get_book_ticker(self, symbol):
+            return {"symbol": symbol, "bidPrice": "99999", "askPrice": "100001"}
+
     class CountingLedger:
         def __init__(self):
             self.reserve_calls = 0
