@@ -17,7 +17,12 @@ def feed(engine, symbol="SOLUSDT", count=220, start=1_000_000):
     for i in range(count):
         # Smooth deterministic path with small oscillations; no random test flakiness.
         price = 100.0 + (i * 0.002) + ((i % 4) - 1.5) * 0.0005
-        engine.observe(symbol, start + i * 5000, price, features(i))
+        timestamp = start + i * 5000
+        engine.observe(symbol, timestamp, price, features(i))
+        engine.mark_candidate(
+            symbol, "BUY", timestamp, f"{symbol}-{i}",
+            {"price": price, "feature_vector": features(i), "decision_snapshot": {"test": True}},
+        )
 
 
 def test_warming_up_never_claims_untrained_probabilities():
@@ -100,3 +105,37 @@ def test_incomplete_feature_vector_is_rejected_not_filled_with_neutral_values():
     prediction = engine.predict("SOLUSDT", "BUY", {"price_move_pct": 0.1})
     assert prediction["status"] == "INSUFFICIENT_FEATURES"
     assert prediction["execution_authorized"] is False
+
+
+def test_only_directional_candidate_origins_enter_training_corpus():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    for i in range(220):
+        timestamp = 1_000_000 + i * 5000
+        price = 100 + i * 0.002
+        engine.observe("SOLUSDT", timestamp, price, features(i))
+        if i in (0, 30, 60, 90, 120, 150, 180):
+            engine.mark_candidate(
+                "SOLUSDT", "BUY", timestamp, f"candidate-{i}",
+                {"price": price, "feature_vector": features(i)},
+            )
+    assert engine.status()["labelled_examples"] > 0
+    assert all(sample.get("sample_id", "").startswith("candidate-")
+               for sample in engine._samples["SOLUSDT"])
+
+
+def test_durable_completed_samples_hydrate_same_symbol_estimator():
+    source = MomentumSurvivalEngine(min_samples=10)
+    feed(source, count=220)
+    durable_rows = [{
+        "id": sample.get("sample_id"),
+        "symbol": "SOLUSDT",
+        "observed_at_ms": sample["timestamp_ms"],
+        "feature_vector": features(),
+        "labels": {str(k): v for k, v in sample["labels"].items()},
+        "label_status": "COMPLETE",
+    } for sample in source._samples["SOLUSDT"]]
+    restored = MomentumSurvivalEngine(min_samples=10)
+    loaded = restored.load_completed_samples("SOLUSDT", durable_rows)
+    assert loaded == len(durable_rows)
+    result = restored.predict("SOLUSDT", "BUY", features())
+    assert result["status"] == "RESEARCH_READY"
