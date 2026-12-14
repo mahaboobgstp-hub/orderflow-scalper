@@ -1,6 +1,7 @@
 -- Durable, bounded dashboard aggregates for the Binance Futures Demo Live tab.
 -- This RPC is server-only; the frontend never receives direct database credentials.
-create or replace function public.phase6_demo_dashboard_metrics()
+drop function if exists public.phase6_demo_dashboard_metrics();
+create or replace function public.phase6_demo_dashboard_metrics(p_window_start_ms bigint default null)
 returns jsonb
 language sql
 security definer
@@ -21,7 +22,7 @@ latest_scan as (
 ),
 window_bounds as (
   select
-    coalesce((extract(epoch from (select window_start from latest_scan))*1000)::bigint,
+    coalesce(p_window_start_ms,(extract(epoch from (select window_start from latest_scan))*1000)::bigint,
              (select now_ms from clock)) as start_ms,
     least((select now_ms from clock),
           coalesce((extract(epoch from (select window_start from latest_scan))*1000)::bigint,
@@ -97,5 +98,5 @@ select jsonb_build_object(
 );
 $$;
 
-revoke all on function public.phase6_demo_dashboard_metrics() from public, anon, authenticated;
-grant execute on function public.phase6_demo_dashboard_metrics() to service_role;
+revoke all on function public.phase6_demo_dashboard_metrics(bigint) from public, anon, authenticated;
+grant execute on function public.phase6_demo_dashboard_metrics(bigint) to service_role;
