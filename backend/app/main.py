@@ -1512,13 +1512,11 @@ async def manual_demo_execution(request: ManualDemoExecutionRequest, x_control_t
             client.get_leverage_bracket_for_notional(symbol=symbol, notional=requested_notional),
             timeout=timeout,
         )
+        # Manual Demo research orders intentionally do not enforce the
+        # autonomous strategy's configured minimum risk/reward ratio. The
+        # operator-selected SL/TP geometry is still validated above, and
+        # per-trade loss sizing plus mandatory exchange-side protection remain.
         stop_pct = abs(entry - stop) / entry * 100
-        risk_cash = abs(entry - stop)
-        reward_cash = abs(take - entry)
-        rr = reward_cash / risk_cash if risk_cash > 0 else 0
-        min_rr = float(config.get("min_risk_reward", 1.0))
-        if not math.isfinite(rr) or rr < min_rr:
-            raise HTTPException(status_code=422, detail=f"Risk/reward {rr:.3f} is below configured minimum {min_rr:.3f}.")
         max_leverage = 20  # Manual Demo research ceiling; Binance bracket remains authoritative.
         requested_leverage = min(int(request.leverage), max_leverage, int(bracket.get("max_leverage", 1)))
         if requested_leverage < 1:
