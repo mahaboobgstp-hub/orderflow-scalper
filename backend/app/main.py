@@ -39,7 +39,7 @@ from app.services.entry_simulator import EntrySimulator
 from app.services.protective_exit import ProtectiveExitEngine
 from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
-from app.services.candidate_lifecycle import CandidateLifecycle, validate_candidate_freshness
+from app.services.candidate_lifecycle import CandidateLifecycle, candidate_signal_expired, validate_candidate_freshness
 import logging
 from datetime import datetime, timezone
 import hashlib
@@ -126,7 +126,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         # checks have consumed the remaining validity window.
         validation_completed_at_ms = int(time.time() * 1000)
         signal_expires_at_ms = candidate.get("expires_at_ms")
-        if isinstance(signal_expires_at_ms, bool) or not isinstance(signal_expires_at_ms, (int, float)) or validation_completed_at_ms > int(signal_expires_at_ms):
+        if candidate_signal_expired(candidate, validation_completed_at_ms):
             logger.warning(
                 "STAGE4_SIGNAL_EXPIRED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s validation_start_at_ms=%d quote_observed_at_ms=%d validation_completed_at_ms=%d expires_at_ms=%s",
                 symbol, candidate.get("candidate_id"), dispatch.get("worker_id"),
