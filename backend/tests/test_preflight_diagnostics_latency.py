@@ -12,7 +12,7 @@ async def test_standard_and_algo_open_order_reads_start_concurrently():
     started = set()
     both_started = asyncio.Event()
 
-    async def signed_request(method, path, params):
+    async def signed_request(method, path, params, **kwargs):
         started.add(path)
         if len(started) == 2:
             both_started.set()
