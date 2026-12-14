@@ -422,9 +422,11 @@ class AutonomousPaperRuntime:
         self._stop_reason = None
         self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
         self._discard_pending_momentum()
+        self._ensure_momentum_executor()
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
         self._momentum_worker_task = asyncio.create_task(self._momentum_worker(), name="momentum-survival-worker")
+        self._momentum_outcome_task = asyncio.create_task(self._momentum_outcome_worker(), name="momentum-survival-outcome-audit")
         self._start_stage4_workers()
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
