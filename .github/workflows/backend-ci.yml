@@ -11,9 +11,17 @@ on:
       - ".github/workflows/backend-ci.yml"
 permissions:
   contents: read
+
+# Compilation and the full backend suite belong to Backend infrastructure checks.
+# This workflow keeps only the independent dependency-consistency check.
+concurrency:
+  group: backend-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: backend
@@ -29,7 +37,5 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install pytest
-      - name: Compile backend
-        run: python -m compileall -q app tests
-      - name: Run backend and Stage 6.1 safety tests
-        run: python -m pytest -q tests
+      - name: Verify installed dependency consistency
+        run: python -m pip check

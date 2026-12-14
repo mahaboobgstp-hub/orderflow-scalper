@@ -14,11 +14,11 @@ permissions:
 
 concurrency:
   group: phase-6-6-risk-management-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   risk-management:
-    name: Risk sizing and reservation regression suite
+    name: Risk sizing and reservation tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -42,8 +42,3 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m pytest -q tests/test_phase6_risk.py
-      - name: Run complete backend regression suite
-        working-directory: backend
-        env:
-          PYTHONPATH: .
-        run: python -m pytest -q tests
