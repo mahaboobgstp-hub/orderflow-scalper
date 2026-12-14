@@ -133,7 +133,9 @@ async def test_stage4_execution_completes_when_research_queue_is_saturated():
     assert result["demo_execution"]["status"] == "FILLED"
     assert runtime._execution_queue.qsize() == 0
     assert runtime._momentum_queue.qsize() == 256
-    assert runtime._momentum_queue_dropped_by_kind["stage4_outcome"] == 1
+    assert runtime._momentum_outcome_queue.qsize() == 1
+    assert runtime._momentum_outcome_queue.get_nowait()["sample_id"] == "sample-stage4"
+    assert runtime._momentum_queue_dropped_by_kind["stage4_outcome"] == 0
     assert "BTCUSDT" not in runtime._execution_symbols_inflight
 
 
