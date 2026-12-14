@@ -1221,9 +1221,17 @@ class AutonomousPaperRuntime:
                     })
                 except asyncio.QueueFull:
                     self._momentum_queue_dropped=getattr(self,"_momentum_queue_dropped",0)+1
-            result["momentum_survival"]=self.momentum_survival_engine.latest_prediction(
-                symbol,result["decision"],now_ms=prediction_at,max_age_ms=10000,
-            )
+            momentum_engine=getattr(self,"momentum_survival_engine",None)
+            if momentum_engine is not None:
+                result["momentum_survival"]=momentum_engine.latest_prediction(
+                    symbol,result["decision"],now_ms=prediction_at,max_age_ms=10000,
+                )
+            else:
+                result["momentum_survival"]={
+                    "engine":"momentum_survival","status":"NOT_INITIALIZED",
+                    "reason":"SHADOW_ENGINE_NOT_ATTACHED_TO_DIAGNOSTIC_RUNTIME",
+                    "mode":"SHADOW_ONLY","execution_authorized":False,
+                }
         allowed_direction=str(cfg.get("trading_direction","BOTH")).upper()
         if (result.get("decision")=="BUY" and allowed_direction=="SHORT") or (result.get("decision")=="SELL" and allowed_direction=="LONG"):
             result["decision"]="HOLD"; result["side"]="NEUTRAL"; result["entry_eligible"]=False
