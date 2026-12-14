@@ -601,10 +601,11 @@ export default function App() {
     const stage2Closed=Math.max(closedStage2.length,executedStage2.length-stage2Active);
     const isRunning=["RUNNING","ACTIVE"].includes(String(runtime.state||control?.engine_state||"").toUpperCase());
     const wallet=demoAccount?.account?.total_wallet_balance??demoAccount?.account?.totalWalletBalance;
-    const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.totalPositionInitialMargin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.totalInitialMargin??demoAccount?.account?.total_maint_margin??demoAccount?.account?.totalMaintMargin;
-    const last24Realized=closed24.reduce((sum,t)=>sum+Number(t.net_pnl||0),0);
+    const positionMarginInUse=openPositions.reduce((sum,p)=>sum+Math.max(0,Number(p.initialMargin??p.positionInitialMargin??0)||0),0);
+    const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.totalPositionInitialMargin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.totalInitialMargin??positionMarginInUse;
+    const last24Realized=Number(runtime.demo_trade_performance?.last_24h_realized_net_pnl);
     const last24Unrealized=openPositions.reduce((sum,p)=>sum+Number(p.unRealizedProfit||0),0);
-    const last24Pnl=last24Realized+last24Unrealized;
+    const last24Pnl=runtime.demo_trade_performance?.last_24h_query_status==="AVAILABLE"&&Number.isFinite(last24Realized)?last24Realized+last24Unrealized:null;
     const stage2NextScheduled=stage2.next_scan_at || (stage2.last_success_at ? new Date(new Date(stage2.last_success_at).getTime()+180000).toISOString() : null);
     const layers=[
       ["Order Book Imbalance","Bid vs ask depth pressure"],
@@ -628,7 +629,7 @@ export default function App() {
       <div className="approved-account-strip">
         <div><small>Balance</small><b>{wallet!=null?money(wallet):"--"}</b></div>
         <div><small>In Use</small><b>{inUse!=null?money(inUse):"--"}</b></div>
-        <div><small>Last 24h P&amp;L</small><b className={last24Pnl>=0?"positive":"negative"}>{money(last24Pnl)}</b></div>
+        <div><small>Last 24h P&amp;L</small><b className={last24Pnl==null?"":last24Pnl>=0?"positive":"negative"}>{last24Pnl==null?"--":money(last24Pnl)}</b></div>
       </div>
       <div className="approved-performance-strip" aria-label="Last 24 hours trading performance">
         <div><b>{identified24.filter(d=>String(d.decision).toUpperCase()==="BUY").length}</b><small>Buy identified</small></div>
