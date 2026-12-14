@@ -4,7 +4,7 @@
 
 Momentum Survival is a standalone research subsystem. It is not a Stage 2, Stage 3, or Stage 4 component and does not alter their schedules, candidate eligibility, risk sizing, order submission, or protective-order lifecycle.
 
-The research worker has its own FastAPI entrypoint at `app.momentum_survival_worker:app`. It owns a separate Binance USD-M Futures Demo public market-data feeder, its own bounded research worker, estimator, and persistence queue. Deploy it as a separate Render private service with its own CPU and memory allocation. Do not run its sampling loop inside the latency-sensitive trading API process.
+The research worker has its own FastAPI entrypoint at `app.momentum_survival_worker:app`. Run exactly one worker instance: startup marks any previously PENDING origins INCOMPLETE_GAP because their in-memory forward paths cannot survive a process restart; multiple concurrent worker replicas would invalidate each other's pending samples. It owns a separate Binance USD-M Futures Demo public market-data feeder, its own bounded research worker, estimator, and persistence queue. Deploy it as a separate Render private service with its own CPU and memory allocation. Do not run its sampling loop inside the latency-sensitive trading API process.
 
 The trading API exposes the same authenticated read-only assessment routes and proxies them to the private worker using `MOMENTUM_SURVIVAL_WORKER_URL` and `MOMENTUM_SURVIVAL_WORKER_TOKEN`. If the worker is not configured or is unavailable, the API returns a research-unavailable status. It does not block, halt, or change manual or automatic execution.
 
@@ -21,6 +21,7 @@ At worker startup, Binance exchange metadata is used to discover all currently t
 - Pending forward paths are capped at 40 per symbol; completed in-memory samples are capped at 50 per symbol. Price history and trade history use fixed-size rings (80 prices and 10 one-second aggregate-trade buckets per symbol by default).
 - Database persistence uses a separate single worker and a bounded queue (256 records by default). A slow database can cause research records to be counted as dropped; it cannot backpressure market callbacks or order execution.
 - Historical sample hydration runs asynchronously after worker startup and shares the bounded compute permit.
+- On restart, previously pending origins are marked INCOMPLETE_GAP before completed history is loaded; they are never falsely completed from missing in-memory paths.
 - Stale or delayed observations are discarded. A research worker exception is recorded and cannot activate a trading kill switch.
 - The trading API has no local research worker. Its proxy has a short timeout and converts worker failures into advisory status responses.
 - The research worker has no authority to submit, cancel, or modify orders. It is permanently SHADOW_ONLY in this build; execution_authorized is always false.
