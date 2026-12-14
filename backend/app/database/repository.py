@@ -313,4 +313,19 @@ class OrderFlowRepository:
             return False
 
 
+    async def load_recent_momentum_survival_samples(self, limit: int = 500) -> list[dict[str, Any]] | None:
+        """Load a bounded cross-symbol cohort for cold-start fallback."""
+        try:
+            rows = await self.db.select(
+                "momentum_survival_samples",
+                columns="id,symbol,side,observed_at_ms,origin_price,feature_vector,labels,label_status",
+                filters={"label_status": "eq.COMPLETE"},
+                limit=max(1, min(int(limit), 500)),
+                order="observed_at_ms.desc",
+            )
+            return rows if isinstance(rows, list) else []
+        except Exception:
+            return None
+
+
 repository = OrderFlowRepository()
