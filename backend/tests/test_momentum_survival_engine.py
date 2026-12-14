@@ -33,7 +33,7 @@ def test_forward_labels_produce_all_horizons_after_warmup():
     engine = MomentumSurvivalEngine(min_samples=10)
     feed(engine, count=220)
     result = engine.predict("SOLUSDT", "BUY", features())
-    assert result["status"] == "READY"
+    assert result["status"] == "RESEARCH_READY"
     assert result["mode"] == "SHADOW_ONLY"
     assert set(result["predictions"]) == {"5", "10", "15", "20", "30", "60"}
     for prediction in result["predictions"].values():
