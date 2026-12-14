@@ -129,3 +129,15 @@ async def test_stage4_execution_completes_when_research_queue_is_saturated():
     assert runtime._momentum_queue.qsize() == 256
     assert runtime._momentum_queue_dropped_by_kind["stage4_outcome"] == 1
     assert "BTCUSDT" not in runtime._execution_symbols_inflight
+
+
+
+def test_runtime_research_compute_uses_a_dedicated_single_thread_executor():
+    runtime = AutonomousPaperRuntime(
+        scanner=None, paper_engine=None, config={}, watchlist=[],
+    )
+    try:
+        assert runtime._momentum_executor is not None
+        assert runtime._momentum_executor._max_workers == 1
+    finally:
+        runtime._momentum_executor.shutdown(wait=True, cancel_futures=True)
