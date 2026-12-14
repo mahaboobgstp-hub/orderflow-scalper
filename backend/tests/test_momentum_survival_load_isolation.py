@@ -141,3 +141,48 @@ def test_runtime_research_compute_uses_a_dedicated_single_thread_executor():
         assert runtime._momentum_executor._max_workers == 1
     finally:
         runtime._momentum_executor.shutdown(wait=True, cancel_futures=True)
+
+
+def test_research_executor_shutdown_is_idempotent_and_recreated_for_next_session():
+    runtime = AutonomousPaperRuntime(
+        scanner=None, paper_engine=None, config={}, watchlist=[],
+    )
+    first = runtime._momentum_executor
+    runtime._shutdown_momentum_executor()
+    assert runtime._momentum_executor_closed is True
+    runtime._shutdown_momentum_executor()  # repeated stop is safe
+    runtime._ensure_momentum_executor()
+    assert runtime._momentum_executor_closed is False
+    assert runtime._momentum_executor is not first
+    runtime._shutdown_momentum_executor()
+
+
+@pytest.mark.asyncio
+async def test_stop_closes_research_executor_without_touching_execution_state():
+    runtime = AutonomousPaperRuntime(
+        scanner=None, paper_engine=None, config={}, watchlist=[],
+    )
+    runtime._running = False
+    runtime._paused = False
+    runtime._run_deadline_monotonic = None
+    runtime._run_expires_at = None
+    runtime._run_remaining_seconds = 0.0
+    runtime._stop_reason = None
+    runtime._task = None
+    runtime._stage_task = None
+    runtime._stage3_event_task = None
+    runtime._momentum_worker_task = None
+    runtime._execution_worker_tasks = []
+    runtime._execution_worker_task = None
+    runtime._execution_symbols_inflight = set()
+    runtime._execution_queue = asyncio.Queue()
+    runtime._stage4_worker_runtime = {}
+    runtime._momentum_queue = asyncio.Queue(maxsize=256)
+    runtime._execution_state_sentinel = {"position": "UNCHANGED", "risk_halt": False}
+
+    await runtime.stop()
+
+    assert runtime._momentum_executor_closed is True
+    assert runtime._execution_state_sentinel == {
+        "position": "UNCHANGED", "risk_halt": False,
+    }
