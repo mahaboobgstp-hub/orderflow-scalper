@@ -1372,7 +1372,11 @@ async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_
     sym = symbol.strip().upper()
     try:
         filters = await app.state.demo_order_service.get_symbol_filters(sym)
-        book = await client.get_book_ticker(sym)
+        # This is a read-only UI preview, not the execution path. Allow a
+        # bounded 5s quote window so transient Demo REST latency does not
+        # render otherwise-valid contract rules as unavailable. Execution
+        # preflight keeps the client's shorter latency-sensitive default.
+        book = await client.get_book_ticker(sym, timeout_seconds=5.0)
         price = float(book.get("askPrice") or 0)
         if not math.isfinite(price) or price <= 0:
             raise HTTPException(status_code=503, detail="Fresh Binance Demo quote unavailable.")
