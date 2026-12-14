@@ -1,7 +1,8 @@
 """Parallel, read-only momentum-survival research engine.
 
-The engine learns from forward-labelled live market observations. It never places
-orders and reports WARMING_UP until enough same-symbol examples have matured.
+The engine learns from forward-labelled live directional opportunities. It prefers
+same-symbol neighbours and uses a normalized cross-symbol cohort when a pair has
+too few examples. It never places orders.
 """
 from __future__ import annotations
 
