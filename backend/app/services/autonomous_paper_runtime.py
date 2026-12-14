@@ -22,6 +22,11 @@ class AutonomousPaperRuntime:
         self._momentum_queue=asyncio.Queue(maxsize=4096)
         self._momentum_worker_task=None
         self._momentum_queue_dropped=0
+        self._momentum_loaded_symbols=set()
+        self._momentum_persisted_origins=0
+        self._momentum_persisted_labels=0
+        self._momentum_persistence_failures=0
+        self._momentum_loaded_samples=0
         self.demo_execution_callback=demo_execution_callback
         self.demo_account_provider=demo_account_provider
         self._last_demo_attempt_by_symbol={}
@@ -269,7 +274,7 @@ class AutonomousPaperRuntime:
             },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"persisted_origins":self._momentum_persisted_origins,"persisted_labels":self._momentum_persisted_labels,"persistence_failures":self._momentum_persistence_failures,"loaded_samples":self._momentum_loaded_samples,"loaded_symbols":len(self._momentum_loaded_symbols),"durable_store":"CONFIGURED" if self.repository else "NOT_CONFIGURED","worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
@@ -438,10 +443,37 @@ class AutonomousPaperRuntime:
             try:
                 kind = item.get("kind") if isinstance(item, dict) else None
                 if kind == "observe":
-                    await asyncio.to_thread(
+                    observed = await asyncio.to_thread(
                         self.momentum_survival_engine.observe,
                         item.get("symbol"), item.get("timestamp_ms"), item.get("price"), item.get("features")
                     )
+                    for sample in observed.get("completed_samples", []) if isinstance(observed, dict) else []:
+                        if not self.repository:
+                            continue
+                        saved = await self.repository.complete_momentum_survival_sample(sample)
+                        if saved and sample.get("label_status") == "COMPLETE":
+                            self._momentum_persisted_labels += 1
+                        elif not saved:
+                            self._momentum_persistence_failures += 1
+                elif kind == "candidate":
+                    symbol = str(item.get("symbol", "")).upper()
+                    if self.repository and symbol and symbol not in self._momentum_loaded_symbols:
+                        durable = await self.repository.load_momentum_survival_samples(symbol, limit=500)
+                        loaded = await asyncio.to_thread(
+                            self.momentum_survival_engine.load_completed_samples, symbol, durable
+                        )
+                        self._momentum_loaded_samples += loaded
+                        self._momentum_loaded_symbols.add(symbol)
+                    sample = await asyncio.to_thread(
+                        self.momentum_survival_engine.mark_candidate,
+                        symbol, item.get("side"), item.get("timestamp_ms"), item.get("sample_id"), item.get("metadata"),
+                    )
+                    if self.repository:
+                        saved = await self.repository.save_momentum_survival_sample(sample)
+                        if saved:
+                            self._momentum_persisted_origins += 1
+                        else:
+                            self._momentum_persistence_failures += 1
                 elif kind == "predict":
                     await asyncio.to_thread(
                         self.momentum_survival_engine.predict_and_cache,
@@ -1184,6 +1216,32 @@ class AutonomousPaperRuntime:
             book_stale=bool(not book or book.get("stale") is True),
         )
         candidate=(result.get("signal_to_trade") or {}).get("candidate")
+        if result.get("decision") in ("BUY","SELL"):
+            sample_id=str(uuid.uuid4())
+            origin_at=int(book.get("received_timestamp_ms") or time.time()*1000) if isinstance(book,dict) else int(time.time()*1000)
+            signal_to_trade=result.get("signal_to_trade") if isinstance(result.get("signal_to_trade"),dict) else {}
+            metadata={
+                "price":mid if mid>0 else market.get("last_price"),
+                "feature_vector":dict(momentum_features),
+                "decision_snapshot":{
+                    "decision":result.get("decision"),"score":result.get("score"),
+                    "layers":result.get("layers",{}),"reasons":result.get("reasons",[]),
+                    "signal_to_trade_status":signal_to_trade.get("status"),
+                    "signal_to_trade_reasons":signal_to_trade.get("reasons",[]),
+                    "candidate_id":candidate.get("candidate_id") if isinstance(candidate,dict) else None,
+                },
+                "market_evidence":dict(provenance) if isinstance(provenance,dict) else {},
+                "stage4_status":"CANDIDATE_QUALIFIED" if isinstance(candidate,dict) else "NOT_QUALIFIED",
+            }
+            try:
+                self._momentum_queue.put_nowait({
+                    "kind":"candidate","symbol":symbol,"side":result["decision"],
+                    "timestamp_ms":origin_at,"sample_id":sample_id,"metadata":metadata,
+                })
+                if isinstance(candidate,dict):
+                    candidate["momentum_sample_id"]=sample_id
+            except asyncio.QueueFull:
+                self._momentum_queue_dropped += 1
         if isinstance(candidate,dict) and isinstance(result.get("momentum_survival"),dict):
             # Audit metadata only: Stage 4 deliberately ignores it until prediction
             # calibration and out-of-sample certification are complete.
