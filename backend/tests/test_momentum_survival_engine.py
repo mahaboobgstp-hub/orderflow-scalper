@@ -49,12 +49,24 @@ def test_forward_labels_produce_all_horizons_after_warmup():
     assert engine.status()["labelled_examples"] == len(engine._samples["SOLUSDT"])
 
 
-def test_prediction_is_symbol_isolated():
+def test_sparse_symbol_uses_cross_symbol_nearest_neighbour_fallback():
     engine = MomentumSurvivalEngine(min_samples=10)
     feed(engine, symbol="SOLUSDT", count=220)
     result = engine.predict("ETHUSDT", "BUY", features())
-    assert result["status"] == "WARMING_UP"
-    assert result["sample_counts_by_horizon"] == {str(x): 0 for x in (5, 10, 15, 20, 30, 60)}
+    assert result["status"] == "RESEARCH_READY"
+    assert result["sample_scope"] == "CROSS_SYMBOL_NEAREST_NEIGHBOURS"
+    assert result["same_symbol_counts_by_horizon"] == {str(x): 0 for x in (5, 10, 15, 20, 30, 60)}
+    assert all(item["sample_scope"] == "CROSS_SYMBOL_NEAREST_NEIGHBOURS"
+               for item in result["predictions"].values())
+
+
+def test_pooled_fallback_prefers_same_symbol_when_enough_examples_exist():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    feed(engine, symbol="SOLUSDT", count=220)
+    feed(engine, symbol="ETHUSDT", count=220)
+    result = engine.predict("SOLUSDT", "BUY", features())
+    assert result["status"] == "RESEARCH_READY"
+    assert result["sample_scope"] == "SAME_SYMBOL"
 
 
 def test_non_monotonic_observations_are_rejected():
@@ -162,3 +174,25 @@ def test_candidate_origin_preserves_initial_stage4_disposition():
         "stage4_status": "NOT_QUALIFIED",
     })
     assert record["stage4_status"] == "NOT_QUALIFIED"
+
+
+def test_cross_symbol_pool_hydrates_and_deduplicates_durable_rows():
+    source = MomentumSurvivalEngine(min_samples=10)
+    for symbol in ("SOLUSDT", "ETHUSDT", "XRPUSDT"):
+        feed(source, symbol=symbol, count=30)
+    rows = []
+    for symbol, samples in source._samples.items():
+        for sample in samples:
+            rows.append({
+                "id": sample["sample_id"], "symbol": symbol,
+                "observed_at_ms": sample["timestamp_ms"],
+                "feature_vector": features(), "labels": {str(k): v for k, v in sample["labels"].items()},
+                "label_status": "COMPLETE",
+            })
+    restored = MomentumSurvivalEngine(min_samples=10)
+    loaded = restored.load_pooled_completed_samples(rows)
+    assert loaded == len(rows)
+    assert restored.load_completed_samples("SOLUSDT", [r for r in rows if r["symbol"] == "SOLUSDT"]) == 0
+    result = restored.predict("ADAUSDT", "BUY", features())
+    assert result["status"] == "RESEARCH_READY"
+    assert result["sample_scope"] == "CROSS_SYMBOL_NEAREST_NEIGHBOURS"
