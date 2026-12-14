@@ -27,6 +27,11 @@ class AutonomousPaperRuntime:
         self._momentum_executor=ThreadPoolExecutor(max_workers=1, thread_name_prefix="momentum-survival")
         self._momentum_executor_closed=False
         self._momentum_worker_task=None
+        self._momentum_outcome_queue=asyncio.Queue(maxsize=512)
+        self._momentum_outcome_task=None
+        self._momentum_outcome_dropped=0
+        self._momentum_outcome_persisted=0
+        self._momentum_outcome_failures=0
         self._momentum_queue_dropped=0
         self._momentum_loaded_symbols=set()
         self._momentum_pool_loaded=False
@@ -281,7 +286,7 @@ class AutonomousPaperRuntime:
             },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"queue_dropped_by_kind":dict(self._momentum_queue_dropped_by_kind),"load_shed":self._momentum_queue.qsize() >= int(self._momentum_queue.maxsize * 0.75),"compute_executor":"DEDICATED_SINGLE_THREAD","compute_workers":1,"persisted_origins":self._momentum_persisted_origins,"persisted_labels":self._momentum_persisted_labels,"persistence_failures":self._momentum_persistence_failures,"loaded_samples":self._momentum_loaded_samples,"loaded_symbols":len(self._momentum_loaded_symbols),"pooled_history_loaded":self._momentum_pool_loaded,"durable_store":"REPOSITORY_ATTACHED_SCHEMA_UNVERIFIED" if self.repository else "NOT_CONFIGURED","worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"queue_dropped_by_kind":dict(self._momentum_queue_dropped_by_kind),"load_shed":self._momentum_queue.qsize() >= int(self._momentum_queue.maxsize * 0.75),"compute_executor":"DEDICATED_SINGLE_THREAD","compute_workers":1,"persisted_origins":self._momentum_persisted_origins,"persisted_labels":self._momentum_persisted_labels,"persistence_failures":self._momentum_persistence_failures,"loaded_samples":self._momentum_loaded_samples,"loaded_symbols":len(self._momentum_loaded_symbols),"pooled_history_loaded":self._momentum_pool_loaded,"durable_store":"REPOSITORY_ATTACHED_SCHEMA_UNVERIFIED" if self.repository else "NOT_CONFIGURED","worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done()),"outcome_queue_depth":self._momentum_outcome_queue.qsize(),"outcome_queue_capacity":self._momentum_outcome_queue.maxsize,"outcome_persisted":self._momentum_outcome_persisted,"outcome_failures":self._momentum_outcome_failures,"outcome_dropped":self._momentum_outcome_dropped,"outcome_worker_running":bool(self._momentum_outcome_task and not self._momentum_outcome_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
@@ -371,6 +376,7 @@ class AutonomousPaperRuntime:
         self._stage_task=asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task=asyncio.create_task(self._stage3_event_loop())
         self._momentum_worker_task=asyncio.create_task(self._momentum_worker(),name="momentum-survival-worker")
+        self._momentum_outcome_task=asyncio.create_task(self._momentum_outcome_worker(),name="momentum-survival-outcome-audit")
         self._start_stage4_workers()
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
@@ -484,6 +490,38 @@ class AutonomousPaperRuntime:
             self._momentum_queue_dropped += 1
             self._momentum_queue_dropped_by_kind[kind] = self._momentum_queue_dropped_by_kind.get(kind, 0) + 1
             return False
+
+    def _enqueue_momentum_outcome(self, item):
+        """Admit Stage 4 audit without waiting on low-priority research admission."""
+        try:
+            self._momentum_outcome_queue.put_nowait(item)
+            return True
+        except asyncio.QueueFull:
+            self._momentum_outcome_dropped += 1
+            logger.critical("MOMENTUM_STAGE4_OUTCOME_AUDIT_QUEUE_FULL sample_id=%s status=%s",
+                            item.get("sample_id"), item.get("status"))
+            return False
+
+    async def _momentum_outcome_worker(self):
+        """Persist Stage 4 outcomes independently of the research inference queue."""
+        while self._running:
+            item = await self._momentum_outcome_queue.get()
+            try:
+                saved = await self.repository.update_momentum_survival_stage4_outcome(
+                    item.get("sample_id"), item.get("status"), item.get("outcome")
+                ) if self.repository else False
+                if saved:
+                    self._momentum_outcome_persisted += 1
+                else:
+                    self._momentum_outcome_failures += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._momentum_outcome_failures += 1
+                logger.error("MOMENTUM_STAGE4_OUTCOME_PERSIST_FAILED sample_id=%s error=%s",
+                             item.get("sample_id"), type(exc).__name__)
+            finally:
+                self._momentum_outcome_queue.task_done()
 
     async def _momentum_worker(self):
         """Process bounded shadow observations and inference outside Stage 3/4 critical paths."""
@@ -631,17 +669,17 @@ class AutonomousPaperRuntime:
                 sample_id = candidate.get("momentum_sample_id")
                 if sample_id:
                     execution_outcome = result.get("demo_execution") if isinstance(result.get("demo_execution"), dict) else {}
-                    self._enqueue_momentum_event({
-                        "kind":"stage4_outcome","sample_id":sample_id,
-                            "status":str(execution_outcome.get("status") or "UNKNOWN"),
-                            "outcome":{
-                                "reason":execution_outcome.get("reason"),
-                                "worker_id":worker_id + 1,
-                                "queue_wait_ms":round(queue_wait_ms, 3),
-                                "execution_ms":round(execution_ms, 3),
-                                "completed_at_ms":int(time.time() * 1000),
-                            },
-                        })
+                    self._enqueue_momentum_outcome({
+                        "sample_id": sample_id,
+                        "status": str(execution_outcome.get("status") or "UNKNOWN"),
+                        "outcome": {
+                            "reason": execution_outcome.get("reason"),
+                            "worker_id": worker_id + 1,
+                            "queue_wait_ms": round(queue_wait_ms, 3),
+                            "execution_ms": round(execution_ms, 3),
+                            "completed_at_ms": int(time.time() * 1000),
+                        },
+                    })
                 self._execution_symbols_inflight.discard(symbol)
                 self._execution_queue.task_done()
                 self._last_decisions_by_symbol[symbol] = result
@@ -1027,8 +1065,8 @@ class AutonomousPaperRuntime:
         self._running=False; self._paused=False
         self._run_deadline_monotonic=None; self._run_expires_at=None
         self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
-        tasks=[self._task,self._stage_task,self._stage3_event_task,self._momentum_worker_task,*self._execution_worker_tasks]
-        self._task=None; self._stage_task=None; self._stage3_event_task=None; self._momentum_worker_task=None
+        tasks=[self._task,self._stage_task,self._stage3_event_task,self._momentum_worker_task,self._momentum_outcome_task,*self._execution_worker_tasks]
+        self._task=None; self._stage_task=None; self._stage3_event_task=None; self._momentum_worker_task=None; self._momentum_outcome_task=None
         self._execution_worker_task=None; self._execution_worker_tasks=[]
         for task in tasks:
             if task and task is not asyncio.current_task():
