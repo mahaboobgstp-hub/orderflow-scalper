@@ -24,13 +24,13 @@ class StandaloneMomentumSurvivalService:
         max_event_age_ms: int = 5000,
         min_symbol_interval_ms: int = 2000,
         persistence_queue_capacity: int = 256,
-        max_trade_events_per_symbol: int = 300,
+        max_trade_buckets_per_symbol: int = 10,
     ):
         self.repository = repository
         self.max_symbols = max(1, min(1000, int(max_symbols)))
         self.max_event_age_ms = max(1000, min(30000, int(max_event_age_ms)))
         self.min_symbol_interval_ms = max(1000, min(10000, int(min_symbol_interval_ms)))
-        self.max_trade_events_per_symbol = max(50, min(1000, int(max_trade_events_per_symbol)))
+        self.max_trade_buckets_per_symbol = max(5, min(30, int(max_trade_buckets_per_symbol)))
 
         # 40 observations at a 2-second cadence cover the full 60-second forward
         # horizon plus tolerance while bounding per-symbol estimator memory.
@@ -48,7 +48,7 @@ class StandaloneMomentumSurvivalService:
         self._queued_symbols: set[str] = set()
         self._prices: dict[str, deque] = defaultdict(lambda: deque(maxlen=80))
         self._trades: dict[str, deque] = defaultdict(
-            lambda: deque(maxlen=self.max_trade_events_per_symbol)
+            lambda: deque(maxlen=self.max_trade_buckets_per_symbol)
         )
         self._latest_features: dict[str, dict[str, float]] = {}
         self._latest_event_ms: dict[str, int] = {}
@@ -159,7 +159,17 @@ class StandaloneMomentumSurvivalService:
         if not self._symbol_admitted(symbol):
             self._dropped_symbols += 1
             return False
-        self._trades[symbol].append((int(timestamp), -qty if buyer_is_maker else qty))
+        bucket_ms = (int(timestamp) // 1000) * 1000
+        buckets = self._trades[symbol]
+        if buckets and bucket_ms < buckets[-1][0]:
+            self._invalid += 1
+            return False
+        if not buckets or buckets[-1][0] != bucket_ms:
+            buckets.append([bucket_ms, 0.0, 0.0])
+        if buyer_is_maker:
+            buckets[-1][2] += qty
+        else:
+            buckets[-1][1] += qty
         self._received_trades += 1
         return True
 
@@ -331,8 +341,8 @@ class StandaloneMomentumSurvivalService:
         trades = self._trades[symbol]
         while trades and trades[0][0] < cutoff:
             trades.popleft()
-        buy_qty = sum(qty for _, qty in trades if qty > 0)
-        sell_qty = sum(-qty for _, qty in trades if qty < 0)
+        buy_qty = sum(bucket[1] for bucket in trades)
+        sell_qty = sum(bucket[2] for bucket in trades)
         delta_total = buy_qty + sell_qty
         delta_ratio = (buy_qty - sell_qty) / delta_total if delta_total > 0 else 0.0
         features = {
