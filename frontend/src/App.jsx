@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const NAV = [
   { key: "dashboard", label: "Dashboard", icon: "⌂" },
@@ -76,6 +76,8 @@ export default function App() {
   const [manualDemoBusy, setManualDemoBusy] = useState(false);
   const [manualContractRules, setManualContractRules] = useState(null);
   const [manualContractLoading, setManualContractLoading] = useState(false);
+  const [manualContractError, setManualContractError] = useState("");
+  const manualContractRequestId = useRef(0);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
   const [evidenceRefreshSummary, setEvidenceRefreshSummary] = useState(null);
@@ -255,18 +257,25 @@ export default function App() {
   useEffect(() => {
     const symbol=String(manualDemo.symbol||"").trim().toUpperCase();
     const amount=Number(manualDemo.amount_usdt), leverage=Number(manualDemo.leverage);
-    if (!base || !token || controlAuthStatus!=="VALID" || !symbol || !Number.isFinite(amount) || amount<0 || !Number.isInteger(leverage) || leverage<1 || leverage>20) { setManualContractRules(null); return; }
-    let cancelled=false;
+    const requestId=++manualContractRequestId.current;
+    if (!base || !token || controlAuthStatus!=="VALID" || !symbol || !Number.isFinite(amount) || amount<0 || !Number.isInteger(leverage) || leverage<1 || leverage>20) {
+      setManualContractLoading(false);
+      setManualContractError("");
+      return;
+    }
     const timer=setTimeout(async()=>{
       setManualContractLoading(true);
+      setManualContractError("");
       try {
         const result=await api("/api/demo/contract-rules?symbol="+encodeURIComponent(symbol)+"&amount_usdt="+encodeURIComponent(amount)+"&leverage="+encodeURIComponent(leverage));
-        if(!cancelled) setManualContractRules(result);
+        if(requestId===manualContractRequestId.current) setManualContractRules({...result,_preview_key:symbol+"|"+amount+"|"+leverage,_previewed_at:Date.now()});
       } catch(error) {
-        if(!cancelled) setManualContractRules({symbol,valid:false,issues:[{code:"RULES_UNAVAILABLE",message:error.message||"Binance contract rules unavailable."}]});
-      } finally { if(!cancelled) setManualContractLoading(false); }
-    },400);
-    return ()=>{cancelled=true;clearTimeout(timer);};
+        if(requestId===manualContractRequestId.current) setManualContractError(error?.message||"Binance contract rules refresh failed; the last successful preview is retained for reference only.");
+      } finally {
+        if(requestId===manualContractRequestId.current) setManualContractLoading(false);
+      }
+    },650);
+    return ()=>clearTimeout(timer);
   },[manualDemo.symbol,manualDemo.amount_usdt,manualDemo.leverage,base,token,controlAuthStatus]);
 
   async function submitManualDemo() {
@@ -401,18 +410,22 @@ export default function App() {
         </div>
         <div className="notice info">
           <b>Live Binance contract checks</b>
-          {manualContractLoading?<p>Checking symbol, minimum/maximum filters and leverage tier…</p>:!manualContractRules?<p>Enter a symbol and authenticate Control API to load Binance Demo rules.</p>:<>
+          {manualContractLoading&&<p>Refreshing Binance Demo contract details…</p>}
+          {!manualContractRules&&<p>Enter a symbol and authenticate Control API to load Binance Demo rules.</p>}
+          {manualContractRules&&<>
             <p><b>{manualContractRules.symbol}</b> · {manualContractRules.tradable===true?"TRADABLE":manualContractRules.tradable===false?"NOT TRADABLE":"UNAVAILABLE"}</p>
             {manualContractRules.reference_price&&<p>Reference price {manualContractRules.reference_price} · rounded estimated notional {Number(manualContractRules.estimated_notional||0).toFixed(4)} USDT</p>}
             {manualContractRules.min_notional>0&&<p>Minimum notional {manualContractRules.min_notional} USDT {manualContractRules.max_notional>0?"· maximum "+manualContractRules.max_notional+" USDT":""}</p>}
             {manualContractRules.maximum_leverage&&<p>Maximum leverage for this tier: {manualContractRules.maximum_leverage}x</p>}
             {(manualContractRules.issues||[]).map((issue,index)=><p className="negative" key={issue.code||index}>{issue.message}{issue.suggested_margin_usdt?" Suggested minimum margin: "+Number(issue.suggested_margin_usdt).toFixed(4)+" USDT":""}</p>)}
-            {manualContractRules.valid&&<p className="positive">Contract filters currently satisfied. Final server-side risk and protection checks still apply.</p>}
+            {(manualContractRules.warnings||[]).map((warning,index)=><p className="subtle" key={warning.code||index}>{warning.message}</p>)}
+            {manualContractRules.valid&&<p className="positive">Public contract filters currently satisfied. Manual execution still rechecks fresh quote, account, leverage tier, risk and Binance protections.</p>}
+            {manualContractError&&<p className="negative">Latest refresh failed: {manualContractError}. Displayed details are retained for reference only.</p>}
           </>}
         </div>
         <label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a real Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
-        <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0||manualContractLoading||manualContractRules?.valid!==true}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
+        <button className="btn primary wide" onClick={submitManualDemo} disabled={manualDemoBusy||busy||!connected||controlAuthStatus!=="VALID"||!manualDemo.confirm_demo_only||!manualDemo.symbol||Number(manualDemo.amount_usdt)<=0||Number(manualDemo.stop_loss_pct)<=0||Number(manualDemo.take_profit_pct)<=0||manualContractLoading||manualContractRules?.valid!==true||manualContractRules?._preview_key!==String(manualDemo.symbol||"").trim().toUpperCase()+"|"+Number(manualDemo.amount_usdt)+"|"+Number(manualDemo.leverage)||!!manualContractError}>{manualDemoBusy?"Submitting & verifying protections…":"Execute Manual Demo Protection Test"}</button>
         {controlAuthStatus!=="VALID"&&<p className="subtle">A valid Control API token is required before the execute button becomes available.</p>}
         {manualDemoResult&&<><div className={"notice "+(manualDemoResult.protection_verified?"success":"warning")}>{manualDemoResult.protection_verified?"Both protective orders are confirmed by Binance Demo.":manualDemoResult.error||"Review the execution result; protection is not certified."}</div><pre className="diagnostic">{JSON.stringify(manualDemoResult,null,2)}</pre></>}
       </div>
