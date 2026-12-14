@@ -181,10 +181,10 @@ def test_research_origin_creation_has_global_and_per_symbol_rate_caps():
         }
         return service._compute_observation(symbol, event, features)[1]
 
-    first = compute("BTCUSDT", 10_000)
-    global_limited = compute("ETHUSDT", 13_000)
-    symbol_limited = compute("BTCUSDT", 20_000)
-    next_allowed = compute("BTCUSDT", 45_000)
+    first = compute("BTCUSDT", 100_000)
+    global_limited = compute("ETHUSDT", 103_000)
+    symbol_limited = compute("BTCUSDT", 120_000)
+    next_allowed = compute("BTCUSDT", 135_000)
 
     assert first is not None
     assert global_limited is None
