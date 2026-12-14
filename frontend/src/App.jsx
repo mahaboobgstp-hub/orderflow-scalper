@@ -316,7 +316,9 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({
           symbol: String(manualDemo.symbol || "").trim().toUpperCase(),
-          side: String(manualDemo.side || "").toUpperCase()
+          side: String(manualDemo.side || "").toUpperCase(),
+          take_profit_pct: Number(manualDemo.take_profit_pct),
+          stop_loss_pct: Number(manualDemo.stop_loss_pct)
         })
       });
       setMomentumAssessment(result);
