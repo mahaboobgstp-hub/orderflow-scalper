@@ -19,6 +19,9 @@ class AutonomousPaperRuntime:
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
         # Independent read-only predictor. It runs beside Stage 3 and remains shadow-only.
         self.momentum_survival_engine=MomentumSurvivalEngine()
+        self._momentum_queue=asyncio.Queue(maxsize=4096)
+        self._momentum_worker_task=None
+        self._momentum_queue_dropped=0
         self.demo_execution_callback=demo_execution_callback
         self.demo_account_provider=demo_account_provider
         self._last_demo_attempt_by_symbol={}
@@ -266,7 +269,7 @@ class AutonomousPaperRuntime:
             },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":self.momentum_survival_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
@@ -343,6 +346,7 @@ class AutonomousPaperRuntime:
         self._running=True; self._paused=False; self._started_at=time.time()
         self._stage_task=asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task=asyncio.create_task(self._stage3_event_loop())
+        self._momentum_worker_task=asyncio.create_task(self._momentum_worker(),name="momentum-survival-worker")
         self._start_stage4_workers()
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
@@ -389,6 +393,7 @@ class AutonomousPaperRuntime:
         self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
+        self._momentum_worker_task = asyncio.create_task(self._momentum_worker(), name="momentum-survival-worker")
         self._start_stage4_workers()
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
@@ -413,6 +418,27 @@ class AutonomousPaperRuntime:
                     self._stage4_worker_limit,
                     sum(1 for task in self._execution_worker_tasks if not task.done()),
                     self._execution_queue.maxsize)
+
+    async def _momentum_worker(self):
+        """Process bounded shadow observations and inference outside Stage 3/4 critical paths."""
+        while self._running:
+            item = await self._momentum_queue.get()
+            try:
+                kind = item.get("kind") if isinstance(item, dict) else None
+                if kind == "observe":
+                    self.momentum_survival_engine.observe(
+                        item.get("symbol"), item.get("timestamp_ms"), item.get("price"), item.get("features")
+                    )
+                elif kind == "predict":
+                    self.momentum_survival_engine.predict_and_cache(
+                        item.get("symbol"), item.get("side"), item.get("features"), item.get("timestamp_ms")
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Momentum survival shadow worker skipped an item: %s", type(exc).__name__)
+            finally:
+                self._momentum_queue.task_done()
 
     async def _execution_worker(self, worker_id=0):
         """One Stage 4 consumer; preserve the candidate's absolute five-second expiry."""
@@ -864,8 +890,8 @@ class AutonomousPaperRuntime:
         self._running=False; self._paused=False
         self._run_deadline_monotonic=None; self._run_expires_at=None
         self._run_remaining_seconds=0.0; self._stop_reason="OPERATOR_STOP"
-        tasks=[self._task,self._stage_task,self._stage3_event_task,*self._execution_worker_tasks]
-        self._task=None; self._stage_task=None; self._stage3_event_task=None
+        tasks=[self._task,self._stage_task,self._stage3_event_task,self._momentum_worker_task,*self._execution_worker_tasks]
+        self._task=None; self._stage_task=None; self._stage3_event_task=None; self._momentum_worker_task=None
         self._execution_worker_task=None; self._execution_worker_tasks=[]
         for task in tasks:
             if task and task is not asyncio.current_task():
@@ -1054,7 +1080,13 @@ class AutonomousPaperRuntime:
             }
             observed_at=book.get("received_timestamp_ms")
             if isinstance(observed_at,(int,float)) and mid>0:
-                self.momentum_survival_engine.observe(symbol,int(observed_at),mid,momentum_features)
+                try:
+                    self._momentum_queue.put_nowait({
+                        "kind":"observe","symbol":symbol,"timestamp_ms":int(observed_at),
+                        "price":mid,"features":momentum_features,
+                    })
+                except asyncio.QueueFull:
+                    self._momentum_queue_dropped += 1
         cfg=self.config
         if isinstance(demo_risk_snapshot, dict):
             try:
@@ -1104,9 +1136,16 @@ class AutonomousPaperRuntime:
         result=self.decision_engine.evaluate(symbol,inputs,risk)
         result["exchange"]=exchange; result["price"]=market.get("last_price")
         if result.get("decision") in ("BUY","SELL"):
-            result["momentum_survival"]=self.momentum_survival_engine.predict(
-                symbol,result["decision"],momentum_features,
-                now_ms=int(book.get("received_timestamp_ms") or time.time()*1000) if isinstance(book,dict) else None,
+            prediction_at=int(book.get("received_timestamp_ms") or time.time()*1000) if isinstance(book,dict) else int(time.time()*1000)
+            try:
+                self._momentum_queue.put_nowait({
+                    "kind":"predict","symbol":symbol,"side":result["decision"],
+                    "features":momentum_features,"timestamp_ms":prediction_at,
+                })
+            except asyncio.QueueFull:
+                self._momentum_queue_dropped += 1
+            result["momentum_survival"]=self.momentum_survival_engine.latest_prediction(
+                symbol,result["decision"],now_ms=prediction_at,max_age_ms=10000,
             )
         allowed_direction=str(cfg.get("trading_direction","BOTH")).upper()
         if (result.get("decision")=="BUY" and allowed_direction=="SHORT") or (result.get("decision")=="SELL" and allowed_direction=="LONG"):
