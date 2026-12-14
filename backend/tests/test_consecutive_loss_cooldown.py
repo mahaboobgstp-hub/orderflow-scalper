@@ -23,14 +23,15 @@ def test_postgres_kill_switch_status_exposes_durable_cooldown_fields():
         "singleton_id": 1, "kill_switch_active": True,
         "kill_switch_reason": "CLOSED_TRADE_RISK_HALT:MAX_CONSECUTIVE_LOSSES_REACHED",
         "updated_ms": now - 1000, "cooldown_started_ms": now - 1000,
-        "cooldown_until_ms": now + 7199000,
+        "cooldown_until_ms": now + 179000,
     }])))
     ledger = PostgresRiskLedger(url="https://example.supabase.co", key=_service_role_jwt(), client=client)
     status = ledger.kill_switch_status()
     assert status["active"] is True
     assert status["cooldown_started_ms"] == now - 1000
-    assert status["cooldown_until_ms"] == now + 7199000
-    assert 7198 <= status["cooldown_remaining_seconds"] <= 7200
+    assert status["cooldown_until_ms"] == now + 179000
+    assert status["cooldown_until_ms"] - status["cooldown_started_ms"] == 180000
+    assert 178 <= status["cooldown_remaining_seconds"] <= 180
     client.close()
 
 
