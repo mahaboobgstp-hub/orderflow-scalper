@@ -79,6 +79,7 @@ class StandaloneMomentumSurvivalService:
         self._persisted_labels = 0
         self._persistence_failures = 0
         self._loaded_samples = 0
+        self._interrupted_origins = 0
         self._history_loaded = False
         self._history_load_failed = False
         self._last_worker_error: str | None = None
@@ -204,6 +205,13 @@ class StandaloneMomentumSurvivalService:
 
     async def _hydrate_history(self):
         try:
+            expire_pending = getattr(self.repository, "mark_interrupted_momentum_survival_samples", None)
+            if callable(expire_pending):
+                interrupted = await expire_pending()
+                if interrupted < 0:
+                    self._persistence_failures += 1
+                else:
+                    self._interrupted_origins = interrupted
             rows = await self.repository.load_recent_momentum_survival_samples(limit=500)
             if rows is None:
                 self._history_load_failed = True
@@ -452,6 +460,7 @@ class StandaloneMomentumSurvivalService:
             "persisted_labels": self._persisted_labels,
             "persistence_failures": self._persistence_failures,
             "loaded_samples": self._loaded_samples,
+            "interrupted_origins_marked_incomplete": self._interrupted_origins,
             "training_history_loaded": self._history_loaded,
             "history_load_failed": self._history_load_failed,
             "last_worker_error": self._last_worker_error,
