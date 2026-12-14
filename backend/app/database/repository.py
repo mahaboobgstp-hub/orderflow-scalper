@@ -228,3 +228,69 @@ class OrderFlowRepository:
 
 
 repository = OrderFlowRepository()
+
+
+    async def save_momentum_survival_sample(self, sample: dict[str, Any]) -> bool:
+        """Persist one directional Stage 3 origin; never called from the execution path."""
+        if not isinstance(sample, dict) or not sample.get("id"):
+            return False
+        try:
+            payload = {
+                "id": sample["id"],
+                "symbol": str(sample.get("symbol", "")).upper(),
+                "side": str(sample.get("side", "")).upper(),
+                "observed_at_ms": int(sample["observed_at_ms"]),
+                "origin_price": sample.get("origin_price"),
+                "feature_vector": sample.get("feature_vector") or {},
+                "decision_snapshot": sample.get("decision_snapshot") or {},
+                "market_evidence": sample.get("market_evidence") or {},
+                "label_status": str(sample.get("label_status", "PENDING")),
+                "stage4_status": str(sample.get("stage4_status", "NOT_ATTEMPTED")),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if payload["label_status"] == "PENDING" and (
+                not payload["symbol"] or payload["side"] not in {"BUY", "SELL"}
+                or payload["origin_price"] is None
+            ):
+                return False
+            await self.db.insert("momentum_survival_samples", payload)
+            return True
+        except Exception:
+            return False
+
+    async def complete_momentum_survival_sample(self, sample: dict[str, Any]) -> bool:
+        """Persist completed forward labels or an explicit incomplete-path outcome."""
+        if not isinstance(sample, dict) or not sample.get("id"):
+            return False
+        status = str(sample.get("label_status", "")).upper()
+        if status not in {"COMPLETE", "INCOMPLETE_GAP"}:
+            return False
+        payload = {
+            "label_status": status,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if status == "COMPLETE":
+            payload["labels"] = sample.get("labels") or {}
+            payload["labelled_at_ms"] = int(sample.get("labelled_at_ms") or 0)
+        try:
+            await self.db.update(
+                "momentum_survival_samples", payload,
+                filters={"id": f"eq.{sample['id']}", "label_status": "eq.PENDING"},
+            )
+            return True
+        except Exception:
+            return False
+
+    async def load_momentum_survival_samples(self, symbol: str, limit: int = 500) -> list[dict[str, Any]]:
+        """Load the newest completed, same-symbol examples for bounded model warm start."""
+        try:
+            rows = await self.db.select(
+                "momentum_survival_samples",
+                columns="id,symbol,side,observed_at_ms,origin_price,feature_vector,labels,label_status",
+                filters={"symbol": f"eq.{str(symbol).upper()}", "label_status": "eq.COMPLETE"},
+                limit=max(1, min(int(limit), 500)),
+                order="observed_at_ms.desc",
+            )
+            return rows if isinstance(rows, list) else []
+        except Exception:
+            return []
