@@ -273,11 +273,12 @@ repository = OrderFlowRepository()
             payload["labels"] = sample.get("labels") or {}
             payload["labelled_at_ms"] = int(sample.get("labelled_at_ms") or 0)
         try:
-            await self.db.update(
+            rows = await self.db.update(
                 "momentum_survival_samples", payload,
                 filters={"id": f"eq.{sample['id']}", "label_status": "eq.PENDING"},
+                returning=True,
             )
-            return True
+            return bool(rows)
         except Exception:
             return False
 
@@ -302,13 +303,14 @@ repository = OrderFlowRepository()
         if not sample_id:
             return False
         try:
-            await self.db.update(
+            rows = await self.db.update(
                 "momentum_survival_samples",
                 {"stage4_status": str(status or "UNKNOWN")[:64],
                  "stage4_outcome": outcome or {},
                  "updated_at": datetime.now(timezone.utc).isoformat()},
                 filters={"id": f"eq.{sample_id}"},
+                returning=True,
             )
-            return True
+            return bool(rows)
         except Exception:
             return False
