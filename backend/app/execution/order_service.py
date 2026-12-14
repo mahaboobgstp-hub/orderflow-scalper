@@ -1802,6 +1802,31 @@ class DemoOrderService:
                     else:
                         autonomous_reconciled += 1
                     continue
+                # Exit-history recovery above may already have closed this row
+                # after proving the flat exchange position, complete trade
+                # chronology, and terminal protection state. Do not then query
+                # its original entry order and compare that entry fill against
+                # the now-closed reservation as though it were still active.
+                if str(row.get("status") or "").upper() == "CLOSED":
+                    remaining = self._decimal(
+                        row.get("remaining_quantity", 0),
+                        "closed remaining quantity",
+                    )
+                    filled = self._decimal(
+                        row.get("filled_quantity", 0),
+                        "closed filled quantity",
+                    )
+                    tolerance = max(Decimal("1e-10"), filled * Decimal("1e-8"))
+                    if remaining > tolerance:
+                        raise OrderRejected(
+                            "Closed reservation retains residual quantity after exit-history recovery."
+                        )
+                    reconciled += 1
+                    if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                        manual_reconciled += 1
+                    else:
+                        autonomous_reconciled += 1
+                    continue
                 if row["status"] != "OPEN":
                     try:
                         order = await self.client.get_order(symbol=symbol, client_order_id=client_id)
