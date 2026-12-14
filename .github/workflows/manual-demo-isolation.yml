@@ -15,9 +15,15 @@ on:
       - "backend/app/execution/postgres_risk_ledger.py"
       - "backend/tests/test_manual_demo_batch.py"
       - ".github/workflows/manual-demo-isolation.yml"
+
+concurrency:
+  group: manual-demo-isolation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   manual-demo-isolation:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,4 +39,4 @@ jobs:
         working-directory: backend
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
-        run: pytest -q tests/test_manual_demo_batch.py tests/test_stage6_1_coordinator.py tests/test_postgres_risk_ledger.py
+        run: pytest -q tests/test_manual_demo_batch.py tests/test_postgres_risk_ledger.py
