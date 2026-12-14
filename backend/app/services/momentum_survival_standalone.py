@@ -1,8 +1,8 @@
-"""Standalone market-data-driven Momentum Survival service.
+"""Resource-bounded, standalone Momentum Survival research service.
 
-This service is deliberately independent of Stage 2/3/4 runtime objects. A market
-feed adapter publishes synchronized books and trades; both automatic and manual
-execution clients call the same read-only assess() interface.
+Market callbacks only coalesce data into bounded per-symbol buffers. A single
+research worker samples at a capped rate; persistence has its own bounded queue.
+No research task can block or authorize order execution.
 """
 from __future__ import annotations
 
@@ -11,36 +11,73 @@ import math
 import time
 import uuid
 from collections import defaultdict, deque
-from typing import Any, Callable
+from typing import Any
 
 from app.services.momentum_survival import MomentumSurvivalEngine
 
 
 class StandaloneMomentumSurvivalService:
-    def __init__(self, repository=None, queue_capacity: int = 8192,
-                 max_symbols: int = 800, max_event_age_ms: int = 5000):
+    def __init__(
+        self,
+        repository=None,
+        max_symbols: int = 800,
+        max_event_age_ms: int = 5000,
+        min_symbol_interval_ms: int = 1000,
+        persistence_queue_capacity: int = 256,
+        max_trade_events_per_symbol: int = 300,
+    ):
         self.repository = repository
-        self.engine = MomentumSurvivalEngine(max_pending_per_symbol=1024)
-        self.queue: asyncio.Queue = asyncio.Queue(maxsize=max(256, min(50000, int(queue_capacity))))
-        self.max_symbols = max(1, min(2000, int(max_symbols)))
+        self.max_symbols = max(1, min(1000, int(max_symbols)))
         self.max_event_age_ms = max(1000, min(30000, int(max_event_age_ms)))
-        self._prices: dict[str, deque] = defaultdict(lambda: deque(maxlen=120))
-        self._trades: dict[str, deque] = defaultdict(lambda: deque(maxlen=1000))
+        self.min_symbol_interval_ms = max(500, min(10000, int(min_symbol_interval_ms)))
+        self.max_trade_events_per_symbol = max(50, min(1000, int(max_trade_events_per_symbol)))
+
+        # 80 observations at a 1-second research cadence cover the full 60-second
+        # forward horizon plus tolerance without retaining unbounded tick history.
+        self.engine = MomentumSurvivalEngine(
+            max_samples_per_symbol=200,
+            max_pending_per_symbol=80,
+            max_observation_gap_ms=8000,
+        )
+
+        # One queued token per symbol. New books replace the pending book rather
+        # than appending another event; queue size can never exceed max_symbols.
+        self._book_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=self.max_symbols)
+        self._pending_books: dict[str, dict[str, Any]] = {}
+        self._queued_symbols: set[str] = set()
+        self._prices: dict[str, deque] = defaultdict(lambda: deque(maxlen=80))
+        self._trades: dict[str, deque] = defaultdict(
+            lambda: deque(maxlen=self.max_trade_events_per_symbol)
+        )
         self._latest_features: dict[str, dict[str, float]] = {}
-        self._latest_price: dict[str, float] = {}
         self._latest_event_ms: dict[str, int] = {}
+        self._last_processed_ms: dict[str, int] = {}
         self._last_origin_ms: dict[str, int] = {}
-        self._task: asyncio.Task | None = None
+
+        self._persist_queue: asyncio.Queue = asyncio.Queue(
+            maxsize=max(32, min(2048, int(persistence_queue_capacity)))
+        )
+        self._worker_task: asyncio.Task | None = None
+        self._persist_task: asyncio.Task | None = None
+        self._hydrate_task: asyncio.Task | None = None
         self._running = False
-        self._received = 0
-        self._processed = 0
-        self._dropped = 0
+        self._compute_semaphore = asyncio.Semaphore(1)
+
+        self._received_books = 0
+        self._received_trades = 0
+        self._processed_books = 0
+        self._coalesced_books = 0
+        self._dropped_symbols = 0
+        self._dropped_persistence = 0
         self._invalid = 0
+        self._stale_skipped = 0
         self._persisted_origins = 0
         self._persisted_labels = 0
         self._persistence_failures = 0
         self._loaded_samples = 0
         self._history_loaded = False
+        self._history_load_failed = False
+        self._last_worker_error: str | None = None
 
     @staticmethod
     def _number(value):
@@ -50,99 +87,214 @@ class StandaloneMomentumSurvivalService:
         except (TypeError, ValueError, OverflowError):
             return None
 
+    def _symbol_admitted(self, symbol: str) -> bool:
+        return symbol in self._latest_event_ms or symbol in self._pending_books or (
+            len(self._latest_event_ms) + len(self._pending_books) < self.max_symbols
+        )
+
     def ingest_book(self, book: dict[str, Any]) -> bool:
-        """Non-blocking callback for a synchronized best-bid/ask/depth snapshot."""
-        if not isinstance(book, dict):
+        """O(1), non-blocking callback: validate, coalesce, enqueue one symbol token."""
+        if not self._running or not isinstance(book, dict):
             return False
         symbol = str(book.get("symbol") or "").upper()
         bids, asks = book.get("bids"), book.get("asks")
-        if not symbol or not isinstance(bids, list) or not isinstance(asks, list) or not bids or not asks:
+        if not symbol or not symbol.isalnum() or not symbol.endswith("USDT"):
             self._invalid += 1
             return False
-        bid = self._number(bids[0][0] if isinstance(bids[0], (list, tuple)) else None)
-        ask = self._number(asks[0][0] if isinstance(asks[0], (list, tuple)) else None)
-        bid_qty = self._number(bids[0][1] if isinstance(bids[0], (list, tuple)) and len(bids[0]) > 1 else None)
-        ask_qty = self._number(asks[0][1] if isinstance(asks[0], (list, tuple)) and len(asks[0]) > 1 else None)
-        if None in (bid, ask, bid_qty, ask_qty) or bid <= 0 or ask <= bid or bid_qty < 0 or ask_qty < 0:
+        if not isinstance(bids, list) or not isinstance(asks, list) or not bids or not asks:
             self._invalid += 1
             return False
+        bid = self._number(bids[0][0] if isinstance(bids[0], (list, tuple)) and len(bids[0]) > 1 else None)
+        ask = self._number(asks[0][0] if isinstance(asks[0], (list, tuple)) and len(asks[0]) > 1 else None)
+        if bid is None or ask is None or bid <= 0 or ask <= bid:
+            self._invalid += 1
+            return False
+        if not self._symbol_admitted(symbol):
+            self._dropped_symbols += 1
+            return False
+
         event_ms = self._number(book.get("received_at_ms")) or int(time.time() * 1000)
-        event = {"kind": "book", "symbol": symbol, "timestamp_ms": int(event_ms),
-                 "mid": (bid + ask) / 2.0, "spread_pct": (ask - bid) / ((ask + bid) / 2.0) * 100.0,
-                 "bid_qty": bid_qty, "ask_qty": ask_qty,
-                 "bids": bids[:20], "asks": asks[:20]}
-        return self._enqueue(event)
+        event = {
+            "symbol": symbol,
+            "timestamp_ms": int(event_ms),
+            "mid": (bid + ask) / 2.0,
+            "spread_pct": (ask - bid) / ((ask + bid) / 2.0) * 100.0,
+            # Keep only the depth needed by the research feature calculator.
+            "bids": bids[:20],
+            "asks": asks[:20],
+        }
+        if symbol in self._pending_books:
+            previous = self._pending_books[symbol]
+            if event["timestamp_ms"] <= previous["timestamp_ms"]:
+                return False
+            self._coalesced_books += 1
+        self._pending_books[symbol] = event
+        self._received_books += 1
+        if symbol not in self._queued_symbols:
+            try:
+                self._book_queue.put_nowait(symbol)
+                self._queued_symbols.add(symbol)
+            except asyncio.QueueFull:
+                self._pending_books.pop(symbol, None)
+                self._dropped_symbols += 1
+                return False
+        return True
 
     def ingest_trade(self, trade: dict[str, Any]) -> bool:
-        """Non-blocking callback for Binance aggregate/public trade events."""
-        if not isinstance(trade, dict):
+        """Aggregate public trade events in a bounded per-symbol ring buffer."""
+        if not self._running or not isinstance(trade, dict):
             return False
         symbol = str(trade.get("symbol") or trade.get("s") or "").upper()
         qty = self._number(trade.get("quantity", trade.get("q")))
         timestamp = self._number(trade.get("timestamp_ms", trade.get("T"))) or int(time.time() * 1000)
         buyer_is_maker = trade.get("buyer_is_maker", trade.get("m"))
-        if not symbol or qty is None or qty <= 0 or not isinstance(buyer_is_maker, bool):
+        if (not symbol or not symbol.isalnum() or not symbol.endswith("USDT")
+                or qty is None or qty <= 0 or not isinstance(buyer_is_maker, bool)):
             self._invalid += 1
             return False
-        return self._enqueue({"kind": "trade", "symbol": symbol, "timestamp_ms": int(timestamp),
-                              "signed_qty": -qty if buyer_is_maker else qty})
-
-    def _enqueue(self, event: dict[str, Any]) -> bool:
-        if not self._running:
+        if not self._symbol_admitted(symbol):
+            self._dropped_symbols += 1
             return False
-        if event["symbol"] not in self._latest_event_ms and len(self._latest_event_ms) >= self.max_symbols:
-            self._dropped += 1
-            return False
-        try:
-            self.queue.put_nowait(event)
-            self._received += 1
-            return True
-        except asyncio.QueueFull:
-            self._dropped += 1
-            return False
+        self._trades[symbol].append((int(timestamp), -qty if buyer_is_maker else qty))
+        self._received_trades += 1
+        return True
 
     async def start(self):
-        if self._task and not self._task.done():
+        if self._worker_task and not self._worker_task.done():
             return
         self._running = True
-        self._task = asyncio.create_task(self._worker(), name="standalone-momentum-survival")
-        await self._hydrate_history()
+        self._worker_task = asyncio.create_task(self._worker(), name="momentum-survival-research")
+        self._persist_task = asyncio.create_task(self._persistence_worker(), name="momentum-survival-persistence")
+        # History hydration is deliberately background work and cannot delay app startup.
+        if self.repository and not self._history_loaded:
+            self._hydrate_task = asyncio.create_task(self._hydrate_history(), name="momentum-survival-hydration")
 
     async def stop(self):
         self._running = False
-        if self._task:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-            self._task = None
+        tasks = [task for task in (self._worker_task, self._persist_task, self._hydrate_task) if task]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._worker_task = self._persist_task = self._hydrate_task = None
 
     async def _hydrate_history(self):
-        if self._history_loaded or not self.repository:
-            return
         try:
             rows = await self.repository.load_recent_momentum_survival_samples(limit=500)
             if rows is None:
+                self._history_load_failed = True
                 self._persistence_failures += 1
                 return
-            self._loaded_samples += await asyncio.to_thread(self.engine.load_pooled_completed_samples, rows)
+            async with self._compute_semaphore:
+                self._loaded_samples = await asyncio.to_thread(
+                    self.engine.load_pooled_completed_samples, rows
+                )
             self._history_loaded = True
-        except Exception:
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._history_load_failed = True
             self._persistence_failures += 1
+            self._last_worker_error = f"HISTORY_LOAD_{type(exc).__name__}"
+
+    def _enqueue_persistence(self, kind: str, sample: dict[str, Any]):
+        if not self.repository:
+            return
+        try:
+            self._persist_queue.put_nowait((kind, sample))
+        except asyncio.QueueFull:
+            # Never make market processing wait for database I/O.
+            self._dropped_persistence += 1
+
+    async def _persistence_worker(self):
+        while self._running:
+            kind, sample = await self._persist_queue.get()
+            try:
+                if kind == "origin":
+                    saved = await self.repository.save_momentum_survival_sample(sample)
+                    if saved:
+                        self._persisted_origins += 1
+                    else:
+                        self._persistence_failures += 1
+                else:
+                    saved = await self.repository.complete_momentum_survival_sample(sample)
+                    if saved and sample.get("label_status") == "COMPLETE":
+                        self._persisted_labels += 1
+                    elif not saved:
+                        self._persistence_failures += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._persistence_failures += 1
+                self._last_worker_error = f"PERSIST_{type(exc).__name__}"
+            finally:
+                self._persist_queue.task_done()
+
+    def _compute_observation(self, symbol: str, event: dict[str, Any], features: dict[str, float]):
+        ts, mid = event["timestamp_ms"], event["mid"]
+        observed = self.engine.observe(symbol, ts, mid, features)
+        side = "BUY" if features["price_move_pct"] > 0 and features["book_imbalance"] > 0 and features["delta_ratio"] > 0 else (
+            "SELL" if features["price_move_pct"] < 0 and features["book_imbalance"] < 0 and features["delta_ratio"] < 0 else None
+        )
+        origin = None
+        if side and ts - self._last_origin_ms.get(symbol, 0) >= 5000:
+            sample_id = str(uuid.uuid4())
+            origin = self.engine.mark_candidate(
+                symbol, side, ts, sample_id,
+                {
+                    "price": mid,
+                    "feature_vector": features,
+                    "decision_snapshot": {"origin": "STANDALONE_MARKET_FEED", "side": side},
+                    "market_evidence": {
+                        "spread_pct": event["spread_pct"],
+                        "depth_imbalance": features["book_imbalance"],
+                        "trade_delta_ratio": features["delta_ratio"],
+                    },
+                },
+            )
+            self._last_origin_ms[symbol] = ts
+        return observed.get("completed_samples", []), origin
 
     async def _worker(self):
         while self._running:
-            event = await self.queue.get()
+            symbol = await self._book_queue.get()
+            self._queued_symbols.discard(symbol)
+            event = self._pending_books.pop(symbol, None)
             try:
-                if event["kind"] == "trade":
-                    self._trades[event["symbol"]].append((event["timestamp_ms"], event["signed_qty"]))
-                else:
-                    await self._process_book(event)
-                self._processed += 1
+                if event is None:
+                    continue
+                ts = event["timestamp_ms"]
+                last = self._last_processed_ms.get(symbol, 0)
+                if ts <= last:
+                    continue
+                if ts - last < self.min_symbol_interval_ms:
+                    # Feed callback will replace this symbol's pending snapshot;
+                    # skip excess updates instead of accumulating CPU work.
+                    self._stale_skipped += 1
+                    continue
+                now = int(time.time() * 1000)
+                if now - ts > self.max_event_age_ms:
+                    self._stale_skipped += 1
+                    continue
+                await self._process_book(event)
+                self._last_processed_ms[symbol] = ts
+                self._processed_books += 1
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 self._invalid += 1
+                self._last_worker_error = f"WORKER_{type(exc).__name__}"
             finally:
-                self.queue.task_done()
+                self._book_queue.task_done()
+                # If a newer book arrived while this symbol was being processed,
+                # ensure at most one additional token exists.
+                if symbol in self._pending_books and symbol not in self._queued_symbols:
+                    try:
+                        self._book_queue.put_nowait(symbol)
+                        self._queued_symbols.add(symbol)
+                    except asyncio.QueueFull:
+                        self._pending_books.pop(symbol, None)
+                        self._dropped_symbols += 1
 
     async def _process_book(self, event):
         symbol, ts, mid = event["symbol"], event["timestamp_ms"], event["mid"]
@@ -150,62 +302,62 @@ class StandaloneMomentumSurvivalService:
         if prices and ts <= prices[-1][0]:
             return
         prices.append((ts, mid))
-        self._latest_price[symbol] = mid
-        self._latest_event_ms[symbol] = ts
-        depth_bid = sum(self._number(level[0]) * self._number(level[1]) for level in event["bids"] if len(level) >= 2)
-        depth_ask = sum(self._number(level[0]) * self._number(level[1]) for level in event["asks"] if len(level) >= 2)
+        cutoff = ts - 5000
+        while prices and prices[0][0] < cutoff:
+            prices.popleft()
+        depth_bid = sum(
+            (self._number(level[0]) or 0.0) * (self._number(level[1]) or 0.0)
+            for level in event["bids"] if isinstance(level, (list, tuple)) and len(level) >= 2
+        )
+        depth_ask = sum(
+            (self._number(level[0]) or 0.0) * (self._number(level[1]) or 0.0)
+            for level in event["asks"] if isinstance(level, (list, tuple)) and len(level) >= 2
+        )
         depth_total = depth_bid + depth_ask
         imbalance = (depth_bid - depth_ask) / depth_total if depth_total > 0 else 0.0
-        cutoff = ts - 5000
-        recent_prices = [(t, p) for t, p in prices if t >= cutoff]
+
+        recent_prices = list(prices)
         move = ((mid / recent_prices[0][1]) - 1.0) * 100.0 if len(recent_prices) > 1 else 0.0
-        path = sum(abs((b / a - 1.0) * 100.0) for (_, a), (_, b) in zip(recent_prices, recent_prices[1:]))
+        path = sum(
+            abs((right / left - 1.0) * 100.0)
+            for (_, left), (_, right) in zip(recent_prices, recent_prices[1:])
+        )
         efficiency = min(1.0, abs(move) / path) if path > 0 else 0.0
-        trades = [qty for t, qty in self._trades[symbol] if t >= cutoff]
-        buy_qty = sum(q for q in trades if q > 0)
-        sell_qty = sum(-q for q in trades if q < 0)
+
+        trades = self._trades[symbol]
+        while trades and trades[0][0] < cutoff:
+            trades.popleft()
+        buy_qty = sum(qty for _, qty in trades if qty > 0)
+        sell_qty = sum(-qty for _, qty in trades if qty < 0)
         delta_total = buy_qty + sell_qty
         delta_ratio = (buy_qty - sell_qty) / delta_total if delta_total > 0 else 0.0
-        features = {"price_move_pct": move, "delta_ratio": delta_ratio,
-                    "book_imbalance": imbalance, "path_efficiency": efficiency,
-                    "spread_pct": event["spread_pct"]}
+        features = {
+            "price_move_pct": move,
+            "delta_ratio": delta_ratio,
+            "book_imbalance": imbalance,
+            "path_efficiency": efficiency,
+            "spread_pct": event["spread_pct"],
+        }
         self._latest_features[symbol] = features
-        observed = await asyncio.to_thread(self.engine.observe, symbol, ts, mid, features)
-        for sample in observed.get("completed_samples", []):
-            if self.repository:
-                saved = await self.repository.complete_momentum_survival_sample(sample)
-                if saved and sample.get("label_status") == "COMPLETE":
-                    self._persisted_labels += 1
-                elif not saved:
-                    self._persistence_failures += 1
-        # Independent research origins are generated from the standalone feed,
-        # not from Stage 3 decisions or Stage 4 candidate callbacks.
-        side = "BUY" if move > 0 and imbalance > 0 and delta_ratio >= 0 else (
-            "SELL" if move < 0 and imbalance < 0 and delta_ratio <= 0 else None)
-        # Bound origin density to one sample per symbol per five seconds so a
-        # 60-second horizon cannot evict its own pending labels at high feed rates.
-        if side and ts - self._last_origin_ms.get(symbol, 0) >= 5000:
-            self._last_origin_ms[symbol] = ts
-            sample_id = str(uuid.uuid4())
-            sample = await asyncio.to_thread(
-                self.engine.mark_candidate, symbol, side, ts, sample_id,
-                {"price": mid, "feature_vector": features,
-                 "decision_snapshot": {"origin": "STANDALONE_MARKET_FEED", "side": side},
-                 "market_evidence": {"spread_pct": event["spread_pct"], "depth_imbalance": imbalance,
-                                     "trade_delta_ratio": delta_ratio}})
-            if self.repository and sample.get("label_status") == "PENDING":
-                if await self.repository.save_momentum_survival_sample(sample):
-                    self._persisted_origins += 1
-                else:
-                    self._persistence_failures += 1
-        for side in ("BUY", "SELL"):
-            prediction = await asyncio.to_thread(self.engine.predict_and_cache, symbol, side, features, ts)
-            # The estimator's own response remains SHADOW_ONLY until separately certified.
-            if prediction.get("status") not in ("WARMING_UP", "RESEARCH_READY"):
-                continue
+        self._latest_event_ms[symbol] = ts
+
+        # One bounded CPU offload per sampled book; the semaphore prevents
+        # concurrent estimator work from multiplying CPU pressure.
+        async with self._compute_semaphore:
+            completed, origin = await asyncio.to_thread(
+                self._compute_observation, symbol, event, features
+            )
+        for sample in completed:
+            self._enqueue_persistence("label", sample)
+        if origin and origin.get("label_status") == "PENDING":
+            self._enqueue_persistence("origin", origin)
 
     async def assess(self, symbol: str, side: str) -> dict[str, Any]:
         symbol, side = str(symbol or "").upper(), str(side or "").upper()
+        if side not in {"BUY", "SELL"} or not symbol.endswith("USDT"):
+            return {"engine": "momentum_survival", "status": "INVALID_REQUEST",
+                    "symbol": symbol, "side": side, "mode": "SHADOW_ONLY",
+                    "execution_authorized": False}
         features = self._latest_features.get(symbol)
         observed_at = self._latest_event_ms.get(symbol)
         now = int(time.time() * 1000)
@@ -218,19 +370,42 @@ class StandaloneMomentumSurvivalService:
             return {"engine": "momentum_survival", "status": "STALE_MARKET_DATA",
                     "reason": "MARKET_OBSERVATION_TOO_OLD", "symbol": symbol, "side": side,
                     "age_ms": age, "mode": "SHADOW_ONLY", "execution_authorized": False}
-        return await asyncio.to_thread(self.engine.predict, symbol, side, features, now)
+        async with self._compute_semaphore:
+            result = await asyncio.to_thread(self.engine.predict, symbol, side, features, now)
+        result.update({"mode": "SHADOW_ONLY", "execution_authorized": False, "age_ms": age})
+        return result
 
     def status(self):
-        return {"engine": "momentum_survival", "architecture": "STANDALONE_PARALLEL_SERVICE",
-                "mode": "SHADOW_ONLY", "running": self._running,
-                "worker_running": bool(self._task and not self._task.done()),
-                "queue_depth": self.queue.qsize(), "queue_capacity": self.queue.maxsize,
-                "received_events": self._received, "processed_events": self._processed,
-                "dropped_events": self._dropped, "invalid_events": self._invalid,
-                "symbols_with_data": len(self._latest_features),
-                "persisted_origins": self._persisted_origins,
-                "persisted_labels": self._persisted_labels,
-                "persistence_failures": self._persistence_failures,
-                "loaded_samples": self._loaded_samples,
-                "training_history_loaded": self._history_loaded,
-                **self.engine.status()}
+        return {
+            "engine": "momentum_survival",
+            "architecture": "STANDALONE_PARALLEL_SERVICE",
+            "mode": "SHADOW_ONLY",
+            "running": self._running,
+            "worker_running": bool(self._worker_task and not self._worker_task.done()),
+            "persistence_worker_running": bool(self._persist_task and not self._persist_task.done()),
+            "queue_depth": self._book_queue.qsize(),
+            "queue_capacity": self._book_queue.maxsize,
+            "pending_symbols": len(self._pending_books),
+            "persistence_queue_depth": self._persist_queue.qsize(),
+            "persistence_queue_capacity": self._persist_queue.maxsize,
+            "received_books": self._received_books,
+            "received_trades": self._received_trades,
+            "processed_books": self._processed_books,
+            "coalesced_books": self._coalesced_books,
+            "dropped_symbols": self._dropped_symbols,
+            "dropped_persistence": self._dropped_persistence,
+            "stale_skipped": self._stale_skipped,
+            "invalid_events": self._invalid,
+            "symbols_with_data": len(self._latest_features),
+            "persisted_origins": self._persisted_origins,
+            "persisted_labels": self._persisted_labels,
+            "persistence_failures": self._persistence_failures,
+            "loaded_samples": self._loaded_samples,
+            "training_history_loaded": self._history_loaded,
+            "history_load_failed": self._history_load_failed,
+            "last_worker_error": self._last_worker_error,
+            "min_symbol_interval_ms": self.min_symbol_interval_ms,
+            "max_symbols": self.max_symbols,
+            "max_pending_per_symbol": self.engine.max_pending_per_symbol,
+            **self.engine.status(),
+        }
