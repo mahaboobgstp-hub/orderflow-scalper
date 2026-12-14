@@ -227,9 +227,6 @@ class OrderFlowRepository:
             return False
 
 
-repository = OrderFlowRepository()
-
-
     async def save_momentum_survival_sample(self, sample: dict[str, Any]) -> bool:
         """Persist one directional Stage 3 origin; never called from the execution path."""
         if not isinstance(sample, dict) or not sample.get("id"):
@@ -314,3 +311,6 @@ repository = OrderFlowRepository()
             return bool(rows)
         except Exception:
             return False
+
+
+repository = OrderFlowRepository()
