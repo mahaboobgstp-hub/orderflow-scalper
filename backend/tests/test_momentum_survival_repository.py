@@ -63,3 +63,12 @@ async def test_load_momentum_samples_is_limited_to_completed_same_symbol_rows():
     assert table == "momentum_survival_samples"
     assert args["filters"] == {"symbol": "eq.SOLUSDT", "label_status": "eq.COMPLETE"}
     assert args["limit"] == 500
+
+
+async def test_history_load_failure_is_not_reported_as_empty_history():
+    class FailingDatabase(FakeDatabase):
+        async def select(self, table, **kwargs):
+            raise RuntimeError("database unavailable")
+
+    repo = OrderFlowRepository(FailingDatabase())
+    assert await repo.load_momentum_survival_samples("SOLUSDT") is None
