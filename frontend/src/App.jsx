@@ -578,14 +578,33 @@ export default function App() {
     const stage3Pending=runtime.pipeline?.stage3_pending_symbols??scan.scan_remaining??0;
     const stage3Stale=runtime.pipeline?.stage3_stale_symbols??0;
     const stage3Done=stage3UniqueEvaluated;
-    const identifiedDecisions=decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase()));
-    const stage3OpportunityCount=identifiedDecisions.length;
-    const longOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
-    const shortOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="SELL").length;
-    const executedPositionCount=openPositions.length+closed.length;
+    const decisionTimeMs=(d)=>{const raw=d?.evaluated_at??d?.timestamp??d?.created_at??d?.time_ms??d?.created_ms;const n=typeof raw==="number"?raw:Date.parse(raw||"");return Number.isFinite(n)?(n<1e12?n*1000:n):null;};
+    const nowMs=Date.now(),dayAgoMs=nowMs-86400000;
+    const stage2StartMs=stage2.last_success_at?Date.parse(stage2.last_success_at):null;
+    const stage2EndMs=stage2StartMs!=null?stage2StartMs+180000:null;
+    const inStage2Window=(ms)=>ms!=null&&stage2StartMs!=null&&ms>=stage2StartMs&&ms<=Math.min(nowMs,stage2EndMs);
+    const identified24=decisions.filter(d=>{const side=String(d.decision||"").toUpperCase();const t=decisionTimeMs(d);return ["BUY","SELL"].includes(side)&&t!=null&&t>=dayAgoMs&&t<=nowMs;});
+    const stage2Identified=decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase())&&inStage2Window(decisionTimeMs(d)));
+    const longOpportunityCount=stage2Identified.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
+    const shortOpportunityCount=stage2Identified.filter(d=>String(d.decision||"").toUpperCase()==="SELL").length;
+    const stage3OpportunityCount=stage2Identified.length;
+    const executionStatus=(d)=>String(d?.demo_execution?.status??d?.execution?.status??d?.execution_status??"").toUpperCase();
+    const isExecuted=(d)=>["PROTECTED_DEMO_POSITION","EXECUTED","SUCCESS","FILLED"].includes(executionStatus(d));
+    const isStage4Rejected=(d)=>{const s=executionStatus(d);return !!s&&/(REJECT|BLOCK|FAIL|DEFER)/.test(s)&&!isExecuted(d);};
+    const executed24=decisions.filter(d=>isExecuted(d)&&decisionTimeMs(d)!=null&&decisionTimeMs(d)>=dayAgoMs&&decisionTimeMs(d)<=nowMs).length;
+    const rejected24=decisions.filter(d=>isStage4Rejected(d)&&decisionTimeMs(d)!=null&&decisionTimeMs(d)>=dayAgoMs&&decisionTimeMs(d)<=nowMs).length;
+    const closed24=closed.filter(t=>{const n=Number(t.closed_ms??t.closed_at_ms??0);return Number.isFinite(n)&&n>=dayAgoMs&&n<=nowMs;});
+    const closedStage2=closed.filter(t=>{const n=Number(t.closed_ms??t.closed_at_ms??0);return inStage2Window(n<1e12?n*1000:n);});
+    const activeSymbols=new Set(openPositions.map(p=>String(p.symbol||"").toUpperCase()));
+    const executedStage2=stage2Identified.filter(isExecuted);
+    const stage2Active=executedStage2.filter(d=>activeSymbols.has(String(d.symbol||"").toUpperCase())).length;
+    const stage2Closed=Math.max(closedStage2.length,executedStage2.length-stage2Active);
     const isRunning=["RUNNING","ACTIVE"].includes(String(runtime.state||control?.engine_state||"").toUpperCase());
-    const wallet=demoAccount?.account?.total_wallet_balance;
-    const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.total_maint_margin;
+    const wallet=demoAccount?.account?.total_wallet_balance??demoAccount?.account?.totalWalletBalance;
+    const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.totalPositionInitialMargin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.totalInitialMargin??demoAccount?.account?.total_maint_margin??demoAccount?.account?.totalMaintMargin;
+    const last24Realized=closed24.reduce((sum,t)=>sum+Number(t.net_pnl||0),0);
+    const last24Unrealized=openPositions.reduce((sum,p)=>sum+Number(p.unRealizedProfit||0),0);
+    const last24Pnl=last24Realized+last24Unrealized;
     const stage2NextScheduled=stage2.next_scan_at || (stage2.last_success_at ? new Date(new Date(stage2.last_success_at).getTime()+180000).toISOString() : null);
     const layers=[
       ["Order Book Imbalance","Bid vs ask depth pressure"],
@@ -609,13 +628,15 @@ export default function App() {
       <div className="approved-account-strip">
         <div><small>Balance</small><b>{wallet!=null?money(wallet):"--"}</b></div>
         <div><small>In Use</small><b>{inUse!=null?money(inUse):"--"}</b></div>
-        <div><small>Today's P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div>
+        <div><small>Last 24h P&amp;L</small><b className={last24Pnl>=0?"positive":"negative"}>{money(last24Pnl)}</b></div>
       </div>
-      <div className="approved-performance-strip" aria-label="Trading performance summary">
-        <div><b>{stage3OpportunityCount}</b><small>Identified</small></div>
-        <div><b>{executedPositionCount}</b><small>Executed</small></div>
-        <div><b>{openPositions.length}</b><small>Active</small></div>
-        <div><b>{closed.length}</b><small>Closed</small></div>
+      <div className="approved-performance-strip" aria-label="Last 24 hours trading performance">
+        <div><b>{identified24.filter(d=>String(d.decision).toUpperCase()==="BUY").length}</b><small>Buy identified</small></div>
+        <div><b>{identified24.filter(d=>String(d.decision).toUpperCase()==="SELL").length}</b><small>Sell identified</small></div>
+        <div><b>{executed24}</b><small>Executed · 24h</small></div>
+        <div><b>{openPositions.length}</b><small>Active now</small></div>
+        <div><b>{closed24.length}</b><small>Closed · 24h</small></div>
+        <div><b>{rejected24}</b><small>Rejected · Stage 4</small></div>
       </div>
       <section className="approved-panel">
         <div className="approved-panel-heading"><div><span className="approved-section-icon">▤</span><h2>Trading Pipeline</h2></div><button className="approved-text-button" onClick={()=>setLivePanel("stages")}>Stage details ↗</button></div>
@@ -638,8 +659,8 @@ export default function App() {
           </div>
           <div className="approved-stage-detail">
             <div className="approved-stage-detail-head"><span>04</span><div><b>Stage 4 · Order Lifecycle</b><small>Qualified signals handed to guarded execution</small></div><strong>Immediate</strong></div>
-            <div className="approved-stage-detail-grid"><div><small>Qualified signals received</small><b>{stage3OpportunityCount}</b></div><div><small>Positions executed</small><b>{executedPositionCount}</b></div><div><small>Active positions</small><b>{openPositions.length}</b></div><div><small>Closed positions</small><b>{closed.length}</b></div></div>
-            <div className="approved-stage-result">Execution and position totals reflect the position and closed-trade records already returned by the backend.</div>
+            <div className="approved-stage-detail-grid"><div><small>Opportunities identified · this window</small><b>{stage3OpportunityCount}</b></div><div><small>Positions executed · this window</small><b>{executedStage2.length}</b></div><div><small>Still active · this window</small><b>{stage2Active}</b></div><div><small>Closed · this window</small><b>{stage2Closed}</b></div></div>
+            <div className="approved-stage-result">Counts are scoped to the current Stage 2 cycle ({stage2StartMs?new Date(stage2StartMs).toLocaleTimeString():"window start unavailable"} → {stage2EndMs?new Date(Math.min(nowMs,stage2EndMs)).toLocaleTimeString():"--"}). They reset when the next Stage 2 snapshot starts. Lifetime totals are excluded.</div>
           </div>
         </> : <>
           {stageRow("01","Stage 1 · Universe",universeCount+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
@@ -647,7 +668,7 @@ export default function App() {
           {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",stage3OpportunityCount+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"5-sec batches",isLiveFeed)}
           {stageRow("04","Stage 4 · Order Lifecycle",executedPositionCount+" positions executed",openPositions.length+" active · "+closed.length+" closed","Immediate",true)}
         </>}
-        <div className="approved-pipeline-footer"><span>Pipeline flow</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluations → {executedPositionCount} executed positions ({openPositions.length} active)</b></div>
+        <div className="approved-pipeline-footer"><span>Current Stage 2 window · refreshes every 3 minutes</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluated → {stage3OpportunityCount} opportunities identified → {executedStage2.length} executed ({stage2Active} active · {stage2Closed} closed)</b></div>
       </section>
       {livePanel==="all-opportunities" ? <section className="approved-panel">
         <div className="approved-subview-heading"><button className="approved-back" onClick={()=>setLivePanel("overview")}>← Live overview</button><b>All Live Opportunities ({opportunities.length})</b></div>
