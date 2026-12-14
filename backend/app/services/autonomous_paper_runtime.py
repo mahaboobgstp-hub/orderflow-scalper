@@ -36,6 +36,7 @@ class AutonomousPaperRuntime:
         self._stage4_worker_limit=10
         self._execution_worker_tasks=[]
         self._execution_worker_task=None
+        self._stage4_worker_runtime={}
         self._execution_symbols_inflight=set()
         self._persistence_task=None
         self._scan_progress=None
@@ -233,6 +234,9 @@ class AutonomousPaperRuntime:
             "stage4_queue_capacity":100,
             "stage4_worker_count":self._stage4_worker_limit,
             "stage4_active_worker_count":sum(1 for task in self._execution_worker_tasks if not task.done()),
+            "stage4_busy_worker_count":sum(1 for state in self._stage4_worker_runtime.values() if state.get("state")=="BUSY"),
+            "stage4_idle_worker_count":sum(1 for state in self._stage4_worker_runtime.values() if state.get("state")=="IDLE"),
+            "stage4_workers":{str(worker_id):dict(state) for worker_id,state in self._stage4_worker_runtime.items()},
             "stage4_symbols_inflight":sorted(self._execution_symbols_inflight),
             "persistence_worker_running":bool(self._persistence_task and not self._persistence_task.done()),
             "run_duration_seconds":self._run_duration_seconds,
@@ -353,25 +357,59 @@ class AutonomousPaperRuntime:
 
     def _start_stage4_workers(self):
         """Start ten Stage 4 consumers against the bounded 100-item queue."""
+        self._stage4_worker_runtime = {
+            worker_id: {"state": "IDLE", "started_at_ms": int(time.time() * 1000),
+                        "last_pickup_at_ms": None, "last_completed_at_ms": None,
+                        "last_queue_wait_ms": None, "last_execution_ms": None}
+            for worker_id in range(self._stage4_worker_limit)
+        }
         self._execution_worker_tasks = [
             asyncio.create_task(self._execution_worker(worker_id), name=f"stage4-execution-{worker_id + 1}")
             for worker_id in range(self._stage4_worker_limit)
         ]
         self._execution_worker_task = self._execution_worker_tasks[0] if self._execution_worker_tasks else None
+        logger.info("STAGE4_WORKER_POOL_STARTED configured_workers=%d active_tasks=%d queue_capacity=%d",
+                    self._stage4_worker_limit,
+                    sum(1 for task in self._execution_worker_tasks if not task.done()),
+                    self._execution_queue.maxsize)
 
     async def _execution_worker(self, worker_id=0):
-        """One of ten Stage 4 consumers; candidates retain their absolute expiry."""
+        """One Stage 4 consumer; preserve the candidate's absolute five-second expiry."""
+        state = self._stage4_worker_runtime.setdefault(worker_id, {"state": "IDLE"})
         while self._running:
             item = await self._execution_queue.get()
             symbol = item["symbol"]
             result = item["result"]
+            candidate = item["candidate"]
+            pickup_wall_ms = int(time.time() * 1000)
+            pickup_mono_ns = time.perf_counter_ns()
+            enqueued_mono_ns = item.get("enqueued_monotonic_ns", pickup_mono_ns)
+            queue_wait_ms = max(0.0, (pickup_mono_ns - enqueued_mono_ns) / 1_000_000)
+            candidate_created_ms = candidate.get("created_at_ms")
+            candidate_age_ms = max(0, pickup_wall_ms - int(candidate_created_ms)) if isinstance(candidate_created_ms, (int, float)) else None
+            state.update({"state": "BUSY", "last_pickup_at_ms": pickup_wall_ms,
+                          "last_queue_wait_ms": round(queue_wait_ms, 3)})
+            candidate["_stage4_dispatch"] = {
+                "worker_id": worker_id + 1,
+                "enqueued_at_ms": item.get("enqueued_at_ms"),
+                "worker_pickup_at_ms": pickup_wall_ms,
+                "queue_wait_ms": round(queue_wait_ms, 3),
+                "candidate_age_at_pickup_ms": candidate_age_ms,
+            }
+            logger.info(
+                "STAGE4_WORKER_PICKUP worker_id=%d symbol=%s queue_wait_ms=%.3f candidate_age_ms=%s queue_depth=%d",
+                worker_id + 1, symbol, queue_wait_ms, candidate_age_ms, self._execution_queue.qsize()
+            )
+            execution_started_ns = time.perf_counter_ns()
             try:
                 if not self._running:
                     continue
-                candidate = item["candidate"]
                 expires_at_ms = candidate.get("expires_at_ms")
-                if not isinstance(expires_at_ms, (int, float)) or int(time.time() * 1000) >= int(expires_at_ms):
-                    result["demo_execution"] = {"status": "EXPIRED_BEFORE_DISPATCH", "reason": "Candidate validity elapsed before a Stage 4 worker could begin"}
+                if not isinstance(expires_at_ms, (int, float)) or pickup_wall_ms >= int(expires_at_ms):
+                    result["demo_execution"] = {
+                        "status": "EXPIRED_BEFORE_DISPATCH",
+                        "reason": "Candidate validity elapsed before a Stage 4 worker could begin",
+                    }
                     continue
                 execution = await self.demo_execution_callback(candidate, self.config)
                 result["demo_execution"] = execution if isinstance(execution, dict) else {
@@ -380,8 +418,6 @@ class AutonomousPaperRuntime:
                 if not isinstance(execution, dict) or str(execution.get("status", "")).upper() != "BLOCKED":
                     self._last_demo_attempt_by_symbol[symbol] = time.time()
             except asyncio.CancelledError:
-                # The coordinator may have reached the exchange before cancellation.
-                # Mark the outcome unknown and never blindly replay this candidate.
                 result["demo_execution"] = {
                     "status": "INTERRUPTED_UNKNOWN",
                     "reason": "Worker cancelled during execution; reservation-scoped verification is required",
@@ -394,6 +430,14 @@ class AutonomousPaperRuntime:
                 self._last_error = f"Demo execution: {type(exc).__name__}"
                 logger.exception("Stage 4 execution handoff failed for %s", symbol)
             finally:
+                execution_ms = max(0.0, (time.perf_counter_ns() - execution_started_ns) / 1_000_000)
+                state.update({"state": "IDLE", "last_completed_at_ms": int(time.time() * 1000),
+                              "last_execution_ms": round(execution_ms, 3)})
+                logger.info(
+                    "STAGE4_WORKER_COMPLETED worker_id=%d symbol=%s queue_wait_ms=%.3f execution_ms=%.3f outcome=%s",
+                    worker_id + 1, symbol, queue_wait_ms, execution_ms,
+                    (result.get("demo_execution") or {}).get("status", "UNKNOWN")
+                )
                 self._execution_symbols_inflight.discard(symbol)
                 self._execution_queue.task_done()
                 self._last_decisions_by_symbol[symbol] = result
@@ -434,12 +478,18 @@ class AutonomousPaperRuntime:
             result["demo_execution"] = {"status": "COOLDOWN", "retry_after_seconds": max(0, int(cooldown - (now - last)))}
             return False
         try:
-            self._execution_queue.put_nowait({"symbol": symbol, "candidate": candidate, "result": result})
+            enqueued_at_ms = int(time.time() * 1000)
+            enqueued_monotonic_ns = time.perf_counter_ns()
+            self._execution_queue.put_nowait({"symbol": symbol, "candidate": candidate, "result": result,
+                "enqueued_at_ms": enqueued_at_ms, "enqueued_monotonic_ns": enqueued_monotonic_ns})
         except asyncio.QueueFull:
             result["demo_execution"] = {"status": "DEFERRED", "reason": "Stage 4 queue is full; no order was submitted"}
             return False
         self._execution_symbols_inflight.add(symbol)
-        result["demo_execution"] = {"status": "PENDING", "reason": "Queued for guarded Stage 4 execution"}
+        result["demo_execution"] = {"status": "PENDING", "reason": "Queued for guarded Stage 4 execution",
+            "stage4_enqueued_at_ms": enqueued_at_ms}
+        logger.info("STAGE4_HANDOFF_ENQUEUED symbol=%s candidate_id=%s queue_depth=%d",
+                    symbol, candidate.get("candidate_id"), self._execution_queue.qsize())
         return True
 
     async def _stage_refresh_loop(self):
