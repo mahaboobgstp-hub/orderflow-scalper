@@ -30,6 +30,8 @@ def _authenticate(token: str | None):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if len(WORKER_TOKEN) < 32:
+        raise RuntimeError("MOMENTUM_SURVIVAL_WORKER_TOKEN_MUST_BE_AT_LEAST_32_CHARACTERS")
     client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
     service = StandaloneMomentumSurvivalService(repository=repository, max_symbols=800)
     feeder = MultiSymbolOrderBookFeeder(
