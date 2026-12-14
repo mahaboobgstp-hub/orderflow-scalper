@@ -1398,11 +1398,25 @@ async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_
             issues.append({"code":"BELOW_MIN_NOTIONAL","message":f"Rounded notional {rounded_notional:.8f} USDT is below Binance minimum {minimum:.8f} USDT.","suggested_margin_usdt":minimum / leverage})
         if maximum and rounded_notional > maximum:
             issues.append({"code":"ABOVE_MAX_NOTIONAL","message":f"Rounded notional {rounded_notional:.8f} USDT exceeds Binance maximum {maximum:.8f} USDT."})
-        bracket = await client.get_leverage_bracket_for_notional(symbol=sym, notional=rounded_notional) if rounded_notional > 0 else None
-        max_lev = int(bracket.get("max_leverage") or 0) if bracket else None
+        # Leverage-bracket lookup is a signed account endpoint and can be
+        # temporarily unavailable even when public contract filters and quote
+        # have succeeded. Keep this preview useful, but never treat a missing
+        # bracket as approval: manual execution repeats the authoritative
+        # bracket check immediately before placing an order.
+        max_lev = None
+        warnings = []
+        if rounded_notional > 0:
+            try:
+                bracket = await asyncio.wait_for(
+                    client.get_leverage_bracket_for_notional(symbol=sym, notional=rounded_notional),
+                    timeout=2.0,
+                )
+                max_lev = int(bracket.get("max_leverage") or 0) or None
+            except (BinanceDemoError, asyncio.TimeoutError) as exc:
+                warnings.append({"code":"LEVERAGE_TIER_PREVIEW_UNAVAILABLE","message":"Leverage tier preview is temporarily unavailable; the manual execution endpoint will independently verify the Binance leverage bracket before any order."})
         if max_lev and leverage > max_lev:
             issues.append({"code":"LEVERAGE_EXCEEDED","message":f"Requested {leverage}x exceeds Binance maximum {max_lev}x for this notional tier.","maximum_leverage":max_lev})
-        return {"symbol":sym,"tradable":True,"status":filters.get("symbol_status"),"reference_price":price,"min_notional":minimum,"max_notional":maximum,"min_quantity":filters.get("min_quantity"),"max_quantity":filters.get("max_quantity"),"quantity_step":step,"price_tick":filters.get("price_tick"),"requested_margin_usdt":amount_usdt,"requested_leverage":leverage,"estimated_notional":rounded_notional,"maximum_leverage":max_lev,"valid":not issues,"issues":issues}
+        return {"symbol":sym,"tradable":True,"status":filters.get("symbol_status"),"reference_price":price,"min_notional":minimum,"max_notional":maximum,"min_quantity":filters.get("min_quantity"),"max_quantity":filters.get("max_quantity"),"quantity_step":step,"price_tick":filters.get("price_tick"),"requested_margin_usdt":amount_usdt,"requested_leverage":leverage,"estimated_notional":rounded_notional,"maximum_leverage":max_lev,"leverage_tier_verified":max_lev is not None,"warnings":warnings,"valid":not issues,"issues":issues}
     except OrderRejected as exc:
         return {"symbol":sym,"tradable":False,"valid":False,"issues":[{"code":"SYMBOL_UNAVAILABLE","message":str(exc)}]}
     except BinanceDemoError as exc:
