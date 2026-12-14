@@ -174,6 +174,8 @@ def test_research_origin_creation_has_global_and_per_symbol_rate_caps():
         "spread_pct": 0.01,
     }
 
+    service.engine.mark_candidate = lambda *args, **kwargs: {"candidate": True}
+
     def compute(symbol, timestamp):
         event = {
             "symbol": symbol, "timestamp_ms": timestamp, "mid": 100.0,
