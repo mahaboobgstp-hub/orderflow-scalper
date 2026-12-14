@@ -88,7 +88,15 @@ class MomentumSurvivalEngine:
         previous_ts = self._last_timestamp.get(symbol)
         if previous_ts is not None and ts <= previous_ts:
             return {"accepted": False, "reason": "NON_MONOTONIC_TIMESTAMP"}
+        gap_expired = []
         if previous_ts is not None and ts - previous_ts > self.max_observation_gap_ms:
+            for prior in self._pending[symbol]:
+                candidate = prior.get("candidate")
+                if candidate and not prior.get("sample_saved"):
+                    gap_expired.append({
+                        "id": candidate["id"], "symbol": symbol,
+                        "label_status": "INCOMPLETE_GAP", "labelled_at_ms": ts,
+                    })
             self._pending[symbol].clear()
             self._rejected_gaps += 1
         normalized = self._normalize_features(features)
@@ -97,7 +105,7 @@ class MomentumSurvivalEngine:
         history.append(current)
         self._last_timestamp[symbol] = ts
         self._observations += 1
-        completed = self._mature(symbol, history, current)
+        completed = gap_expired + self._mature(symbol, history, current)
         return {"accepted": True, "symbol": symbol, "timestamp_ms": ts,
                 "completed_samples": completed}
 
