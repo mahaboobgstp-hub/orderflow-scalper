@@ -161,3 +161,32 @@ async def test_estimator_failure_does_not_stop_service_or_touch_trading_state(mo
         assert status["last_worker_error"] == "WORKER_RuntimeError"
     finally:
         await service.stop()
+
+
+
+def test_research_origin_creation_has_global_and_per_symbol_rate_caps():
+    service = StandaloneMomentumSurvivalService()
+    features = {
+        "price_move_pct": 0.2,
+        "delta_ratio": 0.8,
+        "book_imbalance": 0.7,
+        "path_efficiency": 0.9,
+        "spread_pct": 0.01,
+    }
+
+    def compute(symbol, timestamp):
+        event = {
+            "symbol": symbol, "timestamp_ms": timestamp, "mid": 100.0,
+            "spread_pct": 0.01, "bids": [], "asks": [],
+        }
+        return service._compute_observation(symbol, event, features)[1]
+
+    first = compute("BTCUSDT", 10_000)
+    global_limited = compute("ETHUSDT", 13_000)
+    symbol_limited = compute("BTCUSDT", 20_000)
+    next_allowed = compute("BTCUSDT", 45_000)
+
+    assert first is not None
+    assert global_limited is None
+    assert symbol_limited is None
+    assert next_allowed is not None
