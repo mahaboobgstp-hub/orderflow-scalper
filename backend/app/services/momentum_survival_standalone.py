@@ -54,6 +54,9 @@ class StandaloneMomentumSurvivalService:
         self._latest_event_ms: dict[str, int] = {}
         self._last_processed_ms: dict[str, int] = {}
         self._last_origin_ms: dict[str, int] = {}
+        self._last_global_origin_ms = 0
+        self.origin_min_interval_ms = 30000
+        self.global_origin_min_interval_ms = 5000
 
         self._persist_queue: asyncio.Queue = asyncio.Queue(
             maxsize=max(32, min(2048, int(persistence_queue_capacity)))
@@ -258,7 +261,9 @@ class StandaloneMomentumSurvivalService:
             "SELL" if features["price_move_pct"] < 0 and features["book_imbalance"] < 0 and features["delta_ratio"] < 0 else None
         )
         origin = None
-        if side and ts - self._last_origin_ms.get(symbol, 0) >= 5000:
+        if (side
+                and ts - self._last_origin_ms.get(symbol, 0) >= self.origin_min_interval_ms
+                and ts - self._last_global_origin_ms >= self.global_origin_min_interval_ms):
             sample_id = str(uuid.uuid4())
             origin = self.engine.mark_candidate(
                 symbol, side, ts, sample_id,
@@ -274,6 +279,7 @@ class StandaloneMomentumSurvivalService:
                 },
             )
             self._last_origin_ms[symbol] = ts
+            self._last_global_origin_ms = ts
         return observed.get("completed_samples", []), origin
 
     async def _worker(self):
@@ -457,6 +463,8 @@ class StandaloneMomentumSurvivalService:
                 self._processing_time_total_ms / self._processing_time_count, 3
             ) if self._processing_time_count else 0.0,
             "min_symbol_interval_ms": self.min_symbol_interval_ms,
+            "origin_min_interval_ms": self.origin_min_interval_ms,
+            "global_origin_min_interval_ms": self.global_origin_min_interval_ms,
             "max_symbols": self.max_symbols,
             "max_pending_per_symbol": self.engine.max_pending_per_symbol,
             **self.engine.status(),
