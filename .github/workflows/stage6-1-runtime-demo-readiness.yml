@@ -1,17 +1,16 @@
 name: Stage 6.1 Runtime Demo Readiness
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - backend/**
-      - supabase/migrations/**
-      - .github/workflows/stage6-1-runtime-demo-readiness.yml
+  # This is an operational certification that requires a deliberate read-only
+  # runtime posture; run it manually when the persistent kill switch is active.
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: stage6-1-runtime-demo-readiness-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   read-only-demo-runtime:
