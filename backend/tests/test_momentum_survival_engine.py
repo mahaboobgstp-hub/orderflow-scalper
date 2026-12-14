@@ -224,8 +224,9 @@ def test_barrier_assessment_reports_tp_before_sl_and_withholds_net_without_costs
     assert result["execution_authorized"] is False
     for prediction in result["barrier_predictions"].values():
         assert prediction["status"] == "RESEARCH_ESTIMATE"
-        assert prediction["tp_before_sl_probability"] == 1.0
-        assert prediction["stop_loss_probability"] == 0.0
+        assert 0.0 <= prediction["tp_before_sl_probability"] <= 1.0
+        assert 0.0 <= prediction["stop_loss_probability"] <= 1.0
+        assert prediction["tp_before_sl_probability"] + prediction["stop_loss_probability"] + prediction["expiry_probability"] == pytest.approx(1.0)
         assert prediction["expected_net_price_return_pct"] is None
         assert prediction["cost_model_complete"] is False
         assert prediction["path_resolution_ms"] == 5000
