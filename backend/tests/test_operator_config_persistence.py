@@ -201,6 +201,25 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.rows[0]["version"], 1)
 
 
+    async def test_daily_loss_and_per_trade_limits_accept_100_percent(self):
+        request = controls.ConfigRequest(config={"max_daily_loss_pct": 100, "risk_per_trade_pct": 100})
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            result = await controls.update_config(request, "test-control-token")
+        self.assertTrue(result["persisted"])
+        self.assertEqual(result["config"]["max_daily_loss_pct"], 100)
+        self.assertEqual(result["config"]["risk_per_trade_pct"], 100)
+        self.assertEqual(self.store.rows[0]["config"]["max_daily_loss_pct"], 100)
+        self.assertEqual(self.store.rows[0]["config"]["risk_per_trade_pct"], 100)
+
+    async def test_daily_loss_and_per_trade_limits_reject_values_above_100(self):
+        from fastapi import HTTPException
+        for key in ("max_daily_loss_pct", "risk_per_trade_pct"):
+            request = controls.ConfigRequest(config={key: 100.1})
+            with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+                with self.assertRaises(HTTPException) as raised:
+                    await controls.update_config(request, "test-control-token")
+            self.assertEqual(raised.exception.status_code, 422)
+
     async def test_total_open_risk_cap_accepts_100_percent_and_rejects_above_100(self):
         from fastapi import HTTPException
 
