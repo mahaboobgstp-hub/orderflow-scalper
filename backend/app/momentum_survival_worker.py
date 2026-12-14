@@ -78,16 +78,41 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="OrderFlow Momentum Survival Worker", lifespan=lifespan)
 
 
+def _worker_status():
+    service_status = app.state.momentum_survival_service.status()
+    feed_status = app.state.market_data_feeder.status()
+    readiness = feed_status.get("bootstrap_readiness", {})
+    return {
+        **service_status,
+        "market_data": {
+            "mode": feed_status.get("mode"),
+            "requested_symbols": readiness.get("requested_symbols", 0),
+            "synchronized_symbols": readiness.get("synchronized_symbols", 0),
+            "fresh_symbols": readiness.get("fresh_symbols", 0),
+            "all_symbols_synchronized": readiness.get("all_symbols_synchronized", False),
+            "all_symbols_fresh": readiness.get("all_symbols_fresh", False),
+            "websocket_group_count": feed_status.get("websocket_group_count", 0),
+            "subscription_errors": feed_status.get("subscription_errors", 0),
+            "depth_queue_overflows": feed_status.get("depth_queue_diagnostics", {}).get("overflow_count", 0),
+        },
+    }
+
+
 @app.get("/health")
 async def health():
     service = getattr(app.state, "momentum_survival_service", None)
-    if service is None:
+    feeder = getattr(app.state, "market_data_feeder", None)
+    if service is None or feeder is None:
         return {"status": "STARTING", "worker": "momentum_survival"}
-    status = service.status()
+    status = _worker_status()
+    ready = (
+        status.get("worker_running") is True
+        and status.get("persistence_worker_running") is True
+        and status.get("market_data", {}).get("requested_symbols", 0) > 0
+    )
     return {
-        "status": "HEALTHY" if status.get("worker_running") and status.get("persistence_worker_running") else "DEGRADED",
+        "status": "HEALTHY" if ready else "DEGRADED",
         "worker": "momentum_survival",
-        "symbols": len(getattr(app.state.market_data_feeder, "streams", {})),
         "research": status,
     }
 
@@ -95,7 +120,7 @@ async def health():
 @app.get("/api/momentum-survival/status")
 async def momentum_survival_status(x_momentum_worker_token: str | None = Header(default=None)):
     _authenticate(x_momentum_worker_token)
-    return app.state.momentum_survival_service.status()
+    return _worker_status()
 
 
 @app.post("/api/momentum-survival/assess")
