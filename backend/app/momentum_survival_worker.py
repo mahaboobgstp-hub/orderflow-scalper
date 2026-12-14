@@ -135,4 +135,13 @@ async def momentum_survival_assess(
     side = str(payload.get("side") or "").upper()
     if not symbol or not symbol.isalnum() or not symbol.endswith("USDT") or side not in {"BUY", "SELL"}:
         raise HTTPException(status_code=422, detail="A valid USDT symbol and BUY/SELL side are required.")
-    return await app.state.momentum_survival_service.assess(symbol, side)
+    tp = payload.get("take_profit_pct")
+    sl = payload.get("stop_loss_pct")
+    if (tp is None) != (sl is None):
+        raise HTTPException(status_code=422, detail="Take-profit and stop-loss percentages must be supplied together.")
+    return await app.state.momentum_survival_service.assess(
+        symbol, side, tp, sl,
+        payload.get("fee_round_trip_pct"),
+        payload.get("slippage_round_trip_pct"),
+        payload.get("funding_cost_pct"),
+    )
