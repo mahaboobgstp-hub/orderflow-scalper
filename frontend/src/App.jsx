@@ -77,6 +77,9 @@ export default function App() {
   const [manualContractRules, setManualContractRules] = useState(null);
   const [manualContractLoading, setManualContractLoading] = useState(false);
   const [manualContractError, setManualContractError] = useState("");
+  const [momentumAssessment, setMomentumAssessment] = useState(null);
+  const [momentumAssessmentBusy, setMomentumAssessmentBusy] = useState(false);
+  const [momentumAssessmentError, setMomentumAssessmentError] = useState("");
   const manualContractRequestId = useRef(0);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
@@ -304,6 +307,29 @@ export default function App() {
     } finally { setManualDemoBusy(false); }
   }
 
+  async function assessManualMomentum() {
+    setMomentumAssessmentBusy(true);
+    setMomentumAssessmentError("");
+    setMomentumAssessment(null);
+    try {
+      const result = await api("/api/momentum-survival/assess", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol: String(manualDemo.symbol || "").trim().toUpperCase(),
+          side: String(manualDemo.side || "").toUpperCase()
+        })
+      });
+      setMomentumAssessment(result);
+      if (result?.status === "WORKER_NOT_CONFIGURED" || result?.status === "WORKER_UNAVAILABLE") {
+        setMomentumAssessmentError(result.reason || "Separate Momentum Survival worker is not currently available.");
+      }
+    } catch (error) {
+      setMomentumAssessmentError(error?.message || "Momentum Survival assessment request failed.");
+    } finally {
+      setMomentumAssessmentBusy(false);
+    }
+  }
+
   async function resetEmergencyRiskHalt() {
     setBusy(true); setNotice("");
     try {
@@ -422,6 +448,15 @@ export default function App() {
             {manualContractRules.valid&&<p className="positive">Public contract filters currently satisfied. Manual execution still rechecks fresh quote, account, leverage tier, risk and Binance protections.</p>}
             {manualContractError&&<p className="negative">Latest refresh failed: {manualContractError}. Displayed details are retained for reference only.</p>}
           </>}
+        </div>
+        <div className="notice info">
+          <b>Momentum Survival research assessment</b>
+          <p className="subtle">Separate research worker · advisory only · does not submit, authorize, block, or modify this manual order.</p>
+          <button className="btn secondary" onClick={assessManualMomentum} disabled={momentumAssessmentBusy||!connected||controlAuthStatus!=="VALID"||!manualDemo.symbol}>
+            {momentumAssessmentBusy?"Checking momentum survival…":"Assess "+String(manualDemo.symbol||"symbol").toUpperCase()+" "+manualDemo.side}
+          </button>
+          {momentumAssessmentError&&<p className="negative">{momentumAssessmentError}</p>}
+          {momentumAssessment&&<pre className="diagnostic">{JSON.stringify(momentumAssessment,null,2)}</pre>}
         </div>
         <label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a real Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
