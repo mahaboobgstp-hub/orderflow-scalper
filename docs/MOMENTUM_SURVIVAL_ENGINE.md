@@ -25,7 +25,11 @@ currently ignores it.
 ## Learning method
 
 The estimator now learns only from actual directional Stage 3 BUY/SELL opportunity
-origins, including signals that never become executable candidates. A bounded
+origins, including signals that never become executable candidates. It prefers
+same-symbol neighbours when that symbol has enough examples; otherwise it falls
+back to nearest neighbours from a pooled cross-symbol cohort using normalized,
+dimensionless microstructure features. The fallback is explicitly identified in
+each forecast and is not approved for execution without separate calibration. A bounded
 five-second observation path supplies forward labels at 5, 10, 15, 20, 30 and
 60 seconds. For each horizon it calculates directional continuation and
 favourable/adverse excursion distributions. Completed samples are stored in
@@ -44,8 +48,9 @@ every book tick or every Stage 3 HOLD. The record captures the nine-layer decisi
 feature vector, common-batch market provenance and eventual Stage 4 disposition
 (qualified, rejected, expired, executed, or another reported status). A completed
 sample is updated once after the 60-second observation window. Feed gaps are
-explicitly stored as incomplete and are never admitted to model training. The repository loads up to 500 completed
-same-symbol examples to warm the estimator after a restart.
+explicitly stored as incomplete and are never admitted to model training. The repository loads up to 500 recent completed examples across symbols and up
+to 500 same-symbol examples to warm the estimator after a restart. Duplicate
+sample IDs are ignored when both loads overlap.
 
 ## Important limitations
 
