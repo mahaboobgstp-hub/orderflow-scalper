@@ -325,7 +325,7 @@ async def test_close_position_market_order_is_close_position_only(monkeypatch):
     calls = []
     async def one_way():
         return {"dualSidePosition":False}
-    async def fake_signed(method,path,params):
+    async def fake_signed(method,path,params,**kwargs):
         calls.append((method,path,params))
         return {"status":"FILLED"}
     monkeypatch.setattr(client, "get_position_mode", one_way)
@@ -628,7 +628,7 @@ async def test_protective_orders_use_binance_algo_service_after_migration(monkey
     async def one_way():
         return {"dualSidePosition": False}
 
-    async def signed(method, path, params):
+    async def signed(method, path, params, **kwargs):
         calls.append((method, path, dict(params)))
         if method == "POST" and path == "/fapi/v1/algoOrder":
             return {"algoId": 987, "clientAlgoId": params["clientAlgoId"], "algoStatus": "NEW", "orderType": params["type"], "triggerPrice": params["triggerPrice"]}
