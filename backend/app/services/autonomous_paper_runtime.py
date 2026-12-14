@@ -1276,6 +1276,12 @@ class AutonomousPaperRuntime:
                             "total_symbols": len(filtered),
                         })
                     for market in filtered:
+                        # Stage 4 workers share this event loop with the Stage 3
+                        # batch evaluator. Yield before each symbol so synchronous
+                        # nine-layer evaluation across a large shortlist cannot
+                        # starve queued execution workers past the five-second
+                        # signal-validity window.
+                        await asyncio.sleep(0)
                         if str(market.get("symbol", "")).upper() not in ready_symbols:
                             continue
                         symbol = str(market.get("symbol", "")).upper()
