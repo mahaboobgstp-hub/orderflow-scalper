@@ -16,23 +16,26 @@ def make_book(symbol="BTCUSDT", ts=None, mid=100.0, bid_qty=8.0, ask_qty=2.0):
 
 
 @pytest.mark.asyncio
-async def test_standalone_service_ingests_market_data_without_stage_runtime():
+async def test_service_coalesces_bursty_books_and_processes_latest_snapshot():
     service = StandaloneMomentumSurvivalService()
     await service.start()
     try:
         base = int(time.time() * 1000)
         for index in range(15):
             assert service.ingest_book(make_book(ts=base + index * 1000, mid=100 + index * 0.02))
-            service.ingest_trade({
+            assert service.ingest_trade({
                 "symbol": "BTCUSDT", "timestamp_ms": base + index * 1000,
                 "quantity": 1.0, "buyer_is_maker": False,
             })
-        await asyncio.wait_for(service.queue.join(), timeout=3)
+        await asyncio.wait_for(service._book_queue.join(), timeout=3)
         status = service.status()
         assert status["architecture"] == "STANDALONE_PARALLEL_SERVICE"
-        assert status["processed_events"] >= 15
+        assert status["received_books"] == 15
+        assert status["coalesced_books"] > 0
+        assert status["processed_books"] == 1
         assert status["symbols_with_data"] == 1
         assert status["worker_running"] is True
+        assert status["queue_depth"] == 0
     finally:
         await service.stop()
 
@@ -42,10 +45,8 @@ async def test_manual_and_automatic_clients_share_the_same_assessment_interface(
     service = StandaloneMomentumSurvivalService()
     await service.start()
     try:
-        base = int(time.time() * 1000)
-        for index in range(4):
-            service.ingest_book(make_book(ts=base + index * 1000, mid=100 + index * 0.01))
-        await asyncio.wait_for(service.queue.join(), timeout=3)
+        service.ingest_book(make_book())
+        await asyncio.wait_for(service._book_queue.join(), timeout=3)
         manual_result = await service.assess("BTCUSDT", "BUY")
         automatic_result = await service.assess("BTCUSDT", "BUY")
         assert manual_result == automatic_result
@@ -61,22 +62,45 @@ async def test_assessment_fails_closed_when_market_data_is_missing_or_stale():
     service = StandaloneMomentumSurvivalService(max_event_age_ms=1000)
     missing = await service.assess("BTCUSDT", "BUY")
     assert missing["status"] == "NO_LIVE_MARKET_DATA"
-    await service.start()
-    try:
-        service.ingest_book(make_book(ts=int(time.time() * 1000) - 5000))
-        await asyncio.wait_for(service.queue.join(), timeout=3)
-        stale = await service.assess("BTCUSDT", "BUY")
-        assert stale["status"] == "STALE_MARKET_DATA"
-        assert stale["execution_authorized"] is False
-    finally:
-        await service.stop()
+    service._latest_features["BTCUSDT"] = {
+        "price_move_pct": 0.0, "delta_ratio": 0.0, "book_imbalance": 0.0,
+        "path_efficiency": 0.0, "spread_pct": 0.01,
+    }
+    service._latest_event_ms["BTCUSDT"] = int(time.time() * 1000) - 5000
+    stale = await service.assess("BTCUSDT", "BUY")
+    assert stale["status"] == "STALE_MARKET_DATA"
+    assert stale["execution_authorized"] is False
 
 
-def test_ingestion_is_non_blocking_and_bounded():
-    service = StandaloneMomentumSurvivalService(queue_capacity=256)
+def test_ingestion_is_non_blocking_and_bounded_by_symbol_and_queue_capacity():
+    service = StandaloneMomentumSurvivalService(max_symbols=256)
     service._running = True
-    service.queue = asyncio.Queue(maxsize=256)
+    for index in range(300):
+        symbol = f"T{index:03d}USDT"
+        service.ingest_book(make_book(symbol=symbol, ts=100000 + index, mid=100 + index * 0.001))
+    assert service._book_queue.qsize() == 256
+    assert len(service._known_symbols) == 256
+    assert service.status()["dropped_symbols"] == 44
+
+
+def test_same_symbol_bursts_use_one_queue_slot_and_one_pending_book():
+    service = StandaloneMomentumSurvivalService(max_symbols=8)
+    service._running = True
     for index in range(300):
         service.ingest_book(make_book(ts=100000 + index, mid=100 + index * 0.001))
-    assert service.queue.qsize() == 256
-    assert service.status()["dropped_events"] == 44
+    assert service._book_queue.qsize() == 1
+    assert len(service._pending_books) == 1
+    assert service.status()["coalesced_books"] == 299
+    assert service._pending_books["BTCUSDT"]["timestamp_ms"] == 100299
+
+
+def test_trade_buffers_are_bounded_per_symbol():
+    service = StandaloneMomentumSurvivalService(max_symbols=2, max_trade_events_per_symbol=50)
+    service._running = True
+    for index in range(200):
+        service.ingest_trade({
+            "symbol": "BTCUSDT", "timestamp_ms": 100000 + index,
+            "quantity": 1.0, "buyer_is_maker": False,
+        })
+    assert len(service._trades["BTCUSDT"]) == 50
+    assert len(service._known_symbols) == 1
