@@ -97,12 +97,88 @@ class MomentumSurvivalEngine:
         history.append(current)
         self._last_timestamp[symbol] = ts
         self._observations += 1
-        self._mature(symbol, history, current)
-        return {"accepted": True, "symbol": symbol, "timestamp_ms": ts}
+        completed = self._mature(symbol, history, current)
+        return {"accepted": True, "symbol": symbol, "timestamp_ms": ts,
+                "completed_samples": completed}
 
-    def _mature(self, symbol: str, history: deque, current: dict[str, Any]) -> None:
+    def mark_candidate(self, symbol: str, side: str, timestamp_ms: int, sample_id: str,
+                       metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Mark the exact Stage 3 observation as a directional opportunity origin."""
+        symbol = str(symbol or "").strip().upper()
+        side = str(side or "").strip().upper()
+        try:
+            ts = int(timestamp_ms)
+        except (TypeError, ValueError, OverflowError):
+            ts = -1
+        history = self._pending.get(symbol)
+        origin = next((point for point in reversed(history or ())
+                       if point.get("timestamp_ms") == ts), None)
+        record = {
+            "id": str(sample_id), "symbol": symbol, "side": side,
+            "observed_at_ms": ts, "label_status": "PENDING",
+            "feature_vector": dict((metadata or {}).get("feature_vector") or {}),
+            "decision_snapshot": dict((metadata or {}).get("decision_snapshot") or {}),
+            "market_evidence": dict((metadata or {}).get("market_evidence") or {}),
+            "origin_price": _finite((metadata or {}).get("price")),
+        }
+        if side not in ("BUY", "SELL") or not symbol:
+            record["label_status"] = "UNTRAINABLE_DIRECTION"
+            return record
+        if origin is None:
+            record["label_status"] = "UNTRAINABLE_MISSING_ORIGIN"
+            return record
+        if not self._features_complete(origin.get("features")):
+            record["label_status"] = "UNTRAINABLE_FEATURES"
+            return record
+        origin["candidate"] = {
+            "id": str(sample_id), "side": side,
+            "metadata": record,
+        }
+        return record
+
+    def load_completed_samples(self, symbol: str, rows: list[dict[str, Any]]) -> int:
+        """Hydrate the bounded in-memory estimator from durable, completed DB rows."""
+        symbol = str(symbol or "").strip().upper()
+        loaded = 0
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or str(row.get("label_status", "")).upper() != "COMPLETE":
+                continue
+            features = row.get("feature_vector")
+            labels = row.get("labels")
+            if not self._features_complete(features) or not isinstance(labels, dict):
+                continue
+            normalized_labels = {}
+            for horizon in HORIZONS_SECONDS:
+                label = labels.get(str(horizon), labels.get(horizon))
+                if not isinstance(label, dict):
+                    break
+                try:
+                    normalized_labels[horizon] = {
+                        "up_mfe_pct": float(label["up_mfe_pct"]),
+                        "up_mae_pct": float(label["up_mae_pct"]),
+                        "down_mfe_pct": float(label["down_mfe_pct"]),
+                        "down_mae_pct": float(label["down_mae_pct"]),
+                        "up_survived": bool(label["up_survived"]),
+                        "down_survived": bool(label["down_survived"]),
+                        "end_return_pct": float(label["end_return_pct"]),
+                        "observed_duration_ms": int(label["observed_duration_ms"]),
+                    }
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    break
+            if len(normalized_labels) != len(HORIZONS_SECONDS):
+                continue
+            self._samples[symbol].append({
+                "features": self._normalize_features(features),
+                "timestamp_ms": int(row.get("observed_at_ms") or 0),
+                "labels": normalized_labels,
+                "sample_id": row.get("id"),
+            })
+            loaded += 1
+        return loaded
+
+    def _mature(self, symbol: str, history: deque, current: dict[str, Any]) -> list[dict[str, Any]]:
         now = current["timestamp_ms"]
-        matured = []
+        matured: list[dict[str, Any]] = []
         for origin in list(history)[:-1]:
             elapsed = now - origin["timestamp_ms"]
             if elapsed < HORIZONS_SECONDS[0] * 1000:
@@ -137,17 +213,39 @@ class MomentumSurvivalEngine:
                     "end_return_pct": end_return,
                     "observed_duration_ms": endpoint["timestamp_ms"] - origin["timestamp_ms"],
                 }
-            if len(labels) == len(HORIZONS_SECONDS) and not origin.get("sample_saved"):
+            candidate = origin.get("candidate")
+            if (candidate and len(labels) == len(HORIZONS_SECONDS)
+                    and not origin.get("sample_saved")):
+                sample = {
+                    "id": candidate["id"], "symbol": symbol,
+                    "side": candidate["side"],
+                    "observed_at_ms": origin["timestamp_ms"],
+                    "feature_vector": candidate["metadata"].get("feature_vector", {}),
+                    "decision_snapshot": candidate["metadata"].get("decision_snapshot", {}),
+                    "market_evidence": candidate["metadata"].get("market_evidence", {}),
+                    "origin_price": start,
+                    "labels": {str(k): dict(v) for k, v in labels.items()},
+                    "label_status": "COMPLETE",
+                    "labelled_at_ms": now,
+                }
                 self._samples[symbol].append({
                     "features": origin["features"], "timestamp_ms": origin["timestamp_ms"],
-                    "labels": dict(labels),
+                    "labels": dict(labels), "sample_id": candidate["id"],
                 })
                 origin["sample_saved"] = True
                 self._labelled += 1
-                matured.append(origin)
+                matured.append(sample)
         # Remove old origins once their longest horizon has matured or expired.
         while history and now - history[0]["timestamp_ms"] > (HORIZONS_SECONDS[-1] * 1000 + self.max_observation_gap_ms):
-            history.popleft()
+            expired = history.popleft()
+            candidate = expired.get("candidate")
+            if candidate and not expired.get("sample_saved"):
+                matured.append({
+                    "id": candidate["id"], "symbol": symbol,
+                    "label_status": "INCOMPLETE_GAP",
+                    "labelled_at_ms": now,
+                })
+        return matured
 
     def predict(self, symbol: str, side: str, features: dict[str, Any] | None = None,
                 now_ms: int | None = None) -> dict[str, Any]:
