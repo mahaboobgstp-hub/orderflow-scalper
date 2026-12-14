@@ -4,6 +4,7 @@ import asyncio, time, logging, math, uuid, copy
 from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
+from app.services.momentum_survival import MomentumSurvivalEngine
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +17,8 @@ class AutonomousPaperRuntime:
         self.zones=zones; self.trade_flow=trade_flow; self.risk_engine=risk_engine
         self.decision_engine=decision_engine; self.repository=repository; self.validation_session=validation_session
         self.signal_to_trade_engine=signal_to_trade_engine or SignalToTradeEngine(config)
+        # Independent read-only predictor. It runs beside Stage 3 and remains shadow-only.
+        self.momentum_survival_engine=MomentumSurvivalEngine()
         self.demo_execution_callback=demo_execution_callback
         self.demo_account_provider=demo_account_provider
         self._last_demo_attempt_by_symbol={}
@@ -263,7 +266,7 @@ class AutonomousPaperRuntime:
             },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":self.momentum_survival_engine.status(),"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
@@ -988,6 +991,7 @@ class AutonomousPaperRuntime:
             "candles_1m":market.get("candles_1m"),"volume_acceleration_ratio_5m":market.get("volume_acceleration_ratio_5m")}
         inputs={"market":market_data,"broader_context":broader_context}
         enabled=cfg.get("strategy_enabled",{})
+        momentum_features={}
         if book:
             if enabled.get("order_book_imbalance",True):
                 try:
@@ -1034,6 +1038,23 @@ class AutonomousPaperRuntime:
                 inputs["zones"]=None
             if enabled.get("trade_flow_momentum",True):
                 inputs["trade_flow"]=self._detect(self.trade_flow,book,trades,15)
+            # Feed the independent predictor from the same immutable Stage 3 snapshot.
+            flow=inputs.get("trade_flow") if isinstance(inputs.get("trade_flow"),dict) else {}
+            flow_metrics=flow.get("metrics") if isinstance(flow.get("metrics"),dict) else {}
+            imbalance=inputs.get("imbalance") if isinstance(inputs.get("imbalance"),dict) else {}
+            imbalance_metrics=imbalance.get("metrics") if isinstance(imbalance.get("metrics"),dict) else {}
+            bid=float(book.get("best_bid") or 0); ask=float(book.get("best_ask") or 0)
+            mid=(bid+ask)/2 if bid>0 and ask>bid else float(market.get("last_price") or 0)
+            momentum_features={
+                "price_move_pct":flow_metrics.get("price_move_pct"),
+                "delta_ratio":flow_metrics.get("delta_ratio"),
+                "book_imbalance":imbalance_metrics.get("weighted_imbalance"),
+                "path_efficiency":flow_metrics.get("price_path_efficiency"),
+                "spread_pct":((ask-bid)/mid*100) if mid>0 and ask>bid else market.get("spread_pct"),
+            }
+            observed_at=book.get("received_timestamp_ms")
+            if isinstance(observed_at,(int,float)) and mid>0:
+                self.momentum_survival_engine.observe(symbol,int(observed_at),mid,momentum_features)
         cfg=self.config
         if isinstance(demo_risk_snapshot, dict):
             try:
@@ -1082,6 +1103,11 @@ class AutonomousPaperRuntime:
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
         result["exchange"]=exchange; result["price"]=market.get("last_price")
+        if result.get("decision") in ("BUY","SELL"):
+            result["momentum_survival"]=self.momentum_survival_engine.predict(
+                symbol,result["decision"],momentum_features,
+                now_ms=int(book.get("received_timestamp_ms") or time.time()*1000) if isinstance(book,dict) else None,
+            )
         allowed_direction=str(cfg.get("trading_direction","BOTH")).upper()
         if (result.get("decision")=="BUY" and allowed_direction=="SHORT") or (result.get("decision")=="SELL" and allowed_direction=="LONG"):
             result["decision"]="HOLD"; result["side"]="NEUTRAL"; result["entry_eligible"]=False
@@ -1103,6 +1129,11 @@ class AutonomousPaperRuntime:
             book_synchronized=bool(book and book.get("synchronized") is True and not book.get("integrity_error")),
             book_stale=bool(not book or book.get("stale") is True),
         )
+        candidate=(result.get("signal_to_trade") or {}).get("candidate")
+        if isinstance(candidate,dict) and isinstance(result.get("momentum_survival"),dict):
+            # Audit metadata only: Stage 4 deliberately ignores it until prediction
+            # calibration and out-of-sample certification are complete.
+            candidate["momentum_survival"]=result["momentum_survival"]
         # Binance Futures Demo is the only autonomous execution mode.
         # Controlled paper-session gating and simulated paper order submission
         # are intentionally excluded from this runtime.
