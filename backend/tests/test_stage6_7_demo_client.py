@@ -8,7 +8,7 @@ async def test_demo_book_ticker_validates_bid_ask_and_uses_demo_host(monkeypatch
     client = BinanceDemoClient()
     calls = []
 
-    async def public_get(path, params=None):
+    async def public_get(path, params=None, **kwargs):
         calls.append((path, params))
         return {"symbol":"BTCUSDT","bidPrice":"99999.9","askPrice":"100000.1"}
 
@@ -24,7 +24,7 @@ async def test_demo_market_order_requests_result_response(monkeypatch):
     client = BinanceDemoClient()
     calls = []
 
-    async def signed(method, path, params):
+    async def signed(method, path, params, **kwargs):
         calls.append((method, path, params))
         return {"orderId": 77, "status": "FILLED", "executedQty": "1", "cumQuote": "100"}
 
@@ -57,7 +57,7 @@ async def test_demo_set_leverage_uses_signed_demo_endpoint_and_checks_ack(monkey
     client = BinanceDemoClient()
     calls = []
 
-    async def signed(method,path,params):
+    async def signed(method,path,params,**kwargs):
         calls.append((method,path,params))
         return {"symbol":"BTCUSDT","leverage":3,"maxNotionalValue":"100000"}
 
@@ -92,7 +92,7 @@ async def test_demo_leverage_bracket_uses_notional_specific_tier(monkeypatch):
     client = BinanceDemoClient()
     calls = []
 
-    async def signed(method, path, params):
+    async def signed(method, path, params, **kwargs):
         calls.append((method, path, params))
         return [{
             "symbol": "ALTUSDT",
@@ -128,7 +128,7 @@ async def test_demo_leverage_bracket_rejects_notional_outside_all_tiers(monkeypa
 async def test_demo_set_leverage_accepts_125_when_exchange_confirms(monkeypatch):
     client = BinanceDemoClient()
 
-    async def signed(method, path, params):
+    async def signed(method, path, params, **kwargs):
         assert params["leverage"] == 125
         return {"symbol": "BTCUSDT", "leverage": 125, "maxNotionalValue": "10000"}
 
@@ -142,7 +142,7 @@ async def test_demo_account_snapshot_uses_v3_and_validates_equity_fields(monkeyp
     client = BinanceDemoClient()
     calls = []
 
-    async def signed(method, path, params):
+    async def signed(method, path, params, **kwargs):
         calls.append((method, path, params))
         return {"totalWalletBalance": "100.0", "totalMarginBalance": "102.5", "assets": []}
 
@@ -169,7 +169,7 @@ async def test_demo_position_risk_uses_v3_and_requires_list(monkeypatch):
     client = BinanceDemoClient()
     calls = []
 
-    async def signed(method, path, params):
+    async def signed(method, path, params, **kwargs):
         calls.append((method, path, params))
         return [{"symbol": "BTCUSDT", "positionAmt": "0", "entryPrice": "0"}]
 
