@@ -331,19 +331,19 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         lifecycle.transition("ORDER_SUBMITTED")
         reserved["reservation"] = execution.get("reservation")
         audit_persisted = False
-        if execution.get("status") == "PROTECTED":
-            audit_persisted = await repository.demo_trade_audit(
-                idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
-                candidate_id=candidate.get("candidate_id"), execution_status="PROTECTED",
-                config_version=operator_control_module.config_version,
-                decision_snapshot={"candidate":candidate,"operator_config":config,
-                    "requested_leverage":requested_leverage,"effective_leverage":leverage,
-                    "margin_allocation_pct":margin_allocation_pct,
-                    "available_balance_at_entry":available_balance,
-                    "binance_max_leverage_for_notional":int(bracket["max_leverage"]),
-                    "risk_sizing":sizing,"protective_plan":protection,"risk_reservation":reserved,
-                    "execution":execution,"entry_reference_price":reference_price,"equity_at_entry":equity,
-                    "captured_at":datetime.now(timezone.utc).isoformat()})
+        audit_status = str(execution.get("status") or "UNKNOWN").upper()
+        audit_persisted = await repository.demo_trade_audit(
+            idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
+            candidate_id=candidate.get("candidate_id"), execution_status=audit_status,
+            config_version=operator_control_module.config_version,
+            decision_snapshot={"candidate":candidate,"operator_config":config,
+                "requested_leverage":requested_leverage,"effective_leverage":leverage,
+                "margin_allocation_pct":margin_allocation_pct,
+                "available_balance_at_entry":available_balance,
+                "binance_max_leverage_for_notional":int(bracket["max_leverage"]),
+                "risk_sizing":sizing,"protective_plan":protection,"risk_reservation":reserved,
+                "execution":execution,"entry_reference_price":reference_price,"equity_at_entry":equity,
+                "captured_at":datetime.now(timezone.utc).isoformat()})
         if execution.get("status") == "PROTECTED":
             lifecycle.transition("PROTECTED")
         else:
