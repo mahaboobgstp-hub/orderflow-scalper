@@ -6,9 +6,12 @@ The engine is integrated beside Stage 3 in **SHADOW_ONLY** mode. It does not mod
 nine-layer scores, BUY/SELL direction, candidate qualification, Stage 4 sizing,
 stop-loss, take-profit, order submission, protective orders, or risk controls.
 
-Stage 3's immutable per-symbol market snapshot is used to update the predictor.
-For directional BUY/SELL decisions, the latest empirical forecast is attached to
-the decision and candidate as audit metadata. Stage 4 currently ignores it.
+Stage 3 places immutable per-symbol observations and signal-side inference requests
+onto a bounded in-memory queue. A dedicated asynchronous worker labels outcomes
+and computes forecasts outside the Stage 3/Stage 4 critical path. Stage 3 only reads
+a cached forecast; stale or missing cache entries are explicitly reported. The
+forecast is attached to the decision and candidate as audit metadata. Stage 4
+currently ignores it.
 
 ## Inputs
 
@@ -32,8 +35,9 @@ this does not mean the model is calibrated or approved for execution.
 
 ## Important limitations
 
-- Samples are currently in process memory and reset on service restart.
+- The worker queue, samples and prediction cache are currently in process memory and reset on service restart.
 - Observations are made on Stage 3 evaluation snapshots, not every exchange tick.
+- The queue is bounded; overflow is counted and the shadow observation is dropped rather than delaying Stage 3 or Stage 4.
 - MFE/MAE therefore reflect sampled price paths and may miss intrainterval extremes.
 - Continuation currently means the endpoint price is in the predicted direction;
   it is not a guarantee that no adverse excursion or reversal occurred earlier.
