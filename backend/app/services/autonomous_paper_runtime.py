@@ -459,11 +459,14 @@ class AutonomousPaperRuntime:
                     symbol = str(item.get("symbol", "")).upper()
                     if self.repository and symbol and symbol not in self._momentum_loaded_symbols:
                         durable = await self.repository.load_momentum_survival_samples(symbol, limit=500)
-                        loaded = await asyncio.to_thread(
-                            self.momentum_survival_engine.load_completed_samples, symbol, durable
-                        )
-                        self._momentum_loaded_samples += loaded
-                        self._momentum_loaded_symbols.add(symbol)
+                        if durable is None:
+                            self._momentum_persistence_failures += 1
+                        else:
+                            loaded = await asyncio.to_thread(
+                                self.momentum_survival_engine.load_completed_samples, symbol, durable
+                            )
+                            self._momentum_loaded_samples += loaded
+                            self._momentum_loaded_symbols.add(symbol)
                     sample = await asyncio.to_thread(
                         self.momentum_survival_engine.mark_candidate,
                         symbol, item.get("side"), item.get("timestamp_ms"), item.get("sample_id"), item.get("metadata"),
