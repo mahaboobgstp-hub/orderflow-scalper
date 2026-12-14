@@ -459,6 +459,13 @@ async def lifespan(app: FastAPI):
     # Startup reads the durable reservation ledger but does not run the retired
     # account-wide recovery/reconciliation operation or set a global startup halt.
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    # Read-only operator preview has a dedicated Binance REST pool. Scanner,
+    # market-data and order-lifecycle traffic must not consume its connections.
+    # It shares credentials/host configuration, but never submits orders.
+    app.state.demo_preview_service=DemoOrderService(
+        client=BinanceDemoClient(base_url=app.state.demo_order_service.client.base_url),
+        risk_ledger=app.state.demo_risk_ledger,
+    )
     async def warm_binance_demo_preflight():
         try:
             await app.state.demo_order_service.client.warm_preflight()
@@ -777,8 +784,11 @@ async def lifespan(app: FastAPI):
         try: await runtime.stop()
         except Exception: logger.exception("Autonomous runtime shutdown error")
         try:
+            await app.state.demo_preview_service.client.aclose()
+        except Exception: logger.exception("Binance Demo preview HTTP connection-pool shutdown error")
+        try:
             await app.state.demo_order_service.client.aclose()
-        except Exception: logger.exception("Binance Demo HTTP connection-pool shutdown error")
+        except Exception: logger.exception("Binance Demo execution HTTP connection-pool shutdown error")
         try: await manager.stop()
         except Exception: logger.exception('Exchange manager shutdown error')
         try: await feeder.stop()
@@ -1366,12 +1376,13 @@ async def place_demo_order(request:DemoOrderRequest, x_control_token: str | None
 async def manual_demo_contract_rules(symbol: str = Query(..., min_length=3, max_length=20), amount_usdt: float = Query(0, ge=0), leverage: int = Query(1, ge=1, le=20), x_control_token: str | None = Header(default=None)):
     """Read-only Binance Futures Demo contract validation for the manual panel."""
     control_auth(x_control_token)
-    client = app.state.demo_order_service.client
+    preview_service = app.state.demo_preview_service
+    client = preview_service.client
     if client.base_url != "https://demo-fapi.binance.com":
         raise HTTPException(status_code=423, detail="Contract validation is restricted to Binance Futures Demo.")
     sym = symbol.strip().upper()
     try:
-        filters = await app.state.demo_order_service.get_symbol_filters(sym)
+        filters = await preview_service.get_symbol_filters(sym)
         # This is a read-only UI preview, not the execution path. Allow a
         # bounded 5s quote window so transient Demo REST latency does not
         # render otherwise-valid contract rules as unavailable. Execution
@@ -1768,7 +1779,10 @@ async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3
                           "cooldown_remaining_seconds":kill.get("cooldown_remaining_seconds")}
     except Exception:
         ledger_state={"status":"UNAVAILABLE","kill_switch_active":True}
-    client=app.state.demo_order_service.client
+    # Test Center diagnostics use their own bounded REST pool, independent of
+    # the autonomous scanner, shared market feed and protected order lifecycle.
+    preview_service=app.state.demo_preview_service
+    client=preview_service.client
     credentials=bool(client.api_key and client.api_secret)
     demo_reads={"book_ticker":"NOT_CHECKED","account":"NOT_CHECKED","exchange_filters":"NOT_CHECKED"}
     try:
@@ -1790,7 +1804,7 @@ async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3
         demo_reads["account"]="FAILED"
         demo_reads["account_error"]=type(exc).__name__
     try:
-        filters=await app.state.demo_order_service.get_symbol_filters(symbol)
+        filters=await preview_service.get_symbol_filters(symbol)
         demo_reads["exchange_filters"]="VALID"
         demo_reads["quantity_step"]=filters["quantity_step"]
         demo_reads["min_quantity"]=filters["min_quantity"]
