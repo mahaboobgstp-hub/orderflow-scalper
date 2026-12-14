@@ -47,6 +47,9 @@ class MomentumSurvivalEngine:
         self.max_observation_gap_ms = max(1000, min(30000, int(max_observation_gap_ms)))
         self._pending: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.max_pending_per_symbol))
         self._samples: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.max_samples_per_symbol))
+        self._pooled_samples: deque = deque(maxlen=10000)
+        self._sample_ids_by_symbol: dict[str, set[str]] = defaultdict(set)
+        self._pooled_sample_ids: set[str] = set()
         self._last_timestamp: dict[str, int] = {}
         self._observations = 0
         self._labelled = 0
@@ -176,14 +179,32 @@ class MomentumSurvivalEngine:
                     break
             if len(normalized_labels) != len(HORIZONS_SECONDS):
                 continue
-            self._samples[symbol].append({
+            sample_id = str(row.get("id") or f"{symbol}:{row.get('observed_at_ms')}")
+            sample = {
                 "features": self._normalize_features(features),
                 "timestamp_ms": int(row.get("observed_at_ms") or 0),
                 "labels": normalized_labels,
-                "sample_id": row.get("id"),
-            })
-            loaded += 1
+                "sample_id": sample_id,
+                "symbol": symbol,
+            }
+            if sample_id not in self._sample_ids_by_symbol[symbol]:
+                self._samples[symbol].append(sample)
+                self._sample_ids_by_symbol[symbol].add(sample_id)
+                loaded += 1
+            if sample_id not in self._pooled_sample_ids:
+                self._pooled_samples.append(sample)
+                self._pooled_sample_ids.add(sample_id)
         return loaded
+
+    def load_pooled_completed_samples(self, rows: list[dict[str, Any]]) -> int:
+        """Hydrate same-symbol and cross-symbol fallback pools from recent durable history."""
+        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict):
+                symbol = str(row.get("symbol") or "").strip().upper()
+                if symbol:
+                    grouped[symbol].append(row)
+        return sum(self.load_completed_samples(symbol, items) for symbol, items in grouped.items())
 
     def _mature(self, symbol: str, history: deque, current: dict[str, Any]) -> list[dict[str, Any]]:
         now = current["timestamp_ms"]
@@ -237,10 +258,17 @@ class MomentumSurvivalEngine:
                     "label_status": "COMPLETE",
                     "labelled_at_ms": now,
                 }
-                self._samples[symbol].append({
+                sample_entry = {
                     "features": origin["features"], "timestamp_ms": origin["timestamp_ms"],
-                    "labels": dict(labels), "sample_id": candidate["id"],
-                })
+                    "labels": dict(labels), "sample_id": candidate["id"], "symbol": symbol,
+                }
+                sample_id = str(candidate["id"])
+                if sample_id not in self._sample_ids_by_symbol[symbol]:
+                    self._samples[symbol].append(sample_entry)
+                    self._sample_ids_by_symbol[symbol].add(sample_id)
+                if sample_id not in self._pooled_sample_ids:
+                    self._pooled_samples.append(sample_entry)
+                    self._pooled_sample_ids.add(sample_id)
                 origin["sample_saved"] = True
                 self._labelled += 1
                 matured.append(sample)
@@ -270,11 +298,24 @@ class MomentumSurvivalEngine:
                     "reason": "INCOMPLETE_FEATURE_VECTOR", "mode": "SHADOW_ONLY",
                     "execution_authorized": False}
         current = self._normalize_features(features)
-        samples = list(self._samples.get(symbol, ()))
+        same_symbol = list(self._samples.get(symbol, ()))
+        pooled = list(self._pooled_samples)
         per_horizon = {}
         counts = {}
+        same_counts = {}
+        pooled_counts = {}
+        scopes = set()
         for horizon in HORIZONS_SECONDS:
-            eligible = [sample for sample in samples if horizon in sample["labels"]]
+            same_eligible = [sample for sample in same_symbol if horizon in sample["labels"]]
+            pooled_eligible = [sample for sample in pooled if horizon in sample["labels"]]
+            same_counts[str(horizon)] = len(same_eligible)
+            pooled_counts[str(horizon)] = len(pooled_eligible)
+            if len(same_eligible) >= self.min_samples:
+                eligible = same_eligible
+                sample_scope = "SAME_SYMBOL"
+            else:
+                eligible = pooled_eligible
+                sample_scope = "CROSS_SYMBOL_NEAREST_NEIGHBOURS"
             counts[str(horizon)] = len(eligible)
             if len(eligible) < self.min_samples:
                 continue
@@ -293,6 +334,7 @@ class MomentumSurvivalEngine:
             mae_key = "up_mae_pct" if side == "BUY" else "down_mae_pct"
             mfe = [label[mfe_key] for _, label, _ in weighted]
             mae = [label[mae_key] for _, label, _ in weighted]
+            scopes.add(sample_scope)
             per_horizon[str(horizon)] = {
                 "continuation_probability": round(survival, 4),
                 "mfe_median_pct": round(_quantile(mfe, 0.50), 6),
@@ -300,29 +342,34 @@ class MomentumSurvivalEngine:
                 "mae_median_pct": round(_quantile(mae, 0.50), 6),
                 "mae_p75_pct": round(_quantile(mae, 0.75), 6),
                 "comparable_samples": len(weighted),
+                "sample_scope": sample_scope,
                 "median_feature_distance": round(_quantile(
                     [self._distance(current, sample["features"]) for sample in neighbors], 0.50), 5),
             }
         ready = len(per_horizon) == len(HORIZONS_SECONDS)
         return {
             "engine": "momentum_survival",
-            "version": 1,
+            "version": 2,
             "status": "RESEARCH_READY" if ready else "WARMING_UP",
-            "reason": None if ready else "INSUFFICIENT_LABELLED_SAME_SYMBOL_HISTORY",
+            "reason": None if ready else "INSUFFICIENT_LABELLED_COMPARABLE_HISTORY",
             "mode": "SHADOW_ONLY",
             "symbol": symbol,
             "side": side,
             "generated_at_ms": now,
-            "source": "LIVE_FORWARD_LABELLED_MARKET_OBSERVATIONS",
+            "source": "DURABLE_LIVE_FORWARD_LABELLED_MARKET_OBSERVATIONS",
             "horizons_seconds": list(HORIZONS_SECONDS),
             "sample_counts_by_horizon": counts,
+            "same_symbol_counts_by_horizon": same_counts,
+            "pooled_counts_by_horizon": pooled_counts,
+            "sample_scope": next(iter(scopes)) if len(scopes) == 1 else "MIXED" if scopes else "NONE",
             "minimum_samples_per_horizon": self.min_samples,
             "predictions": per_horizon,
             "execution_authorized": False,
             "diagnostics": [
-                "Probabilities are empirical nearest-neighbour estimates, not guarantees.",
-                "No prediction is emitted for a horizon until its same-symbol sample minimum is met.",
-                "This engine is shadow-only and does not alter Stage 4 orders or risk controls.",
+                "Same-symbol examples are preferred whenever their per-horizon minimum is met.",
+                "Otherwise nearest neighbours are drawn from a cross-symbol pool using normalized, dimensionless microstructure features.",
+                "Cross-symbol estimates are research fallbacks and require separate calibration before execution use.",
+                "Probabilities are empirical estimates, not guarantees; this engine is shadow-only.",
             ],
         }
 
@@ -361,6 +408,8 @@ class MomentumSurvivalEngine:
             "mode": "SHADOW_ONLY",
             "observations": self._observations,
             "labelled_examples": self._labelled,
+            "pooled_examples": len(self._pooled_samples),
+            "pooled_symbols": len({sample.get("symbol") for sample in self._pooled_samples}),
             "tracked_symbols": len(self._samples),
             "pending_symbols": len(self._pending),
             "rejected_observation_gaps": self._rejected_gaps,
