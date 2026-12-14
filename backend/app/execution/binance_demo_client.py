@@ -296,9 +296,20 @@ class BinanceDemoClient:
             {"symbol": symbol.upper()},
         )
 
-    async def get_book_ticker(self, symbol: str) -> dict:
+    async def get_book_ticker(self, symbol: str, *, timeout_seconds: float = 1.5) -> dict:
+        """Read the current best bid/ask with a caller-selectable bounded timeout.
+
+        The short default is retained for latency-sensitive execution preflight.
+        The manual panel's read-only contract preview may use a longer timeout
+        so a transient Demo REST delay does not incorrectly show the contract
+        as unavailable; it still fails closed when the quote cannot be fetched.
+        """
         sym = self._validate_symbol(symbol)
-        result = await self._public_get("/fapi/v1/ticker/bookTicker", {"symbol": sym}, timeout_seconds=1.5)
+        result = await self._public_get(
+            "/fapi/v1/ticker/bookTicker",
+            {"symbol": sym},
+            timeout_seconds=max(0.1, min(8.0, float(timeout_seconds))),
+        )
         if not isinstance(result, dict):
             raise BinanceDemoError("Binance Demo book-ticker response is invalid.")
         try:

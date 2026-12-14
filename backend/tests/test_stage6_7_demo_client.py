@@ -20,6 +20,24 @@ async def test_demo_book_ticker_validates_bid_ask_and_uses_demo_host(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_demo_book_ticker_accepts_bounded_manual_preview_timeout(monkeypatch):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def public_get(path, params=None, **kwargs):
+        calls.append((path, params, kwargs))
+        return {"symbol": "BTCUSDT", "bidPrice": "99999.9", "askPrice": "100000.1"}
+
+    monkeypatch.setattr(client, "_public_get", public_get)
+    await client.get_book_ticker("BTCUSDT", timeout_seconds=5.0)
+    assert calls == [(
+        "/fapi/v1/ticker/bookTicker",
+        {"symbol": "BTCUSDT"},
+        {"timeout_seconds": 5.0},
+    )]
+
+
+@pytest.mark.asyncio
 async def test_demo_market_order_requests_result_response(monkeypatch):
     client = BinanceDemoClient()
     calls = []
