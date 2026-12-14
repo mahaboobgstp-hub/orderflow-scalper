@@ -52,6 +52,11 @@ async def test_manual_and_automatic_clients_share_the_same_assessment_interface(
         await asyncio.wait_for(service._book_queue.join(), timeout=3)
         manual_result = await service.assess("BTCUSDT", "BUY")
         automatic_result = await service.assess("BTCUSDT", "BUY")
+        # The shared interface must return the same research assessment contract.
+        # Generation time and observed data age are expected to differ per request.
+        for result in (manual_result, automatic_result):
+            result.pop("generated_at_ms", None)
+            result.pop("age_ms", None)
         assert manual_result == automatic_result
         assert manual_result["engine"] == "momentum_survival"
         assert manual_result["mode"] == "SHADOW_ONLY"
