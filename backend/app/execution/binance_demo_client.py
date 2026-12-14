@@ -171,7 +171,8 @@ class BinanceDemoClient:
             try:
                 client = await self._get_http_client()
                 request_started = time.perf_counter()
-                response = await client.request(verb, url, headers=headers, timeout=request_timeout_seconds)
+                request_options = {"timeout": max(0.1, float(request_timeout_seconds))} if request_timeout_seconds is not None else {}
+                response = await client.request(verb, url, headers=headers, **request_options)
                 logger.info(
                     "BINANCE_DEMO_HTTP method=%s path=%s status=%s duration_ms=%.2f",
                     verb, path, response.status_code,
