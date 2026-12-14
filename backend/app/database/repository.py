@@ -282,7 +282,7 @@ class OrderFlowRepository:
     async def mark_interrupted_momentum_survival_samples(self) -> int:
         """Close PENDING origins after restart because their in-memory forward paths were lost."""
         try:
-            now_ms = int(time.time() * 1000)
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
             rows = await self.db.update(
                 "momentum_survival_samples",
                 {
