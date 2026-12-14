@@ -279,6 +279,24 @@ class OrderFlowRepository:
         except Exception:
             return False
 
+    async def mark_interrupted_momentum_survival_samples(self) -> int:
+        """Close PENDING origins after restart because their in-memory forward paths were lost."""
+        try:
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            rows = await self.db.update(
+                "momentum_survival_samples",
+                {
+                    "label_status": "INCOMPLETE_GAP",
+                    "labelled_at_ms": now_ms,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+                filters={"label_status": "eq.PENDING"},
+                returning=True,
+            )
+            return len(rows or [])
+        except Exception:
+            return -1
+
     async def load_momentum_survival_samples(self, symbol: str, limit: int = 500) -> list[dict[str, Any]] | None:
         """Load the newest completed, same-symbol examples for bounded model warm start."""
         try:

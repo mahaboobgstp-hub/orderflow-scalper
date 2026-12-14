@@ -41,6 +41,7 @@ from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
 from app.services.candidate_lifecycle import CandidateLifecycle, candidate_signal_expired, validate_candidate_freshness
 import logging
+import httpx
 from datetime import datetime, timezone
 import hashlib
 import math
@@ -419,12 +420,20 @@ async def lifespan(app: FastAPI):
         # remain conservative and Demo execution is independently fail-closed.
         logger.error("Persisted operator config unavailable; safe defaults retained: %s", type(exc).__name__)
     engine=UnifiedMarketDataEngine(); app.state.unified_market_data=engine
+    # Momentum Survival runs in its own Render private service. The trading API
+    # only proxies authenticated read-only assessments; it never runs research
+    # sampling, estimator work, or persistence in the order-routing process.
+    app.state.momentum_survival_worker_url = os.getenv("MOMENTUM_SURVIVAL_WORKER_URL", "").rstrip("/")
+    app.state.momentum_survival_worker_token = os.getenv("MOMENTUM_SURVIVAL_WORKER_TOKEN", "")
+    logger.info("MOMENTUM_SURVIVAL_REMOTE_WORKER_CONFIGURED=%s", bool(app.state.momentum_survival_worker_url and app.state.momentum_survival_worker_token))
     def publish_synced_demo_book(book):
         # Per-symbol feeder publishes only synchronized, fresh sequence books.
         symbol=book.get("symbol","BTCUSDT")
         engine.process("binance", {"topic":f"orderbook.{symbol}","type":"snapshot","data":{
             "s":symbol,"b":book.get("bids",[]),"a":book.get("asks",[]),"u":book.get("last_update_id")}})
-    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=lambda trade: engine.process('binance',trade),max_symbols=None); app.state.multi_symbol_feeder=feeder
+    def publish_demo_trade(trade):
+        engine.process('binance',trade)
+    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=publish_demo_trade,max_symbols=None); app.state.multi_symbol_feeder=feeder
     app.state.coin_scanner=CoinMarketScanner()
     app.state.opportunity_ranker=OpportunityRanker()
     app.state.imbalance_detector=OrderBookImbalanceDetector()
@@ -2213,6 +2222,81 @@ async def paper_history(limit:int=Query(default=100,ge=1,le=500)):
 @app.post("/api/paper/reset")
 async def paper_reset(request:PaperResetRequest):
     return app.state.paper_trading_engine.reset(request.initial_equity)
+
+# Standalone Momentum Survival API. Both manual and automatic clients use this
+# same read-only assessment contract; it never submits or authorizes an order.
+async def _momentum_worker_request(method: str, path: str, payload: dict[str, Any] | None = None):
+    base = getattr(app.state, "momentum_survival_worker_url", "")
+    token = getattr(app.state, "momentum_survival_worker_token", "")
+    if not base or not token:
+        return {
+            "engine": "momentum_survival",
+            "status": "WORKER_NOT_CONFIGURED",
+            "mode": "SHADOW_ONLY",
+            "execution_authorized": False,
+            "reason": "SEPARATE_RESEARCH_WORKER_NOT_CONFIGURED",
+        }
+    try:
+        timeout = httpx.Timeout(0.8, connect=0.4, read=0.8, write=0.4, pool=0.4)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.request(
+                method, base + path,
+                headers={"X-Momentum-Worker-Token": token},
+                json=payload,
+            )
+        if response.status_code != 200:
+            return {
+                "engine": "momentum_survival",
+                "status": "WORKER_UNAVAILABLE",
+                "mode": "SHADOW_ONLY",
+                "execution_authorized": False,
+                "http_status": response.status_code,
+            }
+        result = response.json()
+        if isinstance(result, dict):
+            result["mode"] = "SHADOW_ONLY"
+            result["execution_authorized"] = False
+            return result
+        return {"engine": "momentum_survival", "status": "INVALID_WORKER_RESPONSE",
+                "mode": "SHADOW_ONLY", "execution_authorized": False}
+    except Exception as exc:
+        # A research-worker outage is data for the caller, never a trading halt.
+        return {
+            "engine": "momentum_survival",
+            "status": "WORKER_UNAVAILABLE",
+            "mode": "SHADOW_ONLY",
+            "execution_authorized": False,
+            "reason": type(exc).__name__,
+        }
+
+
+@app.get("/api/momentum-survival/status")
+async def momentum_survival_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return await _momentum_worker_request("GET", "/api/momentum-survival/status")
+
+
+@app.post("/api/momentum-survival/assess")
+async def momentum_survival_assess(payload: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    symbol = str(payload.get("symbol") or "").upper()
+    side = str(payload.get("side") or "").upper()
+    if not symbol or not symbol.isalnum() or not symbol.endswith("USDT") or side not in {"BUY", "SELL"}:
+        raise HTTPException(status_code=422, detail="A valid USDT symbol and BUY/SELL side are required.")
+    tp, sl = payload.get("take_profit_pct"), payload.get("stop_loss_pct")
+    if (tp is None) != (sl is None):
+        raise HTTPException(status_code=422, detail="Take-profit and stop-loss percentages must be supplied together.")
+    worker_payload = {"symbol": symbol, "side": side}
+    if tp is not None:
+        worker_payload.update({
+            "take_profit_pct": tp, "stop_loss_pct": sl,
+            "fee_round_trip_pct": payload.get("fee_round_trip_pct"),
+            "slippage_round_trip_pct": payload.get("slippage_round_trip_pct"),
+            "funding_cost_pct": payload.get("funding_cost_pct"),
+        })
+    return await _momentum_worker_request(
+        "POST", "/api/momentum-survival/assess", worker_payload
+    )
 
 # Operator controls (API-only state; autonomous engine integration is not yet enabled)
 app.include_router(operator_control_router)

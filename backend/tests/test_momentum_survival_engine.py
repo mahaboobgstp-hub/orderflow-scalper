@@ -143,7 +143,13 @@ def test_durable_completed_samples_hydrate_same_symbol_estimator():
         "symbol": "SOLUSDT",
         "observed_at_ms": sample["timestamp_ms"],
         "feature_vector": features(),
-        "labels": {str(k): v for k, v in sample["labels"].items()},
+        "labels": {
+            **{str(k): v for k, v in sample["labels"].items()},
+            "forward_path": [
+                {"offset_ms": offset, "return_pct": ret}
+                for offset, ret in sample.get("forward_path", [])
+            ],
+        },
         "label_status": "COMPLETE",
     } for sample in source._samples["SOLUSDT"]]
     restored = MomentumSurvivalEngine(min_samples=10)
@@ -186,7 +192,14 @@ def test_cross_symbol_pool_hydrates_and_deduplicates_durable_rows():
             rows.append({
                 "id": sample["sample_id"], "symbol": symbol,
                 "observed_at_ms": sample["timestamp_ms"],
-                "feature_vector": features(), "labels": {str(k): v for k, v in sample["labels"].items()},
+                "feature_vector": features(),
+                "labels": {
+                    **{str(k): v for k, v in sample["labels"].items()},
+                    "forward_path": [
+                        {"offset_ms": offset, "return_pct": ret}
+                        for offset, ret in sample.get("forward_path", [])
+                    ],
+                },
                 "label_status": "COMPLETE",
             })
     restored = MomentumSurvivalEngine(min_samples=10)
@@ -196,3 +209,52 @@ def test_cross_symbol_pool_hydrates_and_deduplicates_durable_rows():
     result = restored.predict("ADAUSDT", "BUY", features())
     assert result["status"] == "RESEARCH_READY"
     assert result["sample_scope"] == "CROSS_SYMBOL_NEAREST_NEIGHBOURS"
+
+
+
+def test_barrier_assessment_reports_tp_before_sl_and_withholds_net_without_costs():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    feed(engine, count=220)
+    result = engine.barrier_assessment(
+        "SOLUSDT", "BUY", take_profit_pct=0.001, stop_loss_pct=0.001,
+        features=features(),
+    )
+    assert result["status"] == "RESEARCH_ESTIMATE"
+    assert result["mode"] == "SHADOW_ONLY"
+    assert result["execution_authorized"] is False
+    for prediction in result["barrier_predictions"].values():
+        assert prediction["status"] == "RESEARCH_ESTIMATE"
+        assert 0.0 <= prediction["tp_before_sl_probability"] <= 1.0
+        assert 0.0 <= prediction["stop_loss_probability"] <= 1.0
+        assert prediction["tp_before_sl_probability"] + prediction["stop_loss_probability"] + prediction["expiry_probability"] == pytest.approx(1.0)
+        assert prediction["expected_net_price_return_pct"] is None
+        assert prediction["cost_model_complete"] is False
+        assert prediction["path_resolution_ms"] == 5000
+
+
+def test_barrier_assessment_calculates_net_return_only_with_complete_cost_inputs():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    feed(engine, count=220)
+    gross = engine.barrier_assessment(
+        "SOLUSDT", "BUY", 0.001, 0.001, features(),
+    )["barrier_predictions"]["5"]["expected_gross_price_return_pct"]
+    result = engine.barrier_assessment(
+        "SOLUSDT", "BUY", 0.001, 0.001, features(),
+        fee_round_trip_pct=0.01,
+        slippage_round_trip_pct=0.02,
+        funding_cost_pct=0.03,
+    )
+    prediction = result["barrier_predictions"]["5"]
+    assert prediction["cost_model_complete"] is True
+    assert prediction["expected_net_price_return_pct"] == pytest.approx(gross - 0.06)
+
+
+def test_barrier_assessment_warms_up_when_durable_samples_have_no_forward_path():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    feed(engine, count=220)
+    for sample in engine._samples["SOLUSDT"]:
+        sample["forward_path"] = []
+    result = engine.barrier_assessment("SOLUSDT", "BUY", 0.2, 0.1, features())
+    assert result["status"] == "WARMING_UP"
+    assert all(item["status"] == "WARMING_UP"
+               for item in result["barrier_predictions"].values())

@@ -43,7 +43,7 @@ class MomentumSurvivalEngine:
     def __init__(self, min_samples: int = 30, max_samples_per_symbol: int = 3000,
                  max_pending_per_symbol: int = 256, max_observation_gap_ms: int = 8000):
         self.min_samples = max(10, min(500, int(min_samples)))
-        self.max_samples_per_symbol = max(100, min(20000, int(max_samples_per_symbol)))
+        self.max_samples_per_symbol = max(20, min(20000, int(max_samples_per_symbol)))
         self.max_pending_per_symbol = max(20, min(2000, int(max_pending_per_symbol)))
         self.max_observation_gap_ms = max(1000, min(30000, int(max_observation_gap_ms)))
         self._pending: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.max_pending_per_symbol))
@@ -194,10 +194,21 @@ class MomentumSurvivalEngine:
             if len(normalized_labels) != len(HORIZONS_SECONDS):
                 continue
             sample_id = str(row.get("id") or f"{symbol}:{row.get('observed_at_ms')}")
+            raw_path = labels.get("forward_path", [])
+            forward_path = []
+            if isinstance(raw_path, list):
+                for point in raw_path:
+                    if not isinstance(point, dict):
+                        continue
+                    offset = _finite(point.get("offset_ms"))
+                    ret = _finite(point.get("return_pct"))
+                    if offset is not None and ret is not None and offset > 0:
+                        forward_path.append((int(offset), float(ret)))
             sample = {
                 "features": self._normalize_features(features),
                 "timestamp_ms": int(row.get("observed_at_ms") or 0),
                 "labels": normalized_labels,
+                "forward_path": forward_path,
                 "sample_id": sample_id,
                 "symbol": symbol,
             }
@@ -258,6 +269,15 @@ class MomentumSurvivalEngine:
             candidate = origin.get("candidate")
             if (candidate and len(labels) == len(HORIZONS_SECONDS)
                     and not origin.get("sample_saved")):
+                forward_path = [
+                    {
+                        "offset_ms": point["timestamp_ms"] - origin["timestamp_ms"],
+                        "return_pct": (point["price"] - start) / start * 100.0,
+                    }
+                    for point in path if point["timestamp_ms"] > origin["timestamp_ms"]
+                ]
+                persisted_labels = {str(k): dict(v) for k, v in labels.items()}
+                persisted_labels["forward_path"] = forward_path
                 sample = {
                     "id": candidate["id"], "symbol": symbol,
                     "side": candidate["side"],
@@ -266,13 +286,16 @@ class MomentumSurvivalEngine:
                     "decision_snapshot": candidate["metadata"].get("decision_snapshot", {}),
                     "market_evidence": candidate["metadata"].get("market_evidence", {}),
                     "origin_price": start,
-                    "labels": {str(k): dict(v) for k, v in labels.items()},
+                    "labels": persisted_labels,
                     "label_status": "COMPLETE",
                     "labelled_at_ms": now,
                 }
                 sample_entry = {
                     "features": origin["features"], "timestamp_ms": origin["timestamp_ms"],
-                    "labels": dict(labels), "sample_id": candidate["id"], "symbol": symbol,
+                    "labels": dict(labels), "forward_path": [
+                        (point["offset_ms"], point["return_pct"]) for point in forward_path
+                    ],
+                    "sample_id": candidate["id"], "symbol": symbol,
                 }
                 sample_id = str(candidate["id"])
                 if sample_id not in self._sample_ids_by_symbol[symbol]:
@@ -380,6 +403,110 @@ class MomentumSurvivalEngine:
                 "Otherwise nearest neighbours are drawn from a cross-symbol pool using normalized, dimensionless microstructure features.",
                 "Cross-symbol estimates are research fallbacks and require separate calibration before execution use.",
                 "Probabilities are empirical estimates, not guarantees; this engine is shadow-only.",
+            ],
+        }
+
+    def barrier_assessment(
+        self, symbol: str, side: str, take_profit_pct: float, stop_loss_pct: float,
+        features: dict[str, Any] | None = None, horizons: tuple[int, ...] = HORIZONS_SECONDS,
+        fee_round_trip_pct: float | None = None, slippage_round_trip_pct: float | None = None,
+        funding_cost_pct: float | None = None,
+    ) -> dict[str, Any]:
+        """Estimate sampled-path TP/SL/expiry outcomes for caller-supplied barriers.
+
+        Path resolution is the research sampling interval (currently two seconds),
+        not exchange-tick resolution. Both barrier touches inside one interval
+        cannot be ordered and are intentionally not inferred.
+        """
+        symbol = str(symbol or "").strip().upper()
+        side = str(side or "").strip().upper()
+        tp = _finite(take_profit_pct)
+        sl = _finite(stop_loss_pct)
+        if side not in ("BUY", "SELL") or tp is None or sl is None or tp <= 0 or sl <= 0:
+            return {"status": "INVALID_BARRIERS", "execution_authorized": False}
+        if not self._features_complete(features):
+            return {"status": "INSUFFICIENT_FEATURES", "execution_authorized": False}
+        current = self._normalize_features(features)
+        same_symbol = [sample for sample in self._samples.get(symbol, ()) if sample.get("forward_path")]
+        pooled = [sample for sample in self._pooled_samples if sample.get("forward_path")]
+        source = same_symbol if len(same_symbol) >= self.min_samples else pooled
+        scope = "SAME_SYMBOL" if source is same_symbol else "CROSS_SYMBOL_NEAREST_NEIGHBOURS"
+        ranked = sorted(source, key=lambda sample: self._distance(current, sample["features"]))
+        neighbors = ranked[:min(50, max(self.min_samples, int(math.sqrt(len(ranked)) * 3)))]
+        path_steps = [
+            right[0] - left[0]
+            for sample in neighbors
+            for left, right in zip(sample["forward_path"], sample["forward_path"][1:])
+            if right[0] > left[0]
+        ]
+        path_resolution_ms = int(_quantile([float(step) for step in path_steps], 0.50) or 0)
+        result = {}
+        for horizon in horizons:
+            horizon_ms = int(horizon) * 1000
+            rows = []
+            for sample in neighbors:
+                path = [(offset, ret) for offset, ret in sample["forward_path"] if offset <= horizon_ms]
+                if not path:
+                    continue
+                outcome = "TIMEOUT"
+                realized = path[-1][1] if side == "BUY" else -path[-1][1]
+                for _, raw_return in path:
+                    directional_return = raw_return if side == "BUY" else -raw_return
+                    if directional_return >= tp:
+                        outcome, realized = "TAKE_PROFIT", tp
+                        break
+                    if directional_return <= -sl:
+                        outcome, realized = "STOP_LOSS", -sl
+                        break
+                distance = self._distance(current, sample["features"])
+                weight = 1.0 / max(0.05, distance)
+                rows.append((weight, outcome, realized))
+            total_weight = sum(row[0] for row in rows)
+            if len(rows) < self.min_samples or total_weight <= 0:
+                result[str(horizon)] = {
+                    "status": "WARMING_UP", "comparable_samples": len(rows),
+                    "sample_scope": scope, "tp_before_sl_probability": None,
+                }
+                continue
+            tp_weight = sum(w for w, outcome, _ in rows if outcome == "TAKE_PROFIT")
+            sl_weight = sum(w for w, outcome, _ in rows if outcome == "STOP_LOSS")
+            timeout_weight = sum(w for w, outcome, _ in rows if outcome == "TIMEOUT")
+            gross = sum(w * realized for w, _, realized in rows) / total_weight
+            costs = [fee_round_trip_pct, slippage_round_trip_pct, funding_cost_pct]
+            known_costs = [_finite(item) for item in costs]
+            net = None
+            if all(item is not None and item >= 0 for item in known_costs):
+                net = gross - sum(known_costs)
+            result[str(horizon)] = {
+                "status": "RESEARCH_ESTIMATE",
+                "tp_before_sl_probability": round(tp_weight / total_weight, 4),
+                "conditional_tp_before_sl_probability": round(
+                    tp_weight / (tp_weight + sl_weight), 4
+                ) if tp_weight + sl_weight > 0 else None,
+                "stop_loss_probability": round(sl_weight / total_weight, 4),
+                "expiry_probability": round(timeout_weight / total_weight, 4),
+                "expected_gross_price_return_pct": round(gross, 6),
+                "expected_net_price_return_pct": round(net, 6) if net is not None else None,
+                "cost_model_complete": net is not None,
+                "comparable_samples": len(rows),
+                "sample_scope": scope,
+                "path_resolution_ms": path_resolution_ms,
+            }
+        return {
+            "engine": "momentum_survival",
+            "status": "RESEARCH_ESTIMATE" if result and all(
+                item.get("status") == "RESEARCH_ESTIMATE" for item in result.values()
+            ) else "WARMING_UP",
+            "symbol": symbol, "side": side,
+            "take_profit_pct": tp, "stop_loss_pct": sl,
+            "horizons_seconds": list(horizons),
+            "barrier_predictions": result,
+            "mode": "SHADOW_ONLY", "execution_authorized": False,
+            "diagnostics": [
+                "Barrier outcomes use the stored two-second sampled mid-price path; intrainterval touches may be missed.",
+                "Expiry outcomes use the last sampled mark at or before the horizon.",
+                "Net return is withheld unless round-trip fee, slippage, and funding costs are all supplied.",
+                "These are empirical research estimates, not calibrated probabilities or execution permission.",
             ],
         }
 

@@ -77,6 +77,9 @@ export default function App() {
   const [manualContractRules, setManualContractRules] = useState(null);
   const [manualContractLoading, setManualContractLoading] = useState(false);
   const [manualContractError, setManualContractError] = useState("");
+  const [momentumAssessment, setMomentumAssessment] = useState(null);
+  const [momentumAssessmentBusy, setMomentumAssessmentBusy] = useState(false);
+  const [momentumAssessmentError, setMomentumAssessmentError] = useState("");
   const manualContractRequestId = useRef(0);
   const [refreshingEvidence, setRefreshingEvidence] = useState(false);
   const [evidenceLastUpdated, setEvidenceLastUpdated] = useState(null);
@@ -304,6 +307,31 @@ export default function App() {
     } finally { setManualDemoBusy(false); }
   }
 
+  async function assessManualMomentum() {
+    setMomentumAssessmentBusy(true);
+    setMomentumAssessmentError("");
+    setMomentumAssessment(null);
+    try {
+      const result = await api("/api/momentum-survival/assess", {
+        method: "POST",
+        body: JSON.stringify({
+          symbol: String(manualDemo.symbol || "").trim().toUpperCase(),
+          side: String(manualDemo.side || "").toUpperCase(),
+          take_profit_pct: Number(manualDemo.take_profit_pct),
+          stop_loss_pct: Number(manualDemo.stop_loss_pct)
+        })
+      });
+      setMomentumAssessment(result);
+      if (result?.status === "WORKER_NOT_CONFIGURED" || result?.status === "WORKER_UNAVAILABLE") {
+        setMomentumAssessmentError(result.reason || "Separate Momentum Survival worker is not currently available.");
+      }
+    } catch (error) {
+      setMomentumAssessmentError(error?.message || "Momentum Survival assessment request failed.");
+    } finally {
+      setMomentumAssessmentBusy(false);
+    }
+  }
+
   async function resetEmergencyRiskHalt() {
     setBusy(true); setNotice("");
     try {
@@ -395,8 +423,8 @@ export default function App() {
         <p className="subtle">This independent test path bypasses the scanner and nine-layer signal engine. It requires authenticated operator access, verified PostgreSQL risk storage, Binance account checks, exchange filters, per-trade risk sizing, no active one-way position on the same symbol, and independently verified stop-loss / take-profit Algo orders. It is independent of the autonomous persistent kill switch.</p>
         <div className="notice info">Binance Demo balance: Wallet {demoAccount?.account?.total_wallet_balance != null ? Number(demoAccount.account.total_wallet_balance).toFixed(2) + " USDT" : "unavailable"} · Available {demoAccount?.account?.available_balance != null ? Number(demoAccount.account.available_balance).toFixed(2) + " USDT" : "unavailable"}. Amount is your margin budget; leverage determines approximate position notional. The server checks current available balance and may reduce size through the risk engine.</div>
         <div className="settings-grid">
-          <label>Binance Futures symbol<input value={manualDemo.symbol} onChange={e=>setManualDemo(p=>({...p,symbol:e.target.value.toUpperCase()}))} placeholder="ETHUSDT"/></label>
-          <label>Direction<select value={manualDemo.side} onChange={e=>setManualDemo(p=>({...p,side:e.target.value}))}><option value="BUY">LONG / BUY</option><option value="SELL">SHORT / SELL</option></select></label>
+          <label>Binance Futures symbol<input value={manualDemo.symbol} onChange={e=>{setManualDemo(p=>({...p,symbol:e.target.value.toUpperCase()}));setMomentumAssessment(null);setMomentumAssessmentError("");}} placeholder="ETHUSDT"/></label>
+          <label>Direction<select value={manualDemo.side} onChange={e=>{setManualDemo(p=>({...p,side:e.target.value}));setMomentumAssessment(null);setMomentumAssessmentError("");}}><option value="BUY">LONG / BUY</option><option value="SELL">SHORT / SELL</option></select></label>
           <label>Amount to spend (USDT margin)<input type="number" min="0.01" step="0.01" value={manualDemo.amount_usdt} onChange={e=>setManualDemo(p=>({...p,amount_usdt:e.target.value}))} placeholder="e.g. 10.00"/></label>
           <label>Entry type<input value="MARKET" readOnly/></label>
           <label>Stop-loss (%)<input type="number" min="0.01" max="50" step="0.01" value={manualDemo.stop_loss_pct} onChange={e=>setManualDemo(p=>({...p,stop_loss_pct:e.target.value}))} placeholder="e.g. 1.00"/></label>
@@ -422,6 +450,15 @@ export default function App() {
             {manualContractRules.valid&&<p className="positive">Public contract filters currently satisfied. Manual execution still rechecks fresh quote, account, leverage tier, risk and Binance protections.</p>}
             {manualContractError&&<p className="negative">Latest refresh failed: {manualContractError}. Displayed details are retained for reference only.</p>}
           </>}
+        </div>
+        <div className="notice info">
+          <b>Momentum Survival research assessment</b>
+          <p className="subtle">Separate research worker · advisory only · does not submit, authorize, block, or modify this manual order.</p>
+          <button className="btn secondary" onClick={assessManualMomentum} disabled={momentumAssessmentBusy||!connected||controlAuthStatus!=="VALID"||!manualDemo.symbol}>
+            {momentumAssessmentBusy?"Checking momentum survival…":"Assess "+String(manualDemo.symbol||"symbol").toUpperCase()+" "+manualDemo.side}
+          </button>
+          {momentumAssessmentError&&<p className="negative">{momentumAssessmentError}</p>}
+          {momentumAssessment&&<pre className="diagnostic">{JSON.stringify(momentumAssessment,null,2)}</pre>}
         </div>
         <label className="toggle-row"><span>I confirm this order is for Binance Futures Demo only. It may open a real Demo position.</span><input type="checkbox" checked={manualDemo.confirm_demo_only} onChange={e=>setManualDemo(p=>({...p,confirm_demo_only:e.target.checked}))}/></label>
         <div className="notice warning">MARKET entry is enabled for the protection test. LIMIT entry is intentionally not offered yet because its partial-fill, expiry and cancellation lifecycle needs a separate protected implementation. Requested USDT margin budget is converted to notional using leverage; the server risk engine may reduce the resulting quantity. SL/TP trigger prices are calculated server-side from the fresh executable Demo quote using your percentages.</div>
