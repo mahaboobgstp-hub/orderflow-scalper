@@ -262,12 +262,15 @@ class BinanceDemoClient:
         now = time.monotonic()
         cached = self._exchange_info_cache
         if cached is not None and now - self._exchange_info_cached_at < self._exchange_info_cache_ttl_seconds:
+            logger.debug("BINANCE_DEMO_EXCHANGE_INFO_CACHE_HIT age_ms=%.2f", (now - self._exchange_info_cached_at) * 1000)
             return cached
         async with self._exchange_info_lock:
             now = time.monotonic()
             cached = self._exchange_info_cache
             if cached is not None and now - self._exchange_info_cached_at < self._exchange_info_cache_ttl_seconds:
+                logger.debug("BINANCE_DEMO_EXCHANGE_INFO_CACHE_HIT_AFTER_LOCK age_ms=%.2f", (now - self._exchange_info_cached_at) * 1000)
                 return cached
+            logger.info("BINANCE_DEMO_EXCHANGE_INFO_CACHE_REFRESH_STARTED")
             payload = await self._public_get("/fapi/v1/exchangeInfo", timeout_seconds=5.0)
             if not isinstance(payload, dict) or not isinstance(payload.get("symbols"), list):
                 raise BinanceDemoError("Binance Demo exchange-info response is invalid.")
