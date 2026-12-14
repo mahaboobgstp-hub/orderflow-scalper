@@ -22,21 +22,21 @@ class StandaloneMomentumSurvivalService:
         repository=None,
         max_symbols: int = 800,
         max_event_age_ms: int = 5000,
-        min_symbol_interval_ms: int = 1000,
+        min_symbol_interval_ms: int = 2000,
         persistence_queue_capacity: int = 256,
         max_trade_events_per_symbol: int = 300,
     ):
         self.repository = repository
         self.max_symbols = max(1, min(1000, int(max_symbols)))
         self.max_event_age_ms = max(1000, min(30000, int(max_event_age_ms)))
-        self.min_symbol_interval_ms = max(500, min(10000, int(min_symbol_interval_ms)))
+        self.min_symbol_interval_ms = max(1000, min(10000, int(min_symbol_interval_ms)))
         self.max_trade_events_per_symbol = max(50, min(1000, int(max_trade_events_per_symbol)))
 
-        # 80 observations at a 1-second research cadence cover the full 60-second
-        # forward horizon plus tolerance without retaining unbounded tick history.
+        # 40 observations at a 2-second cadence cover the full 60-second forward
+        # horizon plus tolerance while bounding per-symbol estimator memory.
         self.engine = MomentumSurvivalEngine(
-            max_samples_per_symbol=200,
-            max_pending_per_symbol=80,
+            max_samples_per_symbol=50,
+            max_pending_per_symbol=40,
             max_observation_gap_ms=8000,
         )
 
