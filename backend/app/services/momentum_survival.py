@@ -43,7 +43,7 @@ class MomentumSurvivalEngine:
     def __init__(self, min_samples: int = 30, max_samples_per_symbol: int = 3000,
                  max_pending_per_symbol: int = 256, max_observation_gap_ms: int = 8000):
         self.min_samples = max(10, min(500, int(min_samples)))
-        self.max_samples_per_symbol = max(100, min(20000, int(max_samples_per_symbol)))
+        self.max_samples_per_symbol = max(20, min(20000, int(max_samples_per_symbol)))
         self.max_pending_per_symbol = max(20, min(2000, int(max_pending_per_symbol)))
         self.max_observation_gap_ms = max(1000, min(30000, int(max_observation_gap_ms)))
         self._pending: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.max_pending_per_symbol))
