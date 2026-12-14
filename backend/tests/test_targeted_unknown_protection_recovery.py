@@ -10,6 +10,7 @@ class FakeLedger:
             "symbol": "GOATUSDT",
             "status": "OPEN",
             "filled_quantity": 100000,
+            "remaining_quantity": 100000,
         }]
         self.order = {
             "protection_id": "demo-key:TAKE_PROFIT",
@@ -36,12 +37,16 @@ class FakeLedger:
 
 
 class FakeClient:
-    def __init__(self, result=None, error=None):
+    def __init__(self, result=None, error=None, position_amount=100000):
         self.result = result or {"status": "NEW"}
         self.error = error
+        self.position_amount = position_amount
         self.place_calls = 0
         self.cancel_calls = 0
         self.verify_calls = []
+
+    async def get_position_risk(self, *, symbol):
+        return [{"symbol": symbol, "positionAmt": str(self.position_amount)}]
 
     async def verify_protective_algo_order(self, **kwargs):
         self.verify_calls.append(kwargs)
@@ -99,3 +104,26 @@ async def test_confirmed_protection_is_not_reprocessed():
     assert result["checked"] == 0
     assert result["confirmed"] == 0
     assert client.verify_calls == []
+
+
+@pytest.mark.asyncio
+async def test_flat_position_uses_exit_reconciliation_instead_of_marking_tp_active():
+    ledger = FakeLedger()
+    ledger.rows[0]["remaining_quantity"] = 0
+    client = FakeClient(position_amount=0)
+    service = DemoOrderService(client=client, risk_ledger=ledger)
+    calls = []
+
+    async def reconcile_exit(event):
+        calls.append(event)
+        return {"status": "CLOSED"}
+
+    service.process_exit_trade_event = reconcile_exit
+
+    result = await service.reconcile_unknown_protections()
+
+    assert result["status"] == "COMPLETE"
+    assert result["flat_reconciled_reservations"] == 1
+    assert result["confirmed"] == 0
+    assert client.verify_calls == []
+    assert calls[0]["o"]["s"] == "GOATUSDT"
