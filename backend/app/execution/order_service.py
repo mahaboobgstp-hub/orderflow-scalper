@@ -661,57 +661,105 @@ class DemoOrderService:
         return self._risk_action("protection_status", idempotency_key)
 
     async def reconcile_unknown_protections(self) -> dict:
-        """Verify existing Demo Algo protections; never place/cancel or clear a halt."""
-        rows = self.risk_ledger.get_open_positions()
+        """Verify existing Demo protections only after the exchange position matches the ledger.
+
+        A flat position is routed through the existing strict external-close
+        reconciliation; it is never treated as an active position merely because
+        its reservation row still says OPEN. This worker never opens or cancels
+        orders and never clears a kill switch.
+        """
+        rows = [
+            row for row in self.risk_ledger.get_open_positions()
+            if str(row.get("status") or "").upper() == "OPEN"
+            and self._decimal(row.get("filled_quantity", 0), "filled quantity") > 0
+        ]
+        by_symbol = {}
+        for row in rows:
+            by_symbol.setdefault(str(row.get("symbol") or "").upper(), []).append(row)
+
         checked = 0
         confirmed = 0
         unresolved = []
-        for row in rows:
-            if str(row.get("status") or "").upper() != "OPEN":
+        flat_reconciled = 0
+        for symbol, symbol_rows in by_symbol.items():
+            sides = {str(row.get("side") or "").upper() for row in symbol_rows}
+            if len(sides) != 1 or not sides.issubset({"BUY", "SELL"}):
+                unresolved.append({"symbol": symbol, "reason": "DURABLE_POSITION_DIRECTION_AMBIGUOUS"})
                 continue
-            key = str(row.get("idempotency_key") or "")
-            symbol = str(row.get("symbol") or "").upper()
-            if not key or not symbol:
-                unresolved.append({"symbol": symbol or "UNKNOWN", "reason": "RESERVATION_IDENTITY_MISSING"})
+            sign = Decimal("1") if next(iter(sides)) == "BUY" else Decimal("-1")
+            expected = sum((
+                self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)), "remaining quantity") * sign
+                for row in symbol_rows
+            ), Decimal("0"))
+            try:
+                actual = self._decimal(await self._symbol_position_amount_or_flat(symbol), "Binance net position amount")
+            except Exception as exc:
+                unresolved.append({"symbol": symbol, "reason": f"BINANCE_POSITION_READ_FAILED:{type(exc).__name__}"})
                 continue
-            coverage = self.risk_ledger.protection_status(key)
-            for item in coverage.get("orders", []):
-                if str(item.get("status") or "").upper() != "UNKNOWN":
-                    continue
-                checked += 1
-                exchange_id = str(item.get("exchange_order_id") or "").strip()
-                client_id = str(item.get("client_order_id") or "").strip()
-                if not exchange_id or not client_id:
-                    unresolved.append({"symbol": symbol, "role": item.get("role"), "reason": "EXCHANGE_OR_CLIENT_ORDER_ID_MISSING"})
-                    continue
-                expected_type = "STOP_MARKET" if str(item.get("role")).upper() == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+            tolerance = max(Decimal("1e-10"), abs(expected) * Decimal("1e-8"))
+            if abs(actual - expected) > tolerance:
+                unresolved.append({"symbol": symbol, "reason": "BINANCE_POSITION_DOES_NOT_MATCH_DURABLE_REMAINING_QUANTITY"})
+                continue
+            if abs(actual) <= tolerance and abs(expected) <= tolerance:
                 try:
-                    verified = await self.client.verify_protective_algo_order(
-                        symbol=symbol, algo_id=exchange_id, client_algo_id=client_id,
-                        expected_side=str(item.get("side") or ""),
-                        expected_type=expected_type,
-                        expected_trigger=float(item.get("trigger_price")),
-                    )
-                    self.reconcile_protection(
-                        item["protection_id"],
-                        reconciliation_id=f"TARGETED-UNKNOWN-PROTECTION:{item['protection_id']}:{verified['status']}:{exchange_id}",
-                        client_order_id=client_id,
-                        exchange_status=str(verified["status"]),
-                        exchange_order_id=exchange_id,
-                    )
-                    confirmed += 1
-                except Exception as exc:
-                    unresolved.append({
-                        "symbol": symbol, "role": str(item.get("role") or ""),
-                        "reason": f"BINANCE_PROTECTION_VERIFICATION_FAILED:{type(exc).__name__}",
+                    result = await self.process_exit_trade_event({
+                        "e": "ORDER_TRADE_UPDATE",
+                        "o": {"s": symbol, "i": "TARGETED-FLAT-POSITION-RECOVERY"},
                     })
-                    logger.warning(
-                        "DEMO_UNKNOWN_PROTECTION_REMAINS_UNRESOLVED symbol=%s role=%s error=%s",
-                        symbol, item.get("role"), type(exc).__name__,
-                    )
+                    if str(result.get("status") or "").upper() == "CLOSED":
+                        flat_reconciled += len(symbol_rows)
+                    else:
+                        unresolved.append({"symbol": symbol, "reason": f"FLAT_POSITION_RECONCILIATION:{result.get('status') or 'INCOMPLETE'}"})
+                except Exception as exc:
+                    unresolved.append({"symbol": symbol, "reason": f"FLAT_POSITION_RECONCILIATION_FAILED:{type(exc).__name__}"})
+                continue
+
+            for row in symbol_rows:
+                key = str(row.get("idempotency_key") or "")
+                if not key:
+                    unresolved.append({"symbol": symbol, "reason": "RESERVATION_IDENTITY_MISSING"})
+                    continue
+                coverage = self.risk_ledger.protection_status(key)
+                for item in coverage.get("orders", []):
+                    if str(item.get("status") or "").upper() != "UNKNOWN":
+                        continue
+                    checked += 1
+                    exchange_id = str(item.get("exchange_order_id") or "").strip()
+                    client_id = str(item.get("client_order_id") or "").strip()
+                    if not exchange_id or not client_id:
+                        unresolved.append({"symbol": symbol, "role": item.get("role"), "reason": "EXCHANGE_OR_CLIENT_ORDER_ID_MISSING"})
+                        continue
+                    expected_type = "STOP_MARKET" if str(item.get("role")).upper() == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+                    try:
+                        verified = await self.client.verify_protective_algo_order(
+                            symbol=symbol, algo_id=exchange_id, client_algo_id=client_id,
+                            expected_side=str(item.get("side") or ""),
+                            expected_type=expected_type,
+                            expected_trigger=float(item.get("trigger_price")),
+                        )
+                        self.reconcile_protection(
+                            item["protection_id"],
+                            reconciliation_id=f"TARGETED-UNKNOWN-PROTECTION:{item['protection_id']}:{verified['status']}:{exchange_id}",
+                            client_order_id=client_id,
+                            exchange_status=str(verified["status"]),
+                            exchange_order_id=exchange_id,
+                        )
+                        confirmed += 1
+                    except Exception as exc:
+                        unresolved.append({
+                            "symbol": symbol, "role": str(item.get("role") or ""),
+                            "reason": f"BINANCE_PROTECTION_VERIFICATION_FAILED:{type(exc).__name__}",
+                        })
+                        detail = " ".join(str(exc).split())[:180]
+                        logger.warning(
+                            "DEMO_UNKNOWN_PROTECTION_REMAINS_UNRESOLVED symbol=%s role=%s error=%s detail=%s",
+                            symbol, item.get("role"), type(exc).__name__, detail,
+                        )
         result = {
             "status": "COMPLETE" if not unresolved else "INCOMPLETE",
-            "checked": checked, "confirmed": confirmed, "unresolved": unresolved,
+            "checked": checked, "confirmed": confirmed,
+            "flat_reconciled_reservations": flat_reconciled,
+            "unresolved": unresolved,
             "orders_placed": 0, "orders_cancelled": 0, "kill_switch_cleared": False,
         }
         logger.info("DEMO_TARGETED_PROTECTION_RECOVERY result=%s", result)
