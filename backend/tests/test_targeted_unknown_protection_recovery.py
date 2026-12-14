@@ -8,6 +8,7 @@ class FakeLedger:
         self.rows = [{
             "idempotency_key": "demo-key",
             "symbol": "GOATUSDT",
+            "side": "SELL",
             "status": "OPEN",
             "filled_quantity": 100000,
             "remaining_quantity": 100000,
@@ -37,7 +38,7 @@ class FakeLedger:
 
 
 class FakeClient:
-    def __init__(self, result=None, error=None, position_amount=100000):
+    def __init__(self, result=None, error=None, position_amount=-100000):
         self.result = result or {"status": "NEW"}
         self.error = error
         self.position_amount = position_amount
