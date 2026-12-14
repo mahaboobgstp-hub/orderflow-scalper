@@ -50,3 +50,35 @@ async def test_concurrent_exchange_info_reads_share_one_request():
 
     assert calls == 1
     assert all(result is payload for result in results)
+
+
+@pytest.mark.asyncio
+async def test_exchange_info_cache_is_kept_warm_for_fifteen_minutes():
+    client = BinanceDemoClient()
+    assert client._exchange_info_cache_ttl_seconds == 900.0
+
+
+@pytest.mark.asyncio
+async def test_preflight_warmup_primes_metadata_and_server_clock_concurrently():
+    client = BinanceDemoClient()
+    started = set()
+    both_started = asyncio.Event()
+
+    async def warm_metadata():
+        started.add("metadata")
+        if len(started) == 2:
+            both_started.set()
+        await asyncio.wait_for(both_started.wait(), timeout=0.5)
+        return {"symbols": []}
+
+    async def warm_clock(*, timeout_seconds):
+        started.add("clock")
+        if len(started) == 2:
+            both_started.set()
+        await asyncio.wait_for(both_started.wait(), timeout=0.5)
+        return 0
+
+    client.get_exchange_info = warm_metadata
+    client._sync_server_time = warm_clock
+    await client.warm_preflight()
+    assert started == {"metadata", "clock"}
