@@ -44,6 +44,7 @@ class StandaloneMomentumSurvivalService:
         # than appending another event; queue size can never exceed max_symbols.
         self._book_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=self.max_symbols)
         self._pending_books: dict[str, dict[str, Any]] = {}
+        self._known_symbols: set[str] = set()
         self._queued_symbols: set[str] = set()
         self._prices: dict[str, deque] = defaultdict(lambda: deque(maxlen=80))
         self._trades: dict[str, deque] = defaultdict(
@@ -88,9 +89,12 @@ class StandaloneMomentumSurvivalService:
             return None
 
     def _symbol_admitted(self, symbol: str) -> bool:
-        return symbol in self._latest_event_ms or symbol in self._pending_books or (
-            len(self._latest_event_ms) + len(self._pending_books) < self.max_symbols
-        )
+        if symbol in self._known_symbols:
+            return True
+        if len(self._known_symbols) >= self.max_symbols:
+            return False
+        self._known_symbols.add(symbol)
+        return True
 
     def ingest_book(self, book: dict[str, Any]) -> bool:
         """O(1), non-blocking callback: validate, coalesce, enqueue one symbol token."""
