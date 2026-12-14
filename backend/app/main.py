@@ -85,12 +85,22 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             quote = await client.get_book_ticker(symbol)
             return quote, int(time.time() * 1000)
 
-        timeout_seconds = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
+        configured_timeout_seconds = max(1.0, min(15.0, float(config.get("demo_preflight_timeout_seconds", 8.0))))
+        # The original five-second signal TTL includes every required Stage 4
+        # validation read. Never let a generous network timeout outlive it.
+        signal_expires_at_ms = candidate.get("expires_at_ms")
+        try:
+            signal_remaining_seconds = (int(signal_expires_at_ms) - int(time.time() * 1000)) / 1000.0
+        except (TypeError, ValueError, OverflowError):
+            return lifecycle.reject("CANDIDATE_EXPIRY_TIMESTAMP_INVALID")
+        if signal_remaining_seconds <= 0:
+            return lifecycle.reject("SIGNAL_EXPIRED_BEFORE_PREFLIGHT")
+        timeout_seconds = min(configured_timeout_seconds, 2.5, signal_remaining_seconds)
         (book, quote_observed_at_ms), filters, account = await asyncio.wait_for(
             asyncio.gather(
                 fetch_quote_with_observed_at(),
                 app.state.demo_order_service.get_symbol_filters(symbol),
-                client.get_account(),
+                client.get_account(preflight=True),
             ),
             timeout=timeout_seconds,
         )
@@ -423,6 +433,14 @@ async def lifespan(app: FastAPI):
     # Startup reads the durable reservation ledger but does not run the retired
     # account-wide recovery/reconciliation operation or set a global startup halt.
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    async def warm_binance_demo_preflight():
+        try:
+            await app.state.demo_order_service.client.warm_preflight()
+        except Exception as exc:
+            # Warmup is an optimisation only. A cold cache still performs the
+            # same authoritative checks and remains fail-closed at execution.
+            logger.warning("BINANCE_DEMO_PREFLIGHT_WARMUP_FAILED error=%s", type(exc).__name__)
+    app.state.binance_demo_preflight_warm_task=asyncio.create_task(warm_binance_demo_preflight())
     try:
         active_rows=app.state.demo_risk_ledger.get_open_positions()
         unprotected=[]
