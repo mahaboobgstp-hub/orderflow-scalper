@@ -46,7 +46,7 @@ No manual or automatic order is blocked or authorized by this build. The API is 
 
 ## Deployment configuration
 
-The private worker needs the existing backend database environment configuration plus a strong `MOMENTUM_SURVIVAL_WORKER_TOKEN`. The trading API needs the private worker's internal URL as `MOMENTUM_SURVIVAL_WORKER_URL` and the same token as `MOMENTUM_SURVIVAL_WORKER_TOKEN`. Do not expose the worker publicly. The worker service must be provisioned separately; do not colocate it with the order-routing API.
+The private worker needs the existing backend database environment configuration plus a strong `MOMENTUM_SURVIVAL_WORKER_TOKEN`. The trading API needs the private worker's internal URL as `MOMENTUM_SURVIVAL_WORKER_URL` and the same token as `MOMENTUM_SURVIVAL_WORKER_TOKEN`. Do not expose the worker publicly. The worker service must be provisioned separately; do not colocate it with the order-routing API. Use the existing Dockerfile with the private service's Docker command set to `uvicorn app.momentum_survival_worker:app --host 0.0.0.0 --port ${PORT} --proxy-headers`; its `/health` route is compatible with the image health check.
 
 ## Certification gates
 
