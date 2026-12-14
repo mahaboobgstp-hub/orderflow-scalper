@@ -142,7 +142,7 @@ def test_demo_risk_reset_refuses_when_reservations_exist(monkeypatch, tmp_path):
 async def test_demo_client_lookup_cancel_and_position_reconciliation(monkeypatch):
     client = BinanceDemoClient()
     calls = []
-    async def fake_signed(method, path, params):
+    async def fake_signed(method, path, params, **kwargs):
         calls.append((method, path, params))
         if path.endswith("/openOrders") or path.endswith("/openAlgoOrders") or path.endswith("/positionRisk"):
             return []
