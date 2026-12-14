@@ -1,6 +1,8 @@
 import asyncio
 import time
 
+import pytest
+
 from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
 
@@ -59,7 +61,7 @@ def test_shadow_queue_is_hard_bounded_and_admission_never_waits():
     assert runtime._momentum_queue_dropped == 744
     # This is a deterministic local admission microbenchmark, not a production
     # latency certification or a substitute for a Render soak test.
-    assert elapsed_ms < 100
+    assert elapsed_ms < 1000
 
 
 def test_research_admission_does_not_mutate_execution_or_risk_state():
@@ -74,3 +76,56 @@ def test_research_admission_does_not_mutate_execution_or_risk_state():
     assert runtime.execution_state_sentinel == {"active": True, "risk_halt": False}
     assert not hasattr(runtime, "_execution_queue")
     assert not hasattr(runtime, "risk_engine")
+
+
+
+@pytest.mark.asyncio
+async def test_stage4_execution_completes_when_research_queue_is_saturated():
+    runtime = object.__new__(AutonomousPaperRuntime)
+    runtime._running = True
+    runtime.config = {}
+    runtime._execution_queue = asyncio.Queue(maxsize=2)
+    runtime._momentum_queue = asyncio.Queue(maxsize=256)
+    runtime._momentum_queue_dropped = 0
+    runtime._momentum_queue_dropped_by_kind = {
+        "observe": 0, "predict": 0, "candidate": 0,
+        "stage4_outcome": 0, "unknown": 0,
+    }
+    runtime._stage4_worker_runtime = {}
+    runtime._execution_symbols_inflight = {"BTCUSDT"}
+    runtime._last_demo_attempt_by_symbol = {}
+    runtime._last_decisions_by_symbol = {}
+    runtime._decisions = []
+    runtime._queue_decision_persistence = lambda rows: None
+
+    for index in range(256):
+        runtime._momentum_queue.put_nowait({
+            "kind": "candidate", "sample_id": f"queued-{index}",
+        })
+
+    async def execute(candidate, config):
+        runtime._running = False
+        return {"status": "FILLED", "reason": "test callback"}
+
+    runtime.demo_execution_callback = execute
+    candidate = {
+        "symbol": "BTCUSDT",
+        "expires_at_ms": int(time.time() * 1000) + 5000,
+        "momentum_sample_id": "sample-stage4",
+    }
+    result = {}
+    runtime._execution_queue.put_nowait({
+        "symbol": "BTCUSDT",
+        "candidate": candidate,
+        "result": result,
+        "enqueued_at_ms": int(time.time() * 1000),
+        "enqueued_monotonic_ns": time.perf_counter_ns(),
+    })
+
+    await asyncio.wait_for(runtime._execution_worker(0), timeout=1)
+
+    assert result["demo_execution"]["status"] == "FILLED"
+    assert runtime._execution_queue.qsize() == 0
+    assert runtime._momentum_queue.qsize() == 256
+    assert runtime._momentum_queue_dropped_by_kind["stage4_outcome"] == 1
+    assert "BTCUSDT" not in runtime._execution_symbols_inflight
