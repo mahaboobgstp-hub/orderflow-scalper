@@ -12,6 +12,8 @@ on:
 permissions:
   contents: read
 
+# Compilation and the full backend suite belong to Backend infrastructure checks.
+# This workflow keeps only the independent dependency-consistency check.
 concurrency:
   group: backend-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
