@@ -40,9 +40,11 @@ this does not mean the model is calibrated or approved for execution.
 
 The proposed Supabase migration creates a backend-only, RLS-enabled sample table.
 Each directional opportunity writes one compact origin record; it does not persist
-every book tick or every Stage 3 HOLD. A completed sample is updated once after the
-60-second observation window. Feed gaps are explicitly stored as incomplete and
-are never admitted to model training. The repository loads up to 500 completed
+every book tick or every Stage 3 HOLD. The record captures the nine-layer decision,
+feature vector, common-batch market provenance and eventual Stage 4 disposition
+(qualified, rejected, expired, executed, or another reported status). A completed
+sample is updated once after the 60-second observation window. Feed gaps are
+explicitly stored as incomplete and are never admitted to model training. The repository loads up to 500 completed
 same-symbol examples to warm the estimator after a restart.
 
 ## Important limitations
