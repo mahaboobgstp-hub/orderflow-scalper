@@ -108,32 +108,38 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             return lifecycle.reject("BINANCE_DEMO_AVAILABLE_BALANCE_UNAVAILABLE")
 
         lifecycle.transition("REVALIDATING")
+        validation_started_at_ms = int(time.time() * 1000)
         market_book = app.state.unified_market_data.get_book("binance", symbol)
         max_drift = max(0.1, min(5.0, float(config.get("candidate_max_price_drift_pct", 1.0))))
         freshness = validate_candidate_freshness(
             candidate,
             {**book, "observed_at_ms": quote_observed_at_ms},
             market_book,
-            now_ms=quote_observed_at_ms,
+            now_ms=validation_started_at_ms,
             max_price_drift_pct=max_drift,
         )
         if freshness.get("valid") is not True:
             return lifecycle.reject(freshness.get("reason", "CANDIDATE_FRESHNESS_REVALIDATION_FAILED"))
+        # The five-second candidate deadline covers the complete guarded
+        # validation, including account and exchange-filter reads. A fast quote
+        # must not allow a candidate to pass after other required preflight
+        # checks have consumed the remaining validity window.
+        validation_completed_at_ms = int(time.time() * 1000)
         signal_expires_at_ms = candidate.get("expires_at_ms")
-        if isinstance(signal_expires_at_ms, bool) or not isinstance(signal_expires_at_ms, (int, float)) or quote_observed_at_ms > int(signal_expires_at_ms):
+        if isinstance(signal_expires_at_ms, bool) or not isinstance(signal_expires_at_ms, (int, float)) or validation_completed_at_ms > int(signal_expires_at_ms):
             logger.warning(
-                "STAGE4_SIGNAL_EXPIRED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s validation_start_at_ms=%d quote_observed_at_ms=%d expires_at_ms=%s",
+                "STAGE4_SIGNAL_EXPIRED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s validation_start_at_ms=%d quote_observed_at_ms=%d validation_completed_at_ms=%d expires_at_ms=%s",
                 symbol, candidate.get("candidate_id"), dispatch.get("worker_id"),
                 dispatch.get("queue_wait_ms"), dispatch.get("candidate_age_at_pickup_ms"),
-                validation_started_at_ms, quote_observed_at_ms, signal_expires_at_ms,
+                validation_started_at_ms, quote_observed_at_ms, validation_completed_at_ms, signal_expires_at_ms,
             )
             return lifecycle.reject("SIGNAL_EXPIRED_BEFORE_EXECUTION_VALIDATION")
         logger.info(
-            "STAGE4_SIGNAL_VALIDATED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s validation_to_quote_ms=%.3f remaining_ttl_ms=%d",
+            "STAGE4_SIGNAL_VALIDATED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s validation_duration_ms=%.3f remaining_ttl_ms=%d",
             symbol, candidate.get("candidate_id"), dispatch.get("worker_id"),
             dispatch.get("queue_wait_ms"), dispatch.get("candidate_age_at_pickup_ms"),
             max(0.0, (time.perf_counter_ns() - validation_started_ns) / 1_000_000),
-            int(signal_expires_at_ms) - quote_observed_at_ms,
+            int(signal_expires_at_ms) - validation_completed_at_ms,
         )
         reference_price = float(freshness["execution_price"])
         # The original signal expiry is retained for audit. Only a successful
