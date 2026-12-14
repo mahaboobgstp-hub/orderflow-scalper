@@ -202,6 +202,36 @@ def test_stage2_event_driven_status_has_no_fake_next_scan_timestamp():
     assert status["pipeline"]["stage2_eligibility"]["next_scan_at"] is None
 
 
+def test_stage3_demo_risk_snapshot_refresh_is_singleflight_and_cached():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    async def exercise():
+        calls = 0
+
+        async def provider():
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.03)
+            return {"account_equity": 1000.0, "observed_at_ms": int(time.time() * 1000)}
+
+        runtime = AutonomousPaperRuntime(None, None, {}, [])
+        runtime.demo_account_provider = provider
+        snapshots = await asyncio.gather(
+            *(runtime._get_stage3_demo_risk_snapshot() for _ in range(10))
+        )
+        assert calls == 1
+        assert all(snapshot is snapshots[0] for snapshot in snapshots)
+        assert await runtime._get_stage3_demo_risk_snapshot() is snapshots[0]
+        assert calls == 1
+
+        runtime._stage3_demo_risk_snapshot_at_monotonic = time.monotonic() - 6.0
+        refreshed = await asyncio.gather(
+            *(runtime._get_stage3_demo_risk_snapshot() for _ in range(10))
+        )
+        assert calls == 2
+        assert all(snapshot is refreshed[0] for snapshot in refreshed)
+
+
 def test_stage4_handoff_is_bounded_and_does_not_await_execution():
     from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 
