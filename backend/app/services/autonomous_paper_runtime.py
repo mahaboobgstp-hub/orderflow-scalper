@@ -438,11 +438,13 @@ class AutonomousPaperRuntime:
             try:
                 kind = item.get("kind") if isinstance(item, dict) else None
                 if kind == "observe":
-                    self.momentum_survival_engine.observe(
+                    await asyncio.to_thread(
+                        self.momentum_survival_engine.observe,
                         item.get("symbol"), item.get("timestamp_ms"), item.get("price"), item.get("features")
                     )
                 elif kind == "predict":
-                    self.momentum_survival_engine.predict_and_cache(
+                    await asyncio.to_thread(
+                        self.momentum_survival_engine.predict_and_cache,
                         item.get("symbol"), item.get("side"), item.get("features"), item.get("timestamp_ms")
                     )
             except asyncio.CancelledError:
