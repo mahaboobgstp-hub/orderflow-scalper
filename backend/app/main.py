@@ -1694,6 +1694,20 @@ async def phase6_recovery_reconcile(x_control_token: str | None = Header(default
         detail="BINANCE_DEMO_GLOBAL_RECONCILIATION_RETIRED; reservation lifecycle reconciliation remains active per order.",
     )
 
+@app.get("/api/phase6-demo/dashboard-metrics")
+async def phase6_demo_dashboard_metrics():
+    """Server-side durable aggregates for the Demo Live dashboard; no execution side effects."""
+    if not database.connected:
+        raise HTTPException(status_code=503, detail="Dashboard metrics database is unavailable.")
+    try:
+        result = await database._request("POST", "rpc/phase6_demo_dashboard_metrics", payload={})
+        if not isinstance(result, dict):
+            raise RuntimeError("Dashboard metrics RPC returned an invalid response.")
+        return {"mode":"BINANCE_FUTURES_DEMO_ONLY","source":"POSTGRES_DURABLE_LEDGER","status":"AVAILABLE",**result}
+    except Exception as exc:
+        logger.warning("Demo dashboard metrics unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Durable Demo dashboard metrics are temporarily unavailable.") from exc
+
 @app.get("/api/phase6-demo/status")
 async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3, max_length=20)):
     ledger_state={"status":"UNAVAILABLE","kill_switch_active":True}
