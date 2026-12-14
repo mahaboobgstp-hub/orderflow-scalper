@@ -14,6 +14,10 @@ def make_runtime():
         "observe": 0, "predict": 0, "candidate": 0,
         "stage4_outcome": 0, "unknown": 0,
     }
+    runtime._momentum_outcome_queue = asyncio.Queue(maxsize=512)
+    runtime._momentum_outcome_dropped = 0
+    runtime._momentum_outcome_persisted = 0
+    runtime._momentum_outcome_failures = 0
     return runtime
 
 
@@ -190,3 +194,41 @@ async def test_stop_closes_research_executor_without_touching_execution_state():
     assert runtime._execution_state_sentinel == {
         "position": "UNCHANGED", "risk_halt": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_stage4_outcome_uses_independent_audit_lane_when_research_queue_is_full():
+    runtime = make_runtime()
+    for index in range(runtime._momentum_queue.maxsize):
+        runtime._momentum_queue.put_nowait({"kind": "candidate", "sample_id": str(index)})
+
+    assert runtime._enqueue_momentum_outcome({
+        "sample_id": "stage4-sample",
+        "status": "FILLED",
+        "outcome": {"execution_ms": 12.5},
+    }) is True
+    assert runtime._momentum_queue.qsize() == runtime._momentum_queue.maxsize
+    assert runtime._momentum_outcome_queue.qsize() == 1
+    assert runtime._momentum_outcome_dropped == 0
+
+    class Repository:
+        def __init__(self):
+            self.saved = []
+
+        async def update_momentum_survival_stage4_outcome(self, sample_id, status, outcome):
+            self.saved.append((sample_id, status, outcome))
+            return True
+
+    runtime.repository = Repository()
+    runtime._running = True
+    task = asyncio.create_task(runtime._momentum_outcome_worker())
+    await asyncio.wait_for(runtime._momentum_outcome_queue.join(), timeout=1)
+    runtime._running = False
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert runtime.repository.saved == [
+        ("stage4-sample", "FILLED", {"execution_ms": 12.5}),
+    ]
+    assert runtime._momentum_outcome_persisted == 1
