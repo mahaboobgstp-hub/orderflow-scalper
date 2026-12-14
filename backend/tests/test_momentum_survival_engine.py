@@ -1,0 +1,80 @@
+import pytest
+
+from app.services.momentum_survival import MomentumSurvivalEngine
+
+
+def features(index=0):
+    return {
+        "price_move_pct": 0.12,
+        "delta_ratio": 0.35,
+        "book_imbalance": 0.25,
+        "path_efficiency": 0.8,
+        "spread_pct": 0.03,
+    }
+
+
+def feed(engine, symbol="SOLUSDT", count=220, start=1_000_000):
+    for i in range(count):
+        # Smooth deterministic path with small oscillations; no random test flakiness.
+        price = 100.0 + (i * 0.002) + ((i % 4) - 1.5) * 0.0005
+        engine.observe(symbol, start + i * 5000, price, features(i))
+
+
+def test_warming_up_never_claims_untrained_probabilities():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    feed(engine, count=15)
+    result = engine.predict("SOLUSDT", "BUY", features())
+    assert result["status"] == "WARMING_UP"
+    assert result["execution_authorized"] is False
+    assert result["predictions"] == {}
+
+
+def test_forward_labels_produce_all_horizons_after_warmup():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    feed(engine, count=220)
+    result = engine.predict("SOLUSDT", "BUY", features())
+    assert result["status"] == "READY"
+    assert result["mode"] == "SHADOW_ONLY"
+    assert set(result["predictions"]) == {"5", "10", "15", "20", "30", "60"}
+    for prediction in result["predictions"].values():
+        assert 0.0 <= prediction["continuation_probability"] <= 1.0
+        assert prediction["mfe_median_pct"] >= 0.0
+        assert prediction["mae_p75_pct"] >= 0.0
+        assert prediction["comparable_samples"] >= 10
+    assert engine.status()["labelled_examples"] == len(engine._samples["SOLUSDT"])
+
+
+def test_prediction_is_symbol_isolated():
+    engine = MomentumSurvivalEngine(min_samples=10)
+    feed(engine, symbol="SOLUSDT", count=220)
+    result = engine.predict("ETHUSDT", "BUY", features())
+    assert result["status"] == "WARMING_UP"
+    assert result["sample_counts_by_horizon"] == {str(x): 0 for x in (5, 10, 15, 20, 30, 60)}
+
+
+def test_non_monotonic_observations_are_rejected():
+    engine = MomentumSurvivalEngine()
+    assert engine.observe("BTCUSDT", 10000, 100, features())["accepted"] is True
+    rejected = engine.observe("BTCUSDT", 10000, 101, features())
+    assert rejected == {"accepted": False, "reason": "NON_MONOTONIC_TIMESTAMP"}
+
+
+def test_large_observation_gap_resets_unmatured_paths():
+    engine = MomentumSurvivalEngine(max_observation_gap_ms=8000)
+    engine.observe("BTCUSDT", 10000, 100, features())
+    engine.observe("BTCUSDT", 30000, 101, features())
+    assert engine.status()["rejected_observation_gaps"] == 1
+    assert len(engine._pending["BTCUSDT"]) == 1
+
+
+def test_invalid_direction_does_not_generate_prediction():
+    engine = MomentumSurvivalEngine()
+    result = engine.predict("BTCUSDT", "HOLD", features())
+    assert result["status"] == "NOT_APPLICABLE"
+    assert result["execution_authorized"] is False
+
+
+@pytest.mark.parametrize("price", [0, -1, float("nan"), float("inf"), None])
+def test_invalid_prices_are_rejected(price):
+    engine = MomentumSurvivalEngine()
+    assert engine.observe("BTCUSDT", 10000, price, features())["accepted"] is False
