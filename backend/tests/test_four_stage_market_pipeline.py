@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from app.services.coin_scanner import CoinMarketScanner
 
@@ -261,7 +262,7 @@ def test_stage4_worker_cancellation_marks_exchange_outcome_unknown():
         runtime._running = True
         result = {"symbol": "SOLUSDT", "decision": "BUY"}
         runtime._enqueue_stage4_execution(
-            {"symbol": "SOLUSDT", "status": "ELIGIBLE_DEMO_CANDIDATE"}, result
+            {"symbol":"SOLUSDT","status":"ELIGIBLE_DEMO_CANDIDATE","expires_at_ms":int(time.time()*1000)+60_000}, result
         )
         worker = asyncio.create_task(runtime._execution_worker())
         await started.wait()
