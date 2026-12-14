@@ -192,7 +192,7 @@ async def test_exchange_symbol_info_uses_cached_symbol_index(monkeypatch):
     client = BinanceDemoClient()
     calls = []
 
-    async def public_get(path, params=None):
+    async def public_get(path, params=None, **kwargs):
         calls.append(path)
         return {"symbols": [
             {"symbol": "BTCUSDT", "status": "TRADING"},
