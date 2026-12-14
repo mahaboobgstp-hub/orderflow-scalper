@@ -41,10 +41,11 @@ decisions_window as (
   where (extract(epoch from d.created_at)*1000)::bigint between w.start_ms and w.end_ms
 ),
 executions_24h as (
-  select count(*)::integer as executed
+  select
+    count(*) filter (where execution_status='PROTECTED')::integer as executed,
+    count(*) filter (where execution_status<>'PROTECTED')::integer as rejected
   from public.demo_trade_audit, clock
-  where execution_status='PROTECTED'
-    and created_at >= to_timestamp(clock.day_start_ms / 1000.0)
+  where created_at >= to_timestamp(clock.day_start_ms / 1000.0)
     and created_at <= now()
 ),
 executions_window as (
@@ -84,7 +85,7 @@ select jsonb_build_object(
   'active_now',(select active from active_now),
   'closed_24h',(select closed from closes_24h),
   'realized_net_pnl_24h',(select realized_net_pnl from closes_24h),
-  'stage4_rejected_24h',(select rejected from executions_window),
+  'stage4_rejected_24h',(select rejected from executions_24h),
   'stage2_window_start_ms',(select start_ms from window_bounds),
   'stage2_window_end_ms',(select end_ms from window_bounds),
   'stage2_identified',(select identified from decisions_window),
