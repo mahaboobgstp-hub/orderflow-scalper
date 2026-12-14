@@ -54,6 +54,10 @@ class MomentumSurvivalEngine:
         self._latest_predictions: dict[tuple[str, str], dict[str, Any]] = {}
 
     @staticmethod
+    def _features_complete(features: dict[str, Any] | None) -> bool:
+        return isinstance(features, dict) and all(_finite(features.get(key)) is not None for key in _FEATURES)
+
+    @staticmethod
     def _normalize_features(features: dict[str, Any] | None) -> dict[str, float]:
         source = features if isinstance(features, dict) else {}
         defaults = {"price_move_pct": 0.0, "delta_ratio": 0.0,
@@ -78,6 +82,8 @@ class MomentumSurvivalEngine:
         px = _finite(price)
         if not symbol or ts is None or px is None or px <= 0:
             return {"accepted": False, "reason": "INVALID_OBSERVATION"}
+        if not self._features_complete(features):
+            return {"accepted": False, "reason": "INCOMPLETE_FEATURE_VECTOR"}
         ts = int(ts)
         previous_ts = self._last_timestamp.get(symbol)
         if previous_ts is not None and ts <= previous_ts:
@@ -151,6 +157,10 @@ class MomentumSurvivalEngine:
         if side not in ("BUY", "SELL"):
             return {"engine": "momentum_survival", "status": "NOT_APPLICABLE",
                     "reason": "DIRECTION_REQUIRED", "mode": "SHADOW_ONLY"}
+        if not self._features_complete(features):
+            return {"engine": "momentum_survival", "status": "INSUFFICIENT_FEATURES",
+                    "reason": "INCOMPLETE_FEATURE_VECTOR", "mode": "SHADOW_ONLY",
+                    "execution_authorized": False}
         current = self._normalize_features(features)
         samples = list(self._samples.get(symbol, ()))
         per_horizon = {}
