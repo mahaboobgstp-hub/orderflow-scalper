@@ -141,6 +141,45 @@ async def test_control_requested_leverage_falls_back_to_symbol_notional_bracket(
 
 
 @pytest.mark.asyncio
+async def test_fresh_candidate_is_not_expired_by_slow_successful_preflight(monkeypatch):
+    class SlowAccountClient(FakeDemoClient):
+        async def get_account(self):
+            await asyncio.sleep(1.2)
+            return await super().get_account()
+
+    client = SlowAccountClient()
+    risk_engine = FakeRiskEngine()
+    order_service = FakeDemoOrderService(client)
+    monkeypatch.setattr(main_module, "settings", SimpleNamespace(execution_enabled=True, max_order_quantity=10.0))
+    monkeypatch.setattr(app.state, "demo_risk_storage_ready", True, raising=False)
+    monkeypatch.setattr(app.state, "demo_risk_storage_provider", "supabase_postgres", raising=False)
+    monkeypatch.setattr(app.state, "demo_risk_ledger", FakeLedger(), raising=False)
+    monkeypatch.setattr(app.state, "demo_order_service", order_service, raising=False)
+    monkeypatch.setattr(app.state, "phase6_risk_engine", risk_engine, raising=False)
+    monkeypatch.setattr(app.state, "protective_exit_engine", FakeProtectiveExit(), raising=False)
+    monkeypatch.setattr(app.state, "unified_market_data", FakeUnifiedMarketData(), raising=False)
+
+    result = await execute_autonomous_demo_candidate(
+        {
+            "status": "ELIGIBLE_DEMO_CANDIDATE", "candidate_id": "slow-preflight-fresh-signal",
+            "symbol": "ALTUSDT", "side": "BUY", "exchange": "binance",
+            "reference_price": 100.0, "expires_at_ms": int(__import__("time").time() * 1000) + 1000,
+        },
+        {
+            "demo_auto_execution_enabled": True, "entry_mode": "AUTONOMOUS_DEMO",
+            "requested_leverage": 20, "initial_stop_loss_pct": 0.25, "take_profit_pct": 0.5,
+            "margin_allocation_pct": 10.0, "min_risk_reward": 2.0,
+            "risk_per_trade_pct": 0.5, "max_daily_loss_pct": 1.0, "max_open_positions": 1,
+            "max_total_exposure_pct": 10.0, "max_position_notional_pct": 10.0,
+            "max_total_open_risk_pct": 0.5, "max_trades_per_day": 3,
+            "max_consecutive_losses": 2, "demo_preflight_timeout_seconds": 4,
+        },
+    )
+    assert result["status"] == "PROTECTED_DEMO_POSITION"
+    assert order_service.execution_args is not None
+
+
+@pytest.mark.asyncio
 async def test_autonomous_final_quote_timeout_occurs_before_coordinator_reservation(monkeypatch):
     class SlowFinalQuoteClient(FakeDemoClient):
         def __init__(self):
