@@ -7,16 +7,16 @@ from app import momentum_survival_worker as worker
 
 
 def test_trading_api_reports_worker_not_configured_without_starting_inline_research(monkeypatch):
-    monkeypatch.setattr(main.app.state, "momentum_survival_worker_url", "")
-    monkeypatch.setattr(main.app.state, "momentum_survival_worker_token", "")
+    monkeypatch.setattr(main.app.state, "momentum_survival_worker_url", "", raising=False)
+    monkeypatch.setattr(main.app.state, "momentum_survival_worker_token", "", raising=False)
     result = asyncio.run(main._momentum_worker_request("GET", "/api/momentum-survival/status"))
     assert result["status"] == "WORKER_NOT_CONFIGURED"
     assert result["execution_authorized"] is False
 
 
 def test_trading_api_worker_timeout_fails_soft_without_raising(monkeypatch):
-    monkeypatch.setattr(main.app.state, "momentum_survival_worker_url", "http://127.0.0.1:1")
-    monkeypatch.setattr(main.app.state, "momentum_survival_worker_token", "test-token")
+    monkeypatch.setattr(main.app.state, "momentum_survival_worker_url", "http://127.0.0.1:1", raising=False)
+    monkeypatch.setattr(main.app.state, "momentum_survival_worker_token", "test-token", raising=False)
     result = asyncio.run(main._momentum_worker_request("GET", "/api/momentum-survival/status"))
     assert result["status"] == "WORKER_UNAVAILABLE"
     assert result["execution_authorized"] is False
