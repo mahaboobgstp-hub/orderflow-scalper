@@ -157,3 +157,41 @@ async def test_all_independent_demo_preflight_reads_start_as_one_parallel_batch(
         await execution
     except Exception:
         pass
+
+
+@pytest.mark.asyncio
+async def test_preflight_signed_reads_are_single_attempt_and_bounded():
+    client = BinanceDemoClient()
+    calls = []
+
+    async def signed_request(method, path, params, **kwargs):
+        calls.append((path, kwargs))
+        if path == "/fapi/v1/positionSide/dual":
+            return {"dualSidePosition": False}
+        if path == "/fapi/v3/positionRisk":
+            return []
+        return []
+
+    client._signed_request = signed_request
+    await client.get_position_mode()
+    await client.get_position_risk(symbol="BTCUSDT")
+    await client.get_open_orders(symbol="BTCUSDT")
+
+    assert len(calls) == 4
+    assert all(kwargs == {"request_timeout_seconds": 1.5, "retry_read_errors": False} for _, kwargs in calls)
+
+
+@pytest.mark.asyncio
+async def test_preflight_account_read_is_single_attempt_and_bounded():
+    client = BinanceDemoClient()
+    captured = {}
+
+    async def signed_request(method, path, params, **kwargs):
+        captured.update(kwargs)
+        return {"totalWalletBalance": "100", "totalMarginBalance": "100"}
+
+    client._signed_request = signed_request
+    result = await client.get_account(preflight=True)
+
+    assert result["totalWalletBalance"] == "100"
+    assert captured == {"request_timeout_seconds": 1.5, "retry_read_errors": False}
