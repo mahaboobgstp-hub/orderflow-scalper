@@ -172,7 +172,9 @@ class AutonomousPaperRuntime:
         }
         execution_readiness=self._automatic_demo_execution_readiness(ledger_status)
         closed_trades = []
+        rolling_closed_trades = []
         performance_query_status = "UNAVAILABLE"
+        rolling_performance_query_status = "UNAVAILABLE"
         ledger = getattr(self, "demo_risk_ledger", None)
         if ledger is not None and hasattr(ledger, "closed_trades_today"):
             try:
@@ -180,6 +182,20 @@ class AutonomousPaperRuntime:
                 performance_query_status = "AVAILABLE"
             except Exception as exc:
                 logger.warning("Demo closed-trade performance query unavailable: %s", type(exc).__name__)
+        if ledger is not None and hasattr(ledger, "closed_trades_last_24h"):
+            try:
+                rolling_closed_trades = ledger.closed_trades_last_24h()
+                rolling_performance_query_status = "AVAILABLE"
+            except Exception as exc:
+                logger.warning("Demo rolling 24-hour performance query unavailable: %s", type(exc).__name__)
+        rolling_pnls = []
+        for trade in rolling_closed_trades if isinstance(rolling_closed_trades, list) else []:
+            try:
+                pnl = float(trade.get("net_pnl"))
+                if math.isfinite(pnl):
+                    rolling_pnls.append(pnl)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                continue
         valid_pnls = []
         for trade in closed_trades if isinstance(closed_trades, list) else []:
             try:
@@ -203,6 +219,10 @@ class AutonomousPaperRuntime:
             "realized_net_pnl": round(sum(valid_pnls), 8),
             "gross_profit_and_loss": None,
             "gross_profit_and_loss_note": "Not available from net_pnl-only ledger projection",
+            "last_24h_query_status": rolling_performance_query_status,
+            "last_24h_closed_trades": len(rolling_pnls),
+            "last_24h_realized_net_pnl": round(sum(rolling_pnls), 8) if rolling_performance_query_status == "AVAILABLE" else None,
+            "last_24h_period": "ROLLING_24_HOURS",
         }
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
             "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
