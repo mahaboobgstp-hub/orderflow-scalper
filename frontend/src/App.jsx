@@ -593,7 +593,7 @@ export default function App() {
     const isStage4Rejected=(d)=>{const s=executionStatus(d);return !!s&&/(REJECT|BLOCK|FAIL|DEFER)/.test(s)&&!isExecuted(d);};
     const executed24=decisions.filter(d=>isExecuted(d)&&decisionTimeMs(d)!=null&&decisionTimeMs(d)>=dayAgoMs&&decisionTimeMs(d)<=nowMs).length;
     const rejected24=decisions.filter(d=>isStage4Rejected(d)&&decisionTimeMs(d)!=null&&decisionTimeMs(d)>=dayAgoMs&&decisionTimeMs(d)<=nowMs).length;
-    const closed24=closed.filter(t=>{const n=Number(t.closed_ms??t.closed_at_ms??0);return Number.isFinite(n)&&n>=dayAgoMs&&n<=nowMs;});
+    const closed24Count=Number(runtime.demo_trade_performance?.last_24h_closed_trades??0);
     const closedStage2=closed.filter(t=>{const n=Number(t.closed_ms??t.closed_at_ms??0);return inStage2Window(n<1e12?n*1000:n);});
     const activeSymbols=new Set(openPositions.map(p=>String(p.symbol||"").toUpperCase()));
     const executedStage2=stage2Identified.filter(isExecuted);
@@ -636,7 +636,7 @@ export default function App() {
         <div><b>{identified24.filter(d=>String(d.decision).toUpperCase()==="SELL").length}</b><small>Sell identified</small></div>
         <div><b>{executed24}</b><small>Executed · 24h</small></div>
         <div><b>{openPositions.length}</b><small>Active now</small></div>
-        <div><b>{closed24.length}</b><small>Closed · 24h</small></div>
+        <div><b>{runtime.demo_trade_performance?.last_24h_query_status==="AVAILABLE"?closed24Count:"--"}</b><small>Closed · 24h</small></div>
         <div><b>{rejected24}</b><small>Rejected · Stage 4</small></div>
       </div>
       <section className="approved-panel">
@@ -667,7 +667,7 @@ export default function App() {
           {stageRow("01","Stage 1 · Universe",universeCount+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
           {stageRow("02","Stage 2 · Eligibility",stage2Count+" eligible","Market filtering &amp; qualification", "Every 3 minutes",!!stage2.last_success_at)}
           {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",stage3OpportunityCount+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"5-sec batches",isLiveFeed)}
-          {stageRow("04","Stage 4 · Order Lifecycle",executedPositionCount+" positions executed",openPositions.length+" active · "+closed.length+" closed","Immediate",true)}
+          {stageRow("04","Stage 4 · Order Lifecycle",executedStage2.length+" executed",stage2Active+" active · "+stage2Closed+" closed · "+stage3OpportunityCount+" identified","Immediate",true)}
         </>}
         <div className="approved-pipeline-footer"><span>Current Stage 2 window · refreshes every 3 minutes</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluated → {stage3OpportunityCount} opportunities identified → {executedStage2.length} executed ({stage2Active} active · {stage2Closed} closed)</b></div>
       </section>
