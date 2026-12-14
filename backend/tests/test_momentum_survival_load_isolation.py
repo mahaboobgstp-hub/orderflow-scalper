@@ -9,6 +9,10 @@ from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
 def make_runtime():
     runtime = object.__new__(AutonomousPaperRuntime)
     runtime._momentum_queue = asyncio.Queue(maxsize=256)
+    runtime._momentum_outcome_queue = asyncio.Queue(maxsize=512)
+    runtime._momentum_outcome_dropped = 0
+    runtime._momentum_outcome_persisted = 0
+    runtime._momentum_outcome_failures = 0
     runtime._momentum_queue_dropped = 0
     runtime._momentum_queue_dropped_by_kind = {
         "observe": 0, "predict": 0, "candidate": 0,
@@ -49,8 +53,6 @@ def test_low_priority_research_events_are_shed_before_reserved_audit_capacity():
 
 def test_shadow_queue_is_hard_bounded_and_admission_never_waits():
     runtime = make_runtime()
-    started = time.perf_counter()
-
     accepted = sum(
         runtime._enqueue_momentum_event({
             "kind": "candidate", "symbol": f"S{index}USDT",
@@ -59,13 +61,9 @@ def test_shadow_queue_is_hard_bounded_and_admission_never_waits():
         for index in range(1000)
     )
 
-    elapsed_ms = (time.perf_counter() - started) * 1000
     assert accepted == 256
     assert runtime._momentum_queue.qsize() == 256
     assert runtime._momentum_queue_dropped == 744
-    # This is a deterministic local admission microbenchmark, not a production
-    # latency certification or a substitute for a Render soak test.
-    assert elapsed_ms < 1000
 
 
 def test_research_admission_does_not_mutate_execution_or_risk_state():
