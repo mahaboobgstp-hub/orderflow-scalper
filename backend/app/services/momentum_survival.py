@@ -148,6 +148,19 @@ class MomentumSurvivalEngine:
         }
         return record
 
+    def _append_symbol_sample(self, symbol: str, sample: dict[str, Any]) -> None:
+        bucket = self._samples[symbol]
+        if bucket.maxlen and len(bucket) >= bucket.maxlen:
+            self._sample_ids_by_symbol[symbol].discard(str(bucket[0].get("sample_id") or ""))
+        bucket.append(sample)
+        self._sample_ids_by_symbol[symbol].add(str(sample.get("sample_id") or ""))
+
+    def _append_pooled_sample(self, sample: dict[str, Any]) -> None:
+        if self._pooled_samples.maxlen and len(self._pooled_samples) >= self._pooled_samples.maxlen:
+            self._pooled_sample_ids.discard(str(self._pooled_samples[0].get("sample_id") or ""))
+        self._pooled_samples.append(sample)
+        self._pooled_sample_ids.add(str(sample.get("sample_id") or ""))
+
     def load_completed_samples(self, symbol: str, rows: list[dict[str, Any]]) -> int:
         """Hydrate the bounded in-memory estimator from durable, completed DB rows."""
         symbol = str(symbol or "").strip().upper()
@@ -188,12 +201,10 @@ class MomentumSurvivalEngine:
                 "symbol": symbol,
             }
             if sample_id not in self._sample_ids_by_symbol[symbol]:
-                self._samples[symbol].append(sample)
-                self._sample_ids_by_symbol[symbol].add(sample_id)
+                self._append_symbol_sample(symbol, sample)
                 loaded += 1
             if sample_id not in self._pooled_sample_ids:
-                self._pooled_samples.append(sample)
-                self._pooled_sample_ids.add(sample_id)
+                self._append_pooled_sample(sample)
         return loaded
 
     def load_pooled_completed_samples(self, rows: list[dict[str, Any]]) -> int:
@@ -264,11 +275,9 @@ class MomentumSurvivalEngine:
                 }
                 sample_id = str(candidate["id"])
                 if sample_id not in self._sample_ids_by_symbol[symbol]:
-                    self._samples[symbol].append(sample_entry)
-                    self._sample_ids_by_symbol[symbol].add(sample_id)
+                    self._append_symbol_sample(symbol, sample_entry)
                 if sample_id not in self._pooled_sample_ids:
-                    self._pooled_samples.append(sample_entry)
-                    self._pooled_sample_ids.add(sample_id)
+                    self._append_pooled_sample(sample_entry)
                 origin["sample_saved"] = True
                 self._labelled += 1
                 matured.append(sample)
