@@ -190,3 +190,23 @@ def test_research_origin_creation_has_global_and_per_symbol_rate_caps():
     assert global_limited is None
     assert symbol_limited is None
     assert next_allowed is not None
+
+
+
+@pytest.mark.asyncio
+async def test_service_returns_barrier_assessment_without_authorizing_execution():
+    service = StandaloneMomentumSurvivalService()
+    await service.start()
+    try:
+        service.ingest_book(make_book())
+        await asyncio.wait_for(service._book_queue.join(), timeout=2)
+        result = await service.assess(
+            "BTCUSDT", "BUY", take_profit_pct=0.5, stop_loss_pct=0.25
+        )
+        assert result["execution_authorized"] is False
+        assert result["mode"] == "SHADOW_ONLY"
+        assert result["barrier_assessment"]["status"] == "WARMING_UP"
+        assert result["barrier_assessment"]["take_profit_pct"] == 0.5
+        assert result["barrier_assessment"]["stop_loss_pct"] == 0.25
+    finally:
+        await service.stop()
