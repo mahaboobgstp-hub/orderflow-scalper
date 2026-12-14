@@ -1,52 +1,62 @@
 # Standalone Momentum Survival Engine
 
-## Ownership and isolation
+## Ownership and deployment boundary
 
-Momentum Survival is a standalone, read-only research subsystem. It is started and stopped by the FastAPI application lifecycle. It is not a Stage 2, Stage 3, or Stage 4 component and does not alter their schedules, candidate eligibility, risk sizing, order submission, or protective-order lifecycle.
+Momentum Survival is a standalone research subsystem. It is not a Stage 2, Stage 3, or Stage 4 component and does not alter their schedules, candidate eligibility, risk sizing, order submission, or protective-order lifecycle.
 
-The service receives synchronized Binance USD-M Futures Demo books and public aggregate trades through callbacks from the existing market-data feeder. The feeder transport and its symbol subscription universe are shared; the research worker, bounded buffers, feature history, estimator, persistence worker, and assessment API are separate. A future independent research subscription policy must not reduce the trading scanner's universe.
+The research worker has its own FastAPI entrypoint at `app.momentum_survival_worker:app`. It owns a separate Binance USD-M Futures Demo public market-data feeder, its own bounded research worker, estimator, and persistence queue. Deploy it as a separate Render private service with its own CPU and memory allocation. Do not run its sampling loop inside the latency-sensitive trading API process.
+
+The trading API exposes the same authenticated read-only assessment routes and proxies them to the private worker using `MOMENTUM_SURVIVAL_WORKER_URL` and `MOMENTUM_SURVIVAL_WORKER_TOKEN`. If the worker is not configured or is unavailable, the API returns a research-unavailable status. It does not block, halt, or change manual or automatic execution.
+
+## Independent market universe
+
+At worker startup, Binance exchange metadata is used to discover all currently trading USDT-quoted perpetual contracts. The worker subscribes independently, up to its explicit 800-symbol research cap. This cap applies only to the research worker; it does not reduce or modify the trading API's feeder, scanner, or execution universe.
 
 ## Load and failure containment
 
-- Book callbacks perform only validation and bounded in-memory coalescing. They never await research, model inference, or database operations.
+- Market callbacks perform only validation, bounded book coalescing, and one-second trade aggregation. They never await model inference or database operations.
 - At most one pending book snapshot and one queue token are retained per symbol. New snapshots replace older pending snapshots.
-- The admitted research universe is capped at 800 symbols; excess symbols are counted and skipped only by research. The trading feeder and scanner are not capped by this research setting.
-- The research worker samples each symbol no faster than once every two seconds by default. This is a research sampling cadence, not a trading scan cadence.
+- Research sampling is no faster than once per symbol every two seconds by default.
 - One research worker and a one-permit compute semaphore prevent parallel inference fan-out.
-- Pending forward paths are capped at 40 per symbol; completed in-memory samples are capped at 50 per symbol. Price history and trade history use fixed-size rings (80 prices and 300 trades per symbol by default).
+- Pending forward paths are capped at 40 per symbol; completed in-memory samples are capped at 50 per symbol. Price history and trade history use fixed-size rings (80 prices and 10 one-second aggregate-trade buckets per symbol by default).
 - Database persistence uses a separate single worker and a bounded queue (256 records by default). A slow database can cause research records to be counted as dropped; it cannot backpressure market callbacks or order execution.
-- Historical sample hydration runs asynchronously after application startup and shares the bounded compute permit. It cannot hold up service startup.
+- Historical sample hydration runs asynchronously after worker startup and shares the bounded compute permit.
 - Stale or delayed observations are discarded. A research worker exception is recorded and cannot activate a trading kill switch.
-- The service has no authority to submit, cancel, or modify orders. It is permanently SHADOW_ONLY in this build; execution_authorized is always false.
+- The trading API has no local research worker. Its proxy has a short timeout and converts worker failures into advisory status responses.
+- The research worker has no authority to submit, cancel, or modify orders. It is permanently SHADOW_ONLY in this build; execution_authorized is always false.
 
-These controls bound research-owned queues and in-memory histories. They do not claim an absolute CPU or RSS guarantee for the entire Render process; production resource telemetry and soak tests are required before promotion.
+These controls bound research-owned queues and histories. Separate Render instances provide the critical CPU/RAM isolation boundary. Production worker sizing and soak tests are still required; no absolute CPU or RSS guarantee is claimed from unit tests alone.
 
 ## Observation and labels
 
 For each admitted synchronized book sample, the service derives mid-price, spread percentage, top-20-level notional bid/ask imbalance, short-window price movement and path efficiency, and signed public-trade delta ratio over the recent five-second window.
 
-Directional research origins are sampled no more than once per symbol every five seconds when price movement, book imbalance, and trade delta agree. Forward paths are labelled at 5, 10, 15, 20, 30, and 60 seconds. Feed gaps are excluded from complete labels. Unlabelled in-memory paths are lost on process restart; durable raw-tick archiving remains future work.
+Directional research origins are sampled no more than once per symbol every five seconds when price movement, book imbalance, and trade delta agree. Forward paths are labelled at 5, 10, 15, 20, 30, and 60 seconds. Feed gaps are excluded from complete labels. Unlabelled in-memory paths are lost on worker restart; durable raw-tick archiving remains future work.
 
 ## Shared manual and automatic assessment contract
 
-Both manual and automatic clients use the same authenticated read-only API:
+Both manual and automatic clients use the same authenticated trading-API routes:
 
 - GET /api/momentum-survival/status
 - POST /api/momentum-survival/assess with JSON body containing symbol=BTCUSDT and side=BUY.
 
-Both require the existing X-Control-Token authentication header. The assessment returns the same prediction and freshness diagnostics regardless of caller. It never places an order and never returns execution authorization. Missing or stale data fails closed. WARMING_UP and RESEARCH_READY are research statuses, not trading permission.
+The trading API authenticates the operator with its existing control token, then proxies to the private worker using a separate worker token. The assessment returns the same prediction and freshness diagnostics regardless of caller. It never places an order and never returns execution authorization. Missing or stale data fails closed. WARMING_UP and RESEARCH_READY are research statuses, not trading permission.
 
 No manual or automatic order is blocked or authorized by this build. The API is an advisory research interface until promotion gates pass.
 
+## Deployment configuration
+
+The private worker needs the existing backend database environment configuration plus a strong `MOMENTUM_SURVIVAL_WORKER_TOKEN`. The trading API needs the private worker's internal URL as `MOMENTUM_SURVIVAL_WORKER_URL` and the same token as `MOMENTUM_SURVIVAL_WORKER_TOKEN`. Do not expose the worker publicly. The worker service must be provisioned separately; do not colocate it with the order-routing API.
+
 ## Certification gates
 
-- Independent symbol-universe scheduling and subscription isolation, without reducing the trading universe.
-- Durable raw-tick or equivalent replayable market-microstructure archive.
-- TP-before-SL barrier labels and horizon-specific path outcomes.
+- Provision and configure the separate Render private worker with a resource plan that does not share the trading API's CPU/RAM quota.
+- Durable replayable raw market-microstructure history.
+- TP-before-SL barrier outcomes and horizon-specific path outcomes.
 - Fee, spread, slippage, funding and execution-latency-adjusted expected value.
 - Leakage-safe chronological walk-forward evaluation and probability calibration.
-- Resource soak tests at the intended research symbol count on the actual Render instance, including CPU, RSS, queue depth, dropped research events, database latency, and trading/execution latency impact.
-- Regression tests proving research shutdown, queue saturation, persistence outage, and estimator failure do not halt manual or automatic execution.
-- Separate approval before any forecast can influence order entry or exit decisions.
+- Resource soak tests at the intended research symbol count on the actual worker instance, including CPU, RSS, queue depth, dropped research events, database latency, and trading API latency impact.
+- Regression tests proving research shutdown, queue saturation, persistence outage, worker restart, and estimator failure do not halt manual or automatic execution.
+- Explicit manual and automatic consumer presentation/integration before any forecast can influence execution.
 
 RESEARCH_READY means only that a sample threshold is met. It is not proof of calibration, profitability, or execution fitness.
