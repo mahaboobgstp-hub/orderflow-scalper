@@ -2283,8 +2283,19 @@ async def momentum_survival_assess(payload: dict[str, Any], x_control_token: str
     side = str(payload.get("side") or "").upper()
     if not symbol or not symbol.isalnum() or not symbol.endswith("USDT") or side not in {"BUY", "SELL"}:
         raise HTTPException(status_code=422, detail="A valid USDT symbol and BUY/SELL side are required.")
+    tp, sl = payload.get("take_profit_pct"), payload.get("stop_loss_pct")
+    if (tp is None) != (sl is None):
+        raise HTTPException(status_code=422, detail="Take-profit and stop-loss percentages must be supplied together.")
+    worker_payload = {"symbol": symbol, "side": side}
+    if tp is not None:
+        worker_payload.update({
+            "take_profit_pct": tp, "stop_loss_pct": sl,
+            "fee_round_trip_pct": payload.get("fee_round_trip_pct"),
+            "slippage_round_trip_pct": payload.get("slippage_round_trip_pct"),
+            "funding_cost_pct": payload.get("funding_cost_pct"),
+        })
     return await _momentum_worker_request(
-        "POST", "/api/momentum-survival/assess", {"symbol": symbol, "side": side}
+        "POST", "/api/momentum-survival/assess", worker_payload
     )
 
 # Operator controls (API-only state; autonomous engine integration is not yet enabled)
