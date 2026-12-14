@@ -359,6 +359,12 @@ def test_runtime_status_reports_realized_demo_trade_performance_from_closed_ledg
                 {"symbol": "SOLUSDT", "net_pnl": "0"},
                 {"symbol": "BADUSDT", "net_pnl": "not-a-number"},
             ]
+        def closed_trades_last_24h(self, now_ms=None):
+            return [
+                {"symbol": "BTCUSDT", "net_pnl": "8.00"},
+                {"symbol": "ETHUSDT", "net_pnl": "-2.50"},
+                {"symbol": "BADUSDT", "net_pnl": "invalid"},
+            ]
         def status(self, now_ms=None):
             return {
                 "kill_switch": {"active": False, "reason": None},
@@ -383,4 +389,8 @@ def test_runtime_status_reports_realized_demo_trade_performance_from_closed_ledg
     assert performance["breakeven_trades"] == 1
     assert performance["win_rate_percent"] == 33.33
     assert performance["realized_net_pnl"] == 8.25
+    assert performance["last_24h_query_status"] == "AVAILABLE"
+    assert performance["last_24h_closed_trades"] == 2
+    assert performance["last_24h_realized_net_pnl"] == 5.5
+    assert performance["last_24h_period"] == "ROLLING_24_HOURS"
     assert performance["gross_profit_and_loss"] is None

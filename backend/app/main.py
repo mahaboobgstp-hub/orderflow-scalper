@@ -331,19 +331,19 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         lifecycle.transition("ORDER_SUBMITTED")
         reserved["reservation"] = execution.get("reservation")
         audit_persisted = False
-        if execution.get("status") == "PROTECTED":
-            audit_persisted = await repository.demo_trade_audit(
-                idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
-                candidate_id=candidate.get("candidate_id"), execution_status="PROTECTED",
-                config_version=operator_control_module.config_version,
-                decision_snapshot={"candidate":candidate,"operator_config":config,
-                    "requested_leverage":requested_leverage,"effective_leverage":leverage,
-                    "margin_allocation_pct":margin_allocation_pct,
-                    "available_balance_at_entry":available_balance,
-                    "binance_max_leverage_for_notional":int(bracket["max_leverage"]),
-                    "risk_sizing":sizing,"protective_plan":protection,"risk_reservation":reserved,
-                    "execution":execution,"entry_reference_price":reference_price,"equity_at_entry":equity,
-                    "captured_at":datetime.now(timezone.utc).isoformat()})
+        audit_status = str(execution.get("status") or "UNKNOWN").upper()
+        audit_persisted = await repository.demo_trade_audit(
+            idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
+            candidate_id=candidate.get("candidate_id"), execution_status=audit_status,
+            config_version=operator_control_module.config_version,
+            decision_snapshot={"candidate":candidate,"operator_config":config,
+                "requested_leverage":requested_leverage,"effective_leverage":leverage,
+                "margin_allocation_pct":margin_allocation_pct,
+                "available_balance_at_entry":available_balance,
+                "binance_max_leverage_for_notional":int(bracket["max_leverage"]),
+                "risk_sizing":sizing,"protective_plan":protection,"risk_reservation":reserved,
+                "execution":execution,"entry_reference_price":reference_price,"equity_at_entry":equity,
+                "captured_at":datetime.now(timezone.utc).isoformat()})
         if execution.get("status") == "PROTECTED":
             lifecycle.transition("PROTECTED")
         else:
@@ -1693,6 +1693,20 @@ async def phase6_recovery_reconcile(x_control_token: str | None = Header(default
         status_code=410,
         detail="BINANCE_DEMO_GLOBAL_RECONCILIATION_RETIRED; reservation lifecycle reconciliation remains active per order.",
     )
+
+@app.get("/api/phase6-demo/dashboard-metrics")
+async def phase6_demo_dashboard_metrics():
+    """Server-side durable aggregates for the Demo Live dashboard; no execution side effects."""
+    if not database.connected:
+        raise HTTPException(status_code=503, detail="Dashboard metrics database is unavailable.")
+    try:
+        result = await database._request("POST", "rpc/phase6_demo_dashboard_metrics", payload={})
+        if not isinstance(result, dict):
+            raise RuntimeError("Dashboard metrics RPC returned an invalid response.")
+        return {"mode":"BINANCE_FUTURES_DEMO_ONLY","source":"POSTGRES_DURABLE_LEDGER","status":"AVAILABLE",**result}
+    except Exception as exc:
+        logger.warning("Demo dashboard metrics unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Durable Demo dashboard metrics are temporarily unavailable.") from exc
 
 @app.get("/api/phase6-demo/status")
 async def phase6_demo_status(symbol: str = Query(default="BTCUSDT", min_length=3, max_length=20)):

@@ -55,6 +55,7 @@ export default function App() {
   const [persistenceStatus, setPersistenceStatus] = useState(null);
   const [riskStatus, setRiskStatus] = useState(null);
   const [demoStatus, setDemoStatus] = useState(null);
+  const [dashboardMetrics, setDashboardMetrics] = useState(null);
   const [control, setControl] = useState(null);
   const [events, setEvents] = useState([]);
   const [scanner, setScanner] = useState(null);
@@ -135,15 +136,15 @@ export default function App() {
       return;
     }
     setRefreshingEvidence(true);
-    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Binance Demo positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness"];
+    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Binance Demo positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness", "Durable dashboard metrics"];
     try {
       const results = await Promise.allSettled([
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
         api("/api/phase6-demo/positions"), api("/api/control/status"), api("/api/control/events"),
         api("/api/phase6-demo/positions"), api("/api/monitoring/events?limit=100"),
-        api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT")
+        api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT"), api("/api/phase6-demo/dashboard-metrics")
       ]);
-      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,persist,risk,feed,demo] = results;
+      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,persist,risk,feed,demo,metrics] = results;
       if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
@@ -166,6 +167,7 @@ export default function App() {
       setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
       setMarketObs(feed.status==="fulfilled" ? feed.value : null);
       setDemoStatus(demo.status==="fulfilled" ? demo.value : null);
+      setDashboardMetrics(metrics.status==="fulfilled" ? metrics.value : null);
       if (feed.status === "fulfilled") {
         const activeBooks = Object.keys(feed.value?.unified_market_data?.books || {}).filter(key => key.startsWith("binance:"));
         const selected = activeBooks.includes("binance:" + imbalanceSymbol) ? imbalanceSymbol : (activeBooks[0]?.split(":")[1] || "");
@@ -176,7 +178,7 @@ export default function App() {
       }
       const failed = results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null).filter(Boolean);
       setEvidenceLastUpdated(new Date());
-      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 15 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
+      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 14 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
     } catch (error) {
       setEvidenceLastUpdated(new Date());
       setEvidenceRefreshSummary({ ok: false, message: "Refresh failed: " + (error?.message || "unexpected error"), errors: [error?.message || "Unexpected error"] });
@@ -578,14 +580,28 @@ export default function App() {
     const stage3Pending=runtime.pipeline?.stage3_pending_symbols??scan.scan_remaining??0;
     const stage3Stale=runtime.pipeline?.stage3_stale_symbols??0;
     const stage3Done=stage3UniqueEvaluated;
-    const identifiedDecisions=decisions.filter(d=>["BUY","SELL"].includes(String(d.decision||"").toUpperCase()));
-    const stage3OpportunityCount=identifiedDecisions.length;
-    const longOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="BUY").length;
-    const shortOpportunityCount=identifiedDecisions.filter(d=>String(d.decision||"").toUpperCase()==="SELL").length;
-    const executedPositionCount=openPositions.length+closed.length;
+    const metrics=dashboardMetrics?.status==="AVAILABLE"?dashboardMetrics:null;
+    const stage2StartMs=Number(metrics?.stage2_window_start_ms)||null;
+    const stage2EndMs=Number(metrics?.stage2_window_end_ms)||null;
+    const longOpportunityCount=Number(metrics?.buy_identified_24h??0);
+    const shortOpportunityCount=Number(metrics?.sell_identified_24h??0);
+    const stage3OpportunityCount=Number(metrics?.stage2_identified??0);
+    const executed24=Number(metrics?.executed_24h??0);
+    const rejected24=metrics?Number(metrics.stage4_rejected_24h??0):null;
+    const closed24Count=metrics?Number(metrics.closed_24h??0):null;
+    const executedStage2=Number(metrics?.stage2_executed??0);
+    const stage2Active=Number(metrics?.stage2_active??0);
+    const stage2Closed=Number(metrics?.stage2_closed??0);
+    const stage2Rejected=Number(metrics?.stage2_rejected??0);
+    const nowMs=Date.now();
+    const isMetricsAvailable=!!metrics;
     const isRunning=["RUNNING","ACTIVE"].includes(String(runtime.state||control?.engine_state||"").toUpperCase());
-    const wallet=demoAccount?.account?.total_wallet_balance;
-    const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.total_maint_margin;
+    const wallet=demoAccount?.account?.total_wallet_balance??demoAccount?.account?.totalWalletBalance;
+    const positionMarginInUse=openPositions.reduce((sum,p)=>sum+Math.max(0,Number(p.initialMargin??p.positionInitialMargin??0)||0),0);
+    const inUse=demoAccount?.account?.total_position_initial_margin??demoAccount?.account?.totalPositionInitialMargin??demoAccount?.account?.total_initial_margin??demoAccount?.account?.totalInitialMargin??positionMarginInUse;
+    const last24Realized=Number(metrics?.realized_net_pnl_24h);
+    const last24Unrealized=openPositions.reduce((sum,p)=>sum+Number(p.unRealizedProfit||0),0);
+    const last24Pnl=isMetricsAvailable&&Number.isFinite(last24Realized)?last24Realized+last24Unrealized:null;
     const stage2NextScheduled=stage2.next_scan_at || (stage2.last_success_at ? new Date(new Date(stage2.last_success_at).getTime()+180000).toISOString() : null);
     const layers=[
       ["Order Book Imbalance","Bid vs ask depth pressure"],
@@ -609,13 +625,15 @@ export default function App() {
       <div className="approved-account-strip">
         <div><small>Balance</small><b>{wallet!=null?money(wallet):"--"}</b></div>
         <div><small>In Use</small><b>{inUse!=null?money(inUse):"--"}</b></div>
-        <div><small>Today's P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div>
+        <div><small>Last 24h P&amp;L</small><b className={last24Pnl==null?"":last24Pnl>=0?"positive":"negative"}>{last24Pnl==null?"--":money(last24Pnl)}</b></div>
       </div>
-      <div className="approved-performance-strip" aria-label="Trading performance summary">
-        <div><b>{stage3OpportunityCount}</b><small>Identified</small></div>
-        <div><b>{executedPositionCount}</b><small>Executed</small></div>
-        <div><b>{openPositions.length}</b><small>Active</small></div>
-        <div><b>{closed.length}</b><small>Closed</small></div>
+      <div className="approved-performance-strip" aria-label="Last 24 hours trading performance">
+        <div><b>{isMetricsAvailable?longOpportunityCount:"--"}</b><small>Buy identified · 24h</small></div>
+        <div><b>{isMetricsAvailable?shortOpportunityCount:"--"}</b><small>Sell identified · 24h</small></div>
+        <div><b>{isMetricsAvailable?executed24:"--"}</b><small>Executed · 24h</small></div>
+        <div><b>{isMetricsAvailable?Number(metrics.active_now??openPositions.length):"--"}</b><small>Active now</small></div>
+        <div><b>{isMetricsAvailable?closed24Count:"--"}</b><small>Closed · 24h</small></div>
+        <div><b>{isMetricsAvailable?rejected24:"--"}</b><small>Rejected · Stage 4 · 24h</small></div>
       </div>
       <section className="approved-panel">
         <div className="approved-panel-heading"><div><span className="approved-section-icon">▤</span><h2>Trading Pipeline</h2></div><button className="approved-text-button" onClick={()=>setLivePanel("stages")}>Stage details ↗</button></div>
@@ -638,16 +656,16 @@ export default function App() {
           </div>
           <div className="approved-stage-detail">
             <div className="approved-stage-detail-head"><span>04</span><div><b>Stage 4 · Order Lifecycle</b><small>Qualified signals handed to guarded execution</small></div><strong>Immediate</strong></div>
-            <div className="approved-stage-detail-grid"><div><small>Qualified signals received</small><b>{stage3OpportunityCount}</b></div><div><small>Positions executed</small><b>{executedPositionCount}</b></div><div><small>Active positions</small><b>{openPositions.length}</b></div><div><small>Closed positions</small><b>{closed.length}</b></div></div>
-            <div className="approved-stage-result">Execution and position totals reflect the position and closed-trade records already returned by the backend.</div>
+            <div className="approved-stage-detail-grid"><div><small>Opportunities identified · this window</small><b>{isMetricsAvailable?stage3OpportunityCount:"--"}</b></div><div><small>Positions executed · this window</small><b>{isMetricsAvailable?executedStage2:"--"}</b></div><div><small>Still active · this window</small><b>{isMetricsAvailable?stage2Active:"--"}</b></div><div><small>Closed · this window</small><b>{isMetricsAvailable?stage2Closed:"--"}</b></div></div>
+            <div className="approved-stage-result">Counts come from durable PostgreSQL records for the current Stage 2 cycle ({stage2StartMs?new Date(stage2StartMs).toLocaleTimeString():"window unavailable"} → {stage2EndMs?new Date(stage2EndMs).toLocaleTimeString():"--"}). Lifetime totals are excluded. Stage 4 rejections are counted only when an execution outcome is durably audited.</div>
           </div>
         </> : <>
           {stageRow("01","Stage 1 · Universe",universeCount+" pairs","Market universe discovery", "Every 3 hours",!!stage1.last_success_at)}
           {stageRow("02","Stage 2 · Eligibility",stage2Count+" eligible","Market filtering &amp; qualification", "Every 3 minutes",!!stage2.last_success_at)}
           {stageRow("03","Stage 3 · Nine-Layer Engine",stage3Done+" evaluated",stage3OpportunityCount+" opportunities identified · "+(isLiveFeed?"Feed connected":"Feed not ready"),"5-sec batches",isLiveFeed)}
-          {stageRow("04","Stage 4 · Order Lifecycle",executedPositionCount+" positions executed",openPositions.length+" active · "+closed.length+" closed","Immediate",true)}
+          {stageRow("04","Stage 4 · Order Lifecycle",executedStage2+" executed",stage2Active+" active · "+stage2Closed+" closed · "+stage3OpportunityCount+" identified","Immediate",true)}
         </>}
-        <div className="approved-pipeline-footer"><span>Pipeline flow</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluations → {executedPositionCount} executed positions ({openPositions.length} active)</b></div>
+        <div className="approved-pipeline-footer"><span>Current Stage 2 window · refreshes every 3 minutes</span><b>{universeCount} pairs → {stage2Count} eligible → {stage3Done} evaluated → {stage3OpportunityCount} opportunities identified → {executedStage2} executed ({stage2Active} active · {stage2Closed} closed)</b></div>
       </section>
       {livePanel==="all-opportunities" ? <section className="approved-panel">
         <div className="approved-subview-heading"><button className="approved-back" onClick={()=>setLivePanel("overview")}>← Live overview</button><b>All Live Opportunities ({opportunities.length})</b></div>
