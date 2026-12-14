@@ -624,6 +624,7 @@ async def lifespan(app: FastAPI):
     app.state.exchange_manager=manager
     absorption_probe_task=None
     cooldown_watchdog_task=None
+    unknown_protection_task=None
     async def run_absorption_probe():
         # Read-only BTCUSDT probe. This continues even when the decision engine is stopped,
         # allowing us to verify Demo aggTrade ingestion and Layer 2 scoring independently.
