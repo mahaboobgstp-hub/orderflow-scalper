@@ -12,8 +12,7 @@ on:
 permissions:
   contents: read
 
-# Compilation and the full backend suite belong to Backend infrastructure checks.
-# This workflow keeps only the independent dependency-consistency check.
+# Keep this focused test lane independent from the broader backend certification jobs.
 concurrency:
   group: backend-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -37,5 +36,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install pytest
+      - name: Run Momentum Survival load-isolation tests
+        run: python -m pytest -q tests/test_momentum_survival_load_isolation.py
       - name: Verify installed dependency consistency
         run: python -m pip check
