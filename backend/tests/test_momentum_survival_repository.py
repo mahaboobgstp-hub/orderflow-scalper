@@ -93,3 +93,15 @@ async def test_stage4_outcome_is_saved_without_touching_order_records():
     assert filters == {"id": "eq.sample-1"}
     assert payload["stage4_status"] == "REJECTED"
     assert payload["stage4_outcome"]["reason"] == "candidate expired"
+
+
+@pytest.mark.asyncio
+async def test_load_recent_completed_pool_is_bounded_and_cross_symbol():
+    db = FakeDatabase()
+    repo = OrderFlowRepository(db)
+    rows = await repo.load_recent_momentum_survival_samples(limit=900)
+    assert len(rows) == 1
+    table, args = db.selected[0]
+    assert table == "momentum_survival_samples"
+    assert args["filters"] == {"label_status": "eq.COMPLETE"}
+    assert args["limit"] == 500
