@@ -25,6 +25,7 @@ class AutonomousPaperRuntime:
         # Research inference uses its own single-thread executor rather than
         # consuming the event loop's shared default executor.
         self._momentum_executor=ThreadPoolExecutor(max_workers=1, thread_name_prefix="momentum-survival")
+        self._momentum_executor_closed=False
         self._momentum_worker_task=None
         self._momentum_queue_dropped=0
         self._momentum_loaded_symbols=set()
@@ -356,6 +357,7 @@ class AutonomousPaperRuntime:
             if self._paused: self.resume()
             return
         self._discard_pending_momentum()
+        self._ensure_momentum_executor()
         duration=int(self.config.get("run_duration_seconds",3600))
         if duration not in {3600,7200,86400,604800}:
             raise RuntimeError("Run duration must be 1 hour, 2 hours, 24 hours, or 7 days.")
@@ -441,6 +443,26 @@ class AutonomousPaperRuntime:
                     self._stage4_worker_limit,
                     sum(1 for task in self._execution_worker_tasks if not task.done()),
                     self._execution_queue.maxsize)
+
+    def _ensure_momentum_executor(self):
+        """Create a fresh bounded research executor after a prior stop."""
+        if getattr(self, "_momentum_executor_closed", False):
+            self._momentum_executor = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="momentum-survival"
+            )
+            self._momentum_executor_closed = False
+        return self._momentum_executor
+
+    def _shutdown_momentum_executor(self):
+        """Release the research thread only after its worker has been cancelled."""
+        executor = getattr(self, "_momentum_executor", None)
+        if executor is None or getattr(self, "_momentum_executor_closed", False):
+            return
+        # stop() is an operator lifecycle boundary, not a Stage 3/4 hot path.
+        # Wait for an already-running pure research calculation to finish so a
+        # subsequent START cannot mutate the same estimator concurrently.
+        executor.shutdown(wait=True, cancel_futures=True)
+        self._momentum_executor_closed = True
 
     def _enqueue_momentum_event(self, item):
         """Non-blocking, bounded shadow-event admission with reserved audit capacity.
@@ -1015,6 +1037,7 @@ class AutonomousPaperRuntime:
                 except asyncio.CancelledError: pass
         self._discard_pending_stage4("Operator stopped the session before this signal began execution")
         self._discard_pending_momentum()
+        self._shutdown_momentum_executor()
 
     def _detect(self, detector, book, trades, *args):
         if detector is None: return None
