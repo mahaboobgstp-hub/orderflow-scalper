@@ -382,3 +382,36 @@ def test_stage4_starts_ten_workers_and_runs_ten_distinct_symbols_concurrently():
         await asyncio.gather(*runtime._execution_worker_tasks, return_exceptions=True)
 
     run(exercise())
+
+
+def test_stage4_worker_telemetry_reports_active_busy_idle_and_queue_state():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    async def exercise():
+        runtime = AutonomousPaperRuntime(None, None, {}, [])
+        release = asyncio.Event()
+
+        async def worker_placeholder():
+            await release.wait()
+
+        runtime._execution_worker_tasks = [
+            asyncio.create_task(worker_placeholder()) for _ in range(10)
+        ]
+        runtime._stage4_worker_runtime = {
+            worker_id: {"state": "BUSY" if worker_id < 3 else "IDLE",
+                        "last_queue_wait_ms": 1.25 if worker_id < 3 else None}
+            for worker_id in range(10)
+        }
+        snapshot = runtime._stage4_worker_snapshot()
+        assert snapshot["configured_workers"] == 10
+        assert snapshot["active_worker_tasks"] == 10
+        assert snapshot["busy_workers"] == 3
+        assert snapshot["idle_workers"] == 7
+        assert snapshot["queue_depth"] == 0
+        assert snapshot["queue_capacity"] == 100
+        assert len(snapshot["workers"]) == 10
+
+        release.set()
+        await asyncio.gather(*runtime._execution_worker_tasks)
+
+    run(exercise())
