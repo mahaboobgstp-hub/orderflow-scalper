@@ -330,10 +330,21 @@ class AutonomousPaperRuntime:
             return True
         return False
 
+    def _discard_pending_momentum(self):
+        """Drop queued shadow work from a previous operator session."""
+        while True:
+            try:
+                self._momentum_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            else:
+                self._momentum_queue.task_done()
+
     async def start(self):
         if self._running:
             if self._paused: self.resume()
             return
+        self._discard_pending_momentum()
         duration=int(self.config.get("run_duration_seconds",3600))
         if duration not in {3600,7200,86400,604800}:
             raise RuntimeError("Run duration must be 1 hour, 2 hours, 24 hours, or 7 days.")
@@ -391,6 +402,7 @@ class AutonomousPaperRuntime:
         self._run_expires_at = expires_at.astimezone(timezone.utc).isoformat()
         self._stop_reason = None
         self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
+        self._discard_pending_momentum()
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
         self._momentum_worker_task = asyncio.create_task(self._momentum_worker(), name="momentum-survival-worker")
@@ -899,6 +911,7 @@ class AutonomousPaperRuntime:
                 try: await task
                 except asyncio.CancelledError: pass
         self._discard_pending_stage4("Operator stopped the session before this signal began execution")
+        self._discard_pending_momentum()
 
     def _detect(self, detector, book, trades, *args):
         if detector is None: return None
