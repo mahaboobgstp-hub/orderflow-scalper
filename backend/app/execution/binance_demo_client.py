@@ -41,7 +41,7 @@ class BinanceDemoClient:
         self._exchange_info_cache: dict | None = None
         self._exchange_info_cached_at = 0.0
         self._exchange_symbols_by_name: dict[str, dict] = {}
-        self._exchange_info_cache_ttl_seconds = 60.0
+        self._exchange_info_cache_ttl_seconds = 900.0
         self._exchange_info_lock = asyncio.Lock()
         # Reuse keep-alive connections across the multi-request order lifecycle.
         # The client is lazy so unit tests and read-only construction do not
@@ -81,7 +81,7 @@ class BinanceDemoClient:
                 "Binance Demo API credentials are not configured."
             )
 
-    async def _sync_server_time(self, *, force: bool = False) -> int:
+    async def _sync_server_time(self, *, force: bool = False, timeout_seconds: float = 3.0) -> int:
         """Synchronize signed-request timestamps against Binance Demo server time.
 
         The offset is measured against the midpoint of the public time request,
@@ -100,7 +100,7 @@ class BinanceDemoClient:
                 client = await self._get_http_client()
                 started_ms = time.time() * 1000
                 response = await asyncio.wait_for(
-                    client.get(f"{self.base_url}/fapi/v1/time"), timeout=8.0
+                    client.get(f"{self.base_url}/fapi/v1/time"), timeout=max(0.1, float(timeout_seconds))
                 )
                 response.raise_for_status()
                 payload = response.json()
@@ -138,19 +138,22 @@ class BinanceDemoClient:
         method: str,
         path: str,
         params: dict,
+        *,
+        request_timeout_seconds: float | None = None,
+        retry_read_errors: bool = True,
     ) -> dict:
         self._require_credentials()
         verb = method.upper()
         is_read_only = verb == "GET"
         # POST/DELETE are never retried: their outcome can be ambiguous.
-        network_attempts = 3 if is_read_only else 1
+        network_attempts = 3 if is_read_only and retry_read_errors else 1
         timestamp_retry_used = False
         network_attempt = 0
         last_error = None
         headers = {"X-MBX-APIKEY": self.api_key}
 
         # Synchronize before every signed operation (cached for five minutes).
-        await self._sync_server_time()
+        await self._sync_server_time(timeout_seconds=request_timeout_seconds or 3.0)
 
         while network_attempt < network_attempts:
             payload = {
@@ -168,7 +171,7 @@ class BinanceDemoClient:
             try:
                 client = await self._get_http_client()
                 request_started = time.perf_counter()
-                response = await client.request(verb, url, headers=headers)
+                response = await client.request(verb, url, headers=headers, timeout=request_timeout_seconds)
                 logger.info(
                     "BINANCE_DEMO_HTTP method=%s path=%s status=%s duration_ms=%.2f",
                     verb, path, response.status_code,
@@ -216,14 +219,14 @@ class BinanceDemoClient:
                 raise BinanceDemoError(f"Binance Demo {path} returned invalid JSON.") from exc
 
         raise BinanceDemoError(f"Binance Demo {verb} {path} request failed.") from last_error
-    async def _public_get(self, path: str, params: dict | None = None) -> dict:
+    async def _public_get(self, path: str, params: dict | None = None, *, timeout_seconds: float = 3.0) -> dict:
         url = f"{self.base_url}{path}"
 
         try:
             client = await self._get_http_client()
             request_started = time.perf_counter()
             response = await asyncio.wait_for(
-                client.get(url, params=params or {}), timeout=10.0
+                client.get(url, params=params or {}), timeout=max(0.1, float(timeout_seconds))
             )
             logger.info(
                 "BINANCE_DEMO_HTTP method=GET path=%s status=%s duration_ms=%.2f",
@@ -247,8 +250,14 @@ class BinanceDemoClient:
 
         return response.json()
 
+    async def warm_preflight(self) -> None:
+        """Warm immutable exchange rules and signed-request clock before execution."""
+        started = time.perf_counter()
+        await asyncio.gather(self.get_exchange_info(), self._sync_server_time(timeout_seconds=3.0))
+        logger.info("BINANCE_DEMO_PREFLIGHT_WARMED elapsed_ms=%.2f metadata_ttl_seconds=%.0f", (time.perf_counter() - started) * 1000, self._exchange_info_cache_ttl_seconds)
+
     async def get_exchange_info(self) -> dict:
-        """Return validated Futures exchange metadata with a short TTL cache."""
+        """Return validated Futures exchange metadata with a bounded 15-minute cache."""
         now = time.monotonic()
         cached = self._exchange_info_cache
         if cached is not None and now - self._exchange_info_cached_at < self._exchange_info_cache_ttl_seconds:
@@ -258,7 +267,7 @@ class BinanceDemoClient:
             cached = self._exchange_info_cache
             if cached is not None and now - self._exchange_info_cached_at < self._exchange_info_cache_ttl_seconds:
                 return cached
-            payload = await self._public_get("/fapi/v1/exchangeInfo")
+            payload = await self._public_get("/fapi/v1/exchangeInfo", timeout_seconds=5.0)
             if not isinstance(payload, dict) or not isinstance(payload.get("symbols"), list):
                 raise BinanceDemoError("Binance Demo exchange-info response is invalid.")
             # Build a symbol index once per metadata refresh. Both quantity
@@ -285,7 +294,7 @@ class BinanceDemoClient:
 
     async def get_book_ticker(self, symbol: str) -> dict:
         sym = self._validate_symbol(symbol)
-        result = await self._public_get("/fapi/v1/ticker/bookTicker", {"symbol": sym})
+        result = await self._public_get("/fapi/v1/ticker/bookTicker", {"symbol": sym}, timeout_seconds=1.5)
         if not isinstance(result, dict):
             raise BinanceDemoError("Binance Demo book-ticker response is invalid.")
         try:
@@ -533,7 +542,7 @@ class BinanceDemoClient:
 
         async def fetch(endpoint: str):
             try:
-                return await self._signed_request("GET", endpoint, {"symbol": sym})
+                return await self._signed_request("GET", endpoint, {"symbol": sym}, request_timeout_seconds=1.5, retry_read_errors=False)
             except Exception as exc:
                 raise BinanceDemoError(
                     f"Binance Demo {endpoint.rsplit('/', 1)[-1]} lookup failed: "
@@ -612,7 +621,7 @@ class BinanceDemoClient:
                 raise ordinary_error
 
     async def get_position_mode(self) -> dict:
-        result = await self._signed_request("GET", "/fapi/v1/positionSide/dual", {})
+        result = await self._signed_request("GET", "/fapi/v1/positionSide/dual", {}, request_timeout_seconds=1.5, retry_read_errors=False)
         if not isinstance(result, dict) or "dualSidePosition" not in result:
             raise BinanceDemoError("Position-mode response is invalid; protective order placement fails closed.")
         return result
@@ -758,7 +767,7 @@ class BinanceDemoClient:
     async def get_position_risk(self, *, symbol: str | None = None) -> list:
         params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
         # V3 returns symbols with positions/open orders, enough for exposure reconciliation.
-        result = await self._signed_request("GET", "/fapi/v3/positionRisk", params)
+        result = await self._signed_request("GET", "/fapi/v3/positionRisk", params, request_timeout_seconds=1.5, retry_read_errors=False)
         if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
             raise BinanceDemoError("Unexpected Binance Demo V3 position-risk response shape.")
         return result
