@@ -32,6 +32,7 @@ from app.services.monitoring import MonitoringService
 from app.services.operator_control import router as operator_control_router, set_runtime, set_config_store, load_persisted_config, state as operator_control_state, _auth as control_auth
 from app.services import operator_control as operator_control_module
 from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+from app.services.momentum_survival_standalone import StandaloneMomentumSurvivalService
 from app.services.trade_management import TradeManagementEngine, TradeManagementConfig
 from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
 from app.services.controlled_paper_session import ControlledPaperSession
@@ -419,12 +420,20 @@ async def lifespan(app: FastAPI):
         # remain conservative and Demo execution is independently fail-closed.
         logger.error("Persisted operator config unavailable; safe defaults retained: %s", type(exc).__name__)
     engine=UnifiedMarketDataEngine(); app.state.unified_market_data=engine
+    # Independent read-only research service; it is not owned by Stage 2/3/4.
+    momentum_service=StandaloneMomentumSurvivalService(repository=repository)
+    app.state.momentum_survival_service=momentum_service
+    await momentum_service.start()
     def publish_synced_demo_book(book):
         # Per-symbol feeder publishes only synchronized, fresh sequence books.
+        momentum_service.ingest_book(book)
         symbol=book.get("symbol","BTCUSDT")
         engine.process("binance", {"topic":f"orderbook.{symbol}","type":"snapshot","data":{
             "s":symbol,"b":book.get("bids",[]),"a":book.get("asks",[]),"u":book.get("last_update_id")}})
-    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=lambda trade: engine.process('binance',trade),max_symbols=None); app.state.multi_symbol_feeder=feeder
+    def publish_demo_trade(trade):
+        momentum_service.ingest_trade(trade)
+        engine.process('binance',trade)
+    feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=publish_demo_trade,max_symbols=None); app.state.multi_symbol_feeder=feeder
     app.state.coin_scanner=CoinMarketScanner()
     app.state.opportunity_ranker=OpportunityRanker()
     app.state.imbalance_detector=OrderBookImbalanceDetector()
@@ -755,6 +764,8 @@ async def lifespan(app: FastAPI):
     finally:
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
+        try: await app.state.momentum_survival_service.stop()
+        except Exception: logger.exception("Standalone Momentum Survival shutdown error")
         if unknown_protection_task is not None:
             unknown_protection_task.cancel()
             try: await unknown_protection_task
@@ -2213,6 +2224,22 @@ async def paper_history(limit:int=Query(default=100,ge=1,le=500)):
 @app.post("/api/paper/reset")
 async def paper_reset(request:PaperResetRequest):
     return app.state.paper_trading_engine.reset(request.initial_equity)
+
+# Standalone Momentum Survival API. Both manual and automatic clients use this
+# same read-only assessment contract; it never submits or authorizes an order.
+@app.get("/api/momentum-survival/status")
+async def momentum_survival_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.momentum_survival_service.status()
+
+@app.post("/api/momentum-survival/assess")
+async def momentum_survival_assess(payload: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    symbol = str(payload.get("symbol") or "").upper()
+    side = str(payload.get("side") or "").upper()
+    if not symbol or not symbol.isalnum() or not symbol.endswith("USDT") or side not in {"BUY", "SELL"}:
+        raise HTTPException(status_code=422, detail="A valid USDT symbol and BUY/SELL side are required.")
+    return await app.state.momentum_survival_service.assess(symbol, side)
 
 # Operator controls (API-only state; autonomous engine integration is not yet enabled)
 app.include_router(operator_control_router)
