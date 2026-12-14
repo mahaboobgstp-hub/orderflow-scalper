@@ -281,7 +281,7 @@ repository = OrderFlowRepository()
         except Exception:
             return False
 
-    async def load_momentum_survival_samples(self, symbol: str, limit: int = 500) -> list[dict[str, Any]]:
+    async def load_momentum_survival_samples(self, symbol: str, limit: int = 500) -> list[dict[str, Any]] | None:
         """Load the newest completed, same-symbol examples for bounded model warm start."""
         try:
             rows = await self.db.select(
@@ -293,4 +293,4 @@ repository = OrderFlowRepository()
             )
             return rows if isinstance(rows, list) else []
         except Exception:
-            return []
+            return None
