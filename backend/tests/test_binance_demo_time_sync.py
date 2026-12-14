@@ -66,7 +66,7 @@ async def test_signed_get_resynchronizes_and_retries_once_after_minus_1021(monke
     client.api_secret = "demo-secret"
     sync_calls = []
 
-    async def sync(*, force=False):
+    async def sync(*, force=False, timeout_seconds=3.0):
         sync_calls.append(force)
         client._server_time_offset_ms = 2500
         client._server_time_synced_at = 100.0
@@ -102,7 +102,7 @@ async def test_signed_post_is_not_retried_after_timestamp_rejection(monkeypatch)
     client.api_secret = "demo-secret"
     sync_calls = []
 
-    async def sync(*, force=False):
+    async def sync(*, force=False, timeout_seconds=3.0):
         sync_calls.append(force)
         return 0
 
