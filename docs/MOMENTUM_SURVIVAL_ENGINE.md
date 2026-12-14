@@ -24,19 +24,33 @@ currently ignores it.
 
 ## Learning method
 
-The first implementation uses online forward-labelled observations and a
-same-symbol nearest-neighbour estimator. It records price-path outcomes at
-5, 10, 15, 20, 30 and 60 seconds. For each horizon it calculates directional
-continuation at the horizon and favourable/adverse excursion distributions.
+The estimator now learns only from actual directional Stage 3 BUY/SELL opportunity
+origins, including signals that never become executable candidates. A bounded
+five-second observation path supplies forward labels at 5, 10, 15, 20, 30 and
+60 seconds. For each horizon it calculates directional continuation and
+favourable/adverse excursion distributions. Completed samples are stored in
+`public.momentum_survival_samples` and loaded per symbol when that symbol next
+produces a directional opportunity.
 
 A forecast remains WARMING_UP until the minimum number of labelled same-symbol
 examples exists for every horizon. Once populated, the status is RESEARCH_READY;
 this does not mean the model is calibrated or approved for execution.
 
+## Durable research storage
+
+The proposed Supabase migration creates a backend-only, RLS-enabled sample table.
+Each directional opportunity writes one compact origin record; it does not persist
+every book tick or every Stage 3 HOLD. A completed sample is updated once after the
+60-second observation window. Feed gaps are explicitly stored as incomplete and
+are never admitted to model training. The repository loads up to 500 completed
+same-symbol examples to warm the estimator after a restart.
+
 ## Important limitations
 
-- The worker queue, samples and prediction cache are currently in process memory and reset on service restart.
-- Observations are made on Stage 3 evaluation snapshots, not every exchange tick.
+- The worker queue, pending paths and prediction cache are in process memory and reset on service restart; completed labels and origins are durable once the migration is deployed.
+- Forward paths are currently sampled from Stage 3 evaluation snapshots, not every exchange tick; this can miss intra-window MFE/MAE extremes.
+- Binance REST historical klines cannot reconstruct historical order-book imbalance or the exact five live microstructure features. Historical candles must not be mixed into this supervised feature corpus as if they contained those missing inputs.
+- The database migration is committed to this PR but has not been applied to the connected production database. Until the migration is deployed, persistence attempts will fail safely and be visible in runtime telemetry.
 - The queue is bounded; overflow is counted and the shadow observation is dropped rather than delaying Stage 3 or Stage 4.
 - MFE/MAE therefore reflect sampled price paths and may miss intrainterval extremes.
 - Continuation currently means the endpoint price is in the predicted direction;
