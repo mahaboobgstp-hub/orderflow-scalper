@@ -91,3 +91,12 @@ def test_cached_prediction_is_available_only_after_async_cache_update():
     stale = engine.latest_prediction("SOLUSDT", "BUY", now_ms=2_120_001, max_age_ms=10000)
     assert stale["status"] == "STALE"
     assert stale["execution_authorized"] is False
+
+
+def test_incomplete_feature_vector_is_rejected_not_filled_with_neutral_values():
+    engine = MomentumSurvivalEngine()
+    result = engine.observe("SOLUSDT", 10000, 100, {"price_move_pct": 0.1})
+    assert result == {"accepted": False, "reason": "INCOMPLETE_FEATURE_VECTOR"}
+    prediction = engine.predict("SOLUSDT", "BUY", {"price_move_pct": 0.1})
+    assert prediction["status"] == "INSUFFICIENT_FEATURES"
+    assert prediction["execution_authorized"] is False
