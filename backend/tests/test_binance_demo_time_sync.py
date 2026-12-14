@@ -171,7 +171,7 @@ async def test_binance_demo_client_reuses_one_http_pool_for_signed_and_public_re
 
     monkeypatch.setattr(client_module.httpx, "AsyncClient", build_client)
 
-    async def synced(*, force=False):
+    async def synced(*, force=False, timeout_seconds=3.0):
         return 0
 
     monkeypatch.setattr(client, "_sync_server_time", synced)
