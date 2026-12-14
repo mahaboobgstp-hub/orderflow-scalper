@@ -105,6 +105,27 @@ class OperatorConfigPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 await controls.update_config(request, "test-control-token")
         self.assertEqual(raised.exception.status_code, 422)
 
+    async def test_total_open_risk_cap_accepts_100_percent_and_rejects_above_100(self):
+        from fastapi import HTTPException
+
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            result = await controls.update_config(
+                controls.ConfigRequest(config={"max_total_open_risk_pct": 100}),
+                "test-control-token",
+            )
+        self.assertTrue(result["persisted"])
+        self.assertEqual(result["config"]["max_total_open_risk_pct"], 100)
+        self.assertEqual(self.store.rows[0]["config"]["max_total_open_risk_pct"], 100)
+
+        with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
+            with self.assertRaises(HTTPException) as raised:
+                await controls.update_config(
+                    controls.ConfigRequest(config={"max_total_open_risk_pct": 100.1}),
+                    "test-control-token",
+                )
+        self.assertEqual(raised.exception.status_code, 422)
+
+
     async def test_requested_leverage_is_persisted_as_operator_preference(self):
         request = controls.ConfigRequest(config={"requested_leverage": 20})
         with patch.dict(os.environ, {"CONTROL_API_TOKEN": "test-control-token"}):
