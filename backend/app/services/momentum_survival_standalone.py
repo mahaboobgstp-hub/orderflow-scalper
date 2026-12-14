@@ -20,7 +20,7 @@ class StandaloneMomentumSurvivalService:
     def __init__(self, repository=None, queue_capacity: int = 8192,
                  max_symbols: int = 800, max_event_age_ms: int = 5000):
         self.repository = repository
-        self.engine = MomentumSurvivalEngine()
+        self.engine = MomentumSurvivalEngine(max_pending_per_symbol=1024)
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=max(256, min(50000, int(queue_capacity))))
         self.max_symbols = max(1, min(2000, int(max_symbols)))
         self.max_event_age_ms = max(1000, min(30000, int(max_event_age_ms)))
