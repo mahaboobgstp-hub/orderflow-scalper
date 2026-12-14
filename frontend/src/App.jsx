@@ -136,15 +136,15 @@ export default function App() {
       return;
     }
     setRefreshingEvidence(true);
-    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Binance Demo positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness", "Durable dashboard metrics"];
+    const endpointNames = ["Backend health", "Monitoring diagnostics", "Exchange status", "Binance Demo positions", "Control status", "Control event log", "Demo trade history", "Monitoring event log", "Decision engine", "Persistence & recovery", "Risk status", "Market-feed observability", "Binance Demo execution readiness"];
     try {
       const results = await Promise.allSettled([
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
         api("/api/phase6-demo/positions"), api("/api/control/status"), api("/api/control/events"),
         api("/api/phase6-demo/positions"), api("/api/monitoring/events?limit=100"),
-        api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT"), api("/api/phase6-demo/dashboard-metrics")
+        api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT")
       ]);
-      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,persist,risk,feed,demo,metrics] = results;
+      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,persist,risk,feed,demo] = results;
       if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
@@ -167,7 +167,16 @@ export default function App() {
       setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
       setMarketObs(feed.status==="fulfilled" ? feed.value : null);
       setDemoStatus(demo.status==="fulfilled" ? demo.value : null);
-      setDashboardMetrics(metrics.status==="fulfilled" ? metrics.value : null);
+      let dashboardMetricsError = null;
+      try {
+        const stage2LastSuccess = decision.status==="fulfilled" ? decision.value?.runtime?.pipeline?.stage2_eligibility?.last_success_at : null;
+        const stage2StartMs = stage2LastSuccess ? Date.parse(stage2LastSuccess) : null;
+        const metricsPath = stage2StartMs != null && Number.isFinite(stage2StartMs) ? "/api/phase6-demo/dashboard-metrics?window_start_ms="+encodeURIComponent(stage2StartMs) : "/api/phase6-demo/dashboard-metrics";
+        setDashboardMetrics(await api(metricsPath));
+      } catch (metricsError) {
+        setDashboardMetrics(null);
+        dashboardMetricsError = "Durable dashboard metrics: "+(metricsError?.message||"request failed");
+      }
       if (feed.status === "fulfilled") {
         const activeBooks = Object.keys(feed.value?.unified_market_data?.books || {}).filter(key => key.startsWith("binance:"));
         const selected = activeBooks.includes("binance:" + imbalanceSymbol) ? imbalanceSymbol : (activeBooks[0]?.split(":")[1] || "");
@@ -176,9 +185,9 @@ export default function App() {
           void refreshLiquidity(selected);
         }
       }
-      const failed = results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null).filter(Boolean);
+      const failed = [...results.map((result,index) => result.status === "rejected" ? endpointNames[index] + ": " + (result.reason?.message || "request failed") : null).filter(Boolean), dashboardMetricsError].filter(Boolean);
       setEvidenceLastUpdated(new Date());
-      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 14 evidence requests returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
+      setEvidenceRefreshSummary({ ok: failed.length === 0, message: failed.length === 0 ? "Refresh completed successfully. All 13 evidence requests and durable dashboard metrics returned data." : "Refresh completed with " + failed.length + " failed request(s). Successful sections were updated.", errors: failed });
     } catch (error) {
       setEvidenceLastUpdated(new Date());
       setEvidenceRefreshSummary({ ok: false, message: "Refresh failed: " + (error?.message || "unexpected error"), errors: [error?.message || "Unexpected error"] });
