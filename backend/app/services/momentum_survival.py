@@ -130,11 +130,12 @@ class MomentumSurvivalEngine:
                     "end_return_pct": end_return,
                     "observed_duration_ms": endpoint["timestamp_ms"] - origin["timestamp_ms"],
                 }
-            if len(labels) == len(HORIZONS_SECONDS):
+            if len(labels) == len(HORIZONS_SECONDS) and not origin.get("sample_saved"):
                 self._samples[symbol].append({
                     "features": origin["features"], "timestamp_ms": origin["timestamp_ms"],
                     "labels": dict(labels),
                 })
+                origin["sample_saved"] = True
                 self._labelled += 1
                 matured.append(origin)
         # Remove old origins once their longest horizon has matured or expired.
