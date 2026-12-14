@@ -11,7 +11,7 @@ async def test_exchange_info_is_cached_for_repeated_preflight_reads():
     calls = 0
     payload = {"symbols": [{"symbol": "BTCUSDT", "status": "TRADING"}]}
 
-    async def fake_public_get(path, params=None):
+    async def fake_public_get(path, params=None, **kwargs):
         nonlocal calls
         calls += 1
         await asyncio.sleep(0)
@@ -34,7 +34,7 @@ async def test_concurrent_exchange_info_reads_share_one_request():
     calls = 0
     payload = {"symbols": [{"symbol": "ETHUSDT", "status": "TRADING"}]}
 
-    async def fake_public_get(path, params=None):
+    async def fake_public_get(path, params=None, **kwargs):
         nonlocal calls
         calls += 1
         await asyncio.sleep(0.02)
