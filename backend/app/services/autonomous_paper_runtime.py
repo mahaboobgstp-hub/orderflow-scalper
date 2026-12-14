@@ -23,6 +23,7 @@ class AutonomousPaperRuntime:
         self._momentum_worker_task=None
         self._momentum_queue_dropped=0
         self._momentum_loaded_symbols=set()
+        self._momentum_pool_loaded=False
         self._momentum_persisted_origins=0
         self._momentum_persisted_labels=0
         self._momentum_persistence_failures=0
@@ -274,7 +275,7 @@ class AutonomousPaperRuntime:
             },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"persisted_origins":self._momentum_persisted_origins,"persisted_labels":self._momentum_persisted_labels,"persistence_failures":self._momentum_persistence_failures,"loaded_samples":self._momentum_loaded_samples,"loaded_symbols":len(self._momentum_loaded_symbols),"durable_store":"CONFIGURED" if self.repository else "NOT_CONFIGURED","worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"persisted_origins":self._momentum_persisted_origins,"persisted_labels":self._momentum_persisted_labels,"persistence_failures":self._momentum_persistence_failures,"loaded_samples":self._momentum_loaded_samples,"loaded_symbols":len(self._momentum_loaded_symbols),"pooled_history_loaded":self._momentum_pool_loaded,"durable_store":"CONFIGURED" if self.repository else "NOT_CONFIGURED","worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
@@ -457,6 +458,16 @@ class AutonomousPaperRuntime:
                             self._momentum_persistence_failures += 1
                 elif kind == "candidate":
                     symbol = str(item.get("symbol", "")).upper()
+                    if self.repository and not self._momentum_pool_loaded:
+                        pooled = await self.repository.load_recent_momentum_survival_samples(limit=500)
+                        if pooled is None:
+                            self._momentum_persistence_failures += 1
+                        else:
+                            loaded = await asyncio.to_thread(
+                                self.momentum_survival_engine.load_pooled_completed_samples, pooled
+                            )
+                            self._momentum_loaded_samples += loaded
+                            self._momentum_pool_loaded = True
                     if self.repository and symbol and symbol not in self._momentum_loaded_symbols:
                         durable = await self.repository.load_momentum_survival_samples(symbol, limit=500)
                         if durable is None:
