@@ -94,13 +94,14 @@ def test_same_symbol_bursts_use_one_queue_slot_and_one_pending_book():
     assert service._pending_books["BTCUSDT"]["timestamp_ms"] == 100299
 
 
-def test_trade_buffers_are_bounded_per_symbol():
-    service = StandaloneMomentumSurvivalService(max_symbols=2, max_trade_events_per_symbol=50)
+def test_trade_buffers_are_aggregated_into_bounded_second_buckets():
+    service = StandaloneMomentumSurvivalService(max_symbols=2, max_trade_buckets_per_symbol=10)
     service._running = True
     for index in range(200):
         service.ingest_trade({
             "symbol": "BTCUSDT", "timestamp_ms": 100000 + index,
             "quantity": 1.0, "buyer_is_maker": False,
         })
-    assert len(service._trades["BTCUSDT"]) == 50
+    assert len(service._trades["BTCUSDT"]) == 1
+    assert service._trades["BTCUSDT"][0][1] == 200.0
     assert len(service._known_symbols) == 1
