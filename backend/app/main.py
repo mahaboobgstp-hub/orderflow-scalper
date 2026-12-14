@@ -423,7 +423,16 @@ async def lifespan(app: FastAPI):
     # Independent read-only research service; it is not owned by Stage 2/3/4.
     momentum_service=StandaloneMomentumSurvivalService(repository=repository)
     app.state.momentum_survival_service=momentum_service
-    await momentum_service.start()
+    # The production API shares a 0.15-vCPU / 512-MiB instance with latency-sensitive
+    # trading. Keep research processing OFF in that process unless an operator
+    # explicitly opts into the bounded inline mode; the intended production
+    # deployment is a separately resourced research worker.
+    inline_momentum_enabled = os.getenv("MOMENTUM_SURVIVAL_INLINE_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+    app.state.momentum_survival_inline_enabled = inline_momentum_enabled
+    if inline_momentum_enabled:
+        await momentum_service.start()
+    else:
+        logger.info("MOMENTUM_SURVIVAL_INLINE_DISABLED; standalone research worker must run separately")
     def publish_synced_demo_book(book):
         # Per-symbol feeder publishes only synchronized, fresh sequence books.
         momentum_service.ingest_book(book)
