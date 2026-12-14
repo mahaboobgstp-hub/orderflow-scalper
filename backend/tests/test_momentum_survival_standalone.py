@@ -210,3 +210,12 @@ async def test_service_returns_barrier_assessment_without_authorizing_execution(
         assert result["barrier_assessment"]["stop_loss_pct"] == 0.25
     finally:
         await service.stop()
+
+
+
+def test_engine_memory_caps_are_applied_exactly_as_configured():
+    service = StandaloneMomentumSurvivalService(max_symbols=800)
+    assert service.engine.max_samples_per_symbol == 50
+    assert service.engine.max_pending_per_symbol == 40
+    assert service._book_queue.maxsize == 800
+    assert service._persist_queue.maxsize == 256
