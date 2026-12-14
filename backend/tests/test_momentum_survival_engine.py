@@ -139,3 +139,16 @@ def test_durable_completed_samples_hydrate_same_symbol_estimator():
     assert loaded == len(durable_rows)
     result = restored.predict("SOLUSDT", "BUY", features())
     assert result["status"] == "RESEARCH_READY"
+
+
+def test_observation_gap_emits_incomplete_candidate_label():
+    engine = MomentumSurvivalEngine(max_observation_gap_ms=8000)
+    engine.observe("SOLUSDT", 10000, 100, features())
+    engine.mark_candidate("SOLUSDT", "BUY", 10000, "gap-candidate", {
+        "price": 100, "feature_vector": features(),
+    })
+    result = engine.observe("SOLUSDT", 30000, 101, features())
+    assert result["completed_samples"] == [{
+        "id": "gap-candidate", "symbol": "SOLUSDT",
+        "label_status": "INCOMPLETE_GAP", "labelled_at_ms": 30000,
+    }]
