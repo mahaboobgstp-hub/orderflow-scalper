@@ -105,9 +105,10 @@ class MomentumSurvivalEngine:
             if len(path) < 2:
                 continue
             start = origin["price"]
-            row = {"features": origin["features"], "timestamp_ms": origin["timestamp_ms"],
-                   "labels": {}}
+            labels = origin.setdefault("labels", {})
             for horizon in HORIZONS_SECONDS:
+                if horizon in labels:
+                    continue
                 target = origin["timestamp_ms"] + horizon * 1000
                 future = [point for point in path if point["timestamp_ms"] >= target]
                 if not future:
@@ -117,20 +118,23 @@ class MomentumSurvivalEngine:
                 if lateness > min(self.max_observation_gap_ms, max(2000, horizon * 250)):
                     continue
                 segment = [point for point in path if point["timestamp_ms"] <= endpoint["timestamp_ms"]]
-                highs = [point["price"] for point in segment]
+                prices = [point["price"] for point in segment]
                 end_return = (endpoint["price"] - start) / start * 100.0
-                row["labels"][horizon] = {
-                    "up_mfe_pct": max(0.0, (max(highs) - start) / start * 100.0),
-                    "up_mae_pct": max(0.0, (start - min(highs)) / start * 100.0),
-                    "down_mfe_pct": max(0.0, (start - min(highs)) / start * 100.0),
-                    "down_mae_pct": max(0.0, (max(highs) - start) / start * 100.0),
+                labels[horizon] = {
+                    "up_mfe_pct": max(0.0, (max(prices) - start) / start * 100.0),
+                    "up_mae_pct": max(0.0, (start - min(prices)) / start * 100.0),
+                    "down_mfe_pct": max(0.0, (start - min(prices)) / start * 100.0),
+                    "down_mae_pct": max(0.0, (max(prices) - start) / start * 100.0),
                     "up_survived": end_return > 0.0,
                     "down_survived": end_return < 0.0,
                     "end_return_pct": end_return,
                     "observed_duration_ms": endpoint["timestamp_ms"] - origin["timestamp_ms"],
                 }
-            if row["labels"]:
-                self._samples[symbol].append(row)
+            if len(labels) == len(HORIZONS_SECONDS):
+                self._samples[symbol].append({
+                    "features": origin["features"], "timestamp_ms": origin["timestamp_ms"],
+                    "labels": dict(labels),
+                })
                 self._labelled += 1
                 matured.append(origin)
         # Remove old origins once their longest horizon has matured or expired.
