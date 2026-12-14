@@ -128,6 +128,7 @@ class MomentumSurvivalEngine:
             "decision_snapshot": dict((metadata or {}).get("decision_snapshot") or {}),
             "market_evidence": dict((metadata or {}).get("market_evidence") or {}),
             "origin_price": _finite((metadata or {}).get("price")),
+            "stage4_status": str((metadata or {}).get("stage4_status") or "NOT_ATTEMPTED"),
         }
         if side not in ("BUY", "SELL") or not symbol:
             record["label_status"] = "UNTRAINABLE_DIRECTION"
