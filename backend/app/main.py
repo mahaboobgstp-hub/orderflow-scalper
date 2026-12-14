@@ -72,6 +72,16 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
     if side not in {"BUY", "SELL"} or candidate.get("exchange") != "binance":
         return {"status": "BLOCKED", "reason": "BINANCE_FUTURES_DEMO_ONLY"}
     lifecycle = CandidateLifecycle(candidate)
+    signal_expires_at_ms = candidate.get("expires_at_ms")
+    dispatch_started_at_ms = int(time.time() * 1000)
+    if (isinstance(signal_expires_at_ms, bool)
+            or not isinstance(signal_expires_at_ms, (int, float))
+            or dispatch_started_at_ms >= int(signal_expires_at_ms)):
+        return lifecycle.reject("SIGNAL_EXPIRED_BEFORE_EXECUTION_VALIDATION")
+    # The five-second signal lifetime is enforced at Stage 4 dispatch. Once
+    # dispatch starts, only a fresh Binance quote and synchronized live book
+    # may grant the short execution lease; network preflight latency alone
+    # must not invalidate an otherwise fresh signal.
     lifecycle.transition("QUEUED")
     try:
         client = app.state.demo_order_service.client
@@ -107,9 +117,8 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         )
         if freshness.get("valid") is not True:
             return lifecycle.reject(freshness.get("reason", "CANDIDATE_FRESHNESS_REVALIDATION_FAILED"))
-        signal_expires_at_ms = candidate.get("expires_at_ms")
-        if isinstance(signal_expires_at_ms, bool) or not isinstance(signal_expires_at_ms, (int, float)) or quote_observed_at_ms > int(signal_expires_at_ms):
-            return lifecycle.reject("SIGNAL_EXPIRED_BEFORE_EXECUTION_VALIDATION")
+        # The original signal was checked immediately before Stage 4
+        # dispatch. Fresh quote/book validation above now governs execution.
         reference_price = float(freshness["execution_price"])
         # The original signal expiry is retained for audit. Only a successful
         # live quote + synchronized-book revalidation grants a short execution
@@ -495,8 +504,7 @@ async def lifespan(app: FastAPI):
         if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
             raise RuntimeError("VERIFIED_BINANCE_DEMO_RISK_LEDGER_REQUIRED")
         client=app.state.demo_order_service.client
-        account=await client.get_account()
-        exchange_positions=await client.get_position_risk()
+        account,exchange_positions=await asyncio.gather(client.get_account(),client.get_position_risk())
         ledger_state=await asyncio.to_thread(app.state.demo_risk_ledger.status)
         reservations=ledger_state.get("reservations",[]) if isinstance(ledger_state,dict) else []
         closed_rows=ledger_state.get("closed_trades",[]) if isinstance(ledger_state,dict) else []
