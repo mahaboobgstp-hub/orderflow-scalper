@@ -338,9 +338,15 @@ class BinanceDemoClient:
             raise BinanceDemoError("Invalid Binance Demo listenKey.")
         return f"wss://demo-fstream.binance.com/ws/{key}"
 
-    async def get_account(self) -> dict:
+    async def get_account(self, *, preflight: bool = False) -> dict:
         # Binance recommends Account Information V3 as the replacement for V2.
-        result = await self._signed_request("GET", "/fapi/v3/account", {})
+        # Preflight reads are single-attempt and tightly bounded; an unavailable
+        # account snapshot must reject the candidate rather than consume its TTL.
+        result = await self._signed_request(
+            "GET", "/fapi/v3/account", {},
+            request_timeout_seconds=1.5 if preflight else None,
+            retry_read_errors=not preflight,
+        )
         if not isinstance(result, dict):
             raise BinanceDemoError("Binance Demo account response must be an object.")
         for field in ("totalWalletBalance", "totalMarginBalance"):
