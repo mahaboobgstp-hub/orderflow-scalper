@@ -660,6 +660,63 @@ class DemoOrderService:
     def protection_status(self, idempotency_key: str) -> dict:
         return self._risk_action("protection_status", idempotency_key)
 
+    async def reconcile_unknown_protections(self) -> dict:
+        """Verify existing Demo Algo protections; never place/cancel or clear a halt."""
+        rows = self.risk_ledger.get_open_positions()
+        checked = 0
+        confirmed = 0
+        unresolved = []
+        for row in rows:
+            if str(row.get("status") or "").upper() != "OPEN":
+                continue
+            key = str(row.get("idempotency_key") or "")
+            symbol = str(row.get("symbol") or "").upper()
+            if not key or not symbol:
+                unresolved.append({"symbol": symbol or "UNKNOWN", "reason": "RESERVATION_IDENTITY_MISSING"})
+                continue
+            coverage = self.risk_ledger.protection_status(key)
+            for item in coverage.get("orders", []):
+                if str(item.get("status") or "").upper() != "UNKNOWN":
+                    continue
+                checked += 1
+                exchange_id = str(item.get("exchange_order_id") or "").strip()
+                client_id = str(item.get("client_order_id") or "").strip()
+                if not exchange_id or not client_id:
+                    unresolved.append({"symbol": symbol, "role": item.get("role"), "reason": "EXCHANGE_OR_CLIENT_ORDER_ID_MISSING"})
+                    continue
+                expected_type = "STOP_MARKET" if str(item.get("role")).upper() == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+                try:
+                    verified = await self.client.verify_protective_algo_order(
+                        symbol=symbol, algo_id=exchange_id, client_algo_id=client_id,
+                        expected_side=str(item.get("side") or ""),
+                        expected_type=expected_type,
+                        expected_trigger=float(item.get("trigger_price")),
+                    )
+                    self.reconcile_protection(
+                        item["protection_id"],
+                        reconciliation_id=f"TARGETED-UNKNOWN-PROTECTION:{item['protection_id']}:{verified['status']}:{exchange_id}",
+                        client_order_id=client_id,
+                        exchange_status=str(verified["status"]),
+                        exchange_order_id=exchange_id,
+                    )
+                    confirmed += 1
+                except Exception as exc:
+                    unresolved.append({
+                        "symbol": symbol, "role": str(item.get("role") or ""),
+                        "reason": f"BINANCE_PROTECTION_VERIFICATION_FAILED:{type(exc).__name__}",
+                    })
+                    logger.warning(
+                        "DEMO_UNKNOWN_PROTECTION_REMAINS_UNRESOLVED symbol=%s role=%s error=%s",
+                        symbol, item.get("role"), type(exc).__name__,
+                    )
+        result = {
+            "status": "COMPLETE" if not unresolved else "INCOMPLETE",
+            "checked": checked, "confirmed": confirmed, "unresolved": unresolved,
+            "orders_placed": 0, "orders_cancelled": 0, "kill_switch_cleared": False,
+        }
+        logger.info("DEMO_TARGETED_PROTECTION_RECOVERY result=%s", result)
+        return result
+
     async def execute_protected_demo_order(
         self,
         *,
