@@ -219,3 +219,31 @@ def test_engine_memory_caps_are_applied_exactly_as_configured():
     assert service.engine.max_pending_per_symbol == 40
     assert service._book_queue.maxsize == 800
     assert service._persist_queue.maxsize == 256
+
+
+
+@pytest.mark.asyncio
+async def test_worker_restart_marks_unfinished_origins_incomplete_before_hydration():
+    class RecoveryRepository:
+        def __init__(self):
+            self.expired = False
+
+        async def mark_interrupted_momentum_survival_samples(self):
+            self.expired = True
+            return 7
+
+        async def load_recent_momentum_survival_samples(self, limit=500):
+            assert self.expired is True
+            assert limit == 500
+            return []
+
+    repository = RecoveryRepository()
+    service = StandaloneMomentumSurvivalService(repository=repository)
+    await service.start()
+    try:
+        await asyncio.wait_for(service._hydrate_task, timeout=2)
+        status = service.status()
+        assert status["interrupted_origins_marked_incomplete"] == 7
+        assert status["training_history_loaded"] is True
+    finally:
+        await service.stop()
