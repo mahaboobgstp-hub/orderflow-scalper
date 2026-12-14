@@ -600,9 +600,8 @@ class AutonomousPaperRuntime:
                 sample_id = candidate.get("momentum_sample_id")
                 if sample_id:
                     execution_outcome = result.get("demo_execution") if isinstance(result.get("demo_execution"), dict) else {}
-                    try:
-                        self._enqueue_momentum_event({
-                            "kind":"stage4_outcome","sample_id":sample_id,
+                    self._enqueue_momentum_event({
+                        "kind":"stage4_outcome","sample_id":sample_id,
                             "status":str(execution_outcome.get("status") or "UNKNOWN"),
                             "outcome":{
                                 "reason":execution_outcome.get("reason"),
