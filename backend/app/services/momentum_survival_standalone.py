@@ -382,7 +382,13 @@ class StandaloneMomentumSurvivalService:
         if origin and origin.get("label_status") == "PENDING":
             self._enqueue_persistence("origin", origin)
 
-    async def assess(self, symbol: str, side: str) -> dict[str, Any]:
+    async def assess(
+        self, symbol: str, side: str,
+        take_profit_pct: float | None = None, stop_loss_pct: float | None = None,
+        fee_round_trip_pct: float | None = None,
+        slippage_round_trip_pct: float | None = None,
+        funding_cost_pct: float | None = None,
+    ) -> dict[str, Any]:
         symbol, side = str(symbol or "").upper(), str(side or "").upper()
         if side not in {"BUY", "SELL"} or not symbol.endswith("USDT"):
             return {"engine": "momentum_survival", "status": "INVALID_REQUEST",
@@ -402,6 +408,15 @@ class StandaloneMomentumSurvivalService:
                     "age_ms": age, "mode": "SHADOW_ONLY", "execution_authorized": False}
         async with self._compute_semaphore:
             result = await asyncio.to_thread(self.engine.predict, symbol, side, features, now)
+            tp = self._number(take_profit_pct)
+            sl = self._number(stop_loss_pct)
+            if tp is not None and sl is not None and tp > 0 and sl > 0:
+                result["barrier_assessment"] = await asyncio.to_thread(
+                    self.engine.barrier_assessment,
+                    symbol, side, tp, sl, features,
+                    (5, 10, 15, 20, 30, 60),
+                    fee_round_trip_pct, slippage_round_trip_pct, funding_cost_pct,
+                )
         result.update({"mode": "SHADOW_ONLY", "execution_authorized": False, "age_ms": age})
         return result
 
