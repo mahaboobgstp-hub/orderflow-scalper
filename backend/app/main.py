@@ -73,6 +73,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         return {"status": "BLOCKED", "reason": "BINANCE_FUTURES_DEMO_ONLY"}
     lifecycle = CandidateLifecycle(candidate)
     lifecycle.transition("QUEUED")
+    reserved = None
     try:
         client = app.state.demo_order_service.client
         lifecycle.transition("PREFLIGHT")
@@ -365,7 +366,20 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             reason = str(exc).strip()[:200] or (
                 "BINANCE_PREFLIGHT_TIMEOUT" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
             )
-            return lifecycle.reject(reason)
+            rejected = lifecycle.reject(reason)
+            if isinstance(reserved, dict) and reserved.get("idempotency_key"):
+                try:
+                    await repository.demo_trade_audit(
+                        idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
+                        candidate_id=candidate.get("candidate_id"), execution_status=str(rejected.get("status") or "REJECTED").upper(),
+                        config_version=operator_control_module.config_version,
+                        decision_snapshot={"candidate":candidate,"execution_outcome":rejected,
+                            "failure_reason":reason,"mode":"BINANCE_FUTURES_DEMO_ONLY",
+                            "captured_at":datetime.now(timezone.utc).isoformat()},
+                    )
+                except Exception as audit_exc:
+                    logger.warning("Stage 4 rejection audit persistence failed: %s", type(audit_exc).__name__)
+            return rejected
         return {"status": "REJECTED", "reason": str(exc)[:240]}
     except Exception as exc:
         logger.exception("Autonomous Binance Demo execution failed")
@@ -376,6 +390,18 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
         if lifecycle is not None:
             result = lifecycle.reject(type(exc).__name__, status="HALTED")
             result["risk_kill_switch_requested"] = True
+            if isinstance(reserved, dict) and reserved.get("idempotency_key"):
+                try:
+                    await repository.demo_trade_audit(
+                        idempotency_key=reserved["idempotency_key"], symbol=symbol, side=side,
+                        candidate_id=candidate.get("candidate_id"), execution_status="HALTED",
+                        config_version=operator_control_module.config_version,
+                        decision_snapshot={"candidate":candidate,"execution_outcome":result,
+                            "failure_reason":type(exc).__name__,"mode":"BINANCE_FUTURES_DEMO_ONLY",
+                            "captured_at":datetime.now(timezone.utc).isoformat()},
+                    )
+                except Exception as audit_exc:
+                    logger.warning("Stage 4 halt audit persistence failed: %s", type(audit_exc).__name__)
             return result
         return {"status": "HALTED", "reason": type(exc).__name__, "risk_kill_switch_requested": True}
 
