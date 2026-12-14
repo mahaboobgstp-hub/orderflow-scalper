@@ -31,7 +31,7 @@ These controls bound research-owned queues and histories. Separate Render instan
 
 For each admitted synchronized book sample, the service derives mid-price, spread percentage, top-20-level notional bid/ask imbalance, short-window price movement and path efficiency, and signed public-trade delta ratio over the recent five-second window.
 
-Directional research origins are sampled no more than once per symbol every five seconds when price movement, book imbalance, and trade delta agree. Forward paths are labelled at 5, 10, 15, 20, 30, and 60 seconds. Feed gaps are excluded from complete labels. Unlabelled in-memory paths are lost on worker restart; durable raw-tick archiving remains future work.
+Directional research origins are sampled no more than once per symbol every five seconds when price movement, book imbalance, and trade delta agree. Forward paths are labelled at 5, 10, 15, 20, 30, and 60 seconds. Completed samples retain a compact sampled mid-price path so the estimator can calculate caller-specified TP-before-SL, stop, and expiry outcomes at each horizon. Feed gaps are excluded from complete labels. Unlabelled in-memory paths are lost on worker restart; durable raw-tick archiving remains future work.
 
 ## Shared manual and automatic assessment contract
 
@@ -42,7 +42,7 @@ Both manual and automatic clients use the same authenticated trading-API routes:
 
 The trading API authenticates the operator with its existing control token, then proxies to the private worker using a separate worker token. The assessment returns the same prediction and freshness diagnostics regardless of caller. It never places an order and never returns execution authorization. Missing or stale data fails closed. WARMING_UP and RESEARCH_READY are research statuses, not trading permission.
 
-No manual or automatic order is blocked or authorized by this build. The API is an advisory research interface until promotion gates pass.
+The manual Test tab can request an assessment using its configured TP and SL percentages. The same API accepts TP/SL and optional round-trip fee, slippage, and funding-cost inputs for an automatic consumer. It reports TP-before-SL probability, stop probability, expiry probability, expected gross price return, and expected net price return only when all cost inputs are supplied. No manual or automatic order is blocked or authorized by this build. The API is an advisory research interface until promotion gates pass.
 
 ## Deployment configuration
 
@@ -52,7 +52,8 @@ The private worker needs the existing backend database environment configuration
 
 - Provision and configure the separate Render private worker with a resource plan that does not share the trading API's CPU/RAM quota.
 - Durable replayable raw market-microstructure history.
-- TP-before-SL barrier outcomes and horizon-specific path outcomes.
+- Validate TP-before-SL barrier outcomes against exchange-tick replay; current labels use sampled mid-price points and may miss intrainterval touches.
+- Supply verified exchange fee, slippage, and funding inputs for transaction-cost-adjusted expected value.
 - Fee, spread, slippage, funding and execution-latency-adjusted expected value.
 - Leakage-safe chronological walk-forward evaluation and probability calibration.
 - Resource soak tests at the intended research symbol count on the actual worker instance, including CPU, RSS, queue depth, dropped research events, database latency, and trading API latency impact.
