@@ -228,6 +228,7 @@ def test_barrier_assessment_reports_tp_before_sl_and_withholds_net_without_costs
         assert prediction["stop_loss_probability"] == 0.0
         assert prediction["expected_net_price_return_pct"] is None
         assert prediction["cost_model_complete"] is False
+        assert prediction["path_resolution_ms"] == 5000
 
 
 def test_barrier_assessment_calculates_net_return_only_with_complete_cost_inputs():
