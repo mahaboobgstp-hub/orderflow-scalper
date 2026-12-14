@@ -79,6 +79,12 @@ class StandaloneMomentumSurvivalService:
         self._history_loaded = False
         self._history_load_failed = False
         self._last_worker_error: str | None = None
+        self._last_queue_wait_ms = 0.0
+        self._max_queue_wait_ms = 0.0
+        self._last_processing_ms = 0.0
+        self._max_processing_ms = 0.0
+        self._processing_time_total_ms = 0.0
+        self._processing_time_count = 0
 
     @staticmethod
     def _number(value):
@@ -126,6 +132,7 @@ class StandaloneMomentumSurvivalService:
             # Keep only the depth needed by the research feature calculator.
             "bids": bids[:20],
             "asks": asks[:20],
+            "enqueued_monotonic": time.monotonic(),
         }
         if symbol in self._pending_books:
             previous = self._pending_books[symbol]
@@ -274,9 +281,13 @@ class StandaloneMomentumSurvivalService:
             symbol = await self._book_queue.get()
             self._queued_symbols.discard(symbol)
             event = self._pending_books.pop(symbol, None)
+            processing_started = time.perf_counter()
             try:
                 if event is None:
                     continue
+                queue_wait_ms = max(0.0, (time.monotonic() - event.get("enqueued_monotonic", time.monotonic())) * 1000.0)
+                self._last_queue_wait_ms = queue_wait_ms
+                self._max_queue_wait_ms = max(self._max_queue_wait_ms, queue_wait_ms)
                 ts = event["timestamp_ms"]
                 last = self._last_processed_ms.get(symbol, 0)
                 if ts <= last:
@@ -299,6 +310,11 @@ class StandaloneMomentumSurvivalService:
                 self._invalid += 1
                 self._last_worker_error = f"WORKER_{type(exc).__name__}"
             finally:
+                processing_ms = max(0.0, (time.perf_counter() - processing_started) * 1000.0)
+                self._last_processing_ms = processing_ms
+                self._max_processing_ms = max(self._max_processing_ms, processing_ms)
+                self._processing_time_total_ms += processing_ms
+                self._processing_time_count += 1
                 self._book_queue.task_done()
                 # If a newer book arrived while this symbol was being processed,
                 # ensure at most one additional token exists.
@@ -418,6 +434,13 @@ class StandaloneMomentumSurvivalService:
             "training_history_loaded": self._history_loaded,
             "history_load_failed": self._history_load_failed,
             "last_worker_error": self._last_worker_error,
+            "last_queue_wait_ms": round(self._last_queue_wait_ms, 3),
+            "max_queue_wait_ms": round(self._max_queue_wait_ms, 3),
+            "last_processing_ms": round(self._last_processing_ms, 3),
+            "max_processing_ms": round(self._max_processing_ms, 3),
+            "average_processing_ms": round(
+                self._processing_time_total_ms / self._processing_time_count, 3
+            ) if self._processing_time_count else 0.0,
             "min_symbol_interval_ms": self.min_symbol_interval_ms,
             "max_symbols": self.max_symbols,
             "max_pending_per_symbol": self.engine.max_pending_per_symbol,
