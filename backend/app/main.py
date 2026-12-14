@@ -32,7 +32,6 @@ from app.services.monitoring import MonitoringService
 from app.services.operator_control import router as operator_control_router, set_runtime, set_config_store, load_persisted_config, state as operator_control_state, _auth as control_auth
 from app.services import operator_control as operator_control_module
 from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
-from app.services.momentum_survival_standalone import StandaloneMomentumSurvivalService
 from app.services.trade_management import TradeManagementEngine, TradeManagementConfig
 from app.services.nine_layer_decision_engine import NineLayerDecisionEngine
 from app.services.controlled_paper_session import ControlledPaperSession
@@ -42,6 +41,7 @@ from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
 from app.services.candidate_lifecycle import CandidateLifecycle, candidate_signal_expired, validate_candidate_freshness
 import logging
+import httpx
 from datetime import datetime, timezone
 import hashlib
 import math
@@ -420,27 +420,18 @@ async def lifespan(app: FastAPI):
         # remain conservative and Demo execution is independently fail-closed.
         logger.error("Persisted operator config unavailable; safe defaults retained: %s", type(exc).__name__)
     engine=UnifiedMarketDataEngine(); app.state.unified_market_data=engine
-    # Independent read-only research service; it is not owned by Stage 2/3/4.
-    momentum_service=StandaloneMomentumSurvivalService(repository=repository)
-    app.state.momentum_survival_service=momentum_service
-    # The production API shares a 0.15-vCPU / 512-MiB instance with latency-sensitive
-    # trading. Keep research processing OFF in that process unless an operator
-    # explicitly opts into the bounded inline mode; the intended production
-    # deployment is a separately resourced research worker.
-    inline_momentum_enabled = os.getenv("MOMENTUM_SURVIVAL_INLINE_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
-    app.state.momentum_survival_inline_enabled = inline_momentum_enabled
-    if inline_momentum_enabled:
-        await momentum_service.start()
-    else:
-        logger.info("MOMENTUM_SURVIVAL_INLINE_DISABLED; standalone research worker must run separately")
+    # Momentum Survival runs in its own Render private service. The trading API
+    # only proxies authenticated read-only assessments; it never runs research
+    # sampling, estimator work, or persistence in the order-routing process.
+    app.state.momentum_survival_worker_url = os.getenv("MOMENTUM_SURVIVAL_WORKER_URL", "").rstrip("/")
+    app.state.momentum_survival_worker_token = os.getenv("MOMENTUM_SURVIVAL_WORKER_TOKEN", "")
+    logger.info("MOMENTUM_SURVIVAL_REMOTE_WORKER_CONFIGURED=%s", bool(app.state.momentum_survival_worker_url and app.state.momentum_survival_worker_token))
     def publish_synced_demo_book(book):
         # Per-symbol feeder publishes only synchronized, fresh sequence books.
-        momentum_service.ingest_book(book)
         symbol=book.get("symbol","BTCUSDT")
         engine.process("binance", {"topic":f"orderbook.{symbol}","type":"snapshot","data":{
             "s":symbol,"b":book.get("bids",[]),"a":book.get("asks",[]),"u":book.get("last_update_id")}})
     def publish_demo_trade(trade):
-        momentum_service.ingest_trade(trade)
         engine.process('binance',trade)
     feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=publish_demo_trade,max_symbols=None); app.state.multi_symbol_feeder=feeder
     app.state.coin_scanner=CoinMarketScanner()
@@ -773,8 +764,6 @@ async def lifespan(app: FastAPI):
     finally:
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
-        try: await app.state.momentum_survival_service.stop()
-        except Exception: logger.exception("Standalone Momentum Survival shutdown error")
         if unknown_protection_task is not None:
             unknown_protection_task.cancel()
             try: await unknown_protection_task
@@ -2236,10 +2225,56 @@ async def paper_reset(request:PaperResetRequest):
 
 # Standalone Momentum Survival API. Both manual and automatic clients use this
 # same read-only assessment contract; it never submits or authorizes an order.
+async def _momentum_worker_request(method: str, path: str, payload: dict[str, Any] | None = None):
+    base = getattr(app.state, "momentum_survival_worker_url", "")
+    token = getattr(app.state, "momentum_survival_worker_token", "")
+    if not base or not token:
+        return {
+            "engine": "momentum_survival",
+            "status": "WORKER_NOT_CONFIGURED",
+            "mode": "SHADOW_ONLY",
+            "execution_authorized": False,
+            "reason": "SEPARATE_RESEARCH_WORKER_NOT_CONFIGURED",
+        }
+    try:
+        timeout = httpx.Timeout(0.8, connect=0.4, read=0.8, write=0.4, pool=0.4)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.request(
+                method, base + path,
+                headers={"X-Momentum-Worker-Token": token},
+                json=payload,
+            )
+        if response.status_code != 200:
+            return {
+                "engine": "momentum_survival",
+                "status": "WORKER_UNAVAILABLE",
+                "mode": "SHADOW_ONLY",
+                "execution_authorized": False,
+                "http_status": response.status_code,
+            }
+        result = response.json()
+        if isinstance(result, dict):
+            result["mode"] = "SHADOW_ONLY"
+            result["execution_authorized"] = False
+            return result
+        return {"engine": "momentum_survival", "status": "INVALID_WORKER_RESPONSE",
+                "mode": "SHADOW_ONLY", "execution_authorized": False}
+    except Exception as exc:
+        # A research-worker outage is data for the caller, never a trading halt.
+        return {
+            "engine": "momentum_survival",
+            "status": "WORKER_UNAVAILABLE",
+            "mode": "SHADOW_ONLY",
+            "execution_authorized": False,
+            "reason": type(exc).__name__,
+        }
+
+
 @app.get("/api/momentum-survival/status")
 async def momentum_survival_status(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
-    return app.state.momentum_survival_service.status()
+    return await _momentum_worker_request("GET", "/api/momentum-survival/status")
+
 
 @app.post("/api/momentum-survival/assess")
 async def momentum_survival_assess(payload: dict[str, Any], x_control_token: str | None = Header(default=None)):
@@ -2248,7 +2283,9 @@ async def momentum_survival_assess(payload: dict[str, Any], x_control_token: str
     side = str(payload.get("side") or "").upper()
     if not symbol or not symbol.isalnum() or not symbol.endswith("USDT") or side not in {"BUY", "SELL"}:
         raise HTTPException(status_code=422, detail="A valid USDT symbol and BUY/SELL side are required.")
-    return await app.state.momentum_survival_service.assess(symbol, side)
+    return await _momentum_worker_request(
+        "POST", "/api/momentum-survival/assess", {"symbol": symbol, "side": side}
+    )
 
 # Operator controls (API-only state; autonomous engine integration is not yet enabled)
 app.include_router(operator_control_router)
