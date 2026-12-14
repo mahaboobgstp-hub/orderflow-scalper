@@ -433,6 +433,13 @@ class MomentumSurvivalEngine:
         scope = "SAME_SYMBOL" if source is same_symbol else "CROSS_SYMBOL_NEAREST_NEIGHBOURS"
         ranked = sorted(source, key=lambda sample: self._distance(current, sample["features"]))
         neighbors = ranked[:min(50, max(self.min_samples, int(math.sqrt(len(ranked)) * 3)))]
+        path_steps = [
+            right[0] - left[0]
+            for sample in neighbors
+            for left, right in zip(sample["forward_path"], sample["forward_path"][1:])
+            if right[0] > left[0]
+        ]
+        path_resolution_ms = int(_quantile([float(step) for step in path_steps], 0.50) or 0)
         result = {}
         for horizon in horizons:
             horizon_ms = int(horizon) * 1000
@@ -483,7 +490,7 @@ class MomentumSurvivalEngine:
                 "cost_model_complete": net is not None,
                 "comparable_samples": len(rows),
                 "sample_scope": scope,
-                "path_resolution_ms": 2000,
+                "path_resolution_ms": path_resolution_ms,
             }
         return {
             "engine": "momentum_survival",
