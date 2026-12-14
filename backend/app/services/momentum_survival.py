@@ -1,0 +1,217 @@
+"""Parallel, read-only momentum-survival research engine.
+
+The engine learns from forward-labelled live market observations. It never places
+orders and reports WARMING_UP until enough same-symbol examples have matured.
+"""
+from __future__ import annotations
+
+import math
+import time
+from collections import defaultdict, deque
+from typing import Any
+
+HORIZONS_SECONDS = (5, 10, 15, 20, 30, 60)
+_FEATURES = ("price_move_pct", "delta_ratio", "book_imbalance", "path_efficiency", "spread_pct")
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _quantile(values: list[float], q: float) -> float | None:
+    clean = sorted(v for v in values if math.isfinite(v))
+    if not clean:
+        return None
+    index = (len(clean) - 1) * max(0.0, min(1.0, q))
+    lo = int(math.floor(index))
+    hi = int(math.ceil(index))
+    if lo == hi:
+        return clean[lo]
+    return clean[lo] + (clean[hi] - clean[lo]) * (index - lo)
+
+
+class MomentumSurvivalEngine:
+    """Online empirical predictor; shadow-only until separately certified."""
+
+    def __init__(self, min_samples: int = 30, max_samples_per_symbol: int = 3000,
+                 max_pending_per_symbol: int = 256, max_observation_gap_ms: int = 8000):
+        self.min_samples = max(10, min(500, int(min_samples)))
+        self.max_samples_per_symbol = max(100, min(20000, int(max_samples_per_symbol)))
+        self.max_pending_per_symbol = max(20, min(2000, int(max_pending_per_symbol)))
+        self.max_observation_gap_ms = max(1000, min(30000, int(max_observation_gap_ms)))
+        self._pending: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.max_pending_per_symbol))
+        self._samples: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.max_samples_per_symbol))
+        self._last_timestamp: dict[str, int] = {}
+        self._observations = 0
+        self._labelled = 0
+        self._rejected_gaps = 0
+
+    @staticmethod
+    def _normalize_features(features: dict[str, Any] | None) -> dict[str, float]:
+        source = features if isinstance(features, dict) else {}
+        defaults = {"price_move_pct": 0.0, "delta_ratio": 0.0,
+                    "book_imbalance": 0.0, "path_efficiency": 0.0, "spread_pct": 0.0}
+        limits = {"price_move_pct": 0.5, "delta_ratio": 1.0,
+                  "book_imbalance": 1.0, "path_efficiency": 1.0, "spread_pct": 0.5}
+        result = {}
+        for key in _FEATURES:
+            value = _finite(source.get(key))
+            value = defaults[key] if value is None else value
+            result[key] = max(-1.0, min(1.0, value / limits[key]))
+        return result
+
+    @staticmethod
+    def _distance(left: dict[str, float], right: dict[str, float]) -> float:
+        return math.sqrt(sum((left[key] - right[key]) ** 2 for key in _FEATURES) / len(_FEATURES))
+
+    def observe(self, symbol: str, timestamp_ms: int, price: float,
+                features: dict[str, Any] | None = None) -> dict[str, Any]:
+        symbol = str(symbol or "").strip().upper()
+        ts = _finite(timestamp_ms)
+        px = _finite(price)
+        if not symbol or ts is None or px is None or px <= 0:
+            return {"accepted": False, "reason": "INVALID_OBSERVATION"}
+        ts = int(ts)
+        previous_ts = self._last_timestamp.get(symbol)
+        if previous_ts is not None and ts <= previous_ts:
+            return {"accepted": False, "reason": "NON_MONOTONIC_TIMESTAMP"}
+        if previous_ts is not None and ts - previous_ts > self.max_observation_gap_ms:
+            self._pending[symbol].clear()
+            self._rejected_gaps += 1
+        normalized = self._normalize_features(features)
+        history = self._pending[symbol]
+        current = {"timestamp_ms": ts, "price": px, "features": normalized}
+        history.append(current)
+        self._last_timestamp[symbol] = ts
+        self._observations += 1
+        self._mature(symbol, history, current)
+        return {"accepted": True, "symbol": symbol, "timestamp_ms": ts}
+
+    def _mature(self, symbol: str, history: deque, current: dict[str, Any]) -> None:
+        now = current["timestamp_ms"]
+        matured = []
+        for origin in list(history)[:-1]:
+            elapsed = now - origin["timestamp_ms"]
+            if elapsed < HORIZONS_SECONDS[0] * 1000:
+                continue
+            path = [point for point in history
+                    if origin["timestamp_ms"] <= point["timestamp_ms"] <= now]
+            if len(path) < 2:
+                continue
+            start = origin["price"]
+            row = {"features": origin["features"], "timestamp_ms": origin["timestamp_ms"],
+                   "labels": {}}
+            for horizon in HORIZONS_SECONDS:
+                target = origin["timestamp_ms"] + horizon * 1000
+                future = [point for point in path if point["timestamp_ms"] >= target]
+                if not future:
+                    continue
+                endpoint = future[0]
+                lateness = endpoint["timestamp_ms"] - target
+                if lateness > min(self.max_observation_gap_ms, max(2000, horizon * 250)):
+                    continue
+                segment = [point for point in path if point["timestamp_ms"] <= endpoint["timestamp_ms"]]
+                highs = [point["price"] for point in segment]
+                end_return = (endpoint["price"] - start) / start * 100.0
+                row["labels"][horizon] = {
+                    "up_mfe_pct": max(0.0, (max(highs) - start) / start * 100.0),
+                    "up_mae_pct": max(0.0, (start - min(highs)) / start * 100.0),
+                    "down_mfe_pct": max(0.0, (start - min(highs)) / start * 100.0),
+                    "down_mae_pct": max(0.0, (max(highs) - start) / start * 100.0),
+                    "up_survived": end_return > 0.0,
+                    "down_survived": end_return < 0.0,
+                    "end_return_pct": end_return,
+                    "observed_duration_ms": endpoint["timestamp_ms"] - origin["timestamp_ms"],
+                }
+            if row["labels"]:
+                self._samples[symbol].append(row)
+                self._labelled += 1
+                matured.append(origin)
+        # Remove old origins once their longest horizon has matured or expired.
+        while history and now - history[0]["timestamp_ms"] > (HORIZONS_SECONDS[-1] * 1000 + self.max_observation_gap_ms):
+            history.popleft()
+
+    def predict(self, symbol: str, side: str, features: dict[str, Any] | None = None,
+                now_ms: int | None = None) -> dict[str, Any]:
+        symbol = str(symbol or "").strip().upper()
+        side = str(side or "").strip().upper()
+        now = int(now_ms if now_ms is not None else time.time() * 1000)
+        if side not in ("BUY", "SELL"):
+            return {"engine": "momentum_survival", "status": "NOT_APPLICABLE",
+                    "reason": "DIRECTION_REQUIRED", "mode": "SHADOW_ONLY"}
+        current = self._normalize_features(features)
+        samples = list(self._samples.get(symbol, ()))
+        per_horizon = {}
+        counts = {}
+        for horizon in HORIZONS_SECONDS:
+            eligible = [sample for sample in samples if horizon in sample["labels"]]
+            counts[str(horizon)] = len(eligible)
+            if len(eligible) < self.min_samples:
+                continue
+            ranked = sorted(eligible, key=lambda sample: self._distance(current, sample["features"]))
+            neighbors = ranked[:min(50, max(self.min_samples, int(math.sqrt(len(ranked)) * 3)))]
+            weighted = []
+            for sample in neighbors:
+                distance = self._distance(current, sample["features"])
+                weight = 1.0 / max(0.05, distance)
+                label = sample["labels"][horizon]
+                key = "up" if side == "BUY" else "down"
+                weighted.append((weight, label, key))
+            total_weight = sum(item[0] for item in weighted)
+            survival = sum(w for w, label, key in weighted if label[f"{key}_survived"]) / total_weight
+            mfe_key = "up_mfe_pct" if side == "BUY" else "down_mfe_pct"
+            mae_key = "up_mae_pct" if side == "BUY" else "down_mae_pct"
+            mfe = [label[mfe_key] for _, label, _ in weighted]
+            mae = [label[mae_key] for _, label, _ in weighted]
+            per_horizon[str(horizon)] = {
+                "continuation_probability": round(survival, 4),
+                "mfe_median_pct": round(_quantile(mfe, 0.50), 6),
+                "mfe_p75_pct": round(_quantile(mfe, 0.75), 6),
+                "mae_median_pct": round(_quantile(mae, 0.50), 6),
+                "mae_p75_pct": round(_quantile(mae, 0.75), 6),
+                "comparable_samples": len(weighted),
+                "median_feature_distance": round(_quantile(
+                    [self._distance(current, sample["features"]) for sample in neighbors], 0.50), 5),
+            }
+        ready = len(per_horizon) == len(HORIZONS_SECONDS)
+        return {
+            "engine": "momentum_survival",
+            "version": 1,
+            "status": "READY" if ready else "WARMING_UP",
+            "reason": None if ready else "INSUFFICIENT_LABELLED_SAME_SYMBOL_HISTORY",
+            "mode": "SHADOW_ONLY",
+            "symbol": symbol,
+            "side": side,
+            "generated_at_ms": now,
+            "source": "LIVE_FORWARD_LABELLED_MARKET_OBSERVATIONS",
+            "horizons_seconds": list(HORIZONS_SECONDS),
+            "sample_counts_by_horizon": counts,
+            "minimum_samples_per_horizon": self.min_samples,
+            "predictions": per_horizon,
+            "execution_authorized": False,
+            "diagnostics": [
+                "Probabilities are empirical nearest-neighbour estimates, not guarantees.",
+                "No prediction is emitted for a horizon until its same-symbol sample minimum is met.",
+                "This engine is shadow-only and does not alter Stage 4 orders or risk controls.",
+            ],
+        }
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "engine": "momentum_survival",
+            "version": 1,
+            "mode": "SHADOW_ONLY",
+            "observations": self._observations,
+            "labelled_examples": self._labelled,
+            "tracked_symbols": len(self._samples),
+            "pending_symbols": len(self._pending),
+            "rejected_observation_gaps": self._rejected_gaps,
+            "minimum_samples_per_horizon": self.min_samples,
+            "horizons_seconds": list(HORIZONS_SECONDS),
+        }
