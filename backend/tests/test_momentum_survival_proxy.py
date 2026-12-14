@@ -35,3 +35,31 @@ def test_private_worker_authentication_fails_closed(monkeypatch):
 def test_private_worker_authentication_accepts_configured_token(monkeypatch):
     monkeypatch.setattr(worker, "WORKER_TOKEN", "expected-token")
     assert worker._authenticate("expected-token") is None
+
+
+
+def test_shared_assessment_proxy_forwards_manual_and_automatic_barrier_inputs(monkeypatch):
+    captured = {}
+
+    async def fake_request(method, path, payload=None):
+        captured.update({"method": method, "path": path, "payload": payload})
+        return {"engine": "momentum_survival", "status": "WARMING_UP"}
+
+    monkeypatch.setattr(main, "control_auth", lambda token: None)
+    monkeypatch.setattr(main, "_momentum_worker_request", fake_request)
+    result = asyncio.run(main.momentum_survival_assess({
+        "symbol": "BTCUSDT", "side": "BUY",
+        "take_profit_pct": 0.5, "stop_loss_pct": 0.25,
+        "fee_round_trip_pct": 0.04,
+        "slippage_round_trip_pct": 0.02,
+        "funding_cost_pct": 0.0,
+    }, "valid-control-token"))
+    assert result["status"] == "WARMING_UP"
+    assert captured["method"] == "POST"
+    assert captured["payload"] == {
+        "symbol": "BTCUSDT", "side": "BUY",
+        "take_profit_pct": 0.5, "stop_loss_pct": 0.25,
+        "fee_round_trip_pct": 0.04,
+        "slippage_round_trip_pct": 0.02,
+        "funding_cost_pct": 0.0,
+    }
