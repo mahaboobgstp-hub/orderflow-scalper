@@ -1695,12 +1695,12 @@ async def phase6_recovery_reconcile(x_control_token: str | None = Header(default
     )
 
 @app.get("/api/phase6-demo/dashboard-metrics")
-async def phase6_demo_dashboard_metrics():
+async def phase6_demo_dashboard_metrics(window_start_ms: int | None = Query(default=None, ge=0)):
     """Server-side durable aggregates for the Demo Live dashboard; no execution side effects."""
     if not database.connected:
         raise HTTPException(status_code=503, detail="Dashboard metrics database is unavailable.")
     try:
-        result = await database._request("POST", "rpc/phase6_demo_dashboard_metrics", payload={})
+        result = await database._request("POST", "rpc/phase6_demo_dashboard_metrics", payload={"p_window_start_ms":window_start_ms})
         if not isinstance(result, dict):
             raise RuntimeError("Dashboard metrics RPC returned an invalid response.")
         return {"mode":"BINANCE_FUTURES_DEMO_ONLY","source":"POSTGRES_DURABLE_LEDGER","status":"AVAILABLE",**result}
