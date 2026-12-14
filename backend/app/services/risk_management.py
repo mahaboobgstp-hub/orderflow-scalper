@@ -87,7 +87,13 @@ class RiskManagementEngine:
         if proposed>per_trade_limit: blockers.append("PROPOSED_TRADE_RISK_EXCEEDS_PER_TRADE_LIMIT")
         if leverage_value>leverage_limit: blockers.append("PROPOSED_LEVERAGE_EXCEEDS_CONFIGURED_LIMIT")
         if proposed_notional_value>position_limit: blockers.append("PROPOSED_POSITION_NOTIONAL_EXCEEDS_SINGLE_POSITION_LIMIT")
-        if open_notional+proposed_notional_value>exposure_limit: blockers.append("TOTAL_EXPOSURE_LIMIT_WOULD_BE_EXCEEDED")
+        exposure_switch = cfg.get("enforce_total_exposure", True)
+        if isinstance(exposure_switch, str):
+            enforce_total_exposure = exposure_switch.strip().lower() not in {"false", "0", "off", "no", "disabled"}
+        else:
+            enforce_total_exposure = exposure_switch is not False
+        if enforce_total_exposure and open_notional+proposed_notional_value>exposure_limit:
+            blockers.append("TOTAL_EXPOSURE_LIMIT_WOULD_BE_EXCEEDED")
         if not synchronized_book: blockers.append("SYNCHRONIZED_BOOK_UNAVAILABLE")
         if daily_loss>=daily_limit: blockers.append("DAILY_LOSS_LIMIT_REACHED")
         if trade_count>=trade_limit: blockers.append("MAX_TRADES_PER_DAY_REACHED")

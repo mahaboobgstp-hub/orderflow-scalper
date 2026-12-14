@@ -109,3 +109,29 @@ def test_phase_e_open_stop_risk_includes_future_exit_fee():
     result=e.evaluate_runtime_gate(account_equity=10000,closed_trades=[],orders=[],positions=positions,symbol="BTCUSDT",
         config={"cooldown_seconds":0},fee_rate=0.001,now_ms=DAY_MS)
     assert result["open_stop_risk"]==10.19
+
+
+def test_phase_e_operator_disabled_total_exposure_switch_does_not_block_stage3_gate():
+    e=RiskManagementEngine()
+    positions={"ETHUSDT":{"side":"long","entry_price":1000,"stop_loss_price":990,"quantity":10}}
+    result=e.evaluate_runtime_gate(
+        account_equity=5000,closed_trades=[],orders=[],positions=positions,symbol="BTCUSDT",
+        config={"enforce_total_exposure":False,"max_total_exposure_pct":100,
+                "max_total_open_risk_pct":100,"max_daily_loss_pct":100,"cooldown_seconds":0},
+        proposed_trade_risk_cash=0,proposed_notional=0,proposed_leverage=1,now_ms=DAY_MS)
+    assert result["open_notional"] == 10000
+    assert result["total_exposure_limit"] == 5000
+    assert "TOTAL_EXPOSURE_LIMIT_WOULD_BE_EXCEEDED" not in result["blockers"]
+    assert result["allowed"] is True
+
+
+def test_phase_e_operator_disabled_total_exposure_switch_accepts_string_false():
+    e=RiskManagementEngine()
+    positions={"ETHUSDT":{"side":"long","entry_price":1000,"stop_loss_price":990,"quantity":10}}
+    result=e.evaluate_runtime_gate(
+        account_equity=5000,closed_trades=[],orders=[],positions=positions,symbol="BTCUSDT",
+        config={"enforce_total_exposure":"false","max_total_exposure_pct":100,
+                "max_total_open_risk_pct":100,"max_daily_loss_pct":100,"cooldown_seconds":0},
+        proposed_trade_risk_cash=0,proposed_notional=0,proposed_leverage=1,now_ms=DAY_MS)
+    assert "TOTAL_EXPOSURE_LIMIT_WOULD_BE_EXCEEDED" not in result["blockers"]
+    assert result["allowed"] is True

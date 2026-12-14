@@ -2072,7 +2072,7 @@ async def paper_submit_order(request:PaperOrderRequest):
         raise HTTPException(status_code=422,detail="Stop-loss must be on the protective side of the entry price.")
     # Keep the legacy /api/paper simulator's historical 10% account-exposure guard
     # isolated from the Control-tab percentage used by autonomous Binance Demo entries.
-    config={**operator_control_state["config"], "max_total_exposure_pct":10.0}
+    config={**operator_control_state["config"], "max_total_exposure_pct":10.0, "enforce_total_exposure":True}
     actual_risk=abs(request.price-request.stop_loss_price)*request.quantity+request.quantity*(request.price+request.stop_loss_price)*paper_engine.fee_rate
     notional=request.price*request.quantity
     account=paper_engine.account()
