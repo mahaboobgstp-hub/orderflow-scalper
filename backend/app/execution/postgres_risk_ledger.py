@@ -470,6 +470,18 @@ class PostgresRiskLedger:
                                })
         return closed or []
 
+    def closed_trades_last_24h(self, now_ms=None):
+        """Fetch closed-trade outcomes in the rolling 24-hour window."""
+        now = int(now_ms if now_ms is not None else self._now_ms())
+        start_ms = max(0, now - 86_400_000)
+        closed = self._request("GET", "execution_risk_closed_trades",
+                               params={
+                                   "select": "symbol,net_pnl,closed_ms",
+                                   "closed_ms": f"gte.{start_ms}",
+                                   "order": "closed_ms.asc",
+                               })
+        return closed or []
+
     def status(self, now_ms=None):
         # Risk sizing needs the current UTC day's realized outcomes, not the
         # entire lifetime trade history. Returning every historical close on
