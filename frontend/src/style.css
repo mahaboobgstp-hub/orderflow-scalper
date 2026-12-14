@@ -79,3 +79,10 @@
 .approved-performance-strip b{display:block;color:#e8f0f8;font-size:14px;line-height:1.2;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
 .approved-performance-strip small{display:block;margin-top:4px;color:#8499b1;font-size:8px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:420px){.approved-performance-strip{gap:4px}.approved-performance-strip>div{padding:7px 2px}.approved-performance-strip b{font-size:12px}.approved-performance-strip small{font-size:7px}}
+
+
+/* Six compact last-24-hour KPI cards: keep one horizontal row on phones. */
+.approved-performance-strip{display:grid;grid-template-columns:repeat(6,minmax(64px,1fr));gap:6px;margin:-4px 0 12px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;padding-bottom:3px}
+.approved-performance-strip>div{min-width:64px;padding:8px 4px}
+.approved-performance-strip small{font-size:8px;white-space:normal;line-height:1.2;min-height:19px}
+@media(max-width:420px){.approved-performance-strip{grid-template-columns:repeat(6,minmax(62px,1fr));gap:4px}.approved-performance-strip>div{padding:7px 3px}.approved-performance-strip b{font-size:12px}.approved-performance-strip small{font-size:7px}}
