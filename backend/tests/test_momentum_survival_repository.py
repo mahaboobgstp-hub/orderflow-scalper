@@ -72,3 +72,17 @@ async def test_history_load_failure_is_not_reported_as_empty_history():
 
     repo = OrderFlowRepository(FailingDatabase())
     assert await repo.load_momentum_survival_samples("SOLUSDT") is None
+
+
+async def test_stage4_outcome_is_saved_without_touching_order_records():
+    db = FakeDatabase()
+    repo = OrderFlowRepository(db)
+    ok = await repo.update_momentum_survival_stage4_outcome(
+        "sample-1", "REJECTED", {"reason": "candidate expired"},
+    )
+    assert ok is True
+    table, payload, filters, _ = db.updated[0]
+    assert table == "momentum_survival_samples"
+    assert filters == {"id": "eq.sample-1"}
+    assert payload["stage4_status"] == "REJECTED"
+    assert payload["stage4_outcome"]["reason"] == "candidate expired"
