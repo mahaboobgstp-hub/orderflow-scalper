@@ -31,7 +31,7 @@ These controls bound research-owned queues and histories. Separate Render instan
 
 For each admitted synchronized book sample, the service derives mid-price, spread percentage, top-20-level notional bid/ask imbalance, short-window price movement and path efficiency, and signed public-trade delta ratio over the recent five-second window.
 
-Directional research origins are sampled no more than once per symbol every five seconds when price movement, book imbalance, and trade delta agree. Forward paths are labelled at 5, 10, 15, 20, 30, and 60 seconds. Completed samples retain a compact sampled mid-price path so the estimator can calculate caller-specified TP-before-SL, stop, and expiry outcomes at each horizon. Feed gaps are excluded from complete labels. Unlabelled in-memory paths are lost on worker restart; durable raw-tick archiving remains future work.
+Directional research origins require price movement, book imbalance, and trade delta agreement, are capped at one per symbol every 30 seconds, and are globally capped at one origin every five seconds (at most 17,280 origins/day). Forward paths are labelled at 5, 10, 15, 20, 30, and 60 seconds. Completed samples retain a compact sampled mid-price path so the estimator can calculate caller-specified TP-before-SL, stop, and expiry outcomes at each horizon. Feed gaps are excluded from complete labels. Unlabelled in-memory paths are lost on worker restart; durable raw-tick archiving remains future work.
 
 ## Shared manual and automatic assessment contract
 
