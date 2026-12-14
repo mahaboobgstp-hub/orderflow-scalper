@@ -13,7 +13,7 @@ class FakeDemoClient:
     async def get_book_ticker(self, symbol):
         return {"symbol": symbol, "bidPrice": "99.9", "askPrice": "100.1"}
 
-    async def get_account(self):
+    async def get_account(self, *, preflight=False):
         return {"totalWalletBalance": "1000", "availableBalance": "800"}
 
     async def get_leverage_bracket_for_notional(self, *, symbol, notional):
