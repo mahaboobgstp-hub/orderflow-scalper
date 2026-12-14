@@ -105,3 +105,56 @@ def test_trade_buffers_are_aggregated_into_bounded_second_buckets():
     assert len(service._trades["BTCUSDT"]) == 1
     assert service._trades["BTCUSDT"][0][1] == 200.0
     assert len(service._known_symbols) == 1
+
+
+
+@pytest.mark.asyncio
+async def test_persistence_latency_cannot_block_research_market_worker():
+    class SlowRepository:
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def save_momentum_survival_sample(self, sample):
+            self.started.set()
+            await self.release.wait()
+            return True
+
+        async def complete_momentum_survival_sample(self, sample):
+            self.started.set()
+            await self.release.wait()
+            return True
+
+    repo = SlowRepository()
+    service = StandaloneMomentumSurvivalService(repository=repo)
+    await service.start()
+    try:
+        service._enqueue_persistence("origin", {"id": "sample"})
+        await asyncio.wait_for(repo.started.wait(), timeout=1)
+        service.ingest_book(make_book())
+        await asyncio.wait_for(service._book_queue.join(), timeout=2)
+        assert service.status()["processed_books"] == 1
+        assert service.status()["persistence_worker_running"] is True
+    finally:
+        repo.release.set()
+        await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_estimator_failure_does_not_stop_service_or_touch_trading_state(monkeypatch):
+    service = StandaloneMomentumSurvivalService()
+    await service.start()
+    try:
+        def fail_compute(*args, **kwargs):
+            raise RuntimeError("simulated research estimator failure")
+
+        monkeypatch.setattr(service, "_compute_observation", fail_compute)
+        service.ingest_book(make_book())
+        await asyncio.wait_for(service._book_queue.join(), timeout=2)
+        status = service.status()
+        assert status["running"] is True
+        assert status["worker_running"] is True
+        assert status["invalid_events"] == 1
+        assert status["last_worker_error"] == "WORKER_RuntimeError"
+    finally:
+        await service.stop()
