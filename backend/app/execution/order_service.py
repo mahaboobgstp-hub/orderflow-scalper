@@ -750,9 +750,10 @@ class DemoOrderService:
                             "symbol": symbol, "role": str(item.get("role") or ""),
                             "reason": f"BINANCE_PROTECTION_VERIFICATION_FAILED:{type(exc).__name__}",
                         })
+                        detail = " ".join(str(exc).split())[:180]
                         logger.warning(
-                            "DEMO_UNKNOWN_PROTECTION_REMAINS_UNRESOLVED symbol=%s role=%s error=%s",
-                            symbol, item.get("role"), type(exc).__name__,
+                            "DEMO_UNKNOWN_PROTECTION_REMAINS_UNRESOLVED symbol=%s role=%s error=%s detail=%s",
+                            symbol, item.get("role"), type(exc).__name__, detail,
                         )
         result = {
             "status": "COMPLETE" if not unresolved else "INCOMPLETE",
