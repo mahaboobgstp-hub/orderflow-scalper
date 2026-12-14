@@ -36,6 +36,12 @@ class FakeLedger:
         return {"status":"RESERVED","idempotency_key":kwargs["idempotency_key"],"symbol":kwargs["symbol"]}
 
 
+def test_per_trade_risk_limit_accepts_100_percent_for_demo_testing():
+    limits = RiskLimits(max_daily_loss_pct=100, max_risk_per_trade_pct=100)
+    assert limits.max_daily_loss_pct == 100
+    assert limits.max_risk_per_trade_pct == 100
+
+
 def test_risk_sizing_caps_by_risk_budget_and_position_notional():
     engine = Phase6RiskEngine()
     result = engine.calculate(candidate(),account_equity=10000,stop_loss_pct=1,leverage=3,

@@ -241,7 +241,7 @@ async def update_config(request: ConfigRequest, x_control_token: str | None = He
     _auth(x_control_token)
     allowed = set(state["config"])
     numeric_limits = {
-        "risk_per_trade_pct": (0.01, 5), "max_daily_loss_pct": (0.1, 20),
+        "risk_per_trade_pct": (0.01, 100), "max_daily_loss_pct": (0.1, 100),
         "max_open_positions": (1, 10), "same_symbol_cooldown_seconds": (0, 3600), "max_leverage": (1, 125), "requested_leverage": (1, 125),
         "margin_allocation_pct": (0.1, 100), "take_profit_pct": (0.05, 50),
         "max_total_exposure_pct": (1, 100), "max_position_notional_pct": (1, 100), "max_total_open_risk_pct": (0.1, 100), "max_trades_per_day": (1, 500),

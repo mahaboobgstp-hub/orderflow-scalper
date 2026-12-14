@@ -10,9 +10,9 @@ const NAV = [
   { key: "controls", label: "Controls & Settings", icon: "⚙" },
 ];
 const CONFIG_FIELDS = [
-  ["risk_per_trade_pct", "Risk per trade (%)", 0.01, 5, 0.01],
+  ["risk_per_trade_pct", "Risk per trade (%)", 0.01, 100, 0.01],
   ["initial_stop_loss_pct", "Demo initial stop loss (%)", 0.05, 20, 0.05],
-  ["max_daily_loss_pct", "Daily loss limit (%)", 0.1, 20, 0.1],
+  ["max_daily_loss_pct", "Daily loss limit (%)", 0.1, 100, 0.1],
   ["max_open_positions", "Maximum simultaneous positions", 1, 10, 1],
   ["same_symbol_cooldown_seconds", "Same-symbol re-entry cooldown (seconds)", 0, 3600, 5],
   ["max_leverage", "Maximum leverage", 1, 5, 1],

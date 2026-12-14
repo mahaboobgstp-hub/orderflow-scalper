@@ -51,7 +51,7 @@ class RiskLimits:
             "max_total_exposure_pct": (self.max_total_exposure_pct, 0.01, 500.0),
             "max_position_notional_pct": (self.max_position_notional_pct, 0.01, 100.0),
             "max_total_open_risk_pct": (self.max_total_open_risk_pct, 0.01, 100.0),
-            "max_risk_per_trade_pct": (self.max_risk_per_trade_pct, 0.01, 5.0),
+            "max_risk_per_trade_pct": (self.max_risk_per_trade_pct, 0.01, 100.0),
             "max_leverage": (self.max_leverage, 1.0, 20.0),
         }
         for name, (value, minimum, maximum) in percent_limits.items():
