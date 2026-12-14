@@ -1,6 +1,7 @@
 """Operator-controlled nine-layer runtime for Binance Futures Demo execution."""
 from __future__ import annotations
 import asyncio, time, logging, math, uuid, copy
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
@@ -21,6 +22,9 @@ class AutonomousPaperRuntime:
         self.momentum_survival_engine=MomentumSurvivalEngine()
         self._momentum_queue=asyncio.Queue(maxsize=256)
         self._momentum_queue_dropped_by_kind={"observe":0,"predict":0,"candidate":0,"stage4_outcome":0,"unknown":0}
+        # Research inference uses its own single-thread executor rather than
+        # consuming the event loop's shared default executor.
+        self._momentum_executor=ThreadPoolExecutor(max_workers=1, thread_name_prefix="momentum-survival")
         self._momentum_worker_task=None
         self._momentum_queue_dropped=0
         self._momentum_loaded_symbols=set()
@@ -276,7 +280,7 @@ class AutonomousPaperRuntime:
             },
             "last_error":self._last_error,
             "last_scan_summary":self._last_scan,"watchlist_count":len(self.watchlist),
-            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"queue_dropped_by_kind":dict(self._momentum_queue_dropped_by_kind),"load_shed":self._momentum_queue.qsize() >= int(self._momentum_queue.maxsize * 0.75),"persisted_origins":self._momentum_persisted_origins,"persisted_labels":self._momentum_persisted_labels,"persistence_failures":self._momentum_persistence_failures,"loaded_samples":self._momentum_loaded_samples,"loaded_symbols":len(self._momentum_loaded_symbols),"pooled_history_loaded":self._momentum_pool_loaded,"durable_store":"REPOSITORY_ATTACHED_SCHEMA_UNVERIFIED" if self.repository else "NOT_CONFIGURED","worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
+            "decision_engine":"nine_layer_decision_engine" if self.decision_engine else "NOT_CONFIGURED","signal_to_trade_engine":self.signal_to_trade_engine.status(),"momentum_survival_engine":{**self.momentum_survival_engine.status(),"queue_depth":self._momentum_queue.qsize(),"queue_capacity":self._momentum_queue.maxsize,"queue_dropped":self._momentum_queue_dropped,"queue_dropped_by_kind":dict(self._momentum_queue_dropped_by_kind),"load_shed":self._momentum_queue.qsize() >= int(self._momentum_queue.maxsize * 0.75),"compute_executor":"DEDICATED_SINGLE_THREAD","compute_workers":1,"persisted_origins":self._momentum_persisted_origins,"persisted_labels":self._momentum_persisted_labels,"persistence_failures":self._momentum_persistence_failures,"loaded_samples":self._momentum_loaded_samples,"loaded_symbols":len(self._momentum_loaded_symbols),"pooled_history_loaded":self._momentum_pool_loaded,"durable_store":"REPOSITORY_ATTACHED_SCHEMA_UNVERIFIED" if self.repository else "NOT_CONFIGURED","worker_running":bool(self._momentum_worker_task and not self._momentum_worker_task.done())},"risk_engine":"risk_management_engine" if self.risk_engine else "NOT_CONFIGURED",
             "decision_count":len(self._decisions),"recent_decisions":self._decisions,
             "demo_account_risk_provider_configured":self.demo_account_provider is not None,
             "persistence_pending_count":len(self._pending_persistence_by_symbol),
@@ -466,7 +470,8 @@ class AutonomousPaperRuntime:
             try:
                 kind = item.get("kind") if isinstance(item, dict) else None
                 if kind == "observe":
-                    observed = await asyncio.to_thread(
+                    observed = await asyncio.get_running_loop().run_in_executor(
+                        self._momentum_executor,
                         self.momentum_survival_engine.observe,
                         item.get("symbol"), item.get("timestamp_ms"), item.get("price"), item.get("features")
                     )
@@ -485,7 +490,8 @@ class AutonomousPaperRuntime:
                         if pooled is None:
                             self._momentum_persistence_failures += 1
                         else:
-                            loaded = await asyncio.to_thread(
+                            loaded = await asyncio.get_running_loop().run_in_executor(
+                                self._momentum_executor,
                                 self.momentum_survival_engine.load_pooled_completed_samples, pooled
                             )
                             self._momentum_loaded_samples += loaded
@@ -495,12 +501,14 @@ class AutonomousPaperRuntime:
                         if durable is None:
                             self._momentum_persistence_failures += 1
                         else:
-                            loaded = await asyncio.to_thread(
+                            loaded = await asyncio.get_running_loop().run_in_executor(
+                                self._momentum_executor,
                                 self.momentum_survival_engine.load_completed_samples, symbol, durable
                             )
                             self._momentum_loaded_samples += loaded
                             self._momentum_loaded_symbols.add(symbol)
-                    sample = await asyncio.to_thread(
+                    sample = await asyncio.get_running_loop().run_in_executor(
+                        self._momentum_executor,
                         self.momentum_survival_engine.mark_candidate,
                         symbol, item.get("side"), item.get("timestamp_ms"), item.get("sample_id"), item.get("metadata"),
                     )
@@ -518,7 +526,8 @@ class AutonomousPaperRuntime:
                         if not saved:
                             self._momentum_persistence_failures += 1
                 elif kind == "predict":
-                    await asyncio.to_thread(
+                    await asyncio.get_running_loop().run_in_executor(
+                        self._momentum_executor,
                         self.momentum_survival_engine.predict_and_cache,
                         item.get("symbol"), item.get("side"), item.get("features"), item.get("timestamp_ms")
                     )
