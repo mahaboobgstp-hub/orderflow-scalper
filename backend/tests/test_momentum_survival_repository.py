@@ -13,7 +13,7 @@ class FakeDatabase:
 
     async def update(self, table, payload, *, filters, **kwargs):
         self.updated.append((table, payload, filters, kwargs))
-        return None
+        return [{"id": filters.get("id", "sample-1")} ] if kwargs.get("returning") else None
 
     async def select(self, table, **kwargs):
         self.selected.append((table, kwargs))
