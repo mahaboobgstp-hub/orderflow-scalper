@@ -25,6 +25,8 @@ class DemoOrderService:
         # while independent symbols may execute concurrently. Same-symbol work
         # remains serialized to prevent conflicting one-way positions.
         self._reconciliation_lock = asyncio.Lock()
+        # Serialize exchange-state reads and symbol-scoped exit reconciliation.
+        self._exchange_state_lock = asyncio.Lock()
         self._lifecycle_condition = asyncio.Condition()
         self._active_lifecycles = 0
         self._reconciliation_active = False
@@ -1796,6 +1798,31 @@ class DemoOrderService:
                     refreshed = self.risk_ledger.get_reservation(key)
                     if not refreshed or self._decimal(refreshed.get("remaining_quantity", 0), "recovered remaining quantity") > max(Decimal("1e-10"), self._decimal(refreshed.get("filled_quantity", 0), "recovered filled quantity") * Decimal("1e-8")):
                         raise OrderRejected("Closed reservation still has unallocated exchange exposure after recovery.")
+                    reconciled += 1
+                    if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
+                        manual_reconciled += 1
+                    else:
+                        autonomous_reconciled += 1
+                    continue
+                # Exit-history recovery above may already have closed this row
+                # after proving the flat exchange position, complete trade
+                # chronology, and terminal protection state. Do not then query
+                # its original entry order and compare that entry fill against
+                # the now-closed reservation as though it were still active.
+                if str(row.get("status") or "").upper() == "CLOSED":
+                    remaining = self._decimal(
+                        row.get("remaining_quantity", 0),
+                        "closed remaining quantity",
+                    )
+                    filled = self._decimal(
+                        row.get("filled_quantity", 0),
+                        "closed filled quantity",
+                    )
+                    tolerance = max(Decimal("1e-10"), filled * Decimal("1e-8"))
+                    if remaining > tolerance:
+                        raise OrderRejected(
+                            "Closed reservation retains residual quantity after exit-history recovery."
+                        )
                     reconciled += 1
                     if str(original.get("execution_mode") or "AUTONOMOUS_DEMO").upper() == "MANUAL_DEMO":
                         manual_reconciled += 1

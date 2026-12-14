@@ -321,6 +321,8 @@ async def test_restart_reconciles_manually_closed_demo_position_from_complete_tr
     service = DemoOrderService(client=ExternallyClosedClient(), risk_ledger=ledger)
     result = await service.reconcile_persisted_state()
     assert result["complete"] is True, result
+    assert result["manual_reconciled"] == 1
+    assert result["manual_failures"] == []
     assert ledger.get_reservation("manual-close-reconcile")["status"] == "CLOSED"
     assert ledger.kill_switch_status()["active"] is True
     assert result["kill_switch_cleared"] is False
@@ -762,7 +764,7 @@ async def test_restart_releases_reserved_entry_only_after_exchange_proves_absenc
         client_order_id="client-never-submitted",
         symbol="ICNTUSDT", side="BUY", quantity=10,
         entry_price=0.2, stop_loss_price=0.19,
-        leverage=2, equity=1000, now_ms=1796551730108,
+        leverage=2, equity=1000, now_ms=int(time.time() * 1000),
     )
     client = AbsentReservedClient()
     service = DemoOrderService(client=client, risk_ledger=ledger)
