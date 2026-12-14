@@ -1,6 +1,6 @@
 import time
 
-from app.services.candidate_lifecycle import CandidateLifecycle, validate_candidate_freshness
+from app.services.candidate_lifecycle import CandidateLifecycle, candidate_signal_expired, validate_candidate_freshness
 
 
 def candidate():
@@ -76,3 +76,20 @@ def test_lifecycle_rejects_invalid_transition():
         assert "Invalid candidate lifecycle transition" in str(exc)
     else:
         raise AssertionError("Invalid lifecycle transition was accepted")
+
+
+def test_original_five_second_signal_expiry_is_checked_at_validation_completion():
+    item = candidate()
+    item["expires_at_ms"] = 6000
+
+    assert candidate_signal_expired(item, 5999) is False
+    assert candidate_signal_expired(item, 6000) is True
+    assert candidate_signal_expired(item, 6001) is True
+
+
+def test_original_signal_expiry_fails_closed_for_missing_or_invalid_deadline():
+    item = candidate()
+    item.pop("expires_at_ms")
+    assert candidate_signal_expired(item, 1000) is True
+    item["expires_at_ms"] = True
+    assert candidate_signal_expired(item, 1000) is True

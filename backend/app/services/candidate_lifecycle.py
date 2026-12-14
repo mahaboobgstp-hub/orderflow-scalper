@@ -34,6 +34,17 @@ def _number(value: Any) -> float | None:
         return None
 
 
+def candidate_signal_expired(candidate: dict[str, Any], validated_at_ms: int) -> bool:
+    """Fail closed unless the original signal is valid at completed Stage 4 validation."""
+    if not isinstance(candidate, dict):
+        return True
+    expires_at_ms = _number(candidate.get("expires_at_ms"))
+    validated_at = _number(validated_at_ms)
+    if expires_at_ms is None or validated_at is None:
+        return True
+    return int(validated_at) >= int(expires_at_ms)
+
+
 class CandidateLifecycle:
     """Small in-memory state machine; durable risk reservation remains authoritative."""
 
