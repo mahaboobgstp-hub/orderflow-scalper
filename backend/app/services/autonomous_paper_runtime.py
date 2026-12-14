@@ -477,6 +477,13 @@ class AutonomousPaperRuntime:
                             self._momentum_persisted_origins += 1
                         else:
                             self._momentum_persistence_failures += 1
+                elif kind == "stage4_outcome":
+                    if self.repository:
+                        saved = await self.repository.update_momentum_survival_stage4_outcome(
+                            item.get("sample_id"), item.get("status"), item.get("outcome")
+                        )
+                        if not saved:
+                            self._momentum_persistence_failures += 1
                 elif kind == "predict":
                     await asyncio.to_thread(
                         self.momentum_survival_engine.predict_and_cache,
@@ -554,6 +561,23 @@ class AutonomousPaperRuntime:
                     worker_id + 1, symbol, queue_wait_ms, execution_ms,
                     (result.get("demo_execution") or {}).get("status", "UNKNOWN")
                 )
+                sample_id = candidate.get("momentum_sample_id")
+                if sample_id:
+                    execution_outcome = result.get("demo_execution") if isinstance(result.get("demo_execution"), dict) else {}
+                    try:
+                        self._momentum_queue.put_nowait({
+                            "kind":"stage4_outcome","sample_id":sample_id,
+                            "status":str(execution_outcome.get("status") or "UNKNOWN"),
+                            "outcome":{
+                                "reason":execution_outcome.get("reason"),
+                                "worker_id":worker_id + 1,
+                                "queue_wait_ms":round(queue_wait_ms, 3),
+                                "execution_ms":round(execution_ms, 3),
+                                "completed_at_ms":int(time.time() * 1000),
+                            },
+                        })
+                    except asyncio.QueueFull:
+                        self._momentum_queue_dropped += 1
                 self._execution_symbols_inflight.discard(symbol)
                 self._execution_queue.task_done()
                 self._last_decisions_by_symbol[symbol] = result
