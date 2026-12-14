@@ -95,7 +95,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             timeout=timeout_seconds,
         )
         logger.info(
-            "STAGE4_QUOTE_OBSERVED symbol=%s worker_id=%s queue_wait_ms=%s validation_start_to_quote_ms=%.3f quote_observed_at_ms=%d expires_at_ms=%s",
+            "STAGE4_QUOTE_OBSERVED symbol=%s worker_id=%s queue_wait_ms=%s preflight_start_to_completion_ms=%.3f quote_observed_at_ms=%d expires_at_ms=%s",
             symbol, dispatch.get("worker_id"), dispatch.get("queue_wait_ms"),
             max(0.0, (time.perf_counter_ns() - validation_started_ns) / 1_000_000),
             quote_observed_at_ms, candidate.get("expires_at_ms"),
@@ -135,7 +135,7 @@ async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: d
             )
             return lifecycle.reject("SIGNAL_EXPIRED_BEFORE_EXECUTION_VALIDATION")
         logger.info(
-            "STAGE4_SIGNAL_VALIDATED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s validation_duration_ms=%.3f remaining_ttl_ms=%d",
+            "STAGE4_SIGNAL_VALIDATED symbol=%s candidate_id=%s worker_id=%s queue_wait_ms=%s candidate_age_at_pickup_ms=%s stage4_preflight_to_validation_ms=%.3f remaining_ttl_ms=%d",
             symbol, candidate.get("candidate_id"), dispatch.get("worker_id"),
             dispatch.get("queue_wait_ms"), dispatch.get("candidate_age_at_pickup_ms"),
             max(0.0, (time.perf_counter_ns() - validation_started_ns) / 1_000_000),
