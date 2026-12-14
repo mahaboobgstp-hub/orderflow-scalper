@@ -753,6 +753,11 @@ class AutonomousPaperRuntime:
                             self._last_error = f"Binance Demo account/risk snapshot: {type(exc).__name__}"
                             continue
                     await evaluate_update(update, shared_risk_snapshot)
+                    # The WebSocket-driven Stage 3 worker can drain a ready
+                    # event queue without suspending when each await completes
+                    # immediately. Explicitly yield so expiry-bound Stage 4
+                    # consumers get scheduled between symbol evaluations.
+                    await asyncio.sleep(0)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
