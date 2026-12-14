@@ -23,9 +23,14 @@ on:
       - ".github/workflows/stage2-certification.yml"
 permissions:
   contents: read
+
+concurrency:
+  group: stage2-certification-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   stage2-regression:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
