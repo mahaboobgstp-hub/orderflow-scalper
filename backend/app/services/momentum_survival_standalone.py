@@ -29,6 +29,7 @@ class StandaloneMomentumSurvivalService:
         self._latest_features: dict[str, dict[str, float]] = {}
         self._latest_price: dict[str, float] = {}
         self._latest_event_ms: dict[str, int] = {}
+        self._last_origin_ms: dict[str, int] = {}
         self._task: asyncio.Task | None = None
         self._running = False
         self._received = 0
@@ -181,7 +182,10 @@ class StandaloneMomentumSurvivalService:
         # not from Stage 3 decisions or Stage 4 candidate callbacks.
         side = "BUY" if move > 0 and imbalance > 0 and delta_ratio >= 0 else (
             "SELL" if move < 0 and imbalance < 0 and delta_ratio <= 0 else None)
-        if side:
+        # Bound origin density to one sample per symbol per five seconds so a
+        # 60-second horizon cannot evict its own pending labels at high feed rates.
+        if side and ts - self._last_origin_ms.get(symbol, 0) >= 5000:
+            self._last_origin_ms[symbol] = ts
             sample_id = str(uuid.uuid4())
             sample = await asyncio.to_thread(
                 self.engine.mark_candidate, symbol, side, ts, sample_id,
