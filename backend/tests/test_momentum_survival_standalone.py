@@ -36,6 +36,9 @@ async def test_service_coalesces_bursty_books_and_processes_latest_snapshot():
         assert status["symbols_with_data"] == 1
         assert status["worker_running"] is True
         assert status["queue_depth"] == 0
+        assert status["last_processing_ms"] >= 0
+        assert status["average_processing_ms"] >= 0
+        assert status["last_queue_wait_ms"] >= 0
     finally:
         await service.stop()
 
