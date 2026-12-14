@@ -25,6 +25,8 @@ class DemoOrderService:
         # while independent symbols may execute concurrently. Same-symbol work
         # remains serialized to prevent conflicting one-way positions.
         self._reconciliation_lock = asyncio.Lock()
+        # Serialize exchange-state reads and symbol-scoped exit reconciliation.
+        self._exchange_state_lock = asyncio.Lock()
         self._lifecycle_condition = asyncio.Condition()
         self._active_lifecycles = 0
         self._reconciliation_active = False
