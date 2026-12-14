@@ -177,6 +177,10 @@ async def test_stop_closes_research_executor_without_touching_execution_state():
     runtime._execution_symbols_inflight = set()
     runtime._execution_queue = asyncio.Queue()
     runtime._stage4_worker_runtime = {}
+    runtime._execution_symbols_inflight = set()
+    runtime._last_decisions_by_symbol = {}
+    runtime._decisions = []
+    runtime._queue_decision_persistence = lambda rows: None
     runtime._momentum_queue = asyncio.Queue(maxsize=256)
     runtime._execution_state_sentinel = {"position": "UNCHANGED", "risk_halt": False}
 
