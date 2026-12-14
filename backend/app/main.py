@@ -440,6 +440,11 @@ async def lifespan(app: FastAPI):
             # Warmup is an optimisation only. A cold cache still performs the
             # same authoritative checks and remains fail-closed at execution.
             logger.warning("BINANCE_DEMO_PREFLIGHT_WARMUP_FAILED error=%s", type(exc).__name__)
+        if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
+            try:
+                await app.state.demo_order_service.reconcile_unknown_protections()
+            except Exception:
+                logger.exception("Initial targeted Demo protection verification failed; unresolved protection remains fail-closed")
     app.state.binance_demo_preflight_warm_task=asyncio.create_task(warm_binance_demo_preflight())
     try:
         active_rows=app.state.demo_risk_ledger.get_open_positions()
@@ -684,7 +689,7 @@ async def lifespan(app: FastAPI):
         runtime.restart_recovery_status = app.state.runtime_recovery
         async def run_consecutive_loss_cooldown_watchdog():
             # Run independently of the scanner so a stopped runtime still
-            # releases an expired, verified two-hour loss cooldown.
+            # releases an expired, verified three-minute consecutive-loss cooldown.
             while True:
                 await asyncio.sleep(10)
                 if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
@@ -692,6 +697,17 @@ async def lifespan(app: FastAPI):
                         await asyncio.to_thread(runtime._demo_risk_status)
                     except Exception:
                         logger.exception("Consecutive-loss cooldown watchdog check failed; persistent lock remains fail-closed")
+        async def run_unknown_protection_recovery():
+            # Retry only verification of already-acknowledged UNKNOWN Demo Algo
+            # protections. This worker never creates/cancels orders or clears halts.
+            while True:
+                await asyncio.sleep(30)
+                if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
+                    try:
+                        await app.state.demo_order_service.reconcile_unknown_protections()
+                    except Exception:
+                        logger.exception("Periodic targeted Demo protection verification failed; unresolved protection remains fail-closed")
+        unknown_protection_task=asyncio.create_task(run_unknown_protection_recovery())
         cooldown_watchdog_task=asyncio.create_task(run_consecutive_loss_cooldown_watchdog())
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
@@ -705,6 +721,10 @@ async def lifespan(app: FastAPI):
     finally:
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
+        if unknown_protection_task is not None:
+            unknown_protection_task.cancel()
+            try: await unknown_protection_task
+            except asyncio.CancelledError: pass
         if absorption_probe_task is not None:
             absorption_probe_task.cancel()
             try: await absorption_probe_task
