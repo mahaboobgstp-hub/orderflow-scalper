@@ -262,7 +262,8 @@ class MomentumSurvivalEngine:
         now = int(now_ms if now_ms is not None else time.time() * 1000)
         if side not in ("BUY", "SELL"):
             return {"engine": "momentum_survival", "status": "NOT_APPLICABLE",
-                    "reason": "DIRECTION_REQUIRED", "mode": "SHADOW_ONLY"}
+                    "reason": "DIRECTION_REQUIRED", "mode": "SHADOW_ONLY",
+                    "execution_authorized": False}
         if not self._features_complete(features):
             return {"engine": "momentum_survival", "status": "INSUFFICIENT_FEATURES",
                     "reason": "INCOMPLETE_FEATURE_VECTOR", "mode": "SHADOW_ONLY",
