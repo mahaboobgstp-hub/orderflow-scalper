@@ -88,6 +88,10 @@ async def test_stage4_execution_completes_when_research_queue_is_saturated():
     runtime.config = {}
     runtime._execution_queue = asyncio.Queue(maxsize=2)
     runtime._momentum_queue = asyncio.Queue(maxsize=256)
+    runtime._momentum_outcome_queue = asyncio.Queue(maxsize=512)
+    runtime._momentum_outcome_dropped = 0
+    runtime._momentum_outcome_persisted = 0
+    runtime._momentum_outcome_failures = 0
     runtime._momentum_queue_dropped = 0
     runtime._momentum_queue_dropped_by_kind = {
         "observe": 0, "predict": 0, "candidate": 0,
