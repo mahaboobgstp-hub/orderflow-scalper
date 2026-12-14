@@ -152,3 +152,13 @@ def test_observation_gap_emits_incomplete_candidate_label():
         "id": "gap-candidate", "symbol": "SOLUSDT",
         "label_status": "INCOMPLETE_GAP", "labelled_at_ms": 30000,
     }]
+
+
+def test_candidate_origin_preserves_initial_stage4_disposition():
+    engine = MomentumSurvivalEngine()
+    engine.observe("SOLUSDT", 10000, 100, features())
+    record = engine.mark_candidate("SOLUSDT", "BUY", 10000, "candidate-disposition", {
+        "price": 100, "feature_vector": features(),
+        "stage4_status": "NOT_QUALIFIED",
+    })
+    assert record["stage4_status"] == "NOT_QUALIFIED"
