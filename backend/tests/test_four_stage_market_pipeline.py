@@ -333,3 +333,52 @@ def test_stage2_applies_all_five_market_filters_and_reports_rejections(monkeypat
         "daily_range_above_maximum": 1,
         "suitability_below_minimum": 1,
     }
+
+
+def test_stage4_starts_ten_workers_and_runs_ten_distinct_symbols_concurrently():
+    from app.services.autonomous_paper_runtime import AutonomousPaperRuntime
+
+    async def exercise():
+        runtime = AutonomousPaperRuntime(None, None, {}, [])
+        runtime._running = True
+        runtime._queue_decision_persistence = lambda rows: None
+        started_symbols = set()
+        all_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def callback(candidate, config):
+            started_symbols.add(candidate["symbol"])
+            if len(started_symbols) == 10:
+                all_started.set()
+            await release.wait()
+            return {"status": "PROTECTED_DEMO_POSITION"}
+
+        runtime.demo_execution_callback = callback
+        now_ms = int(time.time() * 1000)
+        for index in range(10):
+            symbol = f"COIN{index}USDT"
+            candidate = {
+                "candidate_id": f"candidate-{index}",
+                "symbol": symbol,
+                "status": "ELIGIBLE_DEMO_CANDIDATE",
+                "created_at_ms": now_ms,
+                "expires_at_ms": now_ms + 60_000,
+            }
+            assert runtime._enqueue_stage4_execution(candidate, {"symbol": symbol, "decision": "BUY"})
+
+        runtime._start_stage4_workers()
+        await asyncio.wait_for(all_started.wait(), timeout=1.0)
+        assert started_symbols == {f"COIN{index}USDT" for index in range(10)}
+        assert sum(not task.done() for task in runtime._execution_worker_tasks) == 10
+        assert sum(state["state"] == "BUSY" for state in runtime._stage4_worker_runtime.values()) == 10
+        assert runtime._execution_queue.qsize() == 0
+
+        release.set()
+        await asyncio.wait_for(runtime._execution_queue.join(), timeout=1.0)
+        assert all(state["last_execution_ms"] is not None for state in runtime._stage4_worker_runtime.values())
+        runtime._running = False
+        for task in runtime._execution_worker_tasks:
+            task.cancel()
+        await asyncio.gather(*runtime._execution_worker_tasks, return_exceptions=True)
+
+    run(exercise())
