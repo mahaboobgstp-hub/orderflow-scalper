@@ -505,17 +505,46 @@ class AutonomousPaperRuntime:
             return False
 
     async def _momentum_outcome_worker(self):
-        """Persist Stage 4 outcomes independently of the research inference queue."""
-        while self._running:
-            item = await self._momentum_outcome_queue.get()
+        """Deliver durable Stage 4 outbox records; retry transient persistence failures."""
+        if self.repository:
             try:
-                saved = await self.repository.update_momentum_survival_stage4_outcome(
-                    item.get("sample_id"), item.get("status"), item.get("outcome")
-                ) if self.repository else False
-                if saved:
-                    self._momentum_outcome_persisted += 1
-                else:
+                pending = await self.repository.load_pending_momentum_survival_stage4_outcomes(limit=100)
+                if pending:
+                    for item in pending:
+                        self._enqueue_momentum_outcome(item)
+            except Exception as exc:
+                logger.error("MOMENTUM_STAGE4_OUTBOX_RECOVERY_FAILED error=%s", type(exc).__name__)
+        while self._running or not self._momentum_outcome_queue.empty():
+            try:
+                item = await asyncio.wait_for(self._momentum_outcome_queue.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                if not self._running:
+                    break
+                continue
+            delivered = False
+            retry_delay = 1.0
+            try:
+                while self._running or not delivered:
+                    staged = await self.repository.enqueue_momentum_survival_stage4_outcome(item) if self.repository else False
+                    if not staged:
+                        self._momentum_outcome_failures += 1
+                        logger.error("MOMENTUM_STAGE4_OUTBOX_STAGE_FAILED sample_id=%s", item.get("sample_id"))
+                    else:
+                        saved = await self.repository.update_momentum_survival_stage4_outcome(
+                            item.get("sample_id"), item.get("status"), item.get("outcome")
+                        )
+                        if saved:
+                            delivered = await self.repository.mark_momentum_survival_stage4_outcome_delivered(
+                                item.get("sample_id")
+                            )
+                    if delivered:
+                        self._momentum_outcome_persisted += 1
+                        break
                     self._momentum_outcome_failures += 1
+                    logger.error("MOMENTUM_STAGE4_OUTCOME_RETRY sample_id=%s retry_in_seconds=%.1f",
+                                 item.get("sample_id"), retry_delay)
+                    await asyncio.sleep(retry_delay)
+                    retry_delay = min(30.0, retry_delay * 2.0)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -671,7 +700,7 @@ class AutonomousPaperRuntime:
                 sample_id = candidate.get("momentum_sample_id")
                 if sample_id:
                     execution_outcome = result.get("demo_execution") if isinstance(result.get("demo_execution"), dict) else {}
-                    self._enqueue_momentum_outcome({
+                    audit_item = {
                         "sample_id": sample_id,
                         "status": str(execution_outcome.get("status") or "UNKNOWN"),
                         "outcome": {
@@ -681,7 +710,22 @@ class AutonomousPaperRuntime:
                             "execution_ms": round(execution_ms, 3),
                             "completed_at_ms": int(time.time() * 1000),
                         },
-                    })
+                    }
+                    # Stage the outbox record before returning the worker to its queue.
+                    # This write is best-effort and never changes the trade result.
+                    staged = False
+                    if self.repository:
+                        try:
+                            staged = await asyncio.wait_for(
+                                self.repository.enqueue_momentum_survival_stage4_outcome(audit_item),
+                                timeout=2.0,
+                            )
+                        except Exception as exc:
+                            logger.critical("MOMENTUM_STAGE4_OUTBOX_WRITE_FAILED sample_id=%s error=%s",
+                                            sample_id, type(exc).__name__)
+                    if not staged:
+                        logger.critical("MOMENTUM_STAGE4_AUDIT_NOT_DURABLY_STAGED sample_id=%s", sample_id)
+                    self._enqueue_momentum_outcome(audit_item)
                 self._execution_symbols_inflight.discard(symbol)
                 self._execution_queue.task_done()
                 self._last_decisions_by_symbol[symbol] = result
