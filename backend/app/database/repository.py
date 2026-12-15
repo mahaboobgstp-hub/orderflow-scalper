@@ -312,6 +312,56 @@ class OrderFlowRepository:
             return None
 
 
+    async def enqueue_momentum_survival_stage4_outcome(self, item: dict[str, Any]) -> bool:
+        """Durably stage one Stage 4 outcome for idempotent delivery to its sample."""
+        if not isinstance(item, dict) or not item.get("sample_id"):
+            return False
+        sample_id = str(item["sample_id"])
+        try:
+            await self.db.upsert(
+                "momentum_survival_stage4_outbox",
+                {
+                    "sample_id": sample_id,
+                    "status": str(item.get("status") or "UNKNOWN")[:64],
+                    "outcome": item.get("outcome") or {},
+                    "delivery_status": "PENDING",
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+                on_conflict="sample_id",
+            )
+            return True
+        except Exception:
+            return False
+
+    async def load_pending_momentum_survival_stage4_outcomes(self, limit: int = 100) -> list[dict[str, Any]] | None:
+        """Recover undelivered Stage 4 audit records after a process restart."""
+        try:
+            rows = await self.db.select(
+                "momentum_survival_stage4_outbox",
+                columns="sample_id,status,outcome,delivery_status",
+                filters={"delivery_status": "eq.PENDING"},
+                limit=max(1, min(int(limit), 500)),
+                order="created_at.asc",
+            )
+            return rows if isinstance(rows, list) else []
+        except Exception:
+            return None
+
+    async def mark_momentum_survival_stage4_outcome_delivered(self, sample_id: str) -> bool:
+        if not sample_id:
+            return False
+        try:
+            rows = await self.db.update(
+                "momentum_survival_stage4_outbox",
+                {"delivery_status": "DELIVERED", "delivered_at": datetime.now(timezone.utc).isoformat(),
+                 "updated_at": datetime.now(timezone.utc).isoformat()},
+                filters={"sample_id": f"eq.{sample_id}"},
+                returning=True,
+            )
+            return bool(rows)
+        except Exception:
+            return False
+
     async def update_momentum_survival_stage4_outcome(self, sample_id: str, status: str,
                                                        outcome: dict[str, Any] | None = None) -> bool:
         """Attach the actual Stage 4 disposition to its originating research sample."""
