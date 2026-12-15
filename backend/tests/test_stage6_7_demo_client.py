@@ -293,3 +293,46 @@ async def test_demo_trailing_stop_rejects_invalid_callback_rate(callback_rate):
             )
     finally:
         monkeypatch.undo()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exchange_status,expected", [
+    ("CANCELED", "CANCELLED_CONFIRMED"),
+    ("EXPIRED", "CANCELLED_CONFIRMED"),
+    ("FILLED", "FILLED_DURING_CANCEL"),
+])
+async def test_demo_limit_cancel_requires_authoritative_terminal_state(monkeypatch, exchange_status, expected):
+    client = BinanceDemoClient()
+    calls = []
+
+    async def cancel(**kwargs):
+        calls.append(("cancel", kwargs))
+        return {"status": "CANCELED"}
+
+    async def get_order(**kwargs):
+        calls.append(("get", kwargs))
+        return {"status": exchange_status, "executedQty": "0.01" if exchange_status == "FILLED" else "0"}
+
+    monkeypatch.setattr(client, "cancel_order", cancel)
+    monkeypatch.setattr(client, "get_order", get_order)
+    result = await client.cancel_limit_order_confirmed(symbol="BTCUSDT", order_id=123)
+    assert result["status"] == expected
+    assert result["exchange_status"] == exchange_status
+    assert [item[0] for item in calls] == ["cancel", "get"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exchange_status", ["NEW", "PARTIALLY_FILLED", "PENDING_CANCEL", "UNKNOWN"])
+async def test_demo_limit_cancel_rejects_nonterminal_or_ambiguous_state(monkeypatch, exchange_status):
+    client = BinanceDemoClient()
+
+    async def cancel(**kwargs):
+        return {"status": "CANCELED"}
+
+    async def get_order(**kwargs):
+        return {"status": exchange_status}
+
+    monkeypatch.setattr(client, "cancel_order", cancel)
+    monkeypatch.setattr(client, "get_order", get_order)
+    with pytest.raises(BinanceDemoError, match="cancellation|ambiguous"):
+        await client.cancel_limit_order_confirmed(symbol="BTCUSDT", order_id=123)
