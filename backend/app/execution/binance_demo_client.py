@@ -746,6 +746,38 @@ class BinanceDemoClient:
             raise BinanceDemoError("Binance Demo did not acknowledge the protective Algo order ID.")
         return self._normalize_algo_order(result)
 
+    async def cancel_limit_order_confirmed(
+        self, *, symbol: str, order_id: str | int | None = None,
+        client_order_id: str | None = None,
+    ) -> dict:
+        """Cancel a standard LIMIT entry and verify its authoritative terminal state.
+
+        A successful DELETE acknowledgement is not treated as proof of cancellation:
+        Binance can race a fill against the cancel request. The follow-up GET is the
+        source of truth, and FILLED is reported distinctly so callers must protect it.
+        """
+        sym = self._validate_symbol(symbol)
+        if (order_id is None) == (client_order_id is None):
+            raise BinanceDemoError("Provide exactly one of order_id or client_order_id.")
+        cancel_result = await self.cancel_order(
+            symbol=sym, order_id=order_id, client_order_id=client_order_id,
+        )
+        authoritative = await self.get_order(
+            symbol=sym, order_id=order_id, client_order_id=client_order_id,
+        )
+        status = str(authoritative.get("status") or "").upper()
+        if status not in {"CANCELED", "EXPIRED", "FILLED", "NEW", "PARTIALLY_FILLED"}:
+            raise BinanceDemoError("LIMIT cancellation returned an unsupported or ambiguous exchange state.")
+        if status in {"NEW", "PARTIALLY_FILLED"}:
+            raise BinanceDemoError("LIMIT order remains executable after cancellation; entry state is not safe to release.")
+        return {
+            "status": "FILLED_DURING_CANCEL" if status == "FILLED" else "CANCELLED_CONFIRMED",
+            "exchange_status": status,
+            "cancel_acknowledgement": cancel_result,
+            "order": authoritative,
+        }
+
+
     async def place_trailing_stop(
         self, *, symbol: str, side: str, position_side: str, quantity: float,
         callback_rate: float, activation_price: float | None = None,
