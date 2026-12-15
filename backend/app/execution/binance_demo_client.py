@@ -746,6 +746,94 @@ class BinanceDemoClient:
             raise BinanceDemoError("Binance Demo did not acknowledge the protective Algo order ID.")
         return self._normalize_algo_order(result)
 
+    async def place_trailing_stop(
+        self, *, symbol: str, side: str, position_side: str, quantity: float,
+        callback_rate: float, activation_price: float | None = None,
+        client_order_id: str,
+    ) -> dict:
+        """Place a native Binance Algo trailing-stop for an existing one-way position."""
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        pos_side = str(position_side or "").strip().upper()
+        if direction not in {"BUY", "SELL"} or pos_side not in {"LONG", "SHORT"}:
+            raise BinanceDemoError("Trailing-stop direction or position side is invalid.")
+        if direction != ("SELL" if pos_side == "LONG" else "BUY"):
+            raise BinanceDemoError("Trailing stop must reduce the existing position.")
+        try:
+            qty = float(quantity)
+            callback = float(callback_rate)
+            activation = None if activation_price is None else float(activation_price)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Trailing-stop quantity, callback and activation price must be numeric.") from exc
+        if isinstance(quantity, bool) or isinstance(callback_rate, bool) or not math.isfinite(qty) or qty <= 0:
+            raise BinanceDemoError("Trailing-stop quantity must be positive and finite.")
+        # Binance Futures callbackRate is expressed in percentage points, in [0.1, 5].
+        if not math.isfinite(callback) or callback < 0.1 or callback > 5:
+            raise BinanceDemoError("Binance trailing-stop callback rate must be between 0.1% and 5%.")
+        if activation is not None and (isinstance(activation_price, bool) or not math.isfinite(activation) or activation <= 0):
+            raise BinanceDemoError("Trailing-stop activation price must be positive and finite.")
+        mode = await self.get_position_mode()
+        if bool(mode["dualSidePosition"]):
+            raise BinanceDemoError("Hedge mode is unsupported for this reduce-only trailing stop.")
+        params = {
+            "algoType": "CONDITIONAL", "symbol": sym, "side": direction,
+            "type": "TRAILING_STOP_MARKET", "quantity": qty,
+            "reduceOnly": "true", "callbackRate": callback,
+            "workingType": "MARK_PRICE",
+            "clientAlgoId": self._validate_client_order_id(client_order_id),
+        }
+        if activation is not None:
+            params["activationPrice"] = activation
+        result = await self._signed_request("POST", "/fapi/v1/algoOrder", params)
+        if not isinstance(result, dict) or result.get("algoId") is None:
+            raise BinanceDemoError("Binance Demo did not acknowledge the trailing-stop Algo order ID.")
+        return self._normalize_algo_order(result)
+
+    async def verify_trailing_stop_algo_order(
+        self, *, symbol: str, algo_id: str | int | None = None,
+        client_algo_id: str | None = None, expected_side: str,
+        expected_quantity: float, expected_callback_rate: float,
+        expected_activation_price: float | None = None,
+    ) -> dict:
+        """Verify a native trailing stop against Binance Algo Service state."""
+        sym = self._validate_symbol(symbol)
+        if (algo_id is None) == (client_algo_id is None):
+            raise BinanceDemoError("Provide exactly one trailing-stop Algo identifier.")
+        row = await self.get_algo_order(
+            symbol=sym, **({"algo_id": algo_id} if algo_id is not None else {"client_algo_id": client_algo_id})
+        )
+        try:
+            qty = float(row.get("quantity"))
+            callback = float(row.get("callbackRate"))
+            activation = row.get("activatePrice", row.get("activationPrice"))
+            activation = None if activation in (None, "", "0", 0) else float(activation)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Binance trailing-stop response omitted verifiable quantity/callback fields.") from exc
+        expected_qty = float(expected_quantity)
+        expected_callback = float(expected_callback_rate)
+        status = str(row.get("status", "")).upper()
+        checks = {
+            "symbol": str(row.get("symbol", "")).upper() == sym,
+            "side": str(row.get("side", "")).upper() == str(expected_side).upper(),
+            "type": str(row.get("type", "")).upper() == "TRAILING_STOP_MARKET",
+            "quantity": math.isfinite(qty) and math.isclose(qty, expected_qty, rel_tol=1e-9, abs_tol=1e-10),
+            "callback_rate": math.isfinite(callback) and math.isclose(callback, expected_callback, rel_tol=1e-9, abs_tol=1e-10),
+            "status": status in {"NEW", "ACTIVE", "WORKING"},
+        }
+        if expected_activation_price is not None:
+            checks["activation_price"] = activation is not None and math.isclose(
+                activation, float(expected_activation_price), rel_tol=1e-9, abs_tol=1e-10
+            )
+        elif activation is not None:
+            checks["activation_price_absent"] = False
+        if not all(checks.values()):
+            raise BinanceDemoError("Binance trailing-stop verification failed: " + ",".join(k for k, v in checks.items() if not v))
+        return {**row, "verified": True, "verified_values": {
+            "symbol": sym, "side": str(row.get("side", "")).upper(),
+            "type": "TRAILING_STOP_MARKET", "quantity": qty,
+            "callback_rate": callback, "activation_price": activation, "status": status,
+        }}
+
     async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
 
@@ -837,3 +925,29 @@ class BinanceDemoClient:
         if client_order_id is not None:
             params["newClientOrderId"] = self._validate_client_order_id(client_order_id)
         return await self._signed_request("POST","/fapi/v1/order",params)
+
+    async def place_limit_order(
+        self, *, symbol: str, side: str, quantity: float, price: float,
+        client_order_id: str, time_in_force: str = "GTC",
+    ) -> dict:
+        """Submit a real Binance Futures Demo LIMIT entry with an idempotent client ID."""
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        tif = str(time_in_force or "").strip().upper()
+        if direction not in {"BUY", "SELL"}:
+            raise BinanceDemoError("Limit order side must be BUY or SELL.")
+        if tif not in {"GTC", "IOC", "FOK"}:
+            raise BinanceDemoError("Limit order time-in-force must be GTC, IOC, or FOK.")
+        try:
+            qty, px = float(quantity), float(price)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Limit quantity and price must be numeric and finite.") from exc
+        if isinstance(quantity, bool) or isinstance(price, bool) or not math.isfinite(qty) or not math.isfinite(px) or qty <= 0 or px <= 0:
+            raise BinanceDemoError("Limit quantity and price must be positive and finite.")
+        params = {
+            "symbol": sym, "side": direction, "type": "LIMIT",
+            "timeInForce": tif, "quantity": qty, "price": px,
+            "newClientOrderId": self._validate_client_order_id(client_order_id),
+            "newOrderRespType": "RESULT",
+        }
+        return await self._signed_request("POST", "/fapi/v1/order", params)
