@@ -114,6 +114,7 @@ async def test_stage4_execution_completes_when_research_queue_is_saturated():
         return {"status": "FILLED", "reason": "test callback"}
 
     runtime.demo_execution_callback = execute
+    runtime.repository = None
     candidate = {
         "symbol": "BTCUSDT",
         "expires_at_ms": int(time.time() * 1000) + 5000,
@@ -218,9 +219,22 @@ async def test_stage4_outcome_uses_independent_audit_lane_when_research_queue_is
     class Repository:
         def __init__(self):
             self.saved = []
+            self.outbox = []
+            self.delivered = []
+
+        async def load_pending_momentum_survival_stage4_outcomes(self, limit=100):
+            return []
+
+        async def enqueue_momentum_survival_stage4_outcome(self, item):
+            self.outbox.append(item)
+            return True
 
         async def update_momentum_survival_stage4_outcome(self, sample_id, status, outcome):
             self.saved.append((sample_id, status, outcome))
+            return True
+
+        async def mark_momentum_survival_stage4_outcome_delivered(self, sample_id):
+            self.delivered.append(sample_id)
             return True
 
     runtime.repository = Repository()
@@ -235,4 +249,6 @@ async def test_stage4_outcome_uses_independent_audit_lane_when_research_queue_is
     assert runtime.repository.saved == [
         ("stage4-sample", "FILLED", {"execution_ms": 12.5}),
     ]
+    assert runtime.repository.outbox[0]["sample_id"] == "stage4-sample"
+    assert runtime.repository.delivered == ["stage4-sample"]
     assert runtime._momentum_outcome_persisted == 1
