@@ -21,7 +21,6 @@ export default function PressureScalper({ api }) {
     try {
       const result = await api("/api/pressure-scalper/status");
       setStatus(result);
-      if (result?.settings) setSettings(prev => ({...prev,...result.settings}));
       setError("");
     } catch (e) { setError(e?.message || "Pressure Scalper API unavailable"); }
   }
