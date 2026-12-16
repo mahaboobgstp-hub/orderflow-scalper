@@ -68,7 +68,9 @@ class PressureSettings(BaseModel):
     imbalance_threshold: float = Field(default=0.20, gt=0, lt=1)
     delta_threshold: float = Field(default=0.20, gt=0, lt=1)
     min_trade_quote_usdt: float = Field(default=1000, ge=0)
+    min_24h_quote_volume_usdt: float = Field(default=5000000, ge=0)
     persistence_samples: int = Field(default=3, ge=1, le=20)
+    persistence_seconds: float = Field(default=0.5, ge=0.1, le=3.0)
     sample_window_seconds: float = Field(default=3.0, ge=0.5, le=15)
     take_profit_roi_pct: float | None = Field(default=None, gt=0, le=100)
     stop_loss_roi_pct: float | None = Field(default=None, gt=0, le=100)
@@ -82,6 +84,7 @@ class PressureScalperService:
         self.trades: dict[str, deque] = {}
         self.signals: dict[str, dict[str, Any]] = {}
         self.persistence: dict[str, deque] = {}
+        self.pressure_since_ms: dict[str, int] = {}
         self.symbols: list[str] = []
         self.running = False
         self.last_scan_at_ms: int | None = None
@@ -134,7 +137,7 @@ class PressureScalperService:
             try:
                 change = float(row.get("priceChangePercent"))
                 quote_volume = float(row.get("quoteVolume"))
-                if quote_volume > 0:
+                if quote_volume >= self.settings.min_24h_quote_volume_usdt:
                     eligible.append((symbol, change))
             except (TypeError, ValueError):
                 continue
@@ -165,13 +168,18 @@ class PressureScalperService:
             side = "SELL"
         history = self.persistence.setdefault(symbol, deque(maxlen=20))
         history.append(side)
+        if side == "NONE":
+            self.pressure_since_ms.pop(symbol, None)
+        else:
+            self.pressure_since_ms.setdefault(symbol, now_ms)
+        pressure_duration_ms = now_ms - self.pressure_since_ms.get(symbol, now_ms) if side != "NONE" else 0
         confirmed = side != "NONE" and len(history) >= self.settings.persistence_samples and all(
             item == side for item in list(history)[-self.settings.persistence_samples:]
-        )
+        ) and pressure_duration_ms >= int(self.settings.persistence_seconds * 1000)
         result = {
             "symbol": symbol, "side": side, "confirmed": confirmed,
             "status": "PRESSURE_CONFIRMED" if confirmed else ("PRESSURE_BUILDING" if side != "NONE" else "NO_CONFIRMED_PRESSURE"),
-            "book_age_ms": age, "book_imbalance": depth["imbalance"],
+            "book_age_ms": age, "pressure_duration_ms": pressure_duration_ms, "book_imbalance": depth["imbalance"],
             "bid_quote": depth["bid_quote"], "ask_quote": depth["ask_quote"],
             "aggressive_buy_quote": flow["buy_quote"], "aggressive_sell_quote": flow["sell_quote"],
             "trade_delta_quote": flow["delta_quote"], "trade_delta_ratio": flow["delta_ratio"],
@@ -193,6 +201,7 @@ class PressureScalperService:
             )
             await self.feeder.start(symbols)
             self.symbols = symbols
+            self.last_scan_at_ms = int(time.time() * 1000)
             self.running = True
             self.last_error = None
             return self.status()
