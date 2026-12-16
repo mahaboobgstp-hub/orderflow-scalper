@@ -26,7 +26,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt pytest
-      - name: Run Layer 1 and Pressure Scalper tests independently
+      - name: Run Layer 1 and Pressure Scalper tests independently (entry and trailing safety)
         working-directory: backend
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
