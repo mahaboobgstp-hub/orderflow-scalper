@@ -5,7 +5,7 @@ const EMPTY_SETTINGS = {
   delta_threshold: 0.2, min_trade_quote_usdt: 1000,
   min_24h_quote_volume_usdt: 5000000,
   persistence_samples: 3, persistence_seconds: 0.5, sample_window_seconds: 3,
-  take_profit_roi_pct: "", stop_loss_roi_pct: "", trailing_stop_roi_pct: ""
+  take_profit_roi_pct: "", stop_loss_roi_pct: "", trailing_activation_roi_pct: "", trailing_stop_roi_pct: ""
 };
 
 const num = (value, digits = 2) => Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : "--";
@@ -48,7 +48,7 @@ export default function PressureScalper({ api }) {
 
   function saveSettings() {
     const payload = {...settings};
-    for (const key of ["take_profit_roi_pct","stop_loss_roi_pct","trailing_stop_roi_pct"]) {
+    for (const key of ["take_profit_roi_pct","stop_loss_roi_pct","trailing_activation_roi_pct","trailing_stop_roi_pct"]) {
       payload[key] = payload[key] === "" || payload[key] == null ? null : Number(payload[key]);
     }
     for (const key of ["max_symbols","depth_levels","persistence_samples"]) payload[key] = Number(payload[key]);
@@ -96,7 +96,8 @@ export default function PressureScalper({ api }) {
       <div className="settings-grid">
         <label>Take profit ROI (%)<input type="number" min="0.01" step="0.01" placeholder="Set later" value={settings.take_profit_roi_pct ?? ""} onChange={e=>update("take_profit_roi_pct",e.target.value)}/></label>
         <label>Stop loss ROI (%)<input type="number" min="0.01" step="0.01" placeholder="Set later" value={settings.stop_loss_roi_pct ?? ""} onChange={e=>update("stop_loss_roi_pct",e.target.value)}/></label>
-        <label>Trailing stop ROI (%)<input type="number" min="0.01" step="0.01" placeholder="Set later" value={settings.trailing_stop_roi_pct ?? ""} onChange={e=>update("trailing_stop_roi_pct",e.target.value)}/></label>
+        <label>Trailing activation ROI (%)<input type="number" min="0.01" step="0.01" placeholder="Set later" value={settings.trailing_activation_roi_pct ?? ""} onChange={e=>update("trailing_activation_roi_pct",e.target.value)}/></label>
+        <label>Trailing stop distance ROI (%)<input type="number" min="0.01" step="0.01" placeholder="Set later" value={settings.trailing_stop_roi_pct ?? ""} onChange={e=>update("trailing_stop_roi_pct",e.target.value)}/></label>
       </div>
       <button className="btn primary" disabled={busy} onClick={saveSettings}>Save pressure settings</button>
       <p className="subtle">TP, SL and trailing-stop fields are included for the strategy. Numeric exit settings remain optional until calibrated. No live or Demo order can be placed by this research-only build.</p>
