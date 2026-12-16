@@ -29,7 +29,7 @@ export default function PressureScalper({ api }) {
     void refresh();
     const timer = setInterval(refresh, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [api]);
 
   async function action(path, body) {
     setBusy(true); setError(""); setMessage("");
