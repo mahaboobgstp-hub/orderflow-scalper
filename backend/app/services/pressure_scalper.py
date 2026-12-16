@@ -149,6 +149,7 @@ class PressureScalperService:
         self._position_peak_roi: dict[str, float] = {}
         self._manager_task: asyncio.Task | None = None
         self._action_tasks: set[asyncio.Task] = set()
+        self._pending_symbols: set[str] = set()
         self.execution_events: deque = deque(maxlen=200)
 
     def configure_execution(self, *, order_service, risk_ledger, storage_ready: bool, server_execution_enabled: bool):
@@ -158,21 +159,34 @@ class PressureScalperService:
         self.server_execution_enabled = bool(server_execution_enabled)
 
     def _schedule_action(self, symbol: str):
-        if not self.running or not self.settings.auto_execution_enabled:
+        if not self.running or not self.settings.auto_execution_enabled or symbol in self._pending_symbols:
             return
         try:
-            task = asyncio.create_task(self._handle_symbol_action(symbol))
+            self._pending_symbols.add(symbol)
+            task = asyncio.create_task(self._run_symbol_action(symbol))
             self._action_tasks.add(task)
             task.add_done_callback(self._action_tasks.discard)
         except RuntimeError:
+            self._pending_symbols.discard(symbol)
             self.last_error = "NO_ACTIVE_EVENT_LOOP_FOR_PRESSURE_EXECUTION"
+
+    async def _run_symbol_action(self, symbol: str):
+        try:
+            await self._handle_symbol_action(symbol)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.last_error = f"EXECUTION:{type(exc).__name__}:{str(exc)[:180]}"
+            self._event("EXECUTION_ERROR", symbol=symbol, error=self.last_error)
+        finally:
+            self._pending_symbols.discard(symbol)
 
     def _event(self, event: str, **details):
         self.execution_events.append({"event": event, "at_ms": int(time.time() * 1000), **details})
 
     async def _handle_symbol_action(self, symbol: str):
         async with self._execution_lock:
-            if not self.settings.auto_execution_enabled:
+            if not self.running or not self.settings.auto_execution_enabled:
                 return
             if not self._execution_ready():
                 self.last_error = "AUTO_EXECUTION_BLOCKED_BY_CONFIGURATION_OR_SAFETY_GATE"
