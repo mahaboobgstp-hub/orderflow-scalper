@@ -87,6 +87,14 @@ class PressureSettings(BaseModel):
 
 
 
+def roi_to_price_move_pct(roi_pct: float, leverage: int) -> float:
+    """Convert leveraged position ROI to underlying price movement percentage."""
+    roi, lev = float(roi_pct), int(leverage)
+    if not math.isfinite(roi) or roi <= 0 or lev < 1 or lev > 20:
+        raise ValueError("ROI must be positive and leverage must be between 1 and 20.")
+    return roi / lev
+
+
 def evaluate_position_exit(
     position_side: str,
     current_roi_pct: float,
@@ -227,8 +235,8 @@ class PressureScalperService:
         quantity = math.floor((notional / entry) / step) * step
         if quantity < float(filters.get("min_quantity", 0)) or quantity * entry < float(filters.get("min_notional", 0)):
             raise RuntimeError("PRESSURE_SCALPER_ORDER_BELOW_BINANCE_MINIMUM")
-        stop_pct = float(self.settings.stop_loss_roi_pct) / leverage
-        take_pct = float(self.settings.take_profit_roi_pct) / leverage
+        stop_pct = roi_to_price_move_pct(float(self.settings.stop_loss_roi_pct), leverage)
+        take_pct = roi_to_price_move_pct(float(self.settings.take_profit_roi_pct), leverage)
         if not (0 < stop_pct < 50 and 0 < take_pct < 100):
             raise RuntimeError("ROI_TO_PRICE_PROTECTION_CONVERSION_OUT_OF_RANGE")
         limits = RiskLimits(
