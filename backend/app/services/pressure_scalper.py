@@ -167,11 +167,12 @@ class PressureScalperService:
         elif depth["imbalance"] <= -self.settings.imbalance_threshold and flow["delta_ratio"] <= -self.settings.delta_threshold and flow["total_quote"] >= self.settings.min_trade_quote_usdt:
             side = "SELL"
         history = self.persistence.setdefault(symbol, deque(maxlen=20))
+        previous_side = history[-1] if history else None
         history.append(side)
         if side == "NONE":
             self.pressure_since_ms.pop(symbol, None)
-        else:
-            self.pressure_since_ms.setdefault(symbol, now_ms)
+        elif side != previous_side:
+            self.pressure_since_ms[symbol] = now_ms
         pressure_duration_ms = now_ms - self.pressure_since_ms.get(symbol, now_ms) if side != "NONE" else 0
         confirmed = side != "NONE" and len(history) >= self.settings.persistence_samples and all(
             item == side for item in list(history)[-self.settings.persistence_samples:]
