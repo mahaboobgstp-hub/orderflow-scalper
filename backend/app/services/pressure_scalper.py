@@ -205,21 +205,27 @@ class PressureScalperService:
 
     def _execution_ready(self) -> bool:
         trailing_values = (self.settings.trailing_activation_roi_pct, self.settings.trailing_stop_roi_pct)
+        leverage = max(1, int(self.settings.leverage))
         trailing_pair_valid = (
             all(value is None for value in trailing_values)
             or (
                 all(value is not None for value in trailing_values)
-                and self.settings.leverage >= 1
-                and 0.1 <= float(self.settings.trailing_stop_roi_pct) / self.settings.leverage <= 5.0
+                and 0.1 <= float(self.settings.trailing_stop_roi_pct) / leverage <= 5.0
+                and float(self.settings.trailing_activation_roi_pct) / leverage < 100.0
             )
+        )
+        protective_geometry_valid = (
+            self.settings.stop_loss_roi_pct is not None
+            and self.settings.take_profit_roi_pct is not None
+            and 0 < float(self.settings.stop_loss_roi_pct) / leverage < 50.0
+            and 0 < float(self.settings.take_profit_roi_pct) / leverage < 100.0
         )
         return bool(
             self.order_service is not None and self.risk_ledger is not None
             and self.execution_storage_ready and self.server_execution_enabled
             and getattr(getattr(self.order_service, "client", None), "base_url", "") == DEMO_REST
             and self.settings.auto_execution_enabled
-            and self.settings.take_profit_roi_pct is not None
-            and self.settings.stop_loss_roi_pct is not None
+            and protective_geometry_valid
             and trailing_pair_valid
         )
 
