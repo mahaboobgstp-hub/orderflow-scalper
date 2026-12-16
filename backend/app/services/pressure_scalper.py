@@ -74,8 +74,43 @@ class PressureSettings(BaseModel):
     sample_window_seconds: float = Field(default=3.0, ge=0.5, le=15)
     take_profit_roi_pct: float | None = Field(default=None, gt=0, le=100)
     stop_loss_roi_pct: float | None = Field(default=None, gt=0, le=100)
+    trailing_activation_roi_pct: float | None = Field(default=None, gt=0, le=100)
     trailing_stop_roi_pct: float | None = Field(default=None, gt=0, le=100)
 
+
+
+
+def evaluate_position_exit(
+    position_side: str,
+    current_roi_pct: float,
+    peak_roi_pct: float,
+    pressure_side: str,
+    pressure_confirmed: bool,
+    settings: PressureSettings,
+) -> dict[str, Any]:
+    """Evaluate strategy exits in leveraged-position ROI units.
+
+    The caller must supply exchange-authoritative position ROI and confirmed
+    pressure state. This function decides only; it never submits an order.
+    """
+    side = str(position_side or "").upper()
+    pressure = str(pressure_side or "").upper()
+    if side not in {"BUY", "SELL"}:
+        return {"exit": False, "reason": "INVALID_POSITION_SIDE", "peak_roi_pct": peak_roi_pct}
+    current = float(current_roi_pct)
+    peak = max(float(peak_roi_pct), current)
+    if settings.stop_loss_roi_pct is not None and current <= -settings.stop_loss_roi_pct:
+        return {"exit": True, "reason": "STOP_LOSS", "peak_roi_pct": peak}
+    if settings.take_profit_roi_pct is not None and current >= settings.take_profit_roi_pct:
+        return {"exit": True, "reason": "TAKE_PROFIT", "peak_roi_pct": peak}
+    activation = settings.trailing_activation_roi_pct
+    distance = settings.trailing_stop_roi_pct
+    if activation is not None and distance is not None and peak >= activation and current <= peak - distance:
+        return {"exit": True, "reason": "TRAILING_STOP", "peak_roi_pct": peak}
+    opposite = "SELL" if side == "BUY" else "BUY"
+    if pressure_confirmed and pressure == opposite:
+        return {"exit": True, "reason": "CONFIRMED_PRESSURE_REVERSAL", "peak_roi_pct": peak}
+    return {"exit": False, "reason": "HOLD", "peak_roi_pct": peak}
 
 class PressureScalperService:
     def __init__(self):
