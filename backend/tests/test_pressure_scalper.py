@@ -1,7 +1,7 @@
 import unittest
 
 from app.services.pressure_scalper import (
-    PressureScalperService, PressureSettings, calculate_book_imbalance, trade_delta,
+    PressureScalperService, PressureSettings, calculate_book_imbalance, evaluate_position_exit, trade_delta,
 )
 
 
@@ -57,6 +57,28 @@ class PressureScalperMathTests(unittest.TestCase):
         reversed_first = service._evaluate_symbol("TESTUSDT", 1700)
         self.assertFalse(reversed_first["confirmed"])
         self.assertEqual(reversed_first["side"], "SELL")
+
+
+class PressureExitTests(unittest.TestCase):
+    def test_pressure_reversal_closes_opposite_position(self):
+        result = evaluate_position_exit("SELL", 0.4, 0.8, "BUY", True, PressureSettings())
+        self.assertTrue(result["exit"])
+        self.assertEqual(result["reason"], "CONFIRMED_PRESSURE_REVERSAL")
+
+    def test_trailing_stop_tracks_peak_and_exits_after_retracement(self):
+        settings = PressureSettings(trailing_activation_roi_pct=1.0, trailing_stop_roi_pct=0.4)
+        result = evaluate_position_exit("BUY", 1.2, 1.2, "BUY", False, settings)
+        self.assertFalse(result["exit"])
+        exit_result = evaluate_position_exit("BUY", 0.7, result["peak_roi_pct"], "BUY", False, settings)
+        self.assertTrue(exit_result["exit"])
+        self.assertEqual(exit_result["reason"], "TRAILING_STOP")
+
+    def test_stop_loss_and_take_profit_are_roi_based(self):
+        settings = PressureSettings(stop_loss_roi_pct=1.0, take_profit_roi_pct=2.0)
+        stop = evaluate_position_exit("BUY", -1.1, 0.2, "NONE", False, settings)
+        take = evaluate_position_exit("SELL", 2.1, 2.1, "NONE", False, settings)
+        self.assertEqual(stop["reason"], "STOP_LOSS")
+        self.assertEqual(take["reason"], "TAKE_PROFIT")
 
 
 if __name__ == "__main__":
