@@ -262,11 +262,94 @@ class PressureScalperService:
         )
         if result.get("status") != "PROTECTED":
             raise RuntimeError("PRESSURE_ENTRY_DID_NOT_REACH_VERIFIED_PROTECTED_STATE")
+        reservation = self.risk_ledger.get_reservation(key)
+        try:
+            await self._place_or_verify_trailing_stop(reservation)
+        except Exception:
+            # The exchange SL/TP pair is already verified. If the requested
+            # native trailing order cannot be proven, flatten through the same
+            # protected close coordinator rather than silently running without it.
+            await self.order_service.close_protected_demo_position(
+                key, close_client_order_id="pstfail_" + digest[:20],
+            )
+            raise
         self._position_peak_roi[key] = 0.0
         self._event("ENTRY_PROTECTED", symbol=symbol, side=side, idempotency_key=key, leverage=leverage, quantity=quantity)
 
+    @staticmethod
+    def _trailing_client_id(idempotency_key: str) -> str:
+        return "pst_" + hashlib.sha256(idempotency_key.encode()).hexdigest()[:24]
+
+    async def _place_or_verify_trailing_stop(self, row: dict, *, recovery: bool = False):
+        activation_roi = self.settings.trailing_activation_roi_pct
+        distance_roi = self.settings.trailing_stop_roi_pct
+        if activation_roi is None or distance_roi is None:
+            return None
+        key = str(row.get("idempotency_key") or "")
+        symbol = str(row.get("symbol") or "").upper()
+        position_side = str(row.get("side") or "").upper()
+        leverage = int(float(row.get("leverage") or self.settings.leverage))
+        entry = float(row.get("entry_price") or 0)
+        quantity = float(row.get("remaining_quantity", row.get("filled_quantity", 0)) or 0)
+        if not key or not symbol or position_side not in {"BUY", "SELL"} or entry <= 0 or quantity <= 0:
+            raise RuntimeError("TRAILING_STOP_POSITION_SNAPSHOT_INVALID")
+        activation_move = roi_to_price_move_pct(float(activation_roi), leverage)
+        callback_rate = roi_to_price_move_pct(float(distance_roi), leverage)
+        if callback_rate < 0.1 or callback_rate > 5.0:
+            raise RuntimeError("TRAILING_STOP_ROI_OUTSIDE_BINANCE_CALLBACK_RATE_RANGE")
+        activation_price = entry * (1 + activation_move / 100 if position_side == "BUY" else 1 - activation_move / 100)
+        exit_side = "SELL" if position_side == "BUY" else "BUY"
+        client_id = self._trailing_client_id(key)
+        client = self.order_service.client
+        if recovery:
+            existing = await client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+            normalized = existing
+        else:
+            normalized = await client.place_trailing_stop_algo(
+                symbol=symbol, side=exit_side, quantity=quantity,
+                activation_price=activation_price, callback_rate=callback_rate,
+                client_algo_id=client_id,
+            )
+            normalized = await client.get_algo_order(symbol=symbol, algo_id=normalized["orderId"])
+        status = str(normalized.get("status") or "").upper()
+        if status not in {"NEW", "ACTIVE", "WORKING"}:
+            raise RuntimeError("TRAILING_STOP_EXCHANGE_ORDER_NOT_ACTIVE")
+        if str(normalized.get("type") or "").upper() != "TRAILING_STOP_MARKET":
+            raise RuntimeError("TRAILING_STOP_EXCHANGE_TYPE_MISMATCH")
+        if str(normalized.get("symbol") or "").upper() != symbol or str(normalized.get("side") or "").upper() != exit_side:
+            raise RuntimeError("TRAILING_STOP_EXCHANGE_IDENTITY_MISMATCH")
+        if str(normalized.get("reduceOnly")).lower() not in {"true", "1"}:
+            raise RuntimeError("TRAILING_STOP_NOT_REDUCE_ONLY")
+        actual_callback = float(normalized.get("callbackRate", 0) or 0)
+        actual_activation = float(normalized.get("activatePrice", 0) or 0)
+        if not math.isclose(actual_callback, callback_rate, rel_tol=1e-6, abs_tol=1e-8):
+            raise RuntimeError("TRAILING_STOP_CALLBACK_RATE_MISMATCH")
+        if not math.isclose(actual_activation, activation_price, rel_tol=1e-6, abs_tol=1e-8):
+            raise RuntimeError("TRAILING_STOP_ACTIVATION_PRICE_MISMATCH")
+        self._event("TRAILING_STOP_CONFIRMED", symbol=symbol, client_algo_id=client_id,
+                    activation_price=actual_activation, callback_rate=actual_callback)
+        return normalized
+
+    async def _cancel_trailing_stop(self, row: dict):
+        key = str(row.get("idempotency_key") or "")
+        symbol = str(row.get("symbol") or "").upper()
+        if self.settings.trailing_activation_roi_pct is None or self.settings.trailing_stop_roi_pct is None:
+            return
+        client = self.order_service.client
+        client_id = self._trailing_client_id(key)
+        try:
+            existing = await client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+        except Exception:
+            return
+        if str(existing.get("status") or "").upper() in {"NEW", "ACTIVE", "WORKING"}:
+            await client.cancel_algo_order(symbol=symbol, client_algo_id=client_id)
+            final = await client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+            if str(final.get("status") or "").upper() not in {"CANCELED", "EXPIRED", "FINISHED", "TRIGGERED"}:
+                raise RuntimeError("TRAILING_STOP_CANCELLATION_NOT_EXCHANGE_CONFIRMED")
+
     async def _close_position(self, row: dict, reason: str):
         key = str(row.get("idempotency_key") or "")
+        await self._cancel_trailing_stop(row)
         digest = hashlib.sha256(f"{key}:{reason}:{int(time.time()*1000)}".encode()).hexdigest()
         result = await self.order_service.close_protected_demo_position(
             key, close_client_order_id="psc_" + digest[:24],
@@ -308,6 +391,7 @@ class PressureScalperService:
                 self.risk_ledger.set_kill_switch(True, f"PRESSURE_SCALPER_RESTART_PROTECTION_UNVERIFIED:{key}")
                 raise RuntimeError(f"PRESSURE_SCALPER_RESTART_PROTECTION_UNVERIFIED:{symbol}")
             self._position_peak_roi.setdefault(key, 0.0)
+            await self._place_or_verify_trailing_stop(row, recovery=True)
         self._event("RESTART_RECOVERY_CHECKED", recovered_positions=len(rows))
 
     async def _manage_positions(self):
