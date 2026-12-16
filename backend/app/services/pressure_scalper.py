@@ -326,7 +326,13 @@ class PressureScalperService:
                     amount = abs(float(match.get("positionAmt", 0) or 0))
                     margin = float(match.get("positionInitialMargin", 0) or 0)
                     unrealized = float(match.get("unRealizedProfit", 0) or 0)
-                    if amount <= 0 or margin <= 0:
+                    if amount <= 0:
+                        await self.order_service.process_exit_trade_event({
+                            "e": "ORDER_TRADE_UPDATE",
+                            "o": {"s": symbol, "i": "PRESSURE_SCALPER_EXTERNAL_EXIT_RECONCILIATION"},
+                        })
+                        continue
+                    if margin <= 0:
                         continue
                     roi = unrealized / margin * 100.0
                     key = str(row.get("idempotency_key") or "")
