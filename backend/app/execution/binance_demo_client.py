@@ -752,6 +752,38 @@ class BinanceDemoClient:
     async def place_take_profit(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
 
+    async def place_trailing_stop_algo(
+        self, *, symbol: str, side: str, quantity: float,
+        activation_price: float, callback_rate: float, client_algo_id: str,
+    ) -> dict:
+        """Place a reduce-only Binance USD-M conditional trailing stop in one-way mode."""
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        if direction not in {"BUY", "SELL"}:
+            raise BinanceDemoError("Trailing-stop side must be BUY or SELL.")
+        try:
+            qty, activation, callback = float(quantity), float(activation_price), float(callback_rate)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Trailing-stop quantity, activation price and callback rate must be numeric.") from exc
+        if not all(math.isfinite(value) and value > 0 for value in (qty, activation, callback)):
+            raise BinanceDemoError("Trailing-stop values must be positive and finite.")
+        if not 0.1 <= callback <= 5.0:
+            raise BinanceDemoError("Binance trailing-stop callback rate must be between 0.1% and 5%.")
+        mode = await self.get_position_mode()
+        if bool(mode.get("dualSidePosition")):
+            raise BinanceDemoError("Trailing stop requires one-way position mode.")
+        client_id = self._validate_client_order_id(client_algo_id)
+        result = await self._signed_request("POST", "/fapi/v1/algoOrder", {
+            "algoType": "CONDITIONAL", "symbol": sym, "side": direction,
+            "type": "TRAILING_STOP_MARKET", "quantity": qty,
+            "reduceOnly": "true", "activatePrice": activation,
+            "callbackRate": callback, "workingType": "MARK_PRICE",
+            "clientAlgoId": client_id, "newOrderRespType": "ACK",
+        })
+        if not isinstance(result, dict) or result.get("algoId") is None:
+            raise BinanceDemoError("Binance Demo did not acknowledge the trailing Algo order ID.")
+        return self._normalize_algo_order(result)
+
     async def close_position_market_order(self, *, symbol: str, position_side: str, side: str, quantity: float, client_order_id: str) -> dict:
         """Close a verified quantity in one-way mode using reduceOnly; never opens/reverses."""
         sym = self._validate_symbol(symbol)
