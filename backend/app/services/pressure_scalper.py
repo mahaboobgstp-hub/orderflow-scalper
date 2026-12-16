@@ -267,11 +267,16 @@ class PressureScalperService:
             await self._place_or_verify_trailing_stop(reservation)
         except Exception:
             # The exchange SL/TP pair is already verified. If the requested
-            # native trailing order cannot be proven, flatten through the same
-            # protected close coordinator rather than silently running without it.
-            await self.order_service.close_protected_demo_position(
-                key, close_client_order_id="pstfail_" + digest[:20],
-            )
+            # native trailing order cannot be proven, cancel any partially
+            # accepted trailing Algo order, then flatten through the protected
+            # close coordinator rather than silently running without it.
+            try:
+                await self._cancel_trailing_stop(reservation)
+                await self.order_service.close_protected_demo_position(
+                    key, close_client_order_id="pstfail_" + digest[:20],
+                )
+            except Exception:
+                self.risk_ledger.set_kill_switch(True, f"PRESSURE_TRAILING_PROTECTION_FAILURE:{key}")
             raise
         self._position_peak_roi[key] = 0.0
         self._event("ENTRY_PROTECTED", symbol=symbol, side=side, idempotency_key=key, leverage=leverage, quantity=quantity)
@@ -339,13 +344,20 @@ class PressureScalperService:
         client_id = self._trailing_client_id(key)
         try:
             existing = await client.get_algo_order(symbol=symbol, client_algo_id=client_id)
-        except Exception:
-            return
-        if str(existing.get("status") or "").upper() in {"NEW", "ACTIVE", "WORKING"}:
+        except Exception as exc:
+            # Only an authoritative Binance "order does not exist" response
+            # proves there is no active trailing order to cancel.
+            if "-2013" in str(exc) and "Order does not exist" in str(exc):
+                return
+            raise RuntimeError("TRAILING_STOP_LOOKUP_FAILED_CANNOT_SAFELY_CLOSE") from exc
+        state = str(existing.get("status") or "").upper()
+        if state in {"NEW", "ACTIVE", "WORKING"}:
             await client.cancel_algo_order(symbol=symbol, client_algo_id=client_id)
             final = await client.get_algo_order(symbol=symbol, client_algo_id=client_id)
             if str(final.get("status") or "").upper() not in {"CANCELED", "EXPIRED", "FINISHED", "TRIGGERED"}:
                 raise RuntimeError("TRAILING_STOP_CANCELLATION_NOT_EXCHANGE_CONFIRMED")
+        elif state not in {"CANCELED", "EXPIRED", "FINISHED", "TRIGGERED"}:
+            raise RuntimeError("TRAILING_STOP_STATE_UNKNOWN_CANNOT_SAFELY_CLOSE")
 
     async def _close_position(self, row: dict, reason: str):
         key = str(row.get("idempotency_key") or "")
