@@ -5,6 +5,7 @@ const EMPTY_SETTINGS = {
   delta_threshold: 0.2, min_trade_quote_usdt: 1000,
   min_24h_quote_volume_usdt: 5000000,
   persistence_samples: 3, persistence_seconds: 0.5, sample_window_seconds: 3,
+  auto_execution_enabled: false, leverage: 5, margin_allocation_pct: 1, max_slippage_pct: 0.25,
   take_profit_roi_pct: "", stop_loss_roi_pct: "", trailing_activation_roi_pct: "", trailing_stop_roi_pct: ""
 };
 
@@ -51,8 +52,8 @@ export default function PressureScalper({ api }) {
     for (const key of ["take_profit_roi_pct","stop_loss_roi_pct","trailing_activation_roi_pct","trailing_stop_roi_pct"]) {
       payload[key] = payload[key] === "" || payload[key] == null ? null : Number(payload[key]);
     }
-    for (const key of ["max_symbols","depth_levels","persistence_samples"]) payload[key] = Number(payload[key]);
-    for (const key of ["imbalance_threshold","delta_threshold","min_trade_quote_usdt","min_24h_quote_volume_usdt","persistence_seconds","sample_window_seconds"]) payload[key] = Number(payload[key]);
+    for (const key of ["max_symbols","depth_levels","persistence_samples","leverage"]) payload[key] = Number(payload[key]);
+    for (const key of ["imbalance_threshold","delta_threshold","min_trade_quote_usdt","min_24h_quote_volume_usdt","persistence_seconds","sample_window_seconds","margin_allocation_pct","max_slippage_pct"]) payload[key] = Number(payload[key]);
     void action("/api/pressure-scalper/settings", payload);
   }
 
@@ -68,7 +69,7 @@ export default function PressureScalper({ api }) {
       <div className="stat-card"><small>Pairs monitored</small><strong>{status?.symbols?.length ?? 0} / 10</strong></div>
       <div className="stat-card"><small>Confirmed buy pressure</small><strong className="positive">{confirmedBuy}</strong></div>
       <div className="stat-card"><small>Confirmed sell pressure</small><strong className="negative">{confirmedSell}</strong></div>
-      <div className="stat-card"><small>Open positions</small><strong>0</strong></div>
+      <div className="stat-card"><small>Open positions</small><strong>{status?.open_positions ?? 0}</strong></div>
     </div>
     <section className="panel">
       <div className="panel-heading"><div><h2>Market pressure scanner</h2><p className="subtle">Top 5 gainers + top 5 losers · rolling {status?.settings?.sample_window_seconds ?? 3}s trade-flow window</p></div>
@@ -92,7 +93,14 @@ export default function PressureScalper({ api }) {
         <label>Minimum pressure duration (seconds)<input type="number" min="0.1" max="3" step="0.1" value={settings.persistence_seconds} onChange={e=>update("persistence_seconds",e.target.value)}/></label>
         <label>Trade-flow window (seconds)<input type="number" min="0.5" max="15" step="0.5" value={settings.sample_window_seconds} onChange={e=>update("sample_window_seconds",e.target.value)}/></label>
       </div>
-      <h3>Exit controls · configurable, not activated yet</h3>
+      <h3>Automatic Demo execution</h3>
+      <div className="settings-grid">
+        <label className="toggle-row"><input type="checkbox" checked={Boolean(settings.auto_execution_enabled)} onChange={e=>update("auto_execution_enabled",e.target.checked)}/> Enable automatic entries and exits (Demo only)</label>
+        <label>Leverage (x)<input type="number" min="1" max="20" step="1" value={settings.leverage} onChange={e=>update("leverage",e.target.value)}/></label>
+        <label>Margin allocation (% of available balance)<input type="number" min="0.1" max="10" step="0.1" value={settings.margin_allocation_pct} onChange={e=>update("margin_allocation_pct",e.target.value)}/></label>
+        <label>Maximum entry slippage (%)<input type="number" min="0.01" max="2" step="0.01" value={settings.max_slippage_pct} onChange={e=>update("max_slippage_pct",e.target.value)}/></label>
+      </div>
+      <h3>Exit controls · ROI percentages</h3>
       <div className="settings-grid">
         <label>Take profit ROI (%)<input type="number" min="0.01" step="0.01" placeholder="Set later" value={settings.take_profit_roi_pct ?? ""} onChange={e=>update("take_profit_roi_pct",e.target.value)}/></label>
         <label>Stop loss ROI (%)<input type="number" min="0.01" step="0.01" placeholder="Set later" value={settings.stop_loss_roi_pct ?? ""} onChange={e=>update("stop_loss_roi_pct",e.target.value)}/></label>
@@ -100,7 +108,7 @@ export default function PressureScalper({ api }) {
         <label>Trailing stop distance ROI (%)<input type="number" min="0.01" step="0.01" placeholder="Set later" value={settings.trailing_stop_roi_pct ?? ""} onChange={e=>update("trailing_stop_roi_pct",e.target.value)}/></label>
       </div>
       <button className="btn primary" disabled={busy} onClick={saveSettings}>Save pressure settings</button>
-      <p className="subtle">TP, SL and trailing-stop fields are included for the strategy. Numeric exit settings remain optional until calibrated. No live or Demo order can be placed by this research-only build.</p>
+      <p className="subtle">TP, SL and trailing-stop fields are included for the strategy. Automatic entries remain blocked until TP and SL ROI values are configured, the server Demo execution flag is enabled, and verified Supabase risk storage is available. The engine uses the protected Demo order lifecycle; live trading is not supported.</p>
     </section>
     {error&&<div className="alert error">{error}</div>}
     {message&&<div className="alert success">{message}</div>}
