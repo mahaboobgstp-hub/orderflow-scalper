@@ -13,7 +13,8 @@ from collections import deque
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
+from app.services.operator_control import _auth as control_auth
 from pydantic import BaseModel, Field
 
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
@@ -234,7 +235,8 @@ async def pressure_status():
 
 
 @router.post("/start")
-async def pressure_start():
+async def pressure_start(x_control_token: str | None = Header(default=None, alias="X-Control-Token")):
+    control_auth(x_control_token)
     try:
         return await service.start()
     except Exception as exc:
@@ -243,11 +245,13 @@ async def pressure_start():
 
 
 @router.post("/stop")
-async def pressure_stop():
+async def pressure_stop(x_control_token: str | None = Header(default=None, alias="X-Control-Token")):
+    control_auth(x_control_token)
     return await service.stop()
 
 
 @router.put("/settings")
-async def pressure_settings(settings: PressureSettings):
+async def pressure_settings(settings: PressureSettings, x_control_token: str | None = Header(default=None, alias="X-Control-Token")):
+    control_auth(x_control_token)
     service.settings = settings
     return {"saved": True, "settings": service.settings.dict(), "execution_enabled": False}
