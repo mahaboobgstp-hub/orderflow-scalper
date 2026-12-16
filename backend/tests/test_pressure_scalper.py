@@ -70,7 +70,8 @@ class PressureExecutionGateTests(unittest.TestCase):
         base_url = "https://demo-fapi.binance.com"
 
     class OrderService:
-        client = Client()
+        def __init__(self):
+            self.client = PressureExecutionGateTests.Client()
 
     class Ledger:
         pass
