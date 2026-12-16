@@ -184,6 +184,7 @@ class PressureScalperService:
         return selected[: self.settings.max_symbols]
 
     def _evaluate_symbol(self, symbol: str, now_ms: int) -> dict[str, Any]:
+        self.last_scan_at_ms = now_ms
         book = self.books.get(symbol)
         if not book:
             return {"symbol": symbol, "status": "WAITING_FOR_SYNCHRONIZED_BOOK", "side": "NONE"}
