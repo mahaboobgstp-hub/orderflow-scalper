@@ -1,0 +1,244 @@
+"""Independent order-book pressure scalper research/runtime.
+
+This module is isolated from the nine-layer engine. It observes a maximum of ten
+Binance USD-M Futures Demo symbols, combining synchronized depth with aggTrade
+aggressor flow. Order execution is deliberately fail-closed until the dedicated
+strategy risk/protection coordinator is certified.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import deque
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
+
+router = APIRouter(prefix="/api/pressure-scalper", tags=["pressure-scalper"])
+DEMO_REST = "https://demo-fapi.binance.com"
+
+
+def calculate_book_imbalance(bids: list, asks: list, levels: int = 10) -> dict[str, float]:
+    """Quote-notional imbalance from synchronized resting depth, not trade flow."""
+    bid_quote = sum(float(row[0]) * float(row[1]) for row in bids[:levels])
+    ask_quote = sum(float(row[0]) * float(row[1]) for row in asks[:levels])
+    total = bid_quote + ask_quote
+    return {
+        "bid_quote": bid_quote,
+        "ask_quote": ask_quote,
+        "bid_share": bid_quote / total if total else 0.5,
+        "ask_share": ask_quote / total if total else 0.5,
+        "imbalance": (bid_quote - ask_quote) / total if total else 0.0,
+    }
+
+
+def trade_delta(trades: list[dict[str, Any]]) -> dict[str, float]:
+    """Signed quote-volume delta; m=true means buyer was maker, hence seller taker."""
+    buy_quote = 0.0
+    sell_quote = 0.0
+    for trade in trades:
+        try:
+            quote = float(trade["p"]) * float(trade["q"])
+            if quote <= 0:
+                continue
+            if trade.get("m") is True:
+                sell_quote += quote
+            else:
+                buy_quote += quote
+        except (KeyError, TypeError, ValueError):
+            continue
+    total = buy_quote + sell_quote
+    return {
+        "buy_quote": buy_quote,
+        "sell_quote": sell_quote,
+        "delta_quote": buy_quote - sell_quote,
+        "delta_ratio": (buy_quote - sell_quote) / total if total else 0.0,
+        "total_quote": total,
+    }
+
+
+class PressureSettings(BaseModel):
+    max_symbols: int = Field(default=10, ge=1, le=10)
+    depth_levels: int = Field(default=10, ge=1, le=50)
+    imbalance_threshold: float = Field(default=0.20, gt=0, lt=1)
+    delta_threshold: float = Field(default=0.20, gt=0, lt=1)
+    min_trade_quote_usdt: float = Field(default=1000, ge=0)
+    persistence_samples: int = Field(default=3, ge=1, le=20)
+    sample_window_seconds: float = Field(default=3.0, ge=0.5, le=15)
+    take_profit_roi_pct: float | None = Field(default=None, gt=0, le=100)
+    stop_loss_roi_pct: float | None = Field(default=None, gt=0, le=100)
+    trailing_stop_roi_pct: float | None = Field(default=None, gt=0, le=100)
+
+
+class PressureScalperService:
+    def __init__(self):
+        self.settings = PressureSettings()
+        self.books: dict[str, dict[str, Any]] = {}
+        self.trades: dict[str, deque] = {}
+        self.signals: dict[str, dict[str, Any]] = {}
+        self.persistence: dict[str, deque] = {}
+        self.symbols: list[str] = []
+        self.running = False
+        self.last_scan_at_ms: int | None = None
+        self.last_error: str | None = None
+        self.feeder: MultiSymbolOrderBookFeeder | None = None
+        self._lock = asyncio.Lock()
+
+    def _on_book(self, book: dict[str, Any]) -> None:
+        symbol = str(book.get("symbol", "")).upper()
+        if symbol:
+            self.books[symbol] = book
+
+    def _on_trade(self, trade: dict[str, Any]) -> None:
+        symbol = str(trade.get("s", "")).upper()
+        if not symbol:
+            return
+        bucket = self.trades.setdefault(symbol, deque(maxlen=5000))
+        try:
+            bucket.append({
+                "p": float(trade["p"]), "q": float(trade["q"]),
+                "m": trade.get("m") is True,
+                "time_ms": int(trade.get("T") or trade.get("E") or time.time() * 1000),
+            })
+        except (KeyError, TypeError, ValueError):
+            return
+
+    async def discover_symbols(self) -> list[str]:
+        async with httpx.AsyncClient(timeout=12) as client:
+            info_response, ticker_response = await asyncio.gather(
+                client.get(f"{DEMO_REST}/fapi/v1/exchangeInfo"),
+                client.get(f"{DEMO_REST}/fapi/v1/ticker/24hr"),
+            )
+            info_response.raise_for_status()
+            ticker_response.raise_for_status()
+            info = info_response.json()
+            tickers = ticker_response.json()
+        tradable = {
+            item["symbol"] for item in info.get("symbols", [])
+            if item.get("status") == "TRADING"
+            and item.get("contractType") == "PERPETUAL"
+            and item.get("quoteAsset") == "USDT"
+        }
+        eligible = []
+        for row in tickers:
+            symbol = str(row.get("symbol", ""))
+            if symbol not in tradable:
+                continue
+            try:
+                change = float(row.get("priceChangePercent"))
+                quote_volume = float(row.get("quoteVolume"))
+                if quote_volume > 0:
+                    eligible.append((symbol, change))
+            except (TypeError, ValueError):
+                continue
+        gainers = [symbol for symbol, _ in sorted(eligible, key=lambda item: item[1], reverse=True)[:5]]
+        losers = [symbol for symbol, _ in sorted(eligible, key=lambda item: item[1])[:5]]
+        # Deduplicate while preserving rank; if overlap exists, fill from the next
+        # ranked symbols so the final watchlist never exceeds ten.
+        selected = list(dict.fromkeys(gainers + losers))
+        return selected[: self.settings.max_symbols]
+
+    def _evaluate_symbol(self, symbol: str, now_ms: int) -> dict[str, Any]:
+        book = self.books.get(symbol)
+        if not book:
+            return {"symbol": symbol, "status": "WAITING_FOR_SYNCHRONIZED_BOOK", "side": "NONE"}
+        age = now_ms - int(book.get("received_at_ms") or 0)
+        if age < 0 or age > 1000:
+            return {"symbol": symbol, "status": "STALE_BOOK", "book_age_ms": age, "side": "NONE"}
+        depth = calculate_book_imbalance(book.get("bids", []), book.get("asks", []), self.settings.depth_levels)
+        bucket = self.trades.setdefault(symbol, deque(maxlen=5000))
+        cutoff = now_ms - int(self.settings.sample_window_seconds * 1000)
+        while bucket and bucket[0]["time_ms"] < cutoff:
+            bucket.popleft()
+        flow = trade_delta(list(bucket))
+        side = "NONE"
+        if depth["imbalance"] >= self.settings.imbalance_threshold and flow["delta_ratio"] >= self.settings.delta_threshold and flow["total_quote"] >= self.settings.min_trade_quote_usdt:
+            side = "BUY"
+        elif depth["imbalance"] <= -self.settings.imbalance_threshold and flow["delta_ratio"] <= -self.settings.delta_threshold and flow["total_quote"] >= self.settings.min_trade_quote_usdt:
+            side = "SELL"
+        history = self.persistence.setdefault(symbol, deque(maxlen=20))
+        history.append(side)
+        confirmed = side != "NONE" and len(history) >= self.settings.persistence_samples and all(
+            item == side for item in list(history)[-self.settings.persistence_samples:]
+        )
+        result = {
+            "symbol": symbol, "side": side, "confirmed": confirmed,
+            "status": "PRESSURE_CONFIRMED" if confirmed else ("PRESSURE_BUILDING" if side != "NONE" else "NO_CONFIRMED_PRESSURE"),
+            "book_age_ms": age, "book_imbalance": depth["imbalance"],
+            "bid_quote": depth["bid_quote"], "ask_quote": depth["ask_quote"],
+            "aggressive_buy_quote": flow["buy_quote"], "aggressive_sell_quote": flow["sell_quote"],
+            "trade_delta_quote": flow["delta_quote"], "trade_delta_ratio": flow["delta_ratio"],
+            "trade_quote_volume": flow["total_quote"], "observed_at_ms": now_ms,
+        }
+        self.signals[symbol] = result
+        return result
+
+    async def start(self) -> dict[str, Any]:
+        async with self._lock:
+            if self.running:
+                return self.status()
+            symbols = await self.discover_symbols()
+            if not symbols:
+                raise RuntimeError("NO_ELIGIBLE_USDT_PERPETUAL_SYMBOLS")
+            self.feeder = MultiSymbolOrderBookFeeder(
+                on_book=self._on_book, on_trade=self._on_trade, max_symbols=10,
+                max_concurrent_handshakes=4,
+            )
+            await self.feeder.start(symbols)
+            self.symbols = symbols
+            self.running = True
+            self.last_error = None
+            return self.status()
+
+    async def stop(self) -> dict[str, Any]:
+        async with self._lock:
+            if self.feeder:
+                await self.feeder.stop()
+                self.feeder = None
+            self.running = False
+            return self.status()
+
+    def status(self) -> dict[str, Any]:
+        now = int(time.time() * 1000)
+        signals = [self._evaluate_symbol(symbol, now) for symbol in self.symbols] if self.running else list(self.signals.values())
+        return {
+            "engine": "PRESSURE_SCALPER", "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "running": self.running, "execution_enabled": False,
+            "execution_status": "BLOCKED_PENDING_PROTECTED_EXECUTION_CERTIFICATION",
+            "symbols": self.symbols, "max_symbols": 10, "signals": signals,
+            "settings": self.settings.model_dump(), "last_scan_at_ms": self.last_scan_at_ms,
+            "last_error": self.last_error,
+            "feed_status": self.feeder.status() if self.feeder else None,
+        }
+
+
+service = PressureScalperService()
+
+
+@router.get("/status")
+async def pressure_status():
+    return service.status()
+
+
+@router.post("/start")
+async def pressure_start():
+    try:
+        return await service.start()
+    except Exception as exc:
+        service.last_error = str(exc)
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@router.post("/stop")
+async def pressure_stop():
+    return await service.stop()
+
+
+@router.put("/settings")
+async def pressure_settings(settings: PressureSettings):
+    service.settings = settings
+    return {"saved": True, "settings": service.settings.model_dump(), "execution_enabled": False}
