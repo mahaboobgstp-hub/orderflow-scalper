@@ -170,7 +170,7 @@ class PressureScalperService:
                 self.last_error = "AUTO_EXECUTION_BLOCKED_BY_CONFIGURATION_OR_SAFETY_GATE"
                 return
             rows = self.risk_ledger.get_open_positions()
-            open_rows = [row for row in rows if str(row.get("status", "")).upper() == "OPEN"]
+            open_rows = [row for row in rows if str(row.get("status", "")).upper() == "OPEN" and str(row.get("execution_mode") or "").upper() == "PRESSURE_SCALPER_DEMO"]
             current = next((row for row in open_rows if str(row.get("symbol", "")).upper() == symbol), None)
             signal = self.signals.get(symbol) or {}
             if current:
@@ -250,7 +250,7 @@ class PressureScalperService:
             stop_loss_pct=stop_pct, take_profit_pct=take_pct,
             leverage=leverage, equity=equity, limits=limits,
             max_slippage_pct=self.settings.max_slippage_pct,
-            preflight_timeout_seconds=3.0, execution_mode="AUTONOMOUS_DEMO",
+            preflight_timeout_seconds=3.0, execution_mode="PRESSURE_SCALPER_DEMO",
         )
         if result.get("status") != "PROTECTED":
             raise RuntimeError("PRESSURE_ENTRY_DID_NOT_REACH_VERIFIED_PROTECTED_STATE")
@@ -268,13 +268,47 @@ class PressureScalperService:
         self._position_peak_roi.pop(key, None)
         self._event("POSITION_CLOSED", symbol=row.get("symbol"), reason=reason, net_realized_pnl=result.get("net_realized_pnl"))
 
+    async def _recover_pressure_positions(self):
+        rows = [
+            row for row in self.risk_ledger.get_open_positions()
+            if str(row.get("status", "")).upper() == "OPEN"
+            and str(row.get("execution_mode") or "").upper() == "PRESSURE_SCALPER_DEMO"
+        ]
+        for row in rows:
+            symbol = str(row.get("symbol", "")).upper()
+            key = str(row.get("idempotency_key") or "")
+            positions = await self.order_service.client.get_position_risk(symbol=symbol)
+            matching = next((p for p in positions if str(p.get("symbol", "")).upper() == symbol), None)
+            amount = float(matching.get("positionAmt", 0) or 0) if matching else 0.0
+            expected = float(row.get("remaining_quantity", row.get("filled_quantity", 0)) or 0)
+            signed_expected = expected if str(row.get("side", "")).upper() == "BUY" else -expected
+            tolerance = max(1e-10, abs(signed_expected) * 1e-8)
+            if abs(amount) <= tolerance and expected > tolerance:
+                await self.order_service.process_private_order_event({
+                    "e": "ORDER_TRADE_UPDATE",
+                    "o": {"s": symbol, "i": "PRESSURE_SCALPER_RESTART_FLAT_RECOVERY"},
+                })
+                continue
+            if abs(amount - signed_expected) > tolerance:
+                self.risk_ledger.set_kill_switch(True, f"PRESSURE_SCALPER_RESTART_POSITION_MISMATCH:{key}")
+                raise RuntimeError(f"PRESSURE_SCALPER_RESTART_POSITION_MISMATCH:{symbol}")
+            coverage = self.order_service.protection_status(key)
+            if coverage.get("protected") is not True:
+                await self.order_service.reconcile_unknown_protections()
+                coverage = self.order_service.protection_status(key)
+            if coverage.get("protected") is not True:
+                self.risk_ledger.set_kill_switch(True, f"PRESSURE_SCALPER_RESTART_PROTECTION_UNVERIFIED:{key}")
+                raise RuntimeError(f"PRESSURE_SCALPER_RESTART_PROTECTION_UNVERIFIED:{symbol}")
+            self._position_peak_roi.setdefault(key, 0.0)
+        self._event("RESTART_RECOVERY_CHECKED", recovered_positions=len(rows))
+
     async def _manage_positions(self):
         while self.running or self._has_open_positions():
             try:
                 if self.risk_ledger is None or self.order_service is None:
                     await asyncio.sleep(1)
                     continue
-                rows = [row for row in self.risk_ledger.get_open_positions() if str(row.get("status", "")).upper() == "OPEN"]
+                rows = [row for row in self.risk_ledger.get_open_positions() if str(row.get("status", "")).upper() == "OPEN" and str(row.get("execution_mode") or "").upper() == "PRESSURE_SCALPER_DEMO"]
                 for row in rows[:3]:
                     symbol = str(row.get("symbol", "")).upper()
                     positions = await self.order_service.client.get_position_risk(symbol=symbol)
@@ -308,7 +342,7 @@ class PressureScalperService:
 
     def _has_open_positions(self) -> bool:
         try:
-            return bool(self.risk_ledger and self.risk_ledger.get_open_positions())
+            return bool(self.risk_ledger and any(str(row.get("execution_mode") or "").upper() == "PRESSURE_SCALPER_DEMO" for row in self.risk_ledger.get_open_positions()))
         except Exception:
             return True
 
@@ -418,6 +452,8 @@ class PressureScalperService:
         async with self._lock:
             if self.running:
                 return self.status()
+            if self.order_service is not None and self.risk_ledger is not None and self.execution_storage_ready:
+                await self._recover_pressure_positions()
             symbols = await self.discover_symbols()
             if not symbols:
                 raise RuntimeError("NO_ELIGIBLE_USDT_PERPETUAL_SYMBOLS")
@@ -464,7 +500,7 @@ class PressureScalperService:
             "symbols": self.symbols, "max_symbols": 10, "signals": signals,
             "settings": self.settings.dict(), "last_scan_at_ms": self.last_scan_at_ms,
             "last_error": self.last_error,
-            "open_positions": len(self.risk_ledger.get_open_positions()) if self.risk_ledger else 0,
+            "open_positions": sum(1 for row in self.risk_ledger.get_open_positions() if str(row.get("execution_mode") or "").upper() == "PRESSURE_SCALPER_DEMO") if self.risk_ledger else 0,
             "execution_events": list(self.execution_events)[-30:],
             "feed_status": self.feeder.status() if self.feeder else None,
         }
@@ -505,4 +541,5 @@ async def pressure_stop(x_control_token: str | None = Header(default=None, alias
 async def pressure_settings(settings: PressureSettings, x_control_token: str | None = Header(default=None, alias="X-Control-Token")):
     control_auth(x_control_token)
     service.settings = settings
-    return {"saved": True, "settings": service.settings.dict(), "execution_enabled": False}
+    return {"saved": True, "settings": service.settings.dict(), "execution_enabled": service._execution_ready(),
+            "execution_status": service.status()["execution_status"]}
