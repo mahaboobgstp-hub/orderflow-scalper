@@ -40,7 +40,7 @@ from app.services.protective_exit import ProtectiveExitEngine
 from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
 from app.services.candidate_lifecycle import CandidateLifecycle, candidate_signal_expired, validate_candidate_freshness
-from app.services.pressure_scalper import router as pressure_scalper_router, configure_pressure_execution
+from app.services.pressure_scalper import router as pressure_scalper_router, configure_pressure_execution, service as pressure_scalper_service
 import logging
 import httpx
 from datetime import datetime, timezone
@@ -797,6 +797,8 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception("Demo risk ledger shutdown error")
         try: await database.close()
         except Exception: logger.exception('Supabase client shutdown error')
+        try: await pressure_scalper_service.stop()
+        except Exception: logger.exception("Pressure Scalper shutdown error")
         try: await runtime.stop()
         except Exception: logger.exception("Autonomous runtime shutdown error")
         try:
