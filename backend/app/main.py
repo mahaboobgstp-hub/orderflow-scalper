@@ -791,14 +791,14 @@ async def lifespan(app: FastAPI):
         except Exception: logger.exception('Supabase shutdown log error')
         try: await database.write_heartbeat('offline', {'shutdown': True})
         except Exception: logger.exception('Supabase shutdown heartbeat error')
+        try: await pressure_scalper_service.stop()
+        except Exception: logger.exception("Pressure Scalper shutdown error")
         try:
             if hasattr(app.state.demo_risk_ledger,"close"):
                 app.state.demo_risk_ledger.close()
         except Exception: logger.exception("Demo risk ledger shutdown error")
         try: await database.close()
         except Exception: logger.exception('Supabase client shutdown error')
-        try: await pressure_scalper_service.stop()
-        except Exception: logger.exception("Pressure Scalper shutdown error")
         try: await runtime.stop()
         except Exception: logger.exception("Autonomous runtime shutdown error")
         try:
