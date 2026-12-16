@@ -92,6 +92,7 @@ class PressureScalperService:
         symbol = str(book.get("symbol", "")).upper()
         if symbol:
             self.books[symbol] = book
+            self._evaluate_symbol(symbol, int(book.get("received_at_ms") or time.time() * 1000))
 
     def _on_trade(self, trade: dict[str, Any]) -> None:
         symbol = str(trade.get("s", "")).upper()
@@ -106,6 +107,7 @@ class PressureScalperService:
             })
         except (KeyError, TypeError, ValueError):
             return
+        self._evaluate_symbol(symbol, int(time.time() * 1000))
 
     async def discover_symbols(self) -> list[str]:
         async with httpx.AsyncClient(timeout=12) as client:
@@ -204,13 +206,20 @@ class PressureScalperService:
 
     def status(self) -> dict[str, Any]:
         now = int(time.time() * 1000)
-        signals = [self._evaluate_symbol(symbol, now) for symbol in self.symbols] if self.running else list(self.signals.values())
+        signals = []
+        for symbol in self.symbols:
+            signal = dict(self.signals.get(symbol) or {"symbol": symbol, "side": "NONE", "status": "WAITING_FOR_MARKET_DATA"})
+            book = self.books.get(symbol)
+            age = now - int(book.get("received_at_ms") or 0) if book else None
+            if age is None or age < 0 or age > 1000:
+                signal.update({"side": "NONE", "confirmed": False, "status": "STALE_BOOK" if book else "WAITING_FOR_SYNCHRONIZED_BOOK", "book_age_ms": age})
+            signals.append(signal)
         return {
             "engine": "PRESSURE_SCALPER", "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "running": self.running, "execution_enabled": False,
             "execution_status": "BLOCKED_PENDING_PROTECTED_EXECUTION_CERTIFICATION",
             "symbols": self.symbols, "max_symbols": 10, "signals": signals,
-            "settings": self.settings.model_dump(), "last_scan_at_ms": self.last_scan_at_ms,
+            "settings": self.settings.dict(), "last_scan_at_ms": self.last_scan_at_ms,
             "last_error": self.last_error,
             "feed_status": self.feeder.status() if self.feeder else None,
         }
@@ -241,4 +250,4 @@ async def pressure_stop():
 @router.put("/settings")
 async def pressure_settings(settings: PressureSettings):
     service.settings = settings
-    return {"saved": True, "settings": service.settings.model_dump(), "execution_enabled": False}
+    return {"saved": True, "settings": service.settings.dict(), "execution_enabled": False}
