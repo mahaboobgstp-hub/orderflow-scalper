@@ -1,5 +1,7 @@
 import unittest
+from unittest.mock import AsyncMock
 
+from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.services.pressure_scalper import (
     PressureScalperService, PressureSettings, calculate_book_imbalance, evaluate_position_exit, roi_to_price_move_pct, trade_delta,
 )
@@ -119,6 +121,36 @@ class PressureExitTests(unittest.TestCase):
         take = evaluate_position_exit("SELL", 2.1, 2.1, "NONE", False, settings)
         self.assertEqual(stop["reason"], "STOP_LOSS")
         self.assertEqual(take["reason"], "TAKE_PROFIT")
+
+
+class BinanceTrailingStopClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_trailing_stop_is_reduce_only_and_verified_acknowledged(self):
+        client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
+        client.get_position_mode = AsyncMock(return_value={"dualSidePosition": False})
+        client._signed_request = AsyncMock(return_value={
+            "algoId": 987, "algoType": "CONDITIONAL", "symbol": "BTCUSDT",
+            "side": "SELL", "orderType": "TRAILING_STOP_MARKET",
+            "algoStatus": "NEW", "clientAlgoId": "pst_test", "reduceOnly": True,
+        })
+        result = await client.place_trailing_stop_algo(
+            symbol="BTCUSDT", side="SELL", quantity=0.01,
+            activation_price=101000, callback_rate=0.2, client_algo_id="pst_test",
+        )
+        self.assertEqual(result["orderId"], 987)
+        params = client._signed_request.await_args.args[2]
+        self.assertEqual(params["type"], "TRAILING_STOP_MARKET")
+        self.assertEqual(params["reduceOnly"], "true")
+        self.assertEqual(params["workingType"], "MARK_PRICE")
+        self.assertEqual(params["callbackRate"], 0.2)
+
+    async def test_native_trailing_stop_rejects_invalid_callback_rate(self):
+        client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
+        client.get_position_mode = AsyncMock(return_value={"dualSidePosition": False})
+        with self.assertRaises(BinanceDemoError):
+            await client.place_trailing_stop_algo(
+                symbol="BTCUSDT", side="SELL", quantity=0.01,
+                activation_price=101000, callback_rate=0.05, client_algo_id="pst_test",
+            )
 
 
 if __name__ == "__main__":
