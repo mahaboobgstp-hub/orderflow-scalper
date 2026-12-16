@@ -8,6 +8,8 @@ strategy risk/protection coordinator is certified.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import math
 import time
 from collections import deque
 from typing import Any
@@ -16,6 +18,7 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException
 from app.services.operator_control import _auth as control_auth
 from pydantic import BaseModel, Field
+from app.execution.risk_ledger import RiskLimits
 
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 
@@ -72,6 +75,10 @@ class PressureSettings(BaseModel):
     persistence_samples: int = Field(default=3, ge=1, le=20)
     persistence_seconds: float = Field(default=0.5, ge=0.1, le=3.0)
     sample_window_seconds: float = Field(default=3.0, ge=0.5, le=15)
+    auto_execution_enabled: bool = False
+    leverage: int = Field(default=5, ge=1, le=20)
+    margin_allocation_pct: float = Field(default=1.0, gt=0, le=10)
+    max_slippage_pct: float = Field(default=0.25, gt=0, le=2)
     take_profit_roi_pct: float | None = Field(default=None, gt=0, le=100)
     stop_loss_roi_pct: float | None = Field(default=None, gt=0, le=100)
     trailing_activation_roi_pct: float | None = Field(default=None, gt=0, le=100)
@@ -126,12 +133,192 @@ class PressureScalperService:
         self.last_error: str | None = None
         self.feeder: MultiSymbolOrderBookFeeder | None = None
         self._lock = asyncio.Lock()
+        self._execution_lock = asyncio.Lock()
+        self.order_service = None
+        self.risk_ledger = None
+        self.execution_storage_ready = False
+        self.server_execution_enabled = False
+        self._position_peak_roi: dict[str, float] = {}
+        self._manager_task: asyncio.Task | None = None
+        self._action_tasks: set[asyncio.Task] = set()
+        self.execution_events: deque = deque(maxlen=200)
+
+    def configure_execution(self, *, order_service, risk_ledger, storage_ready: bool, server_execution_enabled: bool):
+        self.order_service = order_service
+        self.risk_ledger = risk_ledger
+        self.execution_storage_ready = bool(storage_ready)
+        self.server_execution_enabled = bool(server_execution_enabled)
+
+    def _schedule_action(self, symbol: str):
+        if not self.running or not self.settings.auto_execution_enabled:
+            return
+        try:
+            task = asyncio.create_task(self._handle_symbol_action(symbol))
+            self._action_tasks.add(task)
+            task.add_done_callback(self._action_tasks.discard)
+        except RuntimeError:
+            self.last_error = "NO_ACTIVE_EVENT_LOOP_FOR_PRESSURE_EXECUTION"
+
+    def _event(self, event: str, **details):
+        self.execution_events.append({"event": event, "at_ms": int(time.time() * 1000), **details})
+
+    async def _handle_symbol_action(self, symbol: str):
+        async with self._execution_lock:
+            if not self.settings.auto_execution_enabled:
+                return
+            if not self._execution_ready():
+                self.last_error = "AUTO_EXECUTION_BLOCKED_BY_CONFIGURATION_OR_SAFETY_GATE"
+                return
+            rows = self.risk_ledger.get_open_positions()
+            open_rows = [row for row in rows if str(row.get("status", "")).upper() == "OPEN"]
+            current = next((row for row in open_rows if str(row.get("symbol", "")).upper() == symbol), None)
+            signal = self.signals.get(symbol) or {}
+            if current:
+                if signal.get("confirmed") and signal.get("side") != current.get("side"):
+                    await self._close_position(current, "CONFIRMED_PRESSURE_REVERSAL")
+                return
+            if len(open_rows) >= 3 or not signal.get("confirmed") or signal.get("side") not in {"BUY", "SELL"}:
+                return
+            await self._enter_position(signal, open_rows)
+
+    def _execution_ready(self) -> bool:
+        return bool(
+            self.order_service is not None and self.risk_ledger is not None
+            and self.execution_storage_ready and self.server_execution_enabled
+            and getattr(getattr(self.order_service, "client", None), "base_url", "") == DEMO_REST
+            and self.settings.auto_execution_enabled
+            and self.settings.take_profit_roi_pct is not None
+            and self.settings.stop_loss_roi_pct is not None
+        )
+
+    async def _enter_position(self, signal: dict[str, Any], open_rows: list[dict]):
+        symbol = str(signal.get("symbol", "")).upper()
+        side = str(signal.get("side", "")).upper()
+        client = self.order_service.client
+        if any(str(row.get("symbol", "")).upper() == symbol for row in open_rows):
+            return
+        kill = self.risk_ledger.kill_switch_status()
+        if kill.get("active") is not False:
+            self._event("ENTRY_BLOCKED", symbol=symbol, reason="PERSISTENT_RISK_HALT_ACTIVE")
+            return
+        if self.risk_ledger.get_reservation is None:
+            return
+        quote, filters, account = await asyncio.wait_for(asyncio.gather(
+            client.get_book_ticker(symbol, timeout_seconds=1.5),
+            self.order_service.get_symbol_filters(symbol),
+            client.get_account(),
+        ), timeout=2.5)
+        equity = float(account.get("totalWalletBalance", 0))
+        available = float(account.get("availableBalance", 0))
+        entry = float(quote.get("askPrice" if side == "BUY" else "bidPrice", 0))
+        if not all(math.isfinite(value) and value > 0 for value in (equity, available, entry)):
+            raise RuntimeError("VERIFIED_DEMO_EQUITY_AVAILABLE_BALANCE_OR_EXECUTABLE_QUOTE_MISSING")
+        margin = available * self.settings.margin_allocation_pct / 100.0
+        requested_notional = margin * self.settings.leverage
+        bracket = await client.get_leverage_bracket_for_notional(symbol=symbol, notional=requested_notional)
+        leverage = min(int(self.settings.leverage), int(bracket.get("max_leverage", 1)))
+        if leverage < 1:
+            raise RuntimeError("NO_VALID_BINANCE_LEVERAGE_TIER")
+        margin = available * self.settings.margin_allocation_pct / 100.0
+        notional = margin * leverage
+        step = float(filters.get("quantity_step", 0))
+        if step <= 0:
+            raise RuntimeError("BINANCE_MARKET_QUANTITY_STEP_UNAVAILABLE")
+        quantity = math.floor((notional / entry) / step) * step
+        if quantity < float(filters.get("min_quantity", 0)) or quantity * entry < float(filters.get("min_notional", 0)):
+            raise RuntimeError("PRESSURE_SCALPER_ORDER_BELOW_BINANCE_MINIMUM")
+        stop_pct = float(self.settings.stop_loss_roi_pct) / leverage
+        take_pct = float(self.settings.take_profit_roi_pct) / leverage
+        if not (0 < stop_pct < 50 and 0 < take_pct < 100):
+            raise RuntimeError("ROI_TO_PRICE_PROTECTION_CONVERSION_OUT_OF_RANGE")
+        limits = RiskLimits(
+            max_daily_loss_pct=1.0, max_total_exposure_pct=15.0,
+            max_position_notional_pct=5.0, max_total_open_risk_pct=1.0,
+            max_trades_per_day=20, max_open_positions=3,
+            same_symbol_cooldown_seconds=30, max_consecutive_losses=3,
+            max_leverage=float(leverage), max_risk_per_trade_pct=0.25,
+            enforce_single_position_notional=True, enforce_total_exposure=True,
+        )
+        stamp = int(time.time() * 1000)
+        digest = hashlib.sha256(f"{symbol}:{side}:{stamp}:{signal.get('observed_at_ms')}".encode()).hexdigest()
+        key, client_id = "pressure_" + digest[:40], "ps_" + digest[:24]
+        result = await self.order_service.execute_protected_demo_order(
+            idempotency_key=key, client_order_id=client_id, symbol=symbol, side=side,
+            quantity=quantity, entry_price=entry,
+            stop_loss_price=entry * (1 - stop_pct / 100 if side == "BUY" else 1 + stop_pct / 100),
+            take_profit_price=entry * (1 + take_pct / 100 if side == "BUY" else 1 - take_pct / 100),
+            stop_loss_pct=stop_pct, take_profit_pct=take_pct,
+            leverage=leverage, equity=equity, limits=limits,
+            max_slippage_pct=self.settings.max_slippage_pct,
+            preflight_timeout_seconds=3.0, execution_mode="AUTONOMOUS_DEMO",
+        )
+        if result.get("status") != "PROTECTED":
+            raise RuntimeError("PRESSURE_ENTRY_DID_NOT_REACH_VERIFIED_PROTECTED_STATE")
+        self._position_peak_roi[key] = 0.0
+        self._event("ENTRY_PROTECTED", symbol=symbol, side=side, idempotency_key=key, leverage=leverage, quantity=quantity)
+
+    async def _close_position(self, row: dict, reason: str):
+        key = str(row.get("idempotency_key") or "")
+        digest = hashlib.sha256(f"{key}:{reason}:{int(time.time()*1000)}".encode()).hexdigest()
+        result = await self.order_service.close_protected_demo_position(
+            key, close_client_order_id="psc_" + digest[:24],
+        )
+        if result.get("status") != "CLOSED" or result.get("exchange_position_flat") is not True:
+            raise RuntimeError("PRESSURE_EXIT_NOT_EXCHANGE_CONFIRMED")
+        self._position_peak_roi.pop(key, None)
+        self._event("POSITION_CLOSED", symbol=row.get("symbol"), reason=reason, net_realized_pnl=result.get("net_realized_pnl"))
+
+    async def _manage_positions(self):
+        while self.running or self._has_open_positions():
+            try:
+                if self.risk_ledger is None or self.order_service is None:
+                    await asyncio.sleep(1)
+                    continue
+                rows = [row for row in self.risk_ledger.get_open_positions() if str(row.get("status", "")).upper() == "OPEN"]
+                for row in rows[:3]:
+                    symbol = str(row.get("symbol", "")).upper()
+                    positions = await self.order_service.client.get_position_risk(symbol=symbol)
+                    match = next((p for p in positions if str(p.get("symbol", "")).upper() == symbol), None)
+                    if not match:
+                        continue
+                    amount = abs(float(match.get("positionAmt", 0) or 0))
+                    margin = float(match.get("positionInitialMargin", 0) or 0)
+                    unrealized = float(match.get("unRealizedProfit", 0) or 0)
+                    if amount <= 0 or margin <= 0:
+                        continue
+                    roi = unrealized / margin * 100.0
+                    key = str(row.get("idempotency_key") or "")
+                    peak = max(self._position_peak_roi.get(key, roi), roi)
+                    self._position_peak_roi[key] = peak
+                    signal = self.signals.get(symbol) or {}
+                    decision = evaluate_position_exit(
+                        str(row.get("side", "")), roi, peak,
+                        str(signal.get("side", "NONE")), bool(signal.get("confirmed")),
+                        self.settings,
+                    )
+                    if decision.get("exit"):
+                        async with self._execution_lock:
+                            await self._close_position(row, str(decision.get("reason")))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = f"POSITION_MANAGER:{type(exc).__name__}:{str(exc)[:180]}"
+                self._event("POSITION_MANAGEMENT_ERROR", error=self.last_error)
+            await asyncio.sleep(1.0)
+
+    def _has_open_positions(self) -> bool:
+        try:
+            return bool(self.risk_ledger and self.risk_ledger.get_open_positions())
+        except Exception:
+            return True
 
     def _on_book(self, book: dict[str, Any]) -> None:
         symbol = str(book.get("symbol", "")).upper()
         if symbol:
             self.books[symbol] = book
-            self._evaluate_symbol(symbol, int(book.get("received_at_ms") or time.time() * 1000))
+            signal = self._evaluate_symbol(symbol, int(book.get("received_at_ms") or time.time() * 1000))
+            if signal.get("confirmed"):
+                self._schedule_action(symbol)
 
     def _on_trade(self, trade: dict[str, Any]) -> None:
         symbol = str(trade.get("s", "")).upper()
@@ -146,7 +333,9 @@ class PressureScalperService:
             })
         except (KeyError, TypeError, ValueError):
             return
-        self._evaluate_symbol(symbol, int(time.time() * 1000))
+        signal = self._evaluate_symbol(symbol, int(time.time() * 1000))
+        if signal.get("confirmed"):
+            self._schedule_action(symbol)
 
     async def discover_symbols(self) -> list[str]:
         async with httpx.AsyncClient(timeout=12) as client:
@@ -241,6 +430,8 @@ class PressureScalperService:
             self.last_scan_at_ms = int(time.time() * 1000)
             self.running = True
             self.last_error = None
+            if self._manager_task is None or self._manager_task.done():
+                self._manager_task = asyncio.create_task(self._manage_positions())
             return self.status()
 
     async def stop(self) -> dict[str, Any]:
@@ -249,6 +440,11 @@ class PressureScalperService:
                 await self.feeder.stop()
                 self.feeder = None
             self.running = False
+            # Keep position management alive until every durable open position is flat.
+            if not self._has_open_positions() and self._manager_task and not self._manager_task.done():
+                self._manager_task.cancel()
+                await asyncio.gather(self._manager_task, return_exceptions=True)
+                self._manager_task = None
             return self.status()
 
     def status(self) -> dict[str, Any]:
@@ -263,16 +459,25 @@ class PressureScalperService:
             signals.append(signal)
         return {
             "engine": "PRESSURE_SCALPER", "mode": "BINANCE_FUTURES_DEMO_ONLY",
-            "running": self.running, "execution_enabled": False,
-            "execution_status": "BLOCKED_PENDING_PROTECTED_EXECUTION_CERTIFICATION",
+            "running": self.running, "execution_enabled": self._execution_ready(),
+            "execution_status": "ARMED_DEMO_ONLY" if self._execution_ready() else "BLOCKED_PENDING_CONFIGURATION_OR_VERIFIED_DEMO_RISK_STORAGE",
             "symbols": self.symbols, "max_symbols": 10, "signals": signals,
             "settings": self.settings.dict(), "last_scan_at_ms": self.last_scan_at_ms,
             "last_error": self.last_error,
+            "open_positions": len(self.risk_ledger.get_open_positions()) if self.risk_ledger else 0,
+            "execution_events": list(self.execution_events)[-30:],
             "feed_status": self.feeder.status() if self.feeder else None,
         }
 
 
 service = PressureScalperService()
+
+
+def configure_pressure_execution(*, order_service, risk_ledger, storage_ready: bool, server_execution_enabled: bool):
+    service.configure_execution(
+        order_service=order_service, risk_ledger=risk_ledger,
+        storage_ready=storage_ready, server_execution_enabled=server_execution_enabled,
+    )
 
 
 @router.get("/status")
