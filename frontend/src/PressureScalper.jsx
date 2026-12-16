@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 const EMPTY_SETTINGS = {
   max_symbols: 10, depth_levels: 10, imbalance_threshold: 0.2,
   delta_threshold: 0.2, min_trade_quote_usdt: 1000,
-  persistence_samples: 3, sample_window_seconds: 3,
+  min_24h_quote_volume_usdt: 5000000,
+  persistence_samples: 3, persistence_seconds: 0.5, sample_window_seconds: 3,
   take_profit_roi_pct: "", stop_loss_roi_pct: "", trailing_stop_roi_pct: ""
 };
 
@@ -51,7 +52,7 @@ export default function PressureScalper({ api }) {
       payload[key] = payload[key] === "" || payload[key] == null ? null : Number(payload[key]);
     }
     for (const key of ["max_symbols","depth_levels","persistence_samples"]) payload[key] = Number(payload[key]);
-    for (const key of ["imbalance_threshold","delta_threshold","min_trade_quote_usdt","sample_window_seconds"]) payload[key] = Number(payload[key]);
+    for (const key of ["imbalance_threshold","delta_threshold","min_trade_quote_usdt","min_24h_quote_volume_usdt","persistence_seconds","sample_window_seconds"]) payload[key] = Number(payload[key]);
     void action("/api/pressure-scalper/settings", payload);
   }
 
@@ -86,7 +87,9 @@ export default function PressureScalper({ api }) {
         <label>Book imbalance threshold<input type="number" min="0.01" max="0.99" step="0.01" value={settings.imbalance_threshold} onChange={e=>update("imbalance_threshold",e.target.value)}/></label>
         <label>Trade delta threshold<input type="number" min="0.01" max="0.99" step="0.01" value={settings.delta_threshold} onChange={e=>update("delta_threshold",e.target.value)}/></label>
         <label>Minimum aggressive volume (USDT)<input type="number" min="0" value={settings.min_trade_quote_usdt} onChange={e=>update("min_trade_quote_usdt",e.target.value)}/></label>
+        <label>Minimum 24h quote volume (USDT)<input type="number" min="0" value={settings.min_24h_quote_volume_usdt} onChange={e=>update("min_24h_quote_volume_usdt",e.target.value)}/></label>
         <label>Persistence samples<input type="number" min="1" max="20" value={settings.persistence_samples} onChange={e=>update("persistence_samples",e.target.value)}/></label>
+        <label>Minimum pressure duration (seconds)<input type="number" min="0.1" max="3" step="0.1" value={settings.persistence_seconds} onChange={e=>update("persistence_seconds",e.target.value)}/></label>
         <label>Trade-flow window (seconds)<input type="number" min="0.5" max="15" step="0.5" value={settings.sample_window_seconds} onChange={e=>update("sample_window_seconds",e.target.value)}/></label>
       </div>
       <h3>Exit controls · configurable, not activated yet</h3>
