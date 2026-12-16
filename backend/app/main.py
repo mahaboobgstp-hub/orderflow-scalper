@@ -40,6 +40,7 @@ from app.services.protective_exit import ProtectiveExitEngine
 from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
 from app.services.candidate_lifecycle import CandidateLifecycle, candidate_signal_expired, validate_candidate_freshness
+from app.services.pressure_scalper import router as pressure_scalper_router
 import logging
 import httpx
 from datetime import datetime, timezone
@@ -2300,6 +2301,7 @@ async def momentum_survival_assess(payload: dict[str, Any], x_control_token: str
 
 # Operator controls (API-only state; autonomous engine integration is not yet enabled)
 app.include_router(operator_control_router)
+app.include_router(pressure_scalper_router)
 
 # Infrastructure readiness summary. This endpoint is diagnostic and never enables execution.
 @app.get("/api/infrastructure/status")
