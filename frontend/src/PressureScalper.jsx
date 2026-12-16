@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const EMPTY_SETTINGS = {
   max_symbols: 10, depth_levels: 10, imbalance_threshold: 0.2,
@@ -18,11 +18,16 @@ export default function PressureScalper({ api }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const settingsInitialized = useRef(false);
 
   async function refresh() {
     try {
       const result = await api("/api/pressure-scalper/status");
       setStatus(result);
+      if (!settingsInitialized.current && result?.settings) {
+        setSettings({...EMPTY_SETTINGS, ...result.settings});
+        settingsInitialized.current = true;
+      }
       setError("");
     } catch (e) { setError(e?.message || "Pressure Scalper API unavailable"); }
   }
