@@ -1,7 +1,7 @@
 import unittest
 
 from app.services.pressure_scalper import (
-    PressureScalperService, PressureSettings, calculate_book_imbalance, evaluate_position_exit, trade_delta,
+    PressureScalperService, PressureSettings, calculate_book_imbalance, evaluate_position_exit, roi_to_price_move_pct, trade_delta,
 )
 
 
@@ -23,6 +23,12 @@ class PressureScalperMathTests(unittest.TestCase):
     def test_empty_book_and_flow_are_neutral(self):
         self.assertEqual(calculate_book_imbalance([], [])["imbalance"], 0)
         self.assertEqual(trade_delta([])["delta_ratio"], 0)
+
+    def test_leveraged_roi_converts_to_underlying_price_move(self):
+        self.assertAlmostEqual(roi_to_price_move_pct(1.0, 5), 0.2)
+        self.assertAlmostEqual(roi_to_price_move_pct(2.0, 10), 0.2)
+        with self.assertRaises(ValueError):
+            roi_to_price_move_pct(1.0, 0)
 
     def test_pressure_requires_time_persistence_and_resets_on_reversal(self):
         service = PressureScalperService()
@@ -57,6 +63,39 @@ class PressureScalperMathTests(unittest.TestCase):
         reversed_first = service._evaluate_symbol("TESTUSDT", 1700)
         self.assertFalse(reversed_first["confirmed"])
         self.assertEqual(reversed_first["side"], "SELL")
+
+
+class PressureExecutionGateTests(unittest.TestCase):
+    class Client:
+        base_url = "https://demo-fapi.binance.com"
+
+    class OrderService:
+        client = Client()
+
+    class Ledger:
+        pass
+
+    def test_execution_stays_blocked_without_verified_storage_and_exit_geometry(self):
+        service = PressureScalperService()
+        service.configure_execution(order_service=self.OrderService(), risk_ledger=self.Ledger(),
+                                    storage_ready=False, server_execution_enabled=True)
+        service.settings.auto_execution_enabled = True
+        service.settings.stop_loss_roi_pct = 1.0
+        service.settings.take_profit_roi_pct = 2.0
+        self.assertFalse(service._execution_ready())
+
+    def test_execution_requires_tp_and_sl_and_server_demo_flag(self):
+        service = PressureScalperService()
+        service.configure_execution(order_service=self.OrderService(), risk_ledger=self.Ledger(),
+                                    storage_ready=True, server_execution_enabled=False)
+        service.settings.auto_execution_enabled = True
+        self.assertFalse(service._execution_ready())
+        service.configure_execution(order_service=self.OrderService(), risk_ledger=self.Ledger(),
+                                    storage_ready=True, server_execution_enabled=True)
+        self.assertFalse(service._execution_ready())
+        service.settings.stop_loss_roi_pct = 1.0
+        service.settings.take_profit_roi_pct = 2.0
+        self.assertTrue(service._execution_ready())
 
 
 class PressureExitTests(unittest.TestCase):
