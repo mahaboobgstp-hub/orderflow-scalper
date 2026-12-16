@@ -457,10 +457,17 @@ class PressureScalperService:
                     peak = max(self._position_peak_roi.get(key, roi), roi)
                     self._position_peak_roi[key] = peak
                     signal = self.signals.get(symbol) or {}
+                    # TP/SL and optional trailing exits are native Binance Algo
+                    # orders. The local manager only issues pressure-reversal
+                    # closes, avoiding races against exchange-triggered exits.
+                    pressure_only_settings = self.settings.copy(update={
+                        "stop_loss_roi_pct": None, "take_profit_roi_pct": None,
+                        "trailing_activation_roi_pct": None, "trailing_stop_roi_pct": None,
+                    })
                     decision = evaluate_position_exit(
                         str(row.get("side", "")), roi, peak,
                         str(signal.get("side", "NONE")), bool(signal.get("confirmed")),
-                        self.settings,
+                        pressure_only_settings,
                     )
                     if decision.get("exit"):
                         async with self._execution_lock:
