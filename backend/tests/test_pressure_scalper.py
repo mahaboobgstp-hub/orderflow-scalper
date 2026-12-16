@@ -123,6 +123,64 @@ class PressureExitTests(unittest.TestCase):
         self.assertEqual(take["reason"], "TAKE_PROFIT")
 
 
+
+class PressureEntryIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    class FakeClient:
+        base_url = "https://demo-fapi.binance.com"
+
+        async def get_book_ticker(self, symbol, timeout_seconds=1.5):
+            return {"bidPrice": "100.0", "askPrice": "100.2"}
+
+        async def get_account(self):
+            return {"totalWalletBalance": "1000", "availableBalance": "1000"}
+
+        async def get_leverage_bracket_for_notional(self, *, symbol, notional):
+            return {"max_leverage": 20}
+
+    class FakeOrderService:
+        def __init__(self):
+            self.client = PressureEntryIntegrationTests.FakeClient()
+            self.execution = None
+
+        async def get_symbol_filters(self, symbol):
+            return {"quantity_step": 0.001, "min_quantity": 0.001,
+                    "min_notional": 5, "price_tick": 0.01}
+
+        async def execute_protected_demo_order(self, **kwargs):
+            self.execution = kwargs
+            return {"status": "PROTECTED"}
+
+    class FakeLedger:
+        def kill_switch_status(self):
+            return {"active": False}
+
+        def get_reservation(self, key):
+            return {"idempotency_key": key, "symbol": "TESTUSDT", "side": "BUY",
+                    "leverage": 5, "entry_price": 100.2, "filled_quantity": 0.5,
+                    "remaining_quantity": 0.5}
+
+    async def test_confirmed_pressure_uses_protected_demo_entry_and_leveraged_roi_geometry(self):
+        service = PressureScalperService()
+        service.settings = PressureSettings(
+            auto_execution_enabled=True, leverage=5, margin_allocation_pct=1,
+            stop_loss_roi_pct=1, take_profit_roi_pct=2,
+        )
+        order_service, ledger = self.FakeOrderService(), self.FakeLedger()
+        service.configure_execution(order_service=order_service, risk_ledger=ledger,
+                                    storage_ready=True, server_execution_enabled=True)
+        await service._enter_position(
+            {"symbol": "TESTUSDT", "side": "BUY", "confirmed": True, "observed_at_ms": 1000},
+            [],
+        )
+        call = order_service.execution
+        self.assertEqual(call["execution_mode"], "PRESSURE_SCALPER_DEMO")
+        self.assertAlmostEqual(call["quantity"], 0.499)
+        self.assertAlmostEqual(call["stop_loss_pct"], 0.2)
+        self.assertAlmostEqual(call["take_profit_pct"], 0.4)
+        self.assertEqual(call["leverage"], 5)
+        self.assertEqual(call["limits"].max_risk_per_trade_pct, 0.25)
+
+
 class BinanceTrailingStopClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_trailing_stop_is_reduce_only_and_verified_acknowledged(self):
         client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
