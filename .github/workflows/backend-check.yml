@@ -26,8 +26,8 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt pytest
-      - name: Run Layer 1 imbalance tests independently
+      - name: Run Layer 1 and Pressure Scalper tests independently (entry and trailing safety)
         working-directory: backend
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
-        run: pytest -q tests/test_phase5_imbalance_detector.py
+        run: pytest -q tests/test_phase5_imbalance_detector.py tests/test_pressure_scalper.py
