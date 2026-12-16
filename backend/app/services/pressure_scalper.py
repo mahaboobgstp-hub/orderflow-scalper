@@ -190,6 +190,15 @@ class PressureScalperService:
             await self._enter_position(signal, open_rows)
 
     def _execution_ready(self) -> bool:
+        trailing_values = (self.settings.trailing_activation_roi_pct, self.settings.trailing_stop_roi_pct)
+        trailing_pair_valid = (
+            all(value is None for value in trailing_values)
+            or (
+                all(value is not None for value in trailing_values)
+                and self.settings.leverage >= 1
+                and 0.1 <= float(self.settings.trailing_stop_roi_pct) / self.settings.leverage <= 5.0
+            )
+        )
         return bool(
             self.order_service is not None and self.risk_ledger is not None
             and self.execution_storage_ready and self.server_execution_enabled
@@ -197,6 +206,7 @@ class PressureScalperService:
             and self.settings.auto_execution_enabled
             and self.settings.take_profit_roi_pct is not None
             and self.settings.stop_loss_roi_pct is not None
+            and trailing_pair_valid
         )
 
     async def _enter_position(self, signal: dict[str, Any], open_rows: list[dict]):
@@ -338,8 +348,6 @@ class PressureScalperService:
     async def _cancel_trailing_stop(self, row: dict):
         key = str(row.get("idempotency_key") or "")
         symbol = str(row.get("symbol") or "").upper()
-        if self.settings.trailing_activation_roi_pct is None or self.settings.trailing_stop_roi_pct is None:
-            return
         client = self.order_service.client
         client_id = self._trailing_client_id(key)
         try:
