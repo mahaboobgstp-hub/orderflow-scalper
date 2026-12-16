@@ -40,7 +40,7 @@ from app.services.protective_exit import ProtectiveExitEngine
 from app.services.position_manager import PositionManager
 from app.services.phase6_risk import Phase6RiskEngine
 from app.services.candidate_lifecycle import CandidateLifecycle, candidate_signal_expired, validate_candidate_freshness
-from app.services.pressure_scalper import router as pressure_scalper_router
+from app.services.pressure_scalper import router as pressure_scalper_router, configure_pressure_execution
 import logging
 import httpx
 from datetime import datetime, timezone
@@ -469,6 +469,12 @@ async def lifespan(app: FastAPI):
     # Startup reads the durable reservation ledger but does not run the retired
     # account-wide recovery/reconciliation operation or set a global startup halt.
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    configure_pressure_execution(
+        order_service=app.state.demo_order_service,
+        risk_ledger=app.state.demo_risk_ledger,
+        storage_ready=app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres",
+        server_execution_enabled=bool(settings.execution_enabled),
+    )
     # Read-only operator preview has a dedicated Binance REST pool. Scanner,
     # market-data and order-lifecycle traffic must not consume its connections.
     # It shares credentials/host configuration, but never submits orders.
