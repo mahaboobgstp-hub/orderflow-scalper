@@ -71,3 +71,39 @@ async def test_income_history_paginates_by_supported_time_window():
 
     assert client.income_starts == [1, 101]
     assert report["summary"]["symbols_queried"] == ["ADAUSDT", "XRPUSDT"]
+
+
+class PaginatedTradeClient(DemoHistoryClient):
+    def __init__(self):
+        super().__init__()
+        self.trade_calls = []
+
+    async def get_user_trades(self, *, symbol, **kwargs):
+        self.trade_calls.append(dict(kwargs))
+        if len(self.trade_calls) == 1:
+            return [
+                {"id": i + 1, "orderId": i + 1, "time": 100,
+                 "buyer": True, "price": "1", "qty": "1", "quoteQty": "1",
+                 "realizedPnl": "0", "commission": "0.001",
+                 "commissionAsset": "USDT", "maker": False}
+                for i in range(1000)
+            ]
+        return [{
+            "id": 1001, "orderId": 1001, "time": 201,
+            "buyer": True, "price": "1", "qty": "1", "quoteQty": "1",
+            "realizedPnl": "0", "commission": "0.001",
+            "commissionAsset": "USDT", "maker": False,
+        }]
+
+
+@pytest.mark.asyncio
+async def test_trade_pagination_does_not_combine_from_id_with_time_filters():
+    client = PaginatedTradeClient()
+    await collect_demo_report(client, ["BTCUSDT"], 1, 200)
+
+    assert client.trade_calls[0]["start_time_ms"] == 1
+    assert client.trade_calls[0]["end_time_ms"] == 200
+    assert "from_id" not in client.trade_calls[0]
+    assert client.trade_calls[1]["from_id"] == 1001
+    assert "start_time_ms" not in client.trade_calls[1]
+    assert "end_time_ms" not in client.trade_calls[1]
