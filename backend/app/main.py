@@ -54,6 +54,13 @@ import time
 
 logging.basicConfig(level=os.getenv('LOG_LEVEL','INFO').upper(),format='%(asctime)s %(levelname)s %(name)s %(message)s')
 logger=logging.getLogger('orderflow-scalper')
+
+# Read-only report cache: dashboard cards and Excel export share one Binance
+# snapshot instead of independently hitting signed history endpoints.
+_flow_report_cache: dict[tuple, tuple[float, dict]] = {}
+_flow_report_lock = asyncio.Lock()
+_FLOW_REPORT_CACHE_TTL_SECONDS = 45
+_flow_report_rate_limited_until = 0.0
 order_flow_monitor = OrderFlowMonitor()
 
 async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
@@ -1074,6 +1081,7 @@ async def independent_flow_report(
     control_auth(x_control_token)
     from datetime import date, datetime, time as day_time, timedelta, timezone
     from zoneinfo import ZoneInfo
+    global _flow_report_rate_limited_until
     try:
         start_day = date.fromisoformat(start_date)
         end_day = date.fromisoformat(end_date)
@@ -1085,13 +1093,30 @@ async def independent_flow_report(
         start_ms = int(start_dt.astimezone(timezone.utc).timestamp() * 1000)
         end_ms = int(end_dt.astimezone(timezone.utc).timestamp() * 1000) - 1
         engine = app.state.independent_flow_engine
-        # Include the Flow watchlist and currently open account positions.
-        # This avoids an expensive account-wide scan across every listed contract.
-        open_rows = await engine.client.get_position_risk()
-        symbols = set(engine.watchlist)
-        symbols.update(str(p.get("symbol", "")).upper() for p in open_rows if float(p.get("positionAmt") or 0) != 0)
-        report = await collect_demo_report(engine.client, sorted(symbols), start_ms, end_ms)
-        report["summary"]["closed_fill_count"] = sum(1 for t in report["trades"] if abs(float(t.get("Realized P&L (USDT)") or 0)) > 0)
+        base_symbols = tuple(sorted(set(engine.watchlist)))
+        cache_key = (start_date, end_date, base_symbols)
+
+        # A single-flight lock makes simultaneous dashboard and Excel requests
+        # share the same snapshot. Excel generation below never calls Binance.
+        async with _flow_report_lock:
+            cached = _flow_report_cache.get(cache_key)
+            now = time.monotonic()
+            if cached and now - cached[0] < _FLOW_REPORT_CACHE_TTL_SECONDS:
+                report = cached[1]
+            else:
+                if now < _flow_report_rate_limited_until:
+                    raise HTTPException(status_code=429, detail="Binance reporting is cooling down after a rate limit. Please retry shortly.")
+                open_rows = await engine.client.get_position_risk()
+                symbols = set(base_symbols)
+                symbols.update(str(p.get("symbol", "")).upper() for p in open_rows if float(p.get("positionAmt") or 0) != 0)
+                report = await collect_demo_report(engine.client, sorted(symbols), start_ms, end_ms)
+                report["summary"]["closed_fill_count"] = sum(
+                    1 for t in report["trades"] if abs(float(t.get("Realized P&L (USDT)") or 0)) > 0
+                )
+                _flow_report_cache.clear()
+                _flow_report_cache[cache_key] = (time.monotonic(), report)
+                _flow_report_rate_limited_until = 0.0
+
         if output == "xlsx":
             data = build_trade_workbook(report, start_dt.isoformat(), (end_dt - timedelta(milliseconds=1)).isoformat())
             filename = f"binance_demo_trades_{start_date}_to_{end_date}.xlsx"
@@ -1101,7 +1126,13 @@ async def independent_flow_report(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     except BinanceDemoError as exc:
+        message = str(exc)
+        if "-1003" in message or "429" in message or "Too many requests" in message:
+            _flow_report_rate_limited_until = time.monotonic() + 30
+            raise HTTPException(status_code=429, detail="Binance temporarily rate-limited report history. The report will retry after a short cooldown; no trading activity was changed.")
         raise HTTPException(status_code=502, detail=f"Binance Demo reporting request failed: {exc}")
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Flow trade report failed")
         raise HTTPException(status_code=502, detail=f"Unable to build Binance Demo report: {type(exc).__name__}")
