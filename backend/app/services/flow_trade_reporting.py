@@ -1,0 +1,185 @@
+"""Read-only Binance Futures Demo trade reporting for the Flow workspace."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from io import BytesIO
+from zoneinfo import ZoneInfo
+
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
+
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _ms(value: str, *, end: bool = False) -> int:
+    try:
+        dt = datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=IST)
+        return int(dt.astimezone(timezone.utc).timestamp() * 1000)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Dates must be valid ISO dates or datetimes.") from exc
+
+
+async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms: int) -> dict:
+    """Collect actual fills/orders/income for explicitly supplied symbols only."""
+    normalized = sorted({str(s).upper() for s in symbols if s and str(s).upper().endswith("USDT")})
+    if not normalized:
+        return {"trades": [], "orders": [], "income": [], "positions": [], "summary": {}}
+
+    import asyncio
+    async def one_symbol(symbol):
+        fills, cursor = [], None
+        while True:
+            page = await client.get_user_trades(
+                symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms,
+                limit=1000, from_id=cursor,
+            )
+            fills.extend(page)
+            if len(page) < 1000:
+                break
+            cursor = int(page[-1]["id"]) + 1
+        history, cursor_time = [], int(start_ms)
+        while cursor_time <= int(end_ms):
+            page = await client.get_all_orders(
+                symbol=symbol, start_time_ms=cursor_time, end_time_ms=end_ms, limit=1000,
+            )
+            history.extend(page)
+            if len(page) < 1000:
+                break
+            next_time = max(int(x.get("updateTime") or x.get("time") or cursor_time) for x in page) + 1
+            if next_time <= cursor_time:
+                break
+            cursor_time = next_time
+        return symbol, fills, history
+
+    results = await asyncio.gather(*(one_symbol(s) for s in normalized))
+    trades, orders = [], []
+    for symbol, fills, history in results:
+        for row in fills:
+            row = dict(row)
+            row["symbol"] = symbol
+            trades.append(row)
+        for row in history:
+            row = dict(row)
+            row["symbol"] = symbol
+            orders.append(row)
+
+    # Income history is account-wide; paginate using Binance transaction IDs.
+    income, cursor = [], None
+    while True:
+        params = {"startTime": int(start_ms), "endTime": int(end_ms), "limit": 1000}
+        if cursor is not None:
+            params["fromId"] = cursor
+        page = await client._signed_request("GET", "/fapi/v1/income", params)
+        if not isinstance(page, list):
+            raise RuntimeError("Unexpected Binance Demo income-history response.")
+        income.extend(dict(x) for x in page if isinstance(x, dict))
+        if len(page) < 1000:
+            break
+        cursor = int(page[-1]["tranId"]) + 1
+
+    order_source = {}
+    for order in orders:
+        oid = str(order.get("orderId", ""))
+        cid = str(order.get("clientOrderId", ""))
+        order_source[oid] = "FLOW" if cid.startswith(("flowv1", "flow")) else "MANUAL"
+
+    rows = []
+    for t in sorted(trades, key=lambda x: int(x.get("time", 0))):
+        oid = str(t.get("orderId", ""))
+        rows.append({
+            "Trade Source": order_source.get(oid, "MANUAL"),
+            "Symbol": t.get("symbol", ""),
+            "Side": "BUY" if t.get("buyer") else "SELL",
+            "Trade ID": t.get("id"),
+            "Order ID": t.get("orderId"),
+            "Execution Time (UTC)": datetime.fromtimestamp(int(t.get("time", 0))/1000, timezone.utc).isoformat(),
+            "Price": float(t.get("price") or 0),
+            "Quantity": float(t.get("qty") or 0),
+            "Quote Quantity (USDT)": float(t.get("quoteQty") or 0),
+            "Realized P&L (USDT)": float(t.get("realizedPnl") or 0),
+            "Commission (USDT)": float(t.get("commission") or 0),
+            "Commission Asset": t.get("commissionAsset", ""),
+            "Maker": bool(t.get("maker")),
+        })
+
+    fee_by_symbol = {}
+    funding_total = 0.0
+    for item in income:
+        typ = str(item.get("incomeType", ""))
+        symbol = str(item.get("symbol", ""))
+        amount = float(item.get("income") or 0)
+        if typ == "COMMISSION":
+            fee_by_symbol[symbol] = fee_by_symbol.get(symbol, 0.0) + amount
+        if typ == "FUNDING_FEE":
+            funding_total += amount
+
+    gross = sum(x["Realized P&L (USDT)"] for x in rows)
+    # Prefer the authoritative account income ledger for fees. Only USDT-denominated
+    # commission entries are included in USDT net P&L; non-USDT fee assets remain
+    # visible in the raw income/execution sheets and are not silently converted.
+    commission_cost_usdt = sum(
+        abs(float(x.get("income") or 0)) for x in income
+        if str(x.get("incomeType")) == "COMMISSION" and str(x.get("asset", "")).upper() == "USDT"
+    )
+    funding = funding_total
+    net = gross - commission_cost_usdt + funding
+    wins = sum(1 for x in rows if x["Realized P&L (USDT)"] > 0)
+    losses = sum(1 for x in rows if x["Realized P&L (USDT)"] < 0)
+    positions = await client.get_position_risk()
+    positions = [p for p in positions if str(p.get("symbol", "")) in normalized and float(p.get("positionAmt") or 0) != 0]
+    return {
+        "trades": rows, "orders": orders, "income": income, "positions": positions,
+        "summary": {
+            "executions": len(rows), "profitable_closing_fills": wins,
+            "losing_closing_fills": losses, "gross_realized_pnl": gross,
+            "commissions_usdt": commission_cost_usdt, "funding_net": funding,
+            "net_after_costs": net, "open_positions": len(positions),
+            "symbols_queried": normalized,
+        },
+    }
+
+
+def build_trade_workbook(report: dict, start_label: str, end_label: str) -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Executions"
+    columns = ["Trade Source", "Symbol", "Side", "Trade ID", "Order ID", "Execution Time (UTC)", "Price", "Quantity", "Quote Quantity (USDT)", "Realized P&L (USDT)", "Commission (USDT)", "Commission Asset", "Maker"]
+    ws.append(columns)
+    for row in report["trades"]:
+        ws.append([row.get(c) for c in columns])
+    orders = wb.create_sheet("Orders")
+    order_cols = ["Trade Source", "Symbol", "orderId", "clientOrderId", "side", "type", "status", "origQty", "executedQty", "avgPrice", "updateTime"]
+    orders.append(order_cols)
+    for o in report["orders"]:
+        cid = str(o.get("clientOrderId", ""))
+        orders.append(["FLOW" if cid.startswith(("flowv1", "flow")) else "MANUAL"] + [o.get(k) for k in order_cols[1:]])
+    inc = wb.create_sheet("Fees Funding")
+    inc_cols = ["Symbol", "Income Type", "Income (USDT)", "Asset", "Time (UTC)", "Trade ID", "Transaction ID"]
+    inc.append(inc_cols)
+    for x in report["income"]:
+        inc.append([x.get("symbol"), x.get("incomeType"), x.get("income"), x.get("asset"), datetime.fromtimestamp(int(x.get("time",0))/1000, timezone.utc).isoformat(), x.get("tradeId"), x.get("tranId")])
+    summary = wb.create_sheet("Summary", 0)
+    summary.append(["BINANCE FUTURES DEMO TRADE REPORT", ""])
+    summary.append(["From (IST)", start_label])
+    summary.append(["To (IST)", end_label])
+    summary.append(["Metric", "Value"])
+    for key, value in report["summary"].items():
+        summary.append([key.replace("_", " ").title(), value])
+    summary.append(["Note", "Executions are individual fills, not necessarily one row per completed position. Net P&L uses realized P&L less commissions plus signed funding."])
+    for sheet in wb.worksheets:
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="17365D")
+            cell.alignment = Alignment(wrap_text=True)
+        for col in sheet.columns:
+            letter = get_column_letter(col[0].column)
+            sheet.column_dimensions[letter].width = min(32, max(14, max(len(str(c.value or "")) for c in col[:100]) + 2))
+    output = BytesIO()
+    wb.save(output)
+    return output.getvalue()

@@ -795,9 +795,13 @@ class BinanceDemoClient:
 
     async def get_user_trades(self, *, symbol: str, order_id: str | int | None = None,
                               start_time_ms: int | None = None, end_time_ms: int | None = None,
-                              limit: int = 1000) -> list:
+                              limit: int = 1000, from_id: int | None = None) -> list:
         sym = self._validate_symbol(symbol)
         params = {"symbol": sym}
+        if from_id is not None:
+            if int(from_id) < 0:
+                raise BinanceDemoError("from_id must be non-negative.")
+            params["fromId"] = int(from_id)
         if order_id is not None:
             if not str(order_id).strip():
                 raise BinanceDemoError("order_id must be non-empty.")

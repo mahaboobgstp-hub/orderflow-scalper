@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query, Header
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Any
@@ -9,6 +10,7 @@ from app.database.supabase_client import database
 from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
+from app.services.flow_trade_reporting import collect_demo_report, build_trade_workbook
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
@@ -1060,6 +1062,49 @@ class IndependentFlowWatchlistRequest(BaseModel):
 class IndependentFlowStartRequest(BaseModel):
     margin_usdt: float = Field(gt=0, le=1000000)
     leverage: int = Field(ge=1, le=20)
+
+
+@app.get("/api/independent-flow/report")
+async def independent_flow_report(
+    start_date: str = Query(..., description="Start date in YYYY-MM-DD (India time)"),
+    end_date: str = Query(..., description="End date in YYYY-MM-DD (India time)"),
+    output: str = Query(default="json", pattern="^(json|xlsx)$"),
+    x_control_token: str | None = Header(default=None),
+):
+    control_auth(x_control_token)
+    from datetime import date, datetime, time as day_time, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    try:
+        start_day = date.fromisoformat(start_date)
+        end_day = date.fromisoformat(end_date)
+        if end_day < start_day or (end_day - start_day).days > 90:
+            raise ValueError("Choose a valid date range of up to 90 days.")
+        ist = ZoneInfo("Asia/Kolkata")
+        start_dt = datetime.combine(start_day, day_time.min, tzinfo=ist)
+        end_dt = datetime.combine(end_day + timedelta(days=1), day_time.min, tzinfo=ist)
+        start_ms = int(start_dt.astimezone(timezone.utc).timestamp() * 1000)
+        end_ms = int(end_dt.astimezone(timezone.utc).timestamp() * 1000) - 1
+        engine = app.state.independent_flow_engine
+        # Include the Flow watchlist and currently open account positions.
+        # This avoids an expensive account-wide scan across every listed contract.
+        open_rows = await engine.client.get_position_risk()
+        symbols = set(engine.watchlist)
+        symbols.update(str(p.get("symbol", "")).upper() for p in open_rows if float(p.get("positionAmt") or 0) != 0)
+        report = await collect_demo_report(engine.client, sorted(symbols), start_ms, end_ms)
+        report["summary"]["closed_fill_count"] = sum(1 for t in report["trades"] if abs(float(t.get("Realized P&L (USDT)") or 0)) > 0)
+        if output == "xlsx":
+            data = build_trade_workbook(report, start_dt.isoformat(), (end_dt - timedelta(milliseconds=1)).isoformat())
+            filename = f"binance_demo_trades_{start_date}_to_{end_date}.xlsx"
+            return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+        return report
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=f"Binance Demo reporting request failed: {exc}")
+    except Exception as exc:
+        logger.exception("Flow trade report failed")
+        raise HTTPException(status_code=502, detail=f"Unable to build Binance Demo report: {type(exc).__name__}")
 
 
 @app.get("/api/independent-flow/status")
