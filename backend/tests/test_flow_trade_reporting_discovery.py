@@ -35,7 +35,7 @@ class DemoHistoryClient:
 @pytest.mark.asyncio
 async def test_report_discovers_symbols_outside_flow_watchlist():
     client = DemoHistoryClient()
-    report = await collect_demo_report(client, ["BTCUSDT"], 1, 2)
+    report = await collect_demo_report(client, ["BTCUSDT"], 1699999999999, 1700000000001)
 
     assert client.queried_symbols == ["ADAUSDT", "BTCUSDT", "XRPUSDT"]
     assert report["summary"]["symbols_queried"] == ["ADAUSDT", "BTCUSDT", "XRPUSDT"]
