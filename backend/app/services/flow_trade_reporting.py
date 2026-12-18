@@ -118,11 +118,15 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
             funding_total += amount
 
     gross = sum(x["Realized P&L (USDT)"] for x in rows)
-    commissions = sum(x["Commission (USDT)"] for x in rows)
+    # Prefer the authoritative account income ledger for fees. Only USDT-denominated
+    # commission entries are included in USDT net P&L; non-USDT fee assets remain
+    # visible in the raw income/execution sheets and are not silently converted.
+    commission_cost_usdt = sum(
+        abs(float(x.get("income") or 0)) for x in income
+        if str(x.get("incomeType")) == "COMMISSION" and str(x.get("asset", "")).upper() == "USDT"
+    )
     funding = funding_total
-    net = gross + sum(float(x.get("income") or 0) for x in income if str(x.get("incomeType")) == "FUNDING_FEE") - commissions
-    # Binance income values are signed: commission is normally negative. Use absolute fee costs.
-    net = gross - abs(commissions) + funding
+    net = gross - commission_cost_usdt + funding
     wins = sum(1 for x in rows if x["Realized P&L (USDT)"] > 0)
     losses = sum(1 for x in rows if x["Realized P&L (USDT)"] < 0)
     positions = await client.get_position_risk()
@@ -132,7 +136,7 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
         "summary": {
             "executions": len(rows), "profitable_closing_fills": wins,
             "losing_closing_fills": losses, "gross_realized_pnl": gross,
-            "commissions": abs(commissions), "funding_net": funding,
+            "commissions_usdt": commission_cost_usdt, "funding_net": funding,
             "net_after_costs": net, "open_positions": len(positions),
             "symbols_queried": normalized,
         },
