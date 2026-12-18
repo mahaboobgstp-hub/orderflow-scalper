@@ -31,9 +31,29 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
 
     import asyncio
     async def one_symbol(symbol):
-        trades = await client.get_user_trades(symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
-        orders = await client.get_all_orders(symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
-        return symbol, trades, orders
+        fills, cursor = [], None
+        while True:
+            page = await client.get_user_trades(
+                symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms,
+                limit=1000, from_id=cursor,
+            )
+            fills.extend(page)
+            if len(page) < 1000:
+                break
+            cursor = int(page[-1]["id"]) + 1
+        history, cursor_time = [], int(start_ms)
+        while cursor_time <= int(end_ms):
+            page = await client.get_all_orders(
+                symbol=symbol, start_time_ms=cursor_time, end_time_ms=end_ms, limit=1000,
+            )
+            history.extend(page)
+            if len(page) < 1000:
+                break
+            next_time = max(int(x.get("updateTime") or x.get("time") or cursor_time) for x in page) + 1
+            if next_time <= cursor_time:
+                break
+            cursor_time = next_time
+        return symbol, fills, history
 
     results = await asyncio.gather(*(one_symbol(s) for s in normalized))
     trades, orders = [], []
@@ -47,14 +67,19 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
             row["symbol"] = symbol
             orders.append(row)
 
-    # Income history is account-wide and carries commission, funding and realized PnL.
-    income = await client._signed_request(
-        "GET", "/fapi/v1/income",
-        {"startTime": int(start_ms), "endTime": int(end_ms), "limit": 1000},
-    )
-    if not isinstance(income, list):
-        raise RuntimeError("Unexpected Binance Demo income-history response.")
-    income = [dict(x) for x in income if isinstance(x, dict)]
+    # Income history is account-wide; paginate using Binance transaction IDs.
+    income, cursor = [], None
+    while True:
+        params = {"startTime": int(start_ms), "endTime": int(end_ms), "limit": 1000}
+        if cursor is not None:
+            params["fromId"] = cursor
+        page = await client._signed_request("GET", "/fapi/v1/income", params)
+        if not isinstance(page, list):
+            raise RuntimeError("Unexpected Binance Demo income-history response.")
+        income.extend(dict(x) for x in page if isinstance(x, dict))
+        if len(page) < 1000:
+            break
+        cursor = int(page[-1]["tranId"]) + 1
 
     order_source = {}
     for order in orders:
