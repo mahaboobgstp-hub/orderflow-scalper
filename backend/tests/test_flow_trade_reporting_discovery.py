@@ -45,3 +45,29 @@ async def test_report_discovers_symbols_outside_flow_watchlist():
 
     workbook = build_trade_workbook(report, "from", "to")
     assert workbook[:2] == b"PK"
+
+
+class PaginatedIncomeClient(DemoHistoryClient):
+    def __init__(self):
+        super().__init__()
+        self.income_starts = []
+
+    async def _signed_request(self, method, path, params):
+        self.income_starts.append(params["startTime"])
+        if len(self.income_starts) == 1:
+            return [
+                {"symbol": "XRPUSDT", "incomeType": "COMMISSION", "income": "-0.01",
+                 "asset": "USDT", "time": 100, "tranId": i}
+                for i in range(1000)
+            ]
+        return [{"symbol": "ADAUSDT", "incomeType": "FUNDING_FEE", "income": "0.01",
+                 "asset": "USDT", "time": 101, "tranId": 1001}]
+
+
+@pytest.mark.asyncio
+async def test_income_history_paginates_by_supported_time_window():
+    client = PaginatedIncomeClient()
+    report = await collect_demo_report(client, [], 1, 200)
+
+    assert client.income_starts == [1, 101]
+    assert report["summary"]["symbols_queried"] == ["ADAUSDT", "XRPUSDT"]
