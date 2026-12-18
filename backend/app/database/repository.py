@@ -227,6 +227,64 @@ class OrderFlowRepository:
             return False
 
 
+
+    async def save_independent_flow_config(self, *, watchlist: list[str], margin_usdt: float, leverage: int) -> None:
+        await self.db.upsert("independent_flow_config", {
+            "singleton_id": 1, "watchlist": watchlist, "margin_usdt": margin_usdt,
+            "leverage": leverage, "updated_at": datetime.now(timezone.utc).isoformat(),
+        }, on_conflict="singleton_id")
+
+    async def load_independent_flow_config(self) -> dict[str, Any] | None:
+        rows = await self.db.select("independent_flow_config",
+            columns="watchlist,margin_usdt,leverage,updated_at",
+            filters={"singleton_id": "eq.1"}, limit=1)
+        return rows[0] if rows else None
+
+    async def record_independent_flow_event(self, *, event_id: str, event_type: str,
+            symbol: str, side: str, order_id: str | None = None,
+            metadata: dict[str, Any] | None = None) -> None:
+        await self.db.upsert("independent_flow_events", {
+            "event_id": event_id, "event_type": event_type, "symbol": symbol.upper(),
+            "side": side.upper(), "order_id": order_id,
+            "occurred_at": datetime.now(timezone.utc).isoformat(), "metadata": metadata or {},
+        }, on_conflict="event_id")
+
+    async def save_independent_flow_position(self, *, order_id: str, symbol: str,
+            side: str, quantity: float, entry_price: float | None,
+            metadata: dict[str, Any] | None = None) -> None:
+        await self.db.upsert("independent_flow_positions", {
+            "order_id": str(order_id), "symbol": symbol.upper(), "side": side.upper(),
+            "quantity": quantity, "entry_price": entry_price, "status": "ACTIVE",
+            "closed_at": None, "close_reason": None, "metadata": metadata or {},
+        }, on_conflict="order_id")
+
+    async def close_independent_flow_position(self, *, order_id: str,
+            reason: str = "EXCHANGE_CONFIRMED_FLAT") -> None:
+        await self.db.update("independent_flow_positions", {
+            "status": "CLOSED", "closed_at": datetime.now(timezone.utc).isoformat(),
+            "close_reason": reason,
+        }, filters={"order_id": f"eq.{order_id}", "status": "eq.ACTIVE"})
+
+    async def load_independent_flow_active_positions(self) -> list[dict[str, Any]]:
+        return await self.db.select("independent_flow_positions",
+            columns="order_id,symbol,side,quantity,entry_price,opened_at",
+            filters={"status": "eq.ACTIVE"}, limit=500, order="opened_at.asc")
+
+    async def independent_flow_metrics(self, start_at: str, end_at: str) -> dict[str, Any]:
+        counts = await self.db._request(
+            "POST", "rpc/independent_flow_metrics_range",
+            payload={"p_start_at": start_at, "p_end_at": end_at},
+        )
+        active = await self.load_independent_flow_active_positions()
+        return {**(counts or {}), "active": len(active)}
+
+    async def independent_flow_metrics_24h(self) -> dict[str, Any]:
+        from datetime import timedelta
+        end_at = datetime.now(timezone.utc)
+        start_at = end_at - timedelta(hours=24)
+        counts = await self.independent_flow_metrics(start_at.isoformat(), end_at.isoformat())
+        return {**counts, "window": "24h"}
+
     async def save_momentum_survival_sample(self, sample: dict[str, Any]) -> bool:
         """Persist one directional Stage 3 origin; never called from the execution path."""
         if not isinstance(sample, dict) or not sample.get("id"):
