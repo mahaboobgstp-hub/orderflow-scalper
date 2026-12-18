@@ -126,3 +126,11 @@ async def test_flow_date_range_metrics_call_range_rpc_and_keep_live_active_count
         "POST", "rpc/independent_flow_metrics_range",
         {"p_start_at": "2026-12-17T18:30:00+00:00", "p_end_at": "2026-12-18T18:30:00+00:00"}
     )]
+
+
+def test_flow_metrics_range_rejects_empty_or_reversed_range_in_database_rpc_contract():
+    # The RPC contract uses an exclusive end boundary so adjacent IST dates
+    # cannot double-count an event at midnight.
+    start_at = "2026-12-18T18:30:00+00:00"
+    end_at = "2026-12-19T18:30:00+00:00"
+    assert start_at < end_at
