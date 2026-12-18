@@ -8,6 +8,7 @@ from app.config import settings
 from app.database.supabase_client import database
 from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
@@ -470,6 +471,9 @@ async def lifespan(app: FastAPI):
     # Startup reads the durable reservation ledger but does not run the retired
     # account-wide recovery/reconciliation operation or set a global startup halt.
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    # Independent Flow execution runtime: separate streams and strategy, never wired to the nine-layer engine.
+    app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
+    await app.state.independent_flow_engine.configure_watchlist(["BTCUSDT"])
     # Read-only operator preview has a dedicated Binance REST pool. Scanner,
     # market-data and order-lifecycle traffic must not consume its connections.
     # It shares credentials/host configuration, but never submits orders.
@@ -1047,6 +1051,49 @@ async def order_flow_monitor_status(environment: str):
         return await order_flow_monitor.status(environment)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+class IndependentFlowWatchlistRequest(BaseModel):
+    symbols: list[str] = Field(default_factory=list, max_length=10)
+
+
+class IndependentFlowStartRequest(BaseModel):
+    margin_usdt: float = Field(gt=0, le=1000000)
+    leverage: int = Field(ge=1, le=20)
+
+
+@app.get("/api/independent-flow/status")
+async def independent_flow_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.independent_flow_engine.status()
+
+
+@app.post("/api/independent-flow/watchlist")
+async def independent_flow_watchlist(request: IndependentFlowWatchlistRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return await app.state.independent_flow_engine.configure_watchlist(request.symbols)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/api/independent-flow/start")
+async def independent_flow_start(request: IndependentFlowStartRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if not settings.execution_enabled:
+        raise HTTPException(status_code=423, detail="Server Binance Demo execution is disabled.")
+    try:
+        return await app.state.independent_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=423, detail=str(exc))
+
+
+@app.post("/api/independent-flow/stop")
+async def independent_flow_stop(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return await app.state.independent_flow_engine.stop()
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()
