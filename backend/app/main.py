@@ -473,6 +473,7 @@ async def lifespan(app: FastAPI):
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
     # Independent Flow execution runtime: separate streams and strategy, never wired to the nine-layer engine.
     app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
+    await app.state.independent_flow_engine.configure_watchlist(["BTCUSDT"])
     # Read-only operator preview has a dedicated Binance REST pool. Scanner,
     # market-data and order-lifecycle traffic must not consume its connections.
     # It shares credentials/host configuration, but never submits orders.
