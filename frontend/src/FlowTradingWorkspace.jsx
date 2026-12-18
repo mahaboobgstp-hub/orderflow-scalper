@@ -16,6 +16,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [status,setStatus] = useState(null);
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
+  const today = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(new Date());
+  const [startDate,setStartDate] = useState(today);
+  const [endDate,setEndDate] = useState(today);
+  const [report,setReport] = useState(null);
+  const [reportBusy,setReportBusy] = useState(false);
   const headers = useMemo(()=>({"Content-Type":"application/json","X-Control-Token":controlToken}),[controlToken]);
   const request = useCallback(async(path,options={})=>{
     if(!base) throw new Error("Backend API URL is not configured.");
@@ -30,6 +35,28 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     catch(e){setError(e.message);}
   },[base,controlToken,request]);
   useEffect(()=>{void refresh();const t=setInterval(refresh,status?.running?1000:5000);return()=>clearInterval(t);},[refresh,status?.running]);
+  const refreshReport=useCallback(async()=>{
+    if(!base||!controlToken||!startDate||!endDate)return;
+    setReportBusy(true);
+    try{const q=new URLSearchParams({start_date:startDate,end_date:endDate,output:"json"});const data=await request("/api/independent-flow/report?"+q.toString());setReport(data);}
+    catch(e){setError(e.message);}
+    finally{setReportBusy(false);}
+  },[base,controlToken,startDate,endDate,request]);
+  useEffect(()=>{void refreshReport();},[refreshReport]);
+  const downloadReport=async()=>{
+    if(!base||!controlToken)return;
+    setReportBusy(true);setError("");
+    try{
+      const q=new URLSearchParams({start_date:startDate,end_date:endDate,output:"xlsx"});
+      const response=await fetch(base+"/api/independent-flow/report?"+q.toString(),{headers:{"X-Control-Token":controlToken}});
+      if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||"Report download failed.");}
+      const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="binance_demo_trades_"+startDate+"_to_"+endDate+".xlsx";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);
+    }catch(e){setError(e.message);}finally{setReportBusy(false);}
+  };
+  const setPreset=(days)=>{
+    const end=today;const d=new Date(end+"T00:00:00+05:30");d.setDate(d.getDate()-(days-1));
+    setStartDate(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(d));setEndDate(end);
+  };
   useEffect(()=>{if(symbols.length&&!symbols.includes(selected))setSelected(symbols[0]);},[symbols,selected]);
   const saveSymbols=async(next)=>{
     setBusy(true);setError("");
@@ -97,14 +124,26 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <div style={muted}>Momentum exits are automatic: adaptive target extension, reversal exit and trailing-profit exit. A verified exchange-side emergency stop protects each position. One open position per pair; other pairs may trade simultaneously.</div>
     </section>
     <section style={{...card,display:"grid",gap:9}}>
-      <b>Position summary</b>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Total positions</div><b style={{fontSize:22}}>{status?.total_positions??status?.execution_count??0}</b></div>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Taken today</div><b style={{fontSize:22}}>{status?.positions_taken_today??0}</b></div>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Closed today</div><b style={{fontSize:22}}>{status?.positions_closed_today??0}</b></div>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Open now</div><b style={{fontSize:22}}>{status?.total_open_positions??activePositions.length}</b></div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><b>Trade activity & report</b><span style={muted}>Binance Futures Demo · IST</span></div>
+      <div style={{display:"flex",gap:7,flexWrap:"wrap"}}>
+        {[["Today",1],["7 days",7],["30 days",30]].map(([label,n])=><button key={label} style={btn} onClick={()=>setPreset(n)}>{label}</button>)}
       </div>
-      <div style={muted}>Position source: Binance Demo · Private stream {status?.position_stream_connected?"connected":"reconnecting / REST fallback"} · Open positions reconcile against Binance.</div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
+        <label style={muted}>From<input type="date" value={startDate} max={endDate} onChange={e=>setStartDate(e.target.value)} style={field}/></label>
+        <label style={muted}>To<input type="date" value={endDate} min={startDate} max={today} onChange={e=>setEndDate(e.target.value)} style={field}/></label>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Executed fills</div><b style={{fontSize:22}}>{report?.summary?.executions??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Open positions now</div><b style={{fontSize:22}}>{report?.summary?.open_positions??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Profitable realised fills</div><b style={{fontSize:22}}>{report?.summary?.profitable_closing_fills??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Losing realised fills</div><b style={{fontSize:22}}>{report?.summary?.losing_closing_fills??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Gross realised P&L</div><b style={{fontSize:18}}>{report?.summary?.gross_realized_pnl==null?"--":Number(report.summary.gross_realized_pnl).toFixed(4)+" USDT"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Net after fees/funding</div><b style={{fontSize:18,color:Number(report?.summary?.net_after_costs)>=0?"#4ade80":"#f87171"}}>{report?.summary?.net_after_costs==null?"--":Number(report.summary.net_after_costs).toFixed(4)+" USDT"}</b></div>
+      </div>
+      <button onClick={downloadReport} disabled={reportBusy||!startDate||!endDate} style={{...btn,background:"#2563eb",border:0,padding:13}}>{reportBusy?"PREPARING…":"⬇ DOWNLOAD EXCEL REPORT"}</button>
+      <div style={muted}>Report includes Flow and manual orders with a Trade Source column. Symbols queried: {(report?.summary?.symbols_queried||[]).join(", ")||"waiting for report"}.</div>
+      <div style={muted}>Execution rows are individual fills, not completed position counts. Profit/loss counts reflect fills with realised P&L. Historical opportunities identified but not executed remain dependent on event persistence.</div>
+      {error&&<div style={{color:"#fca5a5",fontSize:13}}>{error}</div>}
     </section>
     <section style={{...card,display:"grid",gap:9}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
