@@ -270,6 +270,18 @@ class OrderFlowRepository:
             columns="order_id,symbol,side,quantity,entry_price,opened_at",
             filters={"status": "eq.ACTIVE"}, limit=500, order="opened_at.asc")
 
+    async def independent_flow_opportunity_outcomes(self, start_at: str, end_at: str, limit: int = 50) -> list[dict[str, Any]]:
+        return await self.db.select(
+            "independent_flow_events",
+            columns="event_id,event_type,symbol,side,occurred_at,order_id,metadata",
+            filters={
+                "occurred_at": f"gte.{start_at}",
+                "and": f"(occurred_at.lt.{end_at},event_type.in.(SKIPPED,REJECTED))",
+            },
+            limit=max(1, min(int(limit), 100)),
+            order="occurred_at.desc",
+        )
+
     async def independent_flow_metrics(self, start_at: str, end_at: str) -> dict[str, Any]:
         counts = await self.db._request(
             "POST", "rpc/independent_flow_metrics_range",

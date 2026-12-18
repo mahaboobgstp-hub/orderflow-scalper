@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OrderFlowMonitor from "./OrderFlowMonitor.jsx";
 
 const card = { background:"#111827", border:"1px solid #263244", borderRadius:12, padding:12, minWidth:0 };
@@ -22,6 +22,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [report,setReport] = useState(null);
   const [reportBusy,setReportBusy] = useState(false);
   const [reportDownloadBusy,setReportDownloadBusy] = useState(false);
+  const reportRequestInFlight = useRef(false);
   const headers = useMemo(()=>({"Content-Type":"application/json","X-Control-Token":controlToken}),[controlToken]);
   const request = useCallback(async(path,options={})=>{
     if(!base) throw new Error("Backend API URL is not configured.");
@@ -37,11 +38,12 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   },[base,controlToken,request]);
   useEffect(()=>{void refresh();const t=setInterval(refresh,status?.running?1000:5000);return()=>clearInterval(t);},[refresh,status?.running]);
   const refreshReport=useCallback(async()=>{
-    if(!base||!controlToken||!startDate||!endDate)return;
+    if(!base||!controlToken||!startDate||!endDate||reportRequestInFlight.current)return;
+    reportRequestInFlight.current=true;
     setReportBusy(true);
     try{const q=new URLSearchParams({start_date:startDate,end_date:endDate});const data=await request("/api/independent-flow/metrics?"+q.toString());setReport(data);setError("");}
-    catch(e){setReport(null);setError(e.message);}
-    finally{setReportBusy(false);}
+    catch(e){setError(e.message);}
+    finally{reportRequestInFlight.current=false;setReportBusy(false);}
   },[base,controlToken,startDate,endDate,request]);
   const downloadExcel=useCallback(async()=>{
     if(!base||!controlToken||!startDate||!endDate)return;
@@ -65,7 +67,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     }catch(e){setError(e.message);}
     finally{setReportDownloadBusy(false);}
   },[base,controlToken,startDate,endDate]);
-  useEffect(()=>{void refreshReport();},[refreshReport]);
+  useEffect(()=>{
+    void refreshReport();
+    const timer=setInterval(()=>{void refreshReport();},status?.running?5000:15000);
+    return ()=>clearInterval(timer);
+  },[refreshReport,status?.running]);
   const setPreset=(days)=>{
     const end=today;const d=new Date(end+"T00:00:00+05:30");d.setDate(d.getDate()-(days-1));
     setStartDate(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(d));setEndDate(end);
@@ -159,9 +165,22 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Engine entries filled</div><b style={{fontSize:22}}>{report?.taken??"--"}</b></div>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Confirmed closes</div><b style={{fontSize:22}}>{report?.closed??"--"}</b></div>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Active now</div><b style={{fontSize:22}}>{report?.active??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Skipped · reason recorded</div><b style={{fontSize:22}}>{report?.skipped??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Rejected · reason recorded</div><b style={{fontSize:22}}>{report?.rejected??"--"}</b></div>
       </div>
       <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Metrics loaded from persisted Flow events.":"Metrics unavailable; values are not being replaced with zero."}</div>
-      <div style={muted}>Identified opportunities are deduplicated by currency pair and direction within each one-minute bucket. Active now is a live count of Flow-owned positions; manual Binance positions are excluded.</div>
+      <div style={muted}>Each identified pair-and-direction opportunity is tracked by one-minute bucket and receives a terminal outcome: filled, skipped (with reason), or rejected (with reason). Active now counts Flow-owned open positions; manual Binance positions are excluded. A small number may remain pending while an order is being confirmed.</div>
+      {Array.isArray(report?.outcomes)&&report.outcomes.length>0&&<div style={{display:"grid",gap:6}}>
+        <b style={{fontSize:13}}>Recent skipped / rejected opportunities</b>
+        {report.outcomes.slice(0,10).map(item=><div key={item.event_id} style={{background:"#0b1220",padding:9,borderRadius:8,display:"grid",gap:3}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
+            <b style={{fontSize:13}}>{item.symbol} · {item.side}</b>
+            <b style={{fontSize:12,color:item.event_type==="REJECTED"?"#fca5a5":"#fbbf24"}}>{item.event_type}</b>
+          </div>
+          <span style={{...muted,color:"#d1d5db"}}>{item.metadata?.outcome_reason||"Reason not recorded"}</span>
+          <span style={muted}>{item.occurred_at?new Date(item.occurred_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"}):""}</span>
+        </div>)}
+      </div>}
       {error&&<div style={{color:"#fca5a5",fontSize:13}}>{error}</div>}
     </section>
     <section style={{...card,display:"grid",gap:9}}>

@@ -128,6 +128,50 @@ async def test_flow_date_range_metrics_call_range_rpc_and_keep_live_active_count
     )]
 
 
+@pytest.mark.asyncio
+async def test_flow_opportunity_outcomes_query_is_date_bounded_and_limited():
+    from app.database.repository import OrderFlowRepository
+
+    class FakeDatabase:
+        def __init__(self):
+            self.calls = []
+        async def select(self, table, **kwargs):
+            self.calls.append((table, kwargs))
+            return [{"event_id": "OUTCOME:BTCUSDT:BUY:1", "event_type": "SKIPPED"}]
+
+    db = FakeDatabase()
+    repo = OrderFlowRepository(db)
+    rows = await repo.independent_flow_opportunity_outcomes(
+        "2026-12-17T18:30:00+00:00", "2026-12-18T18:30:00+00:00", limit=500
+    )
+    assert rows[0]["event_type"] == "SKIPPED"
+    table, query = db.calls[0]
+    assert table == "independent_flow_events"
+    assert query["filters"]["occurred_at"] == "gte.2026-12-17T18:30:00+00:00"
+    assert query["filters"]["and"] == "(occurred_at.lt.2026-12-18T18:30:00+00:00,event_type.in.(SKIPPED,REJECTED))"
+    assert query["limit"] == 100
+    assert query["order"] == "occurred_at.desc"
+
+
+@pytest.mark.asyncio
+async def test_flow_date_range_metrics_include_skipped_and_rejected_counts():
+    from app.database.repository import OrderFlowRepository
+
+    class FakeDatabase:
+        async def _request(self, method, path, payload=None):
+            return {"identified": 10, "taken": 4, "closed": 3, "skipped": 2, "rejected": 1}
+        async def select(self, table, **kwargs):
+            return []
+
+    metrics = await OrderFlowRepository(FakeDatabase()).independent_flow_metrics(
+        "2026-12-17T18:30:00+00:00", "2026-12-18T18:30:00+00:00"
+    )
+    assert metrics == {
+        "identified": 10, "taken": 4, "closed": 3,
+        "skipped": 2, "rejected": 1, "active": 0,
+    }
+
+
 def test_flow_metrics_range_rejects_empty_or_reversed_range_in_database_rpc_contract():
     # The RPC contract uses an exclusive end boundary so adjacent IST dates
     # cannot double-count an event at midnight.
