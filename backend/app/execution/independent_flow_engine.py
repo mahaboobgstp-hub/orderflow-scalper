@@ -1,0 +1,274 @@
+"""Independent multi-pair order-flow Demo execution engine (V1).
+
+This runtime is deliberately separate from the nine-layer decision engine and
+existing autonomous execution lifecycle. V1 has no TP/SL or automated exits.
+It uses isolated read-only order-flow monitors and direct Binance Futures Demo
+market entries. A symbol is eligible only while Binance reports no open
+position for that symbol (One-way mode).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import time
+from decimal import Decimal, ROUND_DOWN
+from typing import Any
+
+from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.market_data.order_flow_monitor import OrderFlowMonitor
+
+logger = logging.getLogger(__name__)
+
+
+class IndependentFlowExecutionEngine:
+    def __init__(self, client: BinanceDemoClient, order_service: Any):
+        self.client = client
+        self.order_service = order_service
+        self.monitors: dict[str, OrderFlowMonitor] = {}
+        self.watchlist: list[str] = []
+        self.margin_usdt = 10.0
+        self.leverage = 5
+        self.running = False
+        self.task: asyncio.Task | None = None
+        self.lock = asyncio.Lock()
+        self.symbol_state: dict[str, dict[str, Any]] = {}
+        self.open_positions: dict[str, dict[str, Any]] = {}
+        self.last_execution_ms: dict[str, int] = {}
+        self.last_error: str | None = None
+        self.last_cycle_ms: int | None = None
+        self.execution_count = 0
+        self._inflight_symbols: set[str] = set()
+
+    @staticmethod
+    def normalize_symbols(symbols: list[str]) -> list[str]:
+        result = []
+        for raw in symbols:
+            symbol = str(raw or "").strip().upper()
+            if symbol and symbol.isalnum() and symbol.endswith("USDT") and len(symbol) <= 24 and symbol not in result:
+                result.append(symbol)
+        if len(result) > 10:
+            raise ValueError("The Flow watchlist supports up to 10 currency pairs.")
+        return result
+
+    async def configure_watchlist(self, symbols: list[str]) -> dict[str, Any]:
+        normalized = self.normalize_symbols(symbols)
+        async with self.lock:
+            removed = set(self.watchlist) - set(normalized)
+            added = set(normalized) - set(self.watchlist)
+            for symbol in removed:
+                monitor = self.monitors.pop(symbol, None)
+                if monitor:
+                    await monitor.stop()
+                self.symbol_state.pop(symbol, None)
+            for symbol in added:
+                monitor = OrderFlowMonitor()
+                self.monitors[symbol] = monitor
+                self.symbol_state[symbol] = {
+                    "symbol": symbol, "feed_status": "STARTING", "signal": "WAITING",
+                    "reason": "Waiting for synchronized market data", "last_update_ms": None,
+                }
+                asyncio.create_task(self._start_monitor(symbol, monitor))
+            self.watchlist = normalized
+        return self.status()
+
+    async def _start_monitor(self, symbol: str, monitor: OrderFlowMonitor):
+        try:
+            await monitor.select("demo", symbol)
+        except Exception as exc:
+            self.symbol_state.setdefault(symbol, {})["feed_status"] = "ERROR"
+            self.symbol_state.setdefault(symbol, {})["reason"] = str(exc)[:180]
+
+    async def start(self, *, margin_usdt: float, leverage: int) -> dict[str, Any]:
+        margin = float(margin_usdt)
+        if not math.isfinite(margin) or margin <= 0:
+            raise ValueError("Margin amount must be a positive USDT value.")
+        if isinstance(leverage, bool) or int(leverage) != leverage or not 1 <= int(leverage) <= 20:
+            raise ValueError("Leverage must be an integer between 1x and 20x.")
+        if not self.watchlist:
+            raise ValueError("Add at least one USDT perpetual pair to the Flow watchlist.")
+        if self.client.base_url != "https://demo-fapi.binance.com":
+            raise BinanceDemoError("Independent Flow execution is restricted to Binance Futures Demo.")
+        mode = await self.client.get_position_mode()
+        if mode.get("dualSidePosition") is not False:
+            raise BinanceDemoError("V1 requires Binance One-way Mode. The engine will not change your account position mode.")
+        self.margin_usdt = margin
+        self.leverage = int(leverage)
+        self.last_error = None
+        if self.running:
+            return self.status()
+        self.running = True
+        self.task = asyncio.create_task(self._run_loop(), name="independent-flow-demo-execution")
+        logger.info("INDEPENDENT_FLOW_ENGINE_STARTED symbols=%s margin=%s leverage=%s", self.watchlist, margin, leverage)
+        return self.status()
+
+    async def stop(self) -> dict[str, Any]:
+        self.running = False
+        task, self.task = self.task, None
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return self.status()
+
+    async def _run_loop(self):
+        while self.running:
+            started = time.perf_counter()
+            try:
+                # One account-position read reconciles all symbols, including manual
+                # closes made directly on Binance Demo.
+                positions = await self.client.get_position_risk()
+                exchange_positions = {}
+                for row in positions:
+                    try:
+                        amount = float(row.get("positionAmt", 0))
+                    except (TypeError, ValueError):
+                        continue
+                    if amount:
+                        exchange_positions[str(row.get("symbol", "")).upper()] = row
+                self.open_positions = {
+                    symbol: {"symbol": symbol, "side": "BUY" if float(row.get("positionAmt", 0)) > 0 else "SELL",
+                             "quantity": abs(float(row.get("positionAmt", 0))),
+                             "entry_price": float(row.get("entryPrice", 0))}
+                    for symbol, row in exchange_positions.items() if symbol in self.watchlist
+                }
+                for symbol in list(self.watchlist):
+                    if not self.running:
+                        break
+                    await self._evaluate_symbol(symbol, symbol in exchange_positions)
+                self.last_error = None
+                self.last_cycle_ms = int(time.time() * 1000)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+                logger.exception("Independent Flow engine cycle failed")
+            elapsed = time.perf_counter() - started
+            await asyncio.sleep(max(0.15, 0.5 - elapsed))
+
+    async def _evaluate_symbol(self, symbol: str, has_position: bool):
+        monitor = self.monitors.get(symbol)
+        if not monitor:
+            return
+        state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
+        try:
+            data = await monitor.snapshot("demo", symbol)
+        except Exception as exc:
+            state.update({"feed_status": "ERROR", "signal": "WAITING", "reason": str(exc)[:140]})
+            return
+        feed = data.get("feed", {})
+        if data.get("book_ready") is not True or feed.get("healthy") is not True:
+            state.update({"feed_status": "SYNCING", "signal": "WAITING",
+                          "reason": "Waiting for a synchronized, fresh Demo order book"})
+            return
+        flow = data.get("trade_flow_15s", {})
+        depth = data.get("depth", {}).get("10", {})
+        buy = float(flow.get("aggressive_buy_usdt", 0) or 0)
+        sell = float(flow.get("aggressive_sell_usdt", 0) or 0)
+        gross = buy + sell
+        delta_share = (buy - sell) / gross if gross > 0 else 0.0
+        imbalance = float(depth.get("imbalance_pct", 0) or 0) / 100.0
+        spread_bps = float(data.get("spread_bps") or 0)
+        trade_count = int(flow.get("trade_count") or 0)
+        side = None
+        reason = "No aligned order-flow opportunity"
+        # V1 transparent baseline: aggressive executed flow and near-touch
+        # resting depth must agree. These are signal rules, not hidden risk layers.
+        if trade_count >= 8 and gross > 0 and delta_share >= 0.30 and imbalance >= 0.08 and spread_bps <= 12:
+            side, reason = "BUY", "Aggressive BUY flow and bid-side depth aligned"
+        elif trade_count >= 8 and gross > 0 and delta_share <= -0.30 and imbalance <= -0.08 and spread_bps <= 12:
+            side, reason = "SELL", "Aggressive SELL flow and ask-side depth aligned"
+        state.update({
+            "feed_status": "CONNECTED", "signal": side or "WAITING", "reason": reason,
+            "price": data.get("price"), "delta_usdt": flow.get("delta_usdt"),
+            "delta_share_pct": round(delta_share * 100, 2),
+            "top10_imbalance_pct": depth.get("imbalance_pct"),
+            "spread_bps": data.get("spread_bps"), "trade_count": trade_count,
+            "absorption": data.get("absorption_watch"), "cvd": data.get("cvd_quantity"),
+            "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
+            "last_update_ms": data.get("captured_at_ms"),
+        })
+        if not side:
+            return
+        if has_position:
+            state.update({"signal": side, "execution": "POSITION_ALREADY_OPEN",
+                          "reason": "Signal detected, but this pair already has an open position."})
+            return
+        if symbol in self._inflight_symbols:
+            state.update({"execution": "ORDER_SUBMISSION_IN_PROGRESS"})
+            return
+        # A short per-symbol duplicate window protects against a repeated market
+        # signal being submitted twice while Binance's position endpoint catches up.
+        if int(time.time() * 1000) - self.last_execution_ms.get(symbol, 0) < 3000:
+            return
+        self._inflight_symbols.add(symbol)
+        try:
+            await self._submit_entry(symbol, side, data)
+        except Exception as exc:
+            state.update({"execution": "REJECTED", "execution_reason": str(exc)[:180]})
+            logger.warning("Independent Flow Demo order rejected symbol=%s side=%s reason=%s", symbol, side, str(exc)[:180])
+        finally:
+            self._inflight_symbols.discard(symbol)
+
+    async def _submit_entry(self, symbol: str, side: str, data: dict[str, Any]):
+        client = self.client
+        account = await client.get_account()
+        available = float(account.get("availableBalance", 0) or 0)
+        if not math.isfinite(available) or available < self.margin_usdt:
+            raise BinanceDemoError(f"Insufficient available Demo margin: need {self.margin_usdt:.4f} USDT, available {available:.4f} USDT.")
+        notional = self.margin_usdt * self.leverage
+        bracket = await client.get_leverage_bracket_for_notional(symbol=symbol, notional=notional)
+        if self.leverage > int(bracket.get("max_leverage", 0)):
+            raise BinanceDemoError(f"Requested {self.leverage}x exceeds Binance bracket maximum {bracket.get('max_leverage')}x.")
+        filters = await self.order_service.get_symbol_filters(symbol)
+        price = float(data.get("best_ask" if side == "BUY" else "best_bid") or 0)
+        step = Decimal(str(filters.get("quantity_step", 0)))
+        if price <= 0 or step <= 0:
+            raise BinanceDemoError("Valid price or market quantity step is unavailable.")
+        raw_qty = Decimal(str(notional)) / Decimal(str(price))
+        quantity = (raw_qty / step).to_integral_value(rounding=ROUND_DOWN) * step
+        if quantity <= 0 or quantity < Decimal(str(filters.get("min_quantity", 0))):
+            raise BinanceDemoError("Order quantity is below Binance Demo market minimum.")
+        rounded_notional = quantity * Decimal(str(price))
+        if rounded_notional < Decimal(str(filters.get("min_notional", 0))):
+            raise BinanceDemoError("Order notional is below Binance Demo market minimum.")
+        await client.set_leverage(symbol=symbol, leverage=self.leverage)
+        response = await client.place_market_order(
+            symbol=symbol, side=side, quantity=float(quantity),
+            client_order_id=f"flowv1{symbol[:8]}{int(time.time()*1000)%1000000000}",
+        )
+        if str(response.get("status", "")).upper() not in {"FILLED", "PARTIALLY_FILLED"}:
+            raise BinanceDemoError(f"Binance returned order status {response.get('status') or 'UNKNOWN'}; inspect Demo order history.")
+        self.last_execution_ms[symbol] = int(time.time() * 1000)
+        self.execution_count += 1
+        self.open_positions[symbol] = {
+            "symbol": symbol, "side": side, "quantity": float(quantity),
+            "entry_price": float(response.get("avgPrice") or data.get("price") or 0),
+            "order_id": response.get("orderId"), "status": response.get("status"),
+        }
+        self.symbol_state[symbol].update({
+            "execution": "FILLED", "execution_side": side,
+            "order_id": response.get("orderId"), "executed_quantity": float(quantity),
+            "execution_notional_usdt": float(rounded_notional),
+            "execution_at_ms": self.last_execution_ms[symbol],
+            "reason": "Demo market order filled; close manually in Binance Demo.",
+        })
+        logger.info("INDEPENDENT_FLOW_DEMO_ORDER_FILLED symbol=%s side=%s qty=%s notional=%s", symbol, side, quantity, rounded_notional)
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "running": self.running, "environment": "BINANCE_FUTURES_DEMO",
+            "position_mode": "ONE_WAY", "watchlist": list(self.watchlist),
+            "margin_usdt": self.margin_usdt, "leverage": self.leverage,
+            "notional_per_trade_usdt": self.margin_usdt * self.leverage,
+            "symbols": [dict(self.symbol_state.get(s, {"symbol": s})) for s in self.watchlist],
+            "open_positions": [dict(v) for v in self.open_positions.values()],
+            "execution_count": self.execution_count, "last_cycle_ms": self.last_cycle_ms,
+            "last_error": self.last_error, "take_profit_enabled": False,
+            "stop_loss_enabled": False, "existing_nine_layer_engine_connected": False,
+        }
+
+    async def close(self):
+        await self.stop()
+        for monitor in list(self.monitors.values()):
+            await monitor.stop()
+        self.monitors.clear()
