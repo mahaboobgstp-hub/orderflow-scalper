@@ -46,7 +46,7 @@ class IndependentFlowExecutionEngine:
         self.user_stream: BinanceDemoUserDataMonitor | None = None
         self._positions_initialized = False
         self.reconciliation_lock = asyncio.Lock()
-        self._metrics_day = time.strftime('%Y-%m-%d', time.localtime())
+        self._metrics_day = time.strftime('%Y-%m-%d', time.gmtime(time.time() + 19800))
         self.positions_taken_today = 0
         self.positions_closed_today = 0
 
