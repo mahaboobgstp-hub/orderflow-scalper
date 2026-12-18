@@ -24,7 +24,7 @@ def _ms(value: str, *, end: bool = False) -> int:
 
 
 async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms: int) -> dict:
-    """Collect actual fills/orders/income for explicitly supplied symbols only."""
+    """Collect actual fills/orders/income for watchlist and account-discovered symbols."""
     import asyncio
 
 
