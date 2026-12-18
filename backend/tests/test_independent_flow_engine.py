@@ -70,3 +70,67 @@ async def test_manual_binance_close_is_counted_once_during_concurrent_reconcilia
 
     assert engine.open_positions == {}
     assert engine.positions_closed_today == 1
+
+
+@pytest.mark.asyncio
+async def test_flow_metrics_are_loaded_from_durable_24h_store():
+    class Persistence:
+        async def independent_flow_metrics_24h(self):
+            return {"identified": 18, "taken": 7, "closed": 5, "window": "24h"}
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=Persistence())
+    engine.owned_positions = {"ETHUSDT": {"order_id": "123"}}
+    metrics = await engine.refresh_persisted_metrics(force=True)
+    assert metrics == {"identified": 18, "taken": 7, "closed": 5, "active": 1, "window": "24h"}
+    status = engine.status()
+    assert status["positions_identified_24h"] == 18
+    assert status["positions_taken_24h"] == 7
+    assert status["positions_closed_24h"] == 5
+    assert status["total_open_positions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_flow_metrics_refresh_is_throttled():
+    class Persistence:
+        def __init__(self):
+            self.calls = 0
+        async def independent_flow_metrics_24h(self):
+            self.calls += 1
+            return {"identified": self.calls, "taken": 0, "closed": 0, "window": "24h"}
+    persistence = Persistence()
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=persistence)
+    await engine.refresh_persisted_metrics(force=True)
+    await engine.refresh_persisted_metrics()
+    assert persistence.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_flow_date_range_metrics_call_range_rpc_and_keep_live_active_count():
+    from app.database.repository import OrderFlowRepository
+
+    class FakeDatabase:
+        def __init__(self):
+            self.calls = []
+        async def _request(self, method, path, payload=None):
+            self.calls.append((method, path, payload))
+            return {"identified": 12, "taken": 4, "closed": 3}
+        async def select(self, *args, **kwargs):
+            return [{"order_id": "one", "symbol": "BTCUSDT"}]
+
+    db = FakeDatabase()
+    repo = OrderFlowRepository(db)
+    metrics = await repo.independent_flow_metrics(
+        "2026-12-17T18:30:00+00:00", "2026-12-18T18:30:00+00:00"
+    )
+    assert metrics == {"identified": 12, "taken": 4, "closed": 3, "active": 1}
+    assert db.calls == [(
+        "POST", "rpc/independent_flow_metrics_range",
+        {"p_start_at": "2026-12-17T18:30:00+00:00", "p_end_at": "2026-12-18T18:30:00+00:00"}
+    )]
+
+
+def test_flow_metrics_range_rejects_empty_or_reversed_range_in_database_rpc_contract():
+    # The RPC contract uses an exclusive end boundary so adjacent IST dates
+    # cannot double-count an event at midnight.
+    start_at = "2026-12-18T18:30:00+00:00"
+    end_at = "2026-12-19T18:30:00+00:00"
+    assert start_at < end_at

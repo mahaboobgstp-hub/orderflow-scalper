@@ -482,7 +482,7 @@ async def lifespan(app: FastAPI):
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
     # Independent Flow execution runtime: separate streams and strategy, never wired to the nine-layer engine.
     app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
-    await app.state.independent_flow_engine.configure_watchlist(["BTCUSDT"])
+    await app.state.independent_flow_engine.initialize_persistence()
     # Read-only operator preview has a dedicated Binance REST pool. Scanner,
     # market-data and order-lifecycle traffic must not consume its connections.
     # It shares credentials/host configuration, but never submits orders.
@@ -1136,6 +1136,37 @@ async def independent_flow_report(
     except Exception as exc:
         logger.exception("Flow trade report failed")
         raise HTTPException(status_code=502, detail=f"Unable to build Binance Demo report: {type(exc).__name__}")
+
+
+@app.get("/api/independent-flow/metrics")
+async def independent_flow_metrics(
+    start_date: str = Query(..., description="Start date in YYYY-MM-DD (India time)"),
+    end_date: str = Query(..., description="End date in YYYY-MM-DD (India time)"),
+    x_control_token: str | None = Header(default=None),
+):
+    control_auth(x_control_token)
+    from datetime import date, datetime, time as day_time, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    try:
+        start_day = date.fromisoformat(start_date)
+        end_day = date.fromisoformat(end_date)
+        if end_day < start_day or (end_day - start_day).days > 89:
+            raise ValueError("Choose a valid date range of up to 90 days.")
+        ist = ZoneInfo("Asia/Kolkata")
+        start_at = datetime.combine(start_day, day_time.min, tzinfo=ist).astimezone(timezone.utc)
+        end_at = datetime.combine(end_day + timedelta(days=1), day_time.min, tzinfo=ist).astimezone(timezone.utc)
+        metrics = await repository.independent_flow_metrics(start_at.isoformat(), end_at.isoformat())
+        engine = app.state.independent_flow_engine
+        return {
+            **metrics, "active": len(engine.owned_positions),
+            "start_date": start_day.isoformat(), "end_date": end_day.isoformat(),
+            "timezone": "Asia/Kolkata", "persistence_status": "AVAILABLE",
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Independent Flow date-filtered metrics unavailable")
+        raise HTTPException(status_code=503, detail="Flow metrics are temporarily unavailable; no zero values were substituted.") from exc
 
 
 @app.get("/api/independent-flow/status")

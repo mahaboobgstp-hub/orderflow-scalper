@@ -38,21 +38,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const refreshReport=useCallback(async()=>{
     if(!base||!controlToken||!startDate||!endDate)return;
     setReportBusy(true);
-    try{const q=new URLSearchParams({start_date:startDate,end_date:endDate,output:"json"});const data=await request("/api/independent-flow/report?"+q.toString());setReport(data);}
-    catch(e){setError(e.message);}
+    try{const q=new URLSearchParams({start_date:startDate,end_date:endDate});const data=await request("/api/independent-flow/metrics?"+q.toString());setReport(data);setError("");}
+    catch(e){setReport(null);setError(e.message);}
     finally{setReportBusy(false);}
   },[base,controlToken,startDate,endDate,request]);
   useEffect(()=>{void refreshReport();},[refreshReport]);
-  const downloadReport=async()=>{
-    if(!base||!controlToken)return;
-    setReportBusy(true);setError("");
-    try{
-      const q=new URLSearchParams({start_date:startDate,end_date:endDate,output:"xlsx"});
-      const response=await fetch(base+"/api/independent-flow/report?"+q.toString(),{headers:{"X-Control-Token":controlToken}});
-      if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||"Report download failed.");}
-      const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="binance_demo_trades_"+startDate+"_to_"+endDate+".xlsx";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);
-    }catch(e){setError(e.message);}finally{setReportBusy(false);}
-  };
   const setPreset=(days)=>{
     const end=today;const d=new Date(end+"T00:00:00+05:30");d.setDate(d.getDate()-(days-1));
     setStartDate(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(d));setEndDate(end);
@@ -124,25 +114,24 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <div style={muted}>Momentum exits are automatic: adaptive target extension, reversal exit and trailing-profit exit. A verified exchange-side emergency stop protects each position. One open position per pair; other pairs may trade simultaneously.</div>
     </section>
     <section style={{...card,display:"grid",gap:9}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><b>Trade activity & report</b><span style={muted}>Binance Futures Demo · IST</span></div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+        <b>Flow engine metrics</b><span style={muted}>Persisted events · India time</span>
+      </div>
       <div style={{display:"flex",gap:7,flexWrap:"wrap"}}>
-        {[["Today",1],["7 days",7],["30 days",30]].map(([label,n])=><button key={label} style={btn} onClick={()=>setPreset(n)}>{label}</button>)}
+        {[[ "Today",1 ],[ "7 days",7 ],[ "30 days",30 ]].map(([label,n])=><button key={label} style={btn} onClick={()=>setPreset(n)}>{label}</button>)}
       </div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
         <label style={muted}>From<input type="date" value={startDate} max={endDate} onChange={e=>setStartDate(e.target.value)} style={field}/></label>
         <label style={muted}>To<input type="date" value={endDate} min={startDate} max={today} onChange={e=>setEndDate(e.target.value)} style={field}/></label>
       </div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Executed fills</div><b style={{fontSize:22}}>{report?.summary?.executions??"--"}</b></div>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Open positions now</div><b style={{fontSize:22}}>{report?.summary?.open_positions??"--"}</b></div>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Profitable realised fills</div><b style={{fontSize:22}}>{report?.summary?.profitable_closing_fills??"--"}</b></div>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Losing realised fills</div><b style={{fontSize:22}}>{report?.summary?.losing_closing_fills??"--"}</b></div>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Gross realised P&L</div><b style={{fontSize:18}}>{report?.summary?.gross_realized_pnl==null?"--":Number(report.summary.gross_realized_pnl).toFixed(4)+" USDT"}</b></div>
-        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Net after fees/funding</div><b style={{fontSize:18,color:Number(report?.summary?.net_after_costs)>=0?"#4ade80":"#f87171"}}>{report?.summary?.net_after_costs==null?"--":Number(report.summary.net_after_costs).toFixed(4)+" USDT"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Identified opportunities</div><b style={{fontSize:22}}>{report?.identified??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Engine entries filled</div><b style={{fontSize:22}}>{report?.taken??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Confirmed closes</div><b style={{fontSize:22}}>{report?.closed??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Active now</div><b style={{fontSize:22}}>{report?.active??"--"}</b></div>
       </div>
-      <button onClick={downloadReport} disabled={reportBusy||!startDate||!endDate} style={{...btn,background:"#2563eb",border:0,padding:13}}>{reportBusy?"PREPARING…":"⬇ DOWNLOAD EXCEL REPORT"}</button>
-      <div style={muted}>Report includes Flow and manual orders with a Trade Source column. Symbols queried: {(report?.summary?.symbols_queried||[]).join(", ")||"waiting for report"}.</div>
-      <div style={muted}>Execution rows are individual fills, not completed position counts. Profit/loss counts reflect fills with realised P&L. Historical opportunities identified but not executed remain dependent on event persistence.</div>
+      <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Metrics loaded from persisted Flow events.":"Metrics unavailable; values are not being replaced with zero."}</div>
+      <div style={muted}>Identified opportunities are deduplicated by currency pair and direction within each one-minute bucket. Active now is a live count of Flow-owned positions; manual Binance positions are excluded.</div>
       {error&&<div style={{color:"#fca5a5",fontSize:13}}>{error}</div>}
     </section>
     <section style={{...card,display:"grid",gap:9}}>
