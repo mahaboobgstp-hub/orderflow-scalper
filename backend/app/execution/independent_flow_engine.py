@@ -17,6 +17,7 @@ from typing import Any
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.market_data.order_flow_monitor import OrderFlowMonitor
 from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, update_exit_decision
+from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,11 @@ class IndependentFlowExecutionEngine:
         self._inflight_symbols: set[str] = set()
         self.exit_states: dict[str, MomentumExitState] = {}
         self.exit_count = 0
+        self.user_stream: BinanceDemoUserDataMonitor | None = None
+        self._positions_initialized = False
+        self._metrics_day = time.strftime('%Y-%m-%d', time.gmtime())
+        self.positions_taken_today = 0
+        self.positions_closed_today = 0
 
     @staticmethod
     def normalize_symbols(symbols: list[str]) -> list[str]:
@@ -106,6 +112,11 @@ class IndependentFlowExecutionEngine:
         if self.running:
             return self.status()
         self.running = True
+        self.user_stream = BinanceDemoUserDataMonitor(
+            client=self.client, on_event=self._on_private_order_event,
+            on_disconnect=self._on_private_stream_disconnect,
+        )
+        await self.user_stream.start()
         self.task = asyncio.create_task(self._run_loop(), name="independent-flow-demo-execution")
         logger.info("INDEPENDENT_FLOW_ENGINE_STARTED symbols=%s margin=%s leverage=%s", self.watchlist, margin, leverage)
         return self.status()
@@ -116,6 +127,9 @@ class IndependentFlowExecutionEngine:
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        if self.user_stream:
+            await self.user_stream.stop()
+            self.user_stream = None
         return self.status()
 
     async def _run_loop(self):
@@ -124,27 +138,7 @@ class IndependentFlowExecutionEngine:
             try:
                 # One account-position read reconciles all symbols, including manual
                 # closes made directly on Binance Demo.
-                positions = await self.client.get_position_risk()
-                exchange_positions = {}
-                for row in positions:
-                    try:
-                        amount = float(row.get("positionAmt", 0))
-                    except (TypeError, ValueError):
-                        continue
-                    if amount:
-                        exchange_positions[str(row.get("symbol", "")).upper()] = row
-                closed_by_external = set(self.exit_states) - set(exchange_positions)
-                for closed_symbol in closed_by_external:
-                    self.exit_states.pop(closed_symbol, None)
-                    if closed_symbol in self.symbol_state:
-                        self.symbol_state[closed_symbol].update({"exit_status": "POSITION_CLOSED_ON_EXCHANGE", "exit_verified": True})
-                self.open_positions = {
-                    symbol: {"symbol": symbol, "side": "BUY" if float(row.get("positionAmt", 0)) > 0 else "SELL",
-                             "quantity": abs(float(row.get("positionAmt", 0))),
-                             "entry_price": float(row.get("entryPrice", 0)),
-                             "mark_price": float(row.get("markPrice", 0))}
-                    for symbol, row in exchange_positions.items() if symbol in self.watchlist
-                }
+                await self.reconcile_exchange_positions()
                 for symbol in list(self.watchlist):
                     if not self.running:
                         break
@@ -158,6 +152,66 @@ class IndependentFlowExecutionEngine:
                 logger.exception("Independent Flow engine cycle failed")
             elapsed = time.perf_counter() - started
             await asyncio.sleep(max(0.15, 0.5 - elapsed))
+
+    async def _on_private_order_event(self, event: dict):
+        """React to Binance ORDER_TRADE_UPDATE events with an authoritative position read."""
+        try:
+            await self.reconcile_exchange_positions()
+        except Exception:
+            logger.exception("Flow private-stream position reconciliation failed")
+
+    async def _on_private_stream_disconnect(self):
+        # The 500 ms REST reconciliation loop remains the fallback while the
+        # private stream reconnects.
+        logger.warning("Flow private stream disconnected; REST reconciliation fallback remains active")
+
+    def _roll_metrics_day(self):
+        today = time.strftime('%Y-%m-%d', time.gmtime())
+        if today != self._metrics_day:
+            self._metrics_day = today
+            self.positions_taken_today = 0
+            self.positions_closed_today = 0
+
+    async def reconcile_exchange_positions(self):
+        """Refresh watched open positions from Binance; count only confirmed flat transitions."""
+        self._roll_metrics_day()
+        rows = await self.client.get_position_risk()
+        exchange_positions = {}
+        for row in rows:
+            try:
+                amount = float(row.get("positionAmt", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            symbol = str(row.get("symbol", "")).upper()
+            if amount and symbol in self.watchlist:
+                exchange_positions[symbol] = row
+
+        previous = set(self.open_positions)
+        current = set(exchange_positions)
+        if self._positions_initialized:
+            for symbol in previous - current:
+                self.positions_closed_today += 1
+                self.exit_states.pop(symbol, None)
+                if symbol in self.symbol_state:
+                    self.symbol_state[symbol].update({
+                        "exit_status": "POSITION_CLOSED_ON_EXCHANGE",
+                        "exit_verified": True,
+                        "reconciled_at_ms": int(time.time() * 1000),
+                    })
+                logger.info("FLOW_POSITION_RECONCILED_CLOSED symbol=%s source=BINANCE", symbol)
+
+        self.open_positions = {
+            symbol: {
+                "symbol": symbol,
+                "side": "BUY" if float(row.get("positionAmt", 0)) > 0 else "SELL",
+                "quantity": abs(float(row.get("positionAmt", 0))),
+                "entry_price": float(row.get("entryPrice", 0)),
+                "mark_price": float(row.get("markPrice", 0)),
+            }
+            for symbol, row in exchange_positions.items()
+        }
+        self._positions_initialized = True
+        return self.open_positions
 
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
@@ -259,6 +313,8 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError(f"Binance returned order status {response.get('status') or 'UNKNOWN'}; inspect Demo order history.")
         self.last_execution_ms[symbol] = int(time.time() * 1000)
         self.execution_count += 1
+        self._roll_metrics_day()
+        self.positions_taken_today += 1
         self.open_positions[symbol] = {
             "symbol": symbol, "side": side, "quantity": float(quantity),
             "entry_price": float(response.get("avgPrice") or data.get("price") or 0),
@@ -426,6 +482,11 @@ class IndependentFlowExecutionEngine:
             "symbols": [dict(self.symbol_state.get(s, {"symbol": s})) for s in self.watchlist],
             "open_positions": [dict(v) for v in self.open_positions.values()],
             "execution_count": self.execution_count, "exit_count": self.exit_count, "last_cycle_ms": self.last_cycle_ms,
+            "total_positions": self.execution_count,
+            "positions_taken_today": self.positions_taken_today,
+            "positions_closed_today": self.positions_closed_today,
+            "total_open_positions": len(self.open_positions),
+            "position_stream_connected": bool(self.user_stream and self.user_stream.connected),
             "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True, "exchange_protective_exit_enabled": True,
             "stop_loss_enabled": True, "existing_nine_layer_engine_connected": False,
         }
