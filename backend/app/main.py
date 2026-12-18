@@ -14,6 +14,7 @@ from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
+from app.market_data.order_flow_monitor import OrderFlowMonitor
 from app.market_data.unified_engine import UnifiedMarketDataEngine
 from app.exchanges.manager import ExchangeConnectionManager, BinancePublicAdapter, BybitPublicAdapter, DeltaPublicAdapter
 from app.services.coin_scanner import CoinMarketScanner
@@ -50,6 +51,7 @@ import time
 
 logging.basicConfig(level=os.getenv('LOG_LEVEL','INFO').upper(),format='%(asctime)s %(levelname)s %(name)s %(message)s')
 logger=logging.getLogger('orderflow-scalper')
+order_flow_monitor = OrderFlowMonitor()
 
 async def execute_autonomous_demo_candidate(candidate: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
     """Route one qualified nine-layer candidate through the protected Demo coordinator."""
@@ -798,6 +800,8 @@ async def lifespan(app: FastAPI):
         try:
             await app.state.demo_order_service.client.aclose()
         except Exception: logger.exception("Binance Demo execution HTTP connection-pool shutdown error")
+        try: await order_flow_monitor.stop()
+        except Exception: logger.exception("Order-flow monitor shutdown error")
         try: await manager.stop()
         except Exception: logger.exception('Exchange manager shutdown error')
         try: await feeder.stop()
@@ -1025,6 +1029,24 @@ async def market_data_observability(symbols: str | None = None, include_probe: b
           "feed_errors":primary_errors,"active_demo_stream_count":len(primary_symbols),
           "unhealthy_demo_stream_count":max(0,len(primary_symbols)-healthy_primary),
           "safety":"BINANCE_FUTURES_DEMO_ONLY; LIVE_EXECUTION_DISABLED; OTHER_EXCHANGE_FEEDS_DISABLED; DEMO_ORDERS_REQUIRE_SERVER_GATES"}}
+
+@app.get("/api/order-flow/{environment}/{symbol}")
+async def order_flow_monitor_snapshot(environment: str, symbol: str):
+    """Read-only isolated Binance Futures Demo or production public order-flow snapshot."""
+    try:
+        return await order_flow_monitor.snapshot(environment, symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.warning("Order-flow monitor snapshot unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Order-flow market data is temporarily unavailable.")
+
+@app.get("/api/order-flow/status/{environment}")
+async def order_flow_monitor_status(environment: str):
+    try:
+        return await order_flow_monitor.status(environment)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()

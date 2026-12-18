@@ -61,11 +61,16 @@ class BinanceOrderBookStream:
         on_book: Callable[[dict[str, Any]], None] | None = None,
         on_trade: Callable[[dict[str, Any]], None] | None = None,
         connection_semaphore: asyncio.Semaphore | None = None,
+        rest_base_url: str = REST_BASE_URL,
+        websocket_base_url: str = WEBSOCKET_BASE_URL,
+        max_book_levels: int = 200,
     ):
+        self.rest_base_url = rest_base_url.rstrip("/")
+        self.websocket_base_url = websocket_base_url.rstrip("/")
         self.symbol = symbol.upper()
         self.stream_symbol = symbol.lower()
         self.snapshot_limit = snapshot_limit
-        self.max_book_levels = 200
+        self.max_book_levels = max(20, min(1000, int(max_book_levels)))
         self.stale_after_seconds = max(0.1, float(stale_after_seconds))
         self.on_book = on_book
         self.on_trade = on_trade
@@ -326,7 +331,7 @@ class BinanceOrderBookStream:
         """
 
         stream_url = (
-            f"{WEBSOCKET_BASE_URL}/stream?streams="
+            f"{self.websocket_base_url}/stream?streams="
             f"{self.stream_symbol}@depth@100ms/{self.stream_symbol}@aggTrade"
         )
 
@@ -528,8 +533,8 @@ class BinanceOrderBookStream:
         try:
             self.on_book({
                 "symbol": self.symbol,
-                "bids": [[p, q] for p, q in sorted(self.bids.items(), reverse=True)[:200]],
-                "asks": [[p, q] for p, q in sorted(self.asks.items())[:200]],
+                "bids": [[p, q] for p, q in sorted(self.bids.items(), reverse=True)[:self.max_book_levels]],
+                "asks": [[p, q] for p, q in sorted(self.asks.items())[:self.max_book_levels]],
                 "last_update_id": self.last_update_id,
                 "received_at_ms": int(time.time() * 1000),
             })
@@ -541,7 +546,7 @@ class BinanceOrderBookStream:
     # --------------------------------------------------
 
     async def _fetch_snapshot(self) -> dict[str, Any]:
-        url = f"{REST_BASE_URL}/fapi/v1/depth"
+        url = f"{self.rest_base_url}/fapi/v1/depth"
 
         params = {
             "symbol": self.symbol,
