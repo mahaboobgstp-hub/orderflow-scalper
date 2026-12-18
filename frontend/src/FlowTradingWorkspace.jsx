@@ -165,9 +165,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Engine entries filled</div><b style={{fontSize:22}}>{report?.taken??"--"}</b></div>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Confirmed closes</div><b style={{fontSize:22}}>{report?.closed??"--"}</b></div>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Active now</div><b style={{fontSize:22}}>{report?.active??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Skipped · reason recorded</div><b style={{fontSize:22}}>{report?.skipped??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Rejected · reason recorded</div><b style={{fontSize:22}}>{report?.rejected??"--"}</b></div>
       </div>
       <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Metrics loaded from persisted Flow events.":"Metrics unavailable; values are not being replaced with zero."}</div>
-      <div style={muted}>Identified opportunities are deduplicated by currency pair and direction within each one-minute bucket. Active now is a live count of Flow-owned positions; manual Binance positions are excluded.</div>
+      <div style={muted}>Each identified pair-and-direction opportunity is tracked by one-minute bucket and receives a terminal outcome: filled, skipped (with reason), or rejected (with reason). Active now counts Flow-owned open positions; manual Binance positions are excluded. A small number may remain pending while an order is being confirmed.</div>
       {error&&<div style={{color:"#fca5a5",fontSize:13}}>{error}</div>}
     </section>
     <section style={{...card,display:"grid",gap:9}}>
