@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 const card = { background: "#111827", border: "1px solid #263244", borderRadius: 12, padding: 12, minWidth: 0 };
 const muted = { color: "#9ca3af", fontSize: 12 };
@@ -105,6 +105,15 @@ export default function OrderFlowMonitor({ apiBase = "" }) {
         <div style={muted}>Aggressor side is derived from Binance aggTrade buyer-is-maker flag. CVD starts when this monitor's stream starts; it is not exchange lifetime CVD.</div>
       </div>
       <div style={card}>
+      <div style={card}>
+        <b>Largest visible liquidity walls · changes since previous refresh</b>
+        {(data.liquidity_wall_changes || []).length === 0 ? <p style={muted}>No wall observations yet.</p> : (data.liquidity_wall_changes || []).map((wall, i) => <div key={wall.side + "-" + wall.price} style={{ display: "grid", gridTemplateColumns: "48px 1fr 1fr", gap: 8, padding: "7px 0", borderTop: "1px solid #263244", fontSize: 12 }}>
+          <b style={{ color: wall.side === "BID" ? "#4ade80" : "#f87171" }}>{wall.side}</b>
+          <span>{number(wall.price, 8)}<small style={{ display: "block", ...muted }}>{number(wall.notional_usdt, 0)} USDT</small></span>
+          <span>{wall.change.replaceAll("_", " ")}<small style={{ display: "block", ...muted }}>Qty {number(wall.quantity, 3)}{wall.delta_quantity == null ? "" : " · Δ " + number(wall.delta_quantity, 3)}</small></span>
+        </div>)}
+        <p style={muted}>Tracks the five largest visible notional levels on each side and compares their quantities with the prior refresh. A disappearing level is not proof of execution; it may have been cancelled or moved.</p>
+      </div>
         <b>Absorption watch</b>
         <div style={{ fontSize: 16, fontWeight: 800, marginTop: 8, color: String(data.absorption_watch).includes("POSSIBLE") ? "#fbbf24" : "#e5e7eb" }}>{String(data.absorption_watch || "UNAVAILABLE").replaceAll("_", " ")}</div>
         <p style={muted}>Heuristic watch only: aggressive flow is compared with short-term price movement. Confirm against repeated executions and replenishment; this is not a confirmed absorption signal.</p>
