@@ -97,6 +97,16 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <div style={muted}>Momentum exits are automatic: adaptive target extension, reversal exit and trailing-profit exit. A verified exchange-side emergency stop protects each position. One open position per pair; other pairs may trade simultaneously.</div>
     </section>
     <section style={{...card,display:"grid",gap:9}}>
+      <b>Position summary</b>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Total positions</div><b style={{fontSize:22}}>{status?.total_positions??status?.execution_count??0}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Taken today</div><b style={{fontSize:22}}>{status?.positions_taken_today??0}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Closed today</div><b style={{fontSize:22}}>{status?.positions_closed_today??0}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Open now</div><b style={{fontSize:22}}>{status?.total_open_positions??activePositions.length}</b></div>
+      </div>
+      <div style={muted}>Position source: Binance Demo · Private stream {status?.position_stream_connected?"connected":"reconnecting / REST fallback"} · Open positions reconcile against Binance.</div>
+    </section>
+    <section style={{...card,display:"grid",gap:9}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
         <b>Market watch</b><select value={selected} onChange={e=>setSelected(e.target.value)} style={{...field,width:"auto",maxWidth:"55%"}}>{symbols.map(s=><option key={s} value={s}>{s}</option>)}</select>
       </div>

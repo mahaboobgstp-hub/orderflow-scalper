@@ -37,4 +37,36 @@ def test_initial_status_is_stopped_and_demo_only():
     assert status["position_mode"] == "ONE_WAY"
     assert status["take_profit_enabled"] is True
     assert status["stop_loss_enabled"] is True
+    assert status["total_positions"] == 0
+    assert status["positions_taken_today"] == 0
+    assert status["positions_closed_today"] == 0
+    assert status["total_open_positions"] == 0
     assert status["existing_nine_layer_engine_connected"] is False
+
+
+
+@pytest.mark.asyncio
+async def test_manual_binance_close_is_counted_once_during_concurrent_reconciliation():
+    class PositionClient(DummyClient):
+        def __init__(self):
+            self.reads = 0
+
+        async def get_position_risk(self):
+            self.reads += 1
+            if self.reads == 1:
+                return [{"symbol": "STARUSDT", "positionAmt": "2", "entryPrice": "1.0", "markPrice": "1.1"}]
+            return []
+
+    client = PositionClient()
+    engine = IndependentFlowExecutionEngine(client, DummyOrderService())
+    engine.watchlist = ["STARUSDT"]
+    engine.open_positions = {"STARUSDT": {"symbol": "STARUSDT", "quantity": 2}}
+    engine._positions_initialized = True
+
+    await __import__("asyncio").gather(
+        engine.reconcile_exchange_positions(),
+        engine.reconcile_exchange_positions(),
+    )
+
+    assert engine.open_positions == {}
+    assert engine.positions_closed_today == 1

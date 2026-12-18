@@ -1065,6 +1065,10 @@ class IndependentFlowStartRequest(BaseModel):
 @app.get("/api/independent-flow/status")
 async def independent_flow_status(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
+    try:
+        await app.state.independent_flow_engine.reconcile_exchange_positions()
+    except BinanceDemoError as exc:
+        logger.warning("Flow status reconciliation unavailable: %s", str(exc)[:160])
     return app.state.independent_flow_engine.status()
 
 
