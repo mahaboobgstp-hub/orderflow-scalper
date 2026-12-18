@@ -28,19 +28,30 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
     import asyncio
 
 
-    # Income history is account-wide; paginate using Binance transaction IDs.
-    income, cursor = [], None
-    while True:
-        params = {"startTime": int(start_ms), "endTime": int(end_ms), "limit": 1000}
-        if cursor is not None:
-            params["fromId"] = cursor
+    # Income history is account-wide. Binance removed cursor/page pagination
+    # from this endpoint; advance the inclusive time window instead.
+    income, income_start = [], int(start_ms)
+    seen_income = set()
+    while income_start <= int(end_ms):
+        params = {"startTime": income_start, "endTime": int(end_ms), "limit": 1000}
         page = await client._signed_request("GET", "/fapi/v1/income", params)
         if not isinstance(page, list):
             raise RuntimeError("Unexpected Binance Demo income-history response.")
-        income.extend(dict(x) for x in page if isinstance(x, dict))
+        rows = [dict(x) for x in page if isinstance(x, dict)]
+        for row in rows:
+            identity = (str(row.get("incomeType", "")), str(row.get("tranId", "")),
+                        int(row.get("time", 0) or 0), str(row.get("symbol", "")))
+            if identity not in seen_income:
+                seen_income.add(identity)
+                income.append(row)
         if len(page) < 1000:
             break
-        cursor = int(page[-1]["tranId"]) + 1
+        last_time = max((int(row.get("time", 0) or 0) for row in rows), default=0)
+        if last_time < income_start or last_time >= int(end_ms):
+            break
+        # startTime is inclusive. Advancing by 1 ms avoids replaying the
+        # final timestamp and prevents unsupported fromId pagination.
+        income_start = last_time + 1
 
     # Binance Futures userTrades requires a symbol. Commission/realized-P&L
     # income rows are account-wide and reveal symbols traded manually or by
