@@ -280,6 +280,19 @@ class IndependentFlowExecutionEngine:
             await self.refresh_persisted_metrics()
             return exchange_positions
 
+    async def _record_opportunity_outcome(
+        self, *, event_id: str, event_type: str, symbol: str, side: str,
+        reason: str, metadata: dict[str, Any] | None = None,
+        order_id: str | None = None,
+    ):
+        """Persist one terminal outcome against the minute-bucket opportunity."""
+        details = dict(metadata or {})
+        details["outcome_reason"] = reason[:240]
+        await self.persistence.record_independent_flow_event(
+            event_id=f"OUTCOME:{event_id}", event_type=event_type,
+            symbol=symbol, side=side, order_id=order_id, metadata=details,
+        )
+
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
         if not monitor:
@@ -322,43 +335,66 @@ class IndependentFlowExecutionEngine:
             "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
             "last_update_ms": data.get("captured_at_ms"),
         })
+        opportunity_id = None
         if side:
             bucket = int(time.time() // 60)
+            opportunity_id = f"{symbol}:{side}:{bucket}"
             opportunity_key = f"{symbol}:{side}"
             if self._last_identified_bucket.get(opportunity_key) != bucket:
                 await self.persistence.record_independent_flow_event(
-                    event_id=f"IDENTIFIED:{symbol}:{side}:{bucket}", event_type="IDENTIFIED",
+                    event_id=f"IDENTIFIED:{opportunity_id}", event_type="IDENTIFIED",
                     symbol=symbol, side=side,
-                    metadata={"spread_bps": spread_bps, "delta_share_pct": round(delta_share * 100, 2)})
+                    metadata={"opportunity_id": opportunity_id, "spread_bps": spread_bps,
+                              "delta_share_pct": round(delta_share * 100, 2)})
                 self._last_identified_bucket[opportunity_key] = bucket
         if position_row is not None:
             await self._manage_open_position(symbol, position_row, data, state)
             if side:
-                state.update({"signal": side, "execution": "POSITION_ALREADY_OPEN",
-                              "reason": "Signal detected, but this pair already has an open position."})
+                reason = "POSITION_ALREADY_OPEN"
+                await self._record_opportunity_outcome(
+                    event_id=opportunity_id, event_type="SKIPPED", symbol=symbol,
+                    side=side, reason=reason,
+                    metadata={"spread_bps": spread_bps, "delta_share_pct": round(delta_share * 100, 2)})
+                state.update({"signal": side, "execution": reason,
+                              "reason": "Signal identified, but this pair already has an open position."})
             return
         if not side:
             return
         if symbol in self._inflight_symbols:
+            await self._record_opportunity_outcome(
+                event_id=opportunity_id, event_type="SKIPPED", symbol=symbol,
+                side=side, reason="ORDER_SUBMISSION_IN_PROGRESS")
             state.update({"execution": "ORDER_SUBMISSION_IN_PROGRESS"})
             return
         # A short per-symbol duplicate window protects against a repeated market
         # signal being submitted twice while Binance's position endpoint catches up.
         if int(time.time() * 1000) - self.last_execution_ms.get(symbol, 0) < 15000:
+            await self._record_opportunity_outcome(
+                event_id=opportunity_id, event_type="SKIPPED", symbol=symbol,
+                side=side, reason="DUPLICATE_SUBMISSION_COOLDOWN")
+            state.update({"execution": "DUPLICATE_SUBMISSION_COOLDOWN"})
             return
         self._inflight_symbols.add(symbol)
         # Mark the attempt before the network call. If the response times out
         # after Binance accepted the order, do not immediately submit a duplicate.
         self.last_execution_ms[symbol] = int(time.time() * 1000)
         try:
-            await self._submit_entry(symbol, side, data)
+            await self._submit_entry(symbol, side, data, opportunity_id=opportunity_id)
         except Exception as exc:
-            state.update({"execution": "REJECTED", "execution_reason": str(exc)[:180]})
-            logger.warning("Independent Flow Demo order rejected symbol=%s side=%s reason=%s", symbol, side, str(exc)[:180])
+            reason = str(exc)[:180]
+            try:
+                await self._record_opportunity_outcome(
+                    event_id=opportunity_id, event_type="REJECTED", symbol=symbol,
+                    side=side, reason=reason,
+                    metadata={"error_type": type(exc).__name__})
+            except Exception:
+                logger.exception("Could not persist Flow opportunity rejection symbol=%s side=%s", symbol, side)
+            state.update({"execution": "REJECTED", "execution_reason": reason})
+            logger.warning("Independent Flow Demo order rejected symbol=%s side=%s reason=%s", symbol, side, reason)
         finally:
             self._inflight_symbols.discard(symbol)
 
-    async def _submit_entry(self, symbol: str, side: str, data: dict[str, Any]):
+    async def _submit_entry(self, symbol: str, side: str, data: dict[str, Any], *, opportunity_id: str):
         client = self.client
         account = await client.get_account()
         available = float(account.get("availableBalance", 0) or 0)
@@ -403,10 +439,11 @@ class IndependentFlowExecutionEngine:
         await self.persistence.save_independent_flow_position(
             order_id=order_id, symbol=symbol, side=side, quantity=float(quantity),
             entry_price=entry_price, metadata={"client_order_id": client_order_id})
-        await self.persistence.record_independent_flow_event(
-            event_id=f"EXECUTED:{order_id}", event_type="EXECUTED",
-            symbol=symbol, side=side, order_id=order_id,
-            metadata={"quantity": float(quantity), "entry_price": entry_price})
+        await self._record_opportunity_outcome(
+            event_id=opportunity_id, event_type="EXECUTED", symbol=symbol,
+            side=side, order_id=order_id, reason="BINANCE_DEMO_FILL_CONFIRMED",
+            metadata={"quantity": float(quantity), "entry_price": entry_price,
+                      "client_order_id": client_order_id})
         await self.refresh_persisted_metrics(force=True)
         self.symbol_state[symbol].update({
             "execution": "FILLED", "execution_side": side,
