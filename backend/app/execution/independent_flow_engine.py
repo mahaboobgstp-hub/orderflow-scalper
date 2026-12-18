@@ -382,15 +382,29 @@ class IndependentFlowExecutionEngine:
             await self._submit_entry(symbol, side, data, opportunity_id=opportunity_id)
         except Exception as exc:
             reason = str(exc)[:180]
-            try:
-                await self._record_opportunity_outcome(
-                    event_id=opportunity_id, event_type="REJECTED", symbol=symbol,
-                    side=side, reason=reason,
-                    metadata={"error_type": type(exc).__name__})
-            except Exception:
-                logger.exception("Could not persist Flow opportunity rejection symbol=%s side=%s", symbol, side)
-            state.update({"execution": "REJECTED", "execution_reason": reason})
-            logger.warning("Independent Flow Demo order rejected symbol=%s side=%s reason=%s", symbol, side, reason)
+            if state.get("execution") == "FILLED":
+                # Binance has confirmed the fill. A later database write failure
+                # must never relabel a real fill as a rejected order.
+                state.update({"execution_persistence_error": reason})
+                try:
+                    await self._record_opportunity_outcome(
+                        event_id=opportunity_id, event_type="EXECUTED", symbol=symbol,
+                        side=side, reason="BINANCE_DEMO_FILL_CONFIRMED",
+                        order_id=str(state.get("order_id") or ""),
+                        metadata={"persistence_retry_error": reason})
+                except Exception:
+                    logger.exception("Could not persist confirmed Flow fill outcome symbol=%s side=%s", symbol, side)
+                logger.exception("Flow fill confirmed but persistence needs reconciliation symbol=%s", symbol)
+            else:
+                try:
+                    await self._record_opportunity_outcome(
+                        event_id=opportunity_id, event_type="REJECTED", symbol=symbol,
+                        side=side, reason=reason,
+                        metadata={"error_type": type(exc).__name__})
+                except Exception:
+                    logger.exception("Could not persist Flow opportunity rejection symbol=%s side=%s", symbol, side)
+                state.update({"execution": "REJECTED", "execution_reason": reason})
+                logger.warning("Independent Flow Demo order rejected symbol=%s side=%s reason=%s", symbol, side, reason)
         finally:
             self._inflight_symbols.discard(symbol)
 
@@ -425,6 +439,13 @@ class IndependentFlowExecutionEngine:
         if str(response.get("status", "")).upper() not in {"FILLED", "PARTIALLY_FILLED"}:
             raise BinanceDemoError(f"Binance returned order status {response.get('status') or 'UNKNOWN'}; inspect Demo order history.")
         self.last_execution_ms[symbol] = int(time.time() * 1000)
+        self.symbol_state[symbol].update({
+            "execution": "FILLED", "execution_side": side,
+            "order_id": response.get("orderId"), "executed_quantity": float(quantity),
+            "execution_notional_usdt": float(rounded_notional),
+            "execution_at_ms": self.last_execution_ms[symbol],
+            "reason": "Binance Demo market order fill confirmed; recording the ledger.",
+        })
         self.execution_count += 1
         self._roll_metrics_day()
         self.positions_taken_today += 1
@@ -446,11 +467,8 @@ class IndependentFlowExecutionEngine:
                       "client_order_id": client_order_id})
         await self.refresh_persisted_metrics(force=True)
         self.symbol_state[symbol].update({
-            "execution": "FILLED", "execution_side": side,
-            "order_id": response.get("orderId"), "executed_quantity": float(quantity),
-            "execution_notional_usdt": float(rounded_notional),
-            "execution_at_ms": self.last_execution_ms[symbol],
-            "reason": "Demo market order filled; close manually in Binance Demo.",
+            "execution_persisted": True,
+            "reason": "Demo market order filled and persisted.",
         })
         logger.info("INDEPENDENT_FLOW_DEMO_ORDER_FILLED symbol=%s side=%s qty=%s notional=%s", symbol, side, quantity, rounded_notional)
 
