@@ -1,10 +1,9 @@
-"""Independent multi-pair order-flow Demo execution engine (V1).
+"""Independent multi-pair order-flow Demo execution engine with momentum exits.
 
-This runtime is deliberately separate from the nine-layer decision engine and
-existing autonomous execution lifecycle. V1 has no TP/SL or automated exits.
-It uses isolated read-only order-flow monitors and direct Binance Futures Demo
-market entries. A symbol is eligible only while Binance reports no open
-position for that symbol (One-way mode).
+This runtime is separate from the nine-layer decision engine and existing
+execution lifecycle. It uses isolated order-flow monitors, Demo market entries,
+software momentum/trailing exits, and a verified exchange-side emergency stop.
+A symbol is eligible only while Binance reports no open position for it.
 """
 from __future__ import annotations
 
@@ -406,7 +405,7 @@ class IndependentFlowExecutionEngine:
         after = await self.client.get_position_risk(symbol=symbol)
         remaining = next((row for row in after if str(row.get("symbol", "")).upper() == symbol), None)
         remaining_amount = float((remaining or {}).get("positionAmt", 0) or 0)
-        if remaining_amount and (remaining_amount > 0) == (side == "BUY"):
+        if remaining_amount:
             raise BinanceDemoError(f"Exit was submitted but position remains open with quantity {abs(remaining_amount)}.")
         self.exit_states.pop(symbol, None)
         self.open_positions.pop(symbol, None)
@@ -428,7 +427,7 @@ class IndependentFlowExecutionEngine:
             "open_positions": [dict(v) for v in self.open_positions.values()],
             "execution_count": self.execution_count, "exit_count": self.exit_count, "last_cycle_ms": self.last_cycle_ms,
             "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True, "exchange_protective_exit_enabled": True,
-            "stop_loss_enabled": False, "existing_nine_layer_engine_connected": False,
+            "stop_loss_enabled": True, "existing_nine_layer_engine_connected": False,
         }
 
     async def close(self):
