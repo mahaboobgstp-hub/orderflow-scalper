@@ -37,4 +37,8 @@ def test_initial_status_is_stopped_and_demo_only():
     assert status["position_mode"] == "ONE_WAY"
     assert status["take_profit_enabled"] is True
     assert status["stop_loss_enabled"] is True
+    assert status["total_positions"] == 0
+    assert status["positions_taken_today"] == 0
+    assert status["positions_closed_today"] == 0
+    assert status["total_open_positions"] == 0
     assert status["existing_nine_layer_engine_connected"] is False
