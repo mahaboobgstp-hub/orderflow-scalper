@@ -138,14 +138,15 @@ class OrderFlowMonitor:
         absorption = "INSUFFICIENT_DATA"
         if len(recent) >= 20 and mid and len(tape) >= 2:
             start_candidates = [t for t in recent if t["timestamp_ms"] <= now_ms - 10000]
-            start_price = start_candidates[0]["price"] if start_candidates else recent[0]["price"]
-            move_pct = abs((mid - start_price) / start_price) * 100 if start_price else 0
-            gross = buys + sells
-            delta_share = abs(delta) / gross if gross else 0
-            if move_pct <= 0.02 and delta_share >= 0.25:
-                absorption = "POSSIBLE_BUY_ABSORPTION" if delta < 0 else "POSSIBLE_SELL_ABSORPTION"
-            else:
-                absorption = "NO_CLEAR_ABSORPTION"
+            if start_candidates:
+                start_price = start_candidates[0]["price"]
+                move_pct = abs((mid - start_price) / start_price) * 100 if start_price else 0
+                gross = buys + sells
+                delta_share = abs(delta) / gross if gross else 0
+                if move_pct <= 0.02 and delta_share >= 0.25:
+                    absorption = "POSSIBLE_BUY_ABSORPTION" if delta < 0 else "POSSIBLE_SELL_ABSORPTION"
+                else:
+                    absorption = "NO_CLEAR_ABSORPTION"
         return {
             "environment": env, "venue": ENVIRONMENTS[env]["label"], "symbol": pair,
             "feed": status, "book_ready": True, "read_only": True, "execution_enabled": False,
