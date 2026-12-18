@@ -18,14 +18,21 @@ from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoErro
 from app.market_data.order_flow_monitor import OrderFlowMonitor
 from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, update_exit_decision
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
+from app.database.repository import repository
 
 logger = logging.getLogger(__name__)
 
 
 class IndependentFlowExecutionEngine:
-    def __init__(self, client: BinanceDemoClient, order_service: Any):
+    def __init__(self, client: BinanceDemoClient, order_service: Any, persistence: Any = repository):
         self.client = client
         self.order_service = order_service
+        self.persistence = persistence
+        self.owned_positions: dict[str, dict[str, Any]] = {}
+        self.metrics_24h = {"identified": 0, "taken": 0, "closed": 0, "active": 0, "window": "24h"}
+        self._last_identified_bucket: dict[str, int] = {}
+        self._metrics_refreshed_at = 0.0
+        self.persistence_error: str | None = None
         self.monitors: dict[str, OrderFlowMonitor] = {}
         self.watchlist: list[str] = []
         self.margin_usdt = 10.0
@@ -49,6 +56,47 @@ class IndependentFlowExecutionEngine:
         self.positions_taken_today = 0
         self.positions_closed_today = 0
 
+    async def initialize_persistence(self):
+        try:
+            config = await self.persistence.load_independent_flow_config()
+            if config:
+                self.margin_usdt = float(config.get("margin_usdt") or 10)
+                self.leverage = int(config.get("leverage") or 5)
+                await self.configure_watchlist(config.get("watchlist") or [], persist=False)
+            else:
+                await self.configure_watchlist(["BTCUSDT"], persist=False)
+                await self.persistence.save_independent_flow_config(
+                    watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
+            active = await self.persistence.load_independent_flow_active_positions()
+            self.owned_positions = {str(row["symbol"]): dict(row) for row in active if row.get("symbol")}
+            await self.refresh_persisted_metrics(force=True)
+            self.persistence_error = None
+        except Exception as exc:
+            # Keep the API process available during a transient database outage.
+            # Durable metrics/watchlist remain explicitly unavailable until storage recovers.
+            self.persistence_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+            logger.exception("Independent Flow persistence initialization failed")
+            if not self.watchlist:
+                await self.configure_watchlist(["BTCUSDT"], persist=False)
+
+
+
+    async def refresh_persisted_metrics(self, *, force: bool = False):
+        now = time.monotonic()
+        if not force and now - self._metrics_refreshed_at < 5:
+            return dict(self.metrics_24h)
+        try:
+            self.metrics_24h = await self.persistence.independent_flow_metrics_24h()
+            self.metrics_24h["active"] = len(self.owned_positions)
+            self.persistence_error = None
+            self._metrics_refreshed_at = now
+        except Exception as exc:
+            # Preserve last known values during DB outages; never let metrics storage
+            # break exchange position reconciliation or the trading lifecycle.
+            self.persistence_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+            logger.warning("Independent Flow metrics refresh unavailable: %s", self.persistence_error)
+        return dict(self.metrics_24h)
+
     @staticmethod
     def normalize_symbols(symbols: list[str]) -> list[str]:
         result = []
@@ -64,12 +112,18 @@ class IndependentFlowExecutionEngine:
             raise ValueError("The Flow watchlist supports up to 10 currency pairs.")
         return result
 
-    async def configure_watchlist(self, symbols: list[str]) -> dict[str, Any]:
+    async def configure_watchlist(self, symbols: list[str], *, persist: bool = True) -> dict[str, Any]:
         normalized = self.normalize_symbols(symbols)
         async with self.lock:
             if self.running and normalized != self.watchlist:
                 raise ValueError("Stop the Flow engine before changing its watchlist.")
             removed = set(self.watchlist) - set(normalized)
+            blocked = removed.intersection(self.owned_positions)
+            if blocked:
+                raise ValueError("Cannot remove a pair while its Flow-managed Demo position is still open: " + ", ".join(sorted(blocked)))
+            if persist:
+                await self.persistence.save_independent_flow_config(
+                    watchlist=normalized, margin_usdt=self.margin_usdt, leverage=self.leverage)
             added = set(normalized) - set(self.watchlist)
             for symbol in removed:
                 monitor = self.monitors.pop(symbol, None)
@@ -85,6 +139,8 @@ class IndependentFlowExecutionEngine:
                 }
                 asyncio.create_task(self._start_monitor(symbol, monitor))
             self.watchlist = normalized
+        if persist:
+            self.persistence_error = None
         return self.status()
 
     async def _start_monitor(self, symbol: str, monitor: OrderFlowMonitor):
@@ -109,6 +165,7 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("V1 requires Binance One-way Mode. The engine will not change your account position mode.")
         self.margin_usdt = margin
         self.leverage = int(leverage)
+        await self.persistence.save_independent_flow_config(watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
         self.last_error = None
         if self.running:
             return self.status()
@@ -185,22 +242,29 @@ class IndependentFlowExecutionEngine:
                 except (TypeError, ValueError):
                     continue
                 symbol = str(row.get("symbol", "")).upper()
-                if amount and symbol in self.watchlist:
+                if amount and (symbol in self.watchlist or symbol in self.owned_positions):
                     exchange_positions[symbol] = row
 
             previous = set(self.open_positions)
             current = set(exchange_positions)
-            if self._positions_initialized:
-                for symbol in previous - current:
-                    self.positions_closed_today += 1
+            # Retain the legacy in-process reconciliation counter for compatibility;
+            # only the durable Flow-owned events feed the new 24h performance cards.
+            self.positions_closed_today += len(previous - current)
+            for symbol in list(self.owned_positions):
+                if symbol not in current:
+                    owned = self.owned_positions.pop(symbol)
+                    order_id = str(owned.get("order_id") or "")
+                    if order_id:
+                        await self.persistence.close_independent_flow_position(order_id=order_id)
+                        await self.persistence.record_independent_flow_event(
+                            event_id=f"CLOSED:{order_id}", event_type="CLOSED",
+                            symbol=symbol, side=str(owned.get("side") or "BUY"), order_id=order_id)
                     self.exit_states.pop(symbol, None)
                     if symbol in self.symbol_state:
                         self.symbol_state[symbol].update({
                             "exit_status": "POSITION_CLOSED_ON_EXCHANGE",
-                            "exit_verified": True,
-                            "reconciled_at_ms": int(time.time() * 1000),
-                        })
-                    logger.info("FLOW_POSITION_RECONCILED_CLOSED symbol=%s source=BINANCE", symbol)
+                            "exit_verified": True, "reconciled_at_ms": int(time.time() * 1000)})
+                    logger.info("FLOW_OWNED_POSITION_RECONCILED_CLOSED symbol=%s source=BINANCE", symbol)
 
             self.open_positions = {
                 symbol: {
@@ -213,6 +277,7 @@ class IndependentFlowExecutionEngine:
                 for symbol, row in exchange_positions.items()
             }
             self._positions_initialized = True
+            await self.refresh_persisted_metrics()
             return exchange_positions
 
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
@@ -257,6 +322,15 @@ class IndependentFlowExecutionEngine:
             "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
             "last_update_ms": data.get("captured_at_ms"),
         })
+        if side:
+            bucket = int(time.time() // 60)
+            opportunity_key = f"{symbol}:{side}"
+            if self._last_identified_bucket.get(opportunity_key) != bucket:
+                await self.persistence.record_independent_flow_event(
+                    event_id=f"IDENTIFIED:{symbol}:{side}:{bucket}", event_type="IDENTIFIED",
+                    symbol=symbol, side=side,
+                    metadata={"spread_bps": spread_bps, "delta_share_pct": round(delta_share * 100, 2)})
+                self._last_identified_bucket[opportunity_key] = bucket
         if position_row is not None:
             await self._manage_open_position(symbol, position_row, data, state)
             if side:
@@ -307,9 +381,10 @@ class IndependentFlowExecutionEngine:
         if rounded_notional < Decimal(str(filters.get("min_notional", 0))):
             raise BinanceDemoError("Order notional is below Binance Demo market minimum.")
         await client.set_leverage(symbol=symbol, leverage=self.leverage)
+        client_order_id = f"flowv1{symbol[:8]}{int(time.time()*1000)%1000000000}"
         response = await client.place_market_order(
             symbol=symbol, side=side, quantity=float(quantity),
-            client_order_id=f"flowv1{symbol[:8]}{int(time.time()*1000)%1000000000}",
+            client_order_id=client_order_id,
         )
         if str(response.get("status", "")).upper() not in {"FILLED", "PARTIALLY_FILLED"}:
             raise BinanceDemoError(f"Binance returned order status {response.get('status') or 'UNKNOWN'}; inspect Demo order history.")
@@ -317,11 +392,22 @@ class IndependentFlowExecutionEngine:
         self.execution_count += 1
         self._roll_metrics_day()
         self.positions_taken_today += 1
+        entry_price = float(response.get("avgPrice") or data.get("price") or 0)
+        order_id = str(response.get("orderId") or client_order_id)
         self.open_positions[symbol] = {
             "symbol": symbol, "side": side, "quantity": float(quantity),
-            "entry_price": float(response.get("avgPrice") or data.get("price") or 0),
-            "order_id": response.get("orderId"), "status": response.get("status"),
+            "entry_price": entry_price, "order_id": order_id, "status": response.get("status"),
         }
+        self.owned_positions[symbol] = {"order_id": order_id, "symbol": symbol, "side": side,
+            "quantity": float(quantity), "entry_price": entry_price}
+        await self.persistence.save_independent_flow_position(
+            order_id=order_id, symbol=symbol, side=side, quantity=float(quantity),
+            entry_price=entry_price, metadata={"client_order_id": client_order_id})
+        await self.persistence.record_independent_flow_event(
+            event_id=f"EXECUTED:{order_id}", event_type="EXECUTED",
+            symbol=symbol, side=side, order_id=order_id,
+            metadata={"quantity": float(quantity), "entry_price": entry_price})
+        await self.refresh_persisted_metrics(force=True)
         self.symbol_state[symbol].update({
             "execution": "FILLED", "execution_side": side,
             "order_id": response.get("orderId"), "executed_quantity": float(quantity),
@@ -488,11 +574,16 @@ class IndependentFlowExecutionEngine:
             "symbols": [dict(self.symbol_state.get(s, {"symbol": s})) for s in self.watchlist],
             "open_positions": [dict(v) for v in self.open_positions.values()],
             "execution_count": self.execution_count, "exit_count": self.exit_count, "last_cycle_ms": self.last_cycle_ms,
-            "total_positions": self.execution_count,
-            "positions_taken_today": self.positions_taken_today,
-            "positions_closed_today": self.positions_closed_today,
-            "total_open_positions": len(self.open_positions),
+            "total_positions": self.metrics_24h.get("identified", 0),
+            "positions_taken_today": self.metrics_24h.get("taken", 0),
+            "positions_closed_today": self.metrics_24h.get("closed", 0),
+            "positions_identified_24h": self.metrics_24h.get("identified", 0),
+            "positions_taken_24h": self.metrics_24h.get("taken", 0),
+            "positions_closed_24h": self.metrics_24h.get("closed", 0),
+            "total_open_positions": len(self.owned_positions),
+            "metrics_window": "24h",
             "position_stream_connected": bool(self.user_stream and self.user_stream.connected),
+            "persistence_error": self.persistence_error,
             "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True, "exchange_protective_exit_enabled": True,
             "stop_loss_enabled": True, "existing_nine_layer_engine_connected": False,
         }
