@@ -134,6 +134,11 @@ class IndependentFlowExecutionEngine:
                         continue
                     if amount:
                         exchange_positions[str(row.get("symbol", "")).upper()] = row
+                closed_by_external = set(self.exit_states) - set(exchange_positions)
+                for closed_symbol in closed_by_external:
+                    self.exit_states.pop(closed_symbol, None)
+                    if closed_symbol in self.symbol_state:
+                        self.symbol_state[closed_symbol].update({"exit_status": "POSITION_CLOSED_ON_EXCHANGE", "exit_verified": True})
                 self.open_positions = {
                     symbol: {"symbol": symbol, "side": "BUY" if float(row.get("positionAmt", 0)) > 0 else "SELL",
                              "quantity": abs(float(row.get("positionAmt", 0))),
@@ -285,9 +290,11 @@ class IndependentFlowExecutionEngine:
                     peak_price=entry, trough_price=entry, created_at_ms=int(time.time()*1000),
                 )
                 self.exit_states[symbol] = exit_state
-                await self._ensure_exchange_protection(exit_state)
+                exit_state.samples.append((int(data.get("captured_at_ms") or time.time()*1000), float(data.get("price") or data.get("mid_price") or entry)))
             else:
                 exit_state.quantity = quantity
+            if not exit_state.protective_order_id:
+                await self._ensure_exchange_protection(exit_state)
             price = float(data.get("price") or data.get("mid_price") or position_row.get("markPrice") or 0)
             flow = data.get("trade_flow_15s", {})
             depth = data.get("depth", {}).get("10", {})
