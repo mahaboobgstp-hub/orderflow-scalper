@@ -25,11 +25,23 @@ def _ms(value: str, *, end: bool = False) -> int:
 
 async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms: int) -> dict:
     """Collect actual fills/orders/income for explicitly supplied symbols only."""
-    normalized = sorted({str(s).upper() for s in symbols if s and str(s).upper().endswith("USDT")})
-    if not normalized:
-        return {"trades": [], "orders": [], "income": [], "positions": [], "summary": {}}
-
     import asyncio
+
+
+    # Binance Futures userTrades requires a symbol. Commission/realized-P&L
+    # income rows are account-wide and reveal symbols traded manually or by
+    # Flow, including symbols no longer present in the current watchlist.
+    discovered = {
+        str(item.get("symbol", "")).upper()
+        for item in income
+        if str(item.get("symbol", "")).upper().endswith("USDT")
+    }
+    normalized = sorted(
+        {str(s).upper() for s in symbols if s and str(s).upper().endswith("USDT")}
+        | discovered
+    )
+    if not normalized:
+        return {"trades": [], "orders": [], "income": income, "positions": [], "summary": {}}
 
     # Binance signed history endpoints consume request weight. Query symbols
     # sequentially rather than launching a burst of concurrent requests.
