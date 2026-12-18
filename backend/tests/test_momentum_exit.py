@@ -1,0 +1,78 @@
+import pytest
+
+from app.execution.momentum_exit import (
+    MomentumExitState,
+    calculate_emergency_stop,
+    update_exit_decision,
+)
+
+
+def state(side="BUY", entry=100.0):
+    return MomentumExitState(
+        symbol="TESTUSDT", side=side, entry_price=entry, quantity=1.0,
+        peak_price=entry, trough_price=entry, created_at_ms=1,
+    )
+
+
+def test_aligned_momentum_extends_virtual_target_without_manual_target():
+    s = state()
+    first = update_exit_decision(
+        s, price=100.1, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        top10_imbalance_pct=12, captured_at_ms=1000,
+    )
+    old_target = first["target_price"]
+    second = update_exit_decision(
+        s, price=100.2, aggressive_buy_usdt=950, aggressive_sell_usdt=50,
+        top10_imbalance_pct=18, captured_at_ms=2000,
+    )
+    assert old_target is not None
+    assert second["target_price"] >= old_target
+    assert second["exit"] is False
+
+
+def test_confirmed_momentum_reversal_triggers_exit_for_long():
+    s = state()
+    result = update_exit_decision(
+        s, price=99.8, aggressive_buy_usdt=100, aggressive_sell_usdt=900,
+        top10_imbalance_pct=-10, captured_at_ms=1000,
+    )
+    assert result["exit"] is True
+    assert result["reason"] == "MOMENTUM_REVERSAL"
+
+
+def test_confirmed_momentum_reversal_triggers_exit_for_short():
+    s = state("SELL")
+    result = update_exit_decision(
+        s, price=100.2, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        top10_imbalance_pct=10, captured_at_ms=1000,
+    )
+    assert result["exit"] is True
+    assert result["reason"] == "MOMENTUM_REVERSAL"
+
+
+def test_trailing_profit_exit_fires_on_retrace_after_arming():
+    s = state()
+    # Establish a meaningful favourable excursion while momentum is still aligned.
+    update_exit_decision(
+        s, price=100.3, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        top10_imbalance_pct=10, captured_at_ms=1000,
+    )
+    result = update_exit_decision(
+        s, price=100.05, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
+        top10_imbalance_pct=0, captured_at_ms=2000,
+    )
+    assert result["trailing_armed"] is True
+    assert result["exit"] is True
+    assert result["reason"] == "TRAILING_PROFIT_RETRACE"
+
+
+def test_emergency_stop_is_on_protective_side_for_both_directions():
+    long_stop = calculate_emergency_stop(side="BUY", entry_price=100, recent_prices=[100, 100.1, 100.2], price_tick=0.01)
+    short_stop = calculate_emergency_stop(side="SELL", entry_price=100, recent_prices=[100, 99.9, 99.8], price_tick=0.01)
+    assert long_stop < 100
+    assert short_stop > 100
+
+
+def test_emergency_stop_rejects_invalid_tick():
+    with pytest.raises(ValueError):
+        calculate_emergency_stop(side="BUY", entry_price=100, recent_prices=[], price_tick=0)
