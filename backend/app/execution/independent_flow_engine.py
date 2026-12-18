@@ -294,7 +294,19 @@ class IndependentFlowExecutionEngine:
             else:
                 exit_state.quantity = quantity
             if not exit_state.protective_order_id:
-                await self._ensure_exchange_protection(exit_state)
+                try:
+                    await self._ensure_exchange_protection(exit_state)
+                except Exception as protection_error:
+                    ui_state.update({
+                        "exit_status": "PROTECTION_FAILED_CLOSING",
+                        "exit_error": str(protection_error)[:180],
+                    })
+                    logger.exception("Exchange-side fallback protection failed; attempting immediate reduce-only close symbol=%s", symbol)
+                    await self._close_managed_position(
+                        exit_state, "PROTECTIVE_ORDER_FAILED_FAILSAFE_CLOSE",
+                        float(data.get("price") or data.get("mid_price") or entry), ui_state,
+                    )
+                    return
             price = float(data.get("price") or data.get("mid_price") or position_row.get("markPrice") or 0)
             flow = data.get("trade_flow_15s", {})
             depth = data.get("depth", {}).get("10", {})
@@ -352,6 +364,7 @@ class IndependentFlowExecutionEngine:
             position_side="LONG" if side == "BUY" else "SHORT",
             entry_price=entry, stop_price=trigger, client_order_id=client_id,
         )
+        exit_state.protective_order_id = str(order.get("orderId"))
         verified = await self.client.verify_protective_algo_order(
             symbol=symbol, algo_id=order.get("orderId"),
             client_algo_id=order.get("clientOrderId") or client_id,
