@@ -191,6 +191,8 @@ def build_trade_workbook(report: dict, start_label: str, end_label: str) -> byte
     summary.append(["To (IST)", end_label])
     summary.append(["Metric", "Value"])
     for key, value in report["summary"].items():
+        if isinstance(value, (list, tuple, set)):
+            value = ", ".join(str(item) for item in value)
         summary.append([key.replace("_", " ").title(), value])
     summary.append(["Note", "Executions are individual fills, not necessarily one row per completed position. Net P&L uses realized P&L less commissions plus signed funding."])
     for sheet in wb.worksheets:
