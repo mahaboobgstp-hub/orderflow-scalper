@@ -5,7 +5,7 @@ const muted = { color: "#9ca3af", fontSize: 12 };
 const number = (v, digits = 4) => Number.isFinite(Number(v)) ? Number(v).toLocaleString(undefined, { maximumFractionDigits: digits }) : "--";
 const pct = (v, digits = 2) => Number.isFinite(Number(v)) ? Number(v).toFixed(digits) + "%" : "--";
 
-export default function OrderFlowMonitor({ apiBase = "" }) {
+export default function OrderFlowMonitor({ apiBase = "", symbolOverride = null }) {
   const [environment, setEnvironment] = useState("demo");
   const [symbolInput, setSymbolInput] = useState("BTCUSDT");
   const [symbol, setSymbol] = useState("BTCUSDT");
@@ -14,6 +14,8 @@ export default function OrderFlowMonitor({ apiBase = "" }) {
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const base = String(apiBase || "").trim().replace(/\/$/, "");
+
+  useEffect(() => { if (symbolOverride) { const next=String(symbolOverride).toUpperCase(); setSymbol(next); setSymbolInput(next); setData(null); setError(""); } }, [symbolOverride]);
 
   useEffect(() => {
     if (!base || !symbol) { setData(null); return undefined; }
@@ -63,10 +65,10 @@ export default function OrderFlowMonitor({ apiBase = "" }) {
         <button type="button" onClick={() => setEnvironment("live")} style={{ flex: 1, padding: 11, borderRadius: 9, border: "1px solid " + (environment === "live" ? "#3b82f6" : "#374151"), background: environment === "live" ? "#172c49" : "#1f2937", color: "#fff", fontWeight: 700 }}>LIVE DATA</button>
       </div>
       <div style={{ ...muted, fontWeight: 700 }}>{environmentLabel}</div>
-      <div style={{ display: "flex", gap: 8 }}>
+      {!symbolOverride && <div style={{ display: "flex", gap: 8 }}>
         <input value={symbolInput} onChange={e => setSymbolInput(e.target.value.toUpperCase())} onKeyDown={e => { if (e.key === "Enter") submitSymbol(); }} aria-label="USDT perpetual symbol" placeholder="BTCUSDT" style={{ flex: 1, minWidth: 0, padding: 11, borderRadius: 8, border: "1px solid #374151", background: "#030712", color: "#fff" }} />
         <button type="button" onClick={submitSymbol} style={{ padding: "0 16px", borderRadius: 8, border: 0, background: "#2563eb", color: "#fff", fontWeight: 700 }}>Load</button>
-      </div>
+      </div>}
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
         <span style={{ fontWeight: 700 }}>{symbol}</span>
         <span style={{ color: ready ? "#4ade80" : "#fbbf24", fontSize: 12, fontWeight: 700 }}>{ready ? "CONNECTED · SYNCED · FRESH" : data?.feed?.status === "NOT_STARTED" ? "STARTING FEED" : "WAITING FOR SYNCHRONIZATION"}</span>
