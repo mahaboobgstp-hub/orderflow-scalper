@@ -11,6 +11,7 @@ import asyncio
 import logging
 import math
 import time
+from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_DOWN
 from typing import Any
 
@@ -44,7 +45,8 @@ class IndependentFlowExecutionEngine:
         self.exit_count = 0
         self.user_stream: BinanceDemoUserDataMonitor | None = None
         self._positions_initialized = False
-        self._metrics_day = time.strftime('%Y-%m-%d', time.gmtime())
+        self.reconciliation_lock = asyncio.Lock()
+        self._metrics_day = time.strftime('%Y-%m-%d', time.localtime())
         self.positions_taken_today = 0
         self.positions_closed_today = 0
 
@@ -166,7 +168,7 @@ class IndependentFlowExecutionEngine:
         logger.warning("Flow private stream disconnected; REST reconciliation fallback remains active")
 
     def _roll_metrics_day(self):
-        today = time.strftime('%Y-%m-%d', time.gmtime())
+        today = time.strftime('%Y-%m-%d', time.gmtime(time.time() + 19800))
         if today != self._metrics_day:
             self._metrics_day = today
             self.positions_taken_today = 0
@@ -174,44 +176,45 @@ class IndependentFlowExecutionEngine:
 
     async def reconcile_exchange_positions(self):
         """Refresh watched open positions from Binance; count only confirmed flat transitions."""
-        self._roll_metrics_day()
-        rows = await self.client.get_position_risk()
-        exchange_positions = {}
-        for row in rows:
-            try:
-                amount = float(row.get("positionAmt", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            symbol = str(row.get("symbol", "")).upper()
-            if amount and symbol in self.watchlist:
-                exchange_positions[symbol] = row
+        async with self.reconciliation_lock:
+            self._roll_metrics_day()
+            rows = await self.client.get_position_risk()
+            exchange_positions = {}
+            for row in rows:
+                try:
+                    amount = float(row.get("positionAmt", 0) or 0)
+                except (TypeError, ValueError):
+                    continue
+                symbol = str(row.get("symbol", "")).upper()
+                if amount and symbol in self.watchlist:
+                    exchange_positions[symbol] = row
 
-        previous = set(self.open_positions)
-        current = set(exchange_positions)
-        if self._positions_initialized:
-            for symbol in previous - current:
-                self.positions_closed_today += 1
-                self.exit_states.pop(symbol, None)
-                if symbol in self.symbol_state:
-                    self.symbol_state[symbol].update({
-                        "exit_status": "POSITION_CLOSED_ON_EXCHANGE",
-                        "exit_verified": True,
-                        "reconciled_at_ms": int(time.time() * 1000),
-                    })
-                logger.info("FLOW_POSITION_RECONCILED_CLOSED symbol=%s source=BINANCE", symbol)
+            previous = set(self.open_positions)
+            current = set(exchange_positions)
+            if self._positions_initialized:
+                for symbol in previous - current:
+                    self.positions_closed_today += 1
+                    self.exit_states.pop(symbol, None)
+                    if symbol in self.symbol_state:
+                        self.symbol_state[symbol].update({
+                            "exit_status": "POSITION_CLOSED_ON_EXCHANGE",
+                            "exit_verified": True,
+                            "reconciled_at_ms": int(time.time() * 1000),
+                        })
+                    logger.info("FLOW_POSITION_RECONCILED_CLOSED symbol=%s source=BINANCE", symbol)
 
-        self.open_positions = {
-            symbol: {
-                "symbol": symbol,
-                "side": "BUY" if float(row.get("positionAmt", 0)) > 0 else "SELL",
-                "quantity": abs(float(row.get("positionAmt", 0))),
-                "entry_price": float(row.get("entryPrice", 0)),
-                "mark_price": float(row.get("markPrice", 0)),
+            self.open_positions = {
+                symbol: {
+                    "symbol": symbol,
+                    "side": "BUY" if float(row.get("positionAmt", 0)) > 0 else "SELL",
+                    "quantity": abs(float(row.get("positionAmt", 0))),
+                    "entry_price": float(row.get("entryPrice", 0)),
+                    "mark_price": float(row.get("markPrice", 0)),
+                }
+                for symbol, row in exchange_positions.items()
             }
-            for symbol, row in exchange_positions.items()
-        }
-        self._positions_initialized = True
-        return exchange_positions
+            self._positions_initialized = True
+            return exchange_positions
 
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
