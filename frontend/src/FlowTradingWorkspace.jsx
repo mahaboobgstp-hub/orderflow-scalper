@@ -21,6 +21,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [endDate,setEndDate] = useState(today);
   const [report,setReport] = useState(null);
   const [reportBusy,setReportBusy] = useState(false);
+  const [reportDownloadBusy,setReportDownloadBusy] = useState(false);
   const headers = useMemo(()=>({"Content-Type":"application/json","X-Control-Token":controlToken}),[controlToken]);
   const request = useCallback(async(path,options={})=>{
     if(!base) throw new Error("Backend API URL is not configured.");
@@ -42,6 +43,28 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     catch(e){setReport(null);setError(e.message);}
     finally{setReportBusy(false);}
   },[base,controlToken,startDate,endDate,request]);
+  const downloadExcel=useCallback(async()=>{
+    if(!base||!controlToken||!startDate||!endDate)return;
+    setReportDownloadBusy(true);setError("");
+    try{
+      const q=new URLSearchParams({start_date:startDate,end_date:endDate,output:"xlsx"});
+      const response=await fetch(base+"/api/independent-flow/report?"+q.toString(),{
+        method:"GET",headers:{"X-Control-Token":controlToken}
+      });
+      if(!response.ok){
+        const body=await response.json().catch(()=>({}));
+        throw new Error(body.detail||"Excel export failed ("+response.status+")");
+      }
+      const blob=await response.blob();
+      if(!blob.size)throw new Error("Binance returned an empty Excel report.");
+      const url=URL.createObjectURL(blob);
+      const link=document.createElement("a");
+      link.href=url;
+      link.download="binance_demo_trades_"+startDate+"_to_"+endDate+".xlsx";
+      document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
+    }catch(e){setError(e.message);}
+    finally{setReportDownloadBusy(false);}
+  },[base,controlToken,startDate,endDate]);
   useEffect(()=>{void refreshReport();},[refreshReport]);
   const setPreset=(days)=>{
     const end=today;const d=new Date(end+"T00:00:00+05:30");d.setDate(d.getDate()-(days-1));
@@ -124,6 +147,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <label style={muted}>From<input type="date" value={startDate} max={endDate} onChange={e=>setStartDate(e.target.value)} style={field}/></label>
         <label style={muted}>To<input type="date" value={endDate} min={startDate} max={today} onChange={e=>setEndDate(e.target.value)} style={field}/></label>
       </div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <button style={{...btn,background:"#166534",border:"1px solid #15803d",flex:1}} onClick={downloadExcel} disabled={reportDownloadBusy||!base||!controlToken||!startDate||!endDate||endDate<startDate}>
+          {reportDownloadBusy?"PREPARING EXCEL…":"DOWNLOAD BINANCE DEMO EXCEL"}
+        </button>
+        <button style={btn} onClick={refreshReport} disabled={reportBusy}>REFRESH</button>
+      </div>
+      <div style={muted}>Excel includes account-wide Binance Futures Demo fills (manual and Flow), orders, fees, funding and P&L for the selected India-time date range.</div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Identified opportunities</div><b style={{fontSize:22}}>{report?.identified??"--"}</b></div>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Engine entries filled</div><b style={{fontSize:22}}>{report?.taken??"--"}</b></div>

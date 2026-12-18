@@ -24,28 +24,76 @@ def _ms(value: str, *, end: bool = False) -> int:
 
 
 async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms: int) -> dict:
-    """Collect actual fills/orders/income for explicitly supplied symbols only."""
-    normalized = sorted({str(s).upper() for s in symbols if s and str(s).upper().endswith("USDT")})
-    if not normalized:
-        return {"trades": [], "orders": [], "income": [], "positions": [], "summary": {}}
-
+    """Collect actual fills/orders/income for watchlist and account-discovered symbols."""
     import asyncio
+
+
+    # Income history is account-wide. Binance removed cursor/page pagination
+    # from this endpoint; advance the inclusive time window instead.
+    income, income_start = [], int(start_ms)
+    seen_income = set()
+    while income_start <= int(end_ms):
+        params = {"startTime": income_start, "endTime": int(end_ms), "limit": 1000}
+        page = await client._signed_request("GET", "/fapi/v1/income", params)
+        if not isinstance(page, list):
+            raise RuntimeError("Unexpected Binance Demo income-history response.")
+        rows = [dict(x) for x in page if isinstance(x, dict)]
+        for row in rows:
+            identity = (str(row.get("incomeType", "")), str(row.get("tranId", "")),
+                        int(row.get("time", 0) or 0), str(row.get("symbol", "")))
+            if identity not in seen_income:
+                seen_income.add(identity)
+                income.append(row)
+        if len(page) < 1000:
+            break
+        last_time = max((int(row.get("time", 0) or 0) for row in rows), default=0)
+        if last_time < income_start or last_time >= int(end_ms):
+            break
+        # startTime is inclusive. Advancing by 1 ms avoids replaying the
+        # final timestamp and prevents unsupported fromId pagination.
+        income_start = last_time + 1
+
+    # Binance Futures userTrades requires a symbol. Commission/realized-P&L
+    # income rows are account-wide and reveal symbols traded manually or by
+    # Flow, including symbols no longer present in the current watchlist.
+    discovered = {
+        str(item.get("symbol", "")).upper()
+        for item in income
+        if str(item.get("symbol", "")).upper().endswith("USDT")
+    }
+    normalized = sorted(
+        {str(s).upper() for s in symbols if s and str(s).upper().endswith("USDT")}
+        | discovered
+    )
+    if not normalized:
+        return {"trades": [], "orders": [], "income": income, "positions": [], "summary": {}}
 
     # Binance signed history endpoints consume request weight. Query symbols
     # sequentially rather than launching a burst of concurrent requests.
     results = []
     for symbol in normalized:
-        fills, cursor = [], None
-        while True:
+        # Binance forbids combining fromId with startTime/endTime. Apply
+        # the time window on page one, then continue by trade ID and stop at
+        # the requested end boundary.
+        fills = []
+        page = await client.get_user_trades(
+            symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms,
+            limit=1000,
+        )
+        fills.extend(row for row in page if start_ms <= int(row.get("time", 0)) <= end_ms)
+        cursor = int(page[-1]["id"]) + 1 if len(page) == 1000 else None
+        while cursor is not None:
+            await asyncio.sleep(0.15)
             page = await client.get_user_trades(
-                symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms,
-                limit=1000, from_id=cursor,
+                symbol=symbol, limit=1000, from_id=cursor,
             )
-            fills.extend(page)
-            if len(page) < 1000:
+            if not page:
+                break
+            in_window = [row for row in page if start_ms <= int(row.get("time", 0)) <= end_ms]
+            fills.extend(in_window)
+            if any(int(row.get("time", 0)) > end_ms for row in page) or len(page) < 1000:
                 break
             cursor = int(page[-1]["id"]) + 1
-            await asyncio.sleep(0.15)
 
         # One bounded order-history request per symbol. The executions endpoint
         # remains the authoritative fill ledger; avoiding aggressive order-history
@@ -66,19 +114,6 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
             row["symbol"] = symbol
             orders.append(row)
 
-    # Income history is account-wide; paginate using Binance transaction IDs.
-    income, cursor = [], None
-    while True:
-        params = {"startTime": int(start_ms), "endTime": int(end_ms), "limit": 1000}
-        if cursor is not None:
-            params["fromId"] = cursor
-        page = await client._signed_request("GET", "/fapi/v1/income", params)
-        if not isinstance(page, list):
-            raise RuntimeError("Unexpected Binance Demo income-history response.")
-        income.extend(dict(x) for x in page if isinstance(x, dict))
-        if len(page) < 1000:
-            break
-        cursor = int(page[-1]["tranId"]) + 1
 
     order_source = {}
     for order in orders:
@@ -167,6 +202,8 @@ def build_trade_workbook(report: dict, start_label: str, end_label: str) -> byte
     summary.append(["To (IST)", end_label])
     summary.append(["Metric", "Value"])
     for key, value in report["summary"].items():
+        if isinstance(value, (list, tuple, set)):
+            value = ", ".join(str(item) for item in value)
         summary.append([key.replace("_", " ").title(), value])
     summary.append(["Note", "Executions are individual fills, not necessarily one row per completed position. Net P&L uses realized P&L less commissions plus signed funding."])
     for sheet in wb.worksheets:
