@@ -1041,7 +1041,7 @@ async def order_flow_monitor_snapshot(environment: str, symbol: str):
         logger.warning("Order-flow monitor snapshot unavailable: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Order-flow market data is temporarily unavailable.")
 
-@app.get("/api/order-flow/{environment}/status")
+@app.get("/api/order-flow/status/{environment}")
 async def order_flow_monitor_status(environment: str):
     try:
         return await order_flow_monitor.status(environment)
