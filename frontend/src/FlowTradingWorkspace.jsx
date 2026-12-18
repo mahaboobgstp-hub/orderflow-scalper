@@ -94,7 +94,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       </div>
       {error&&<div style={{color:"#fca5a5",fontSize:13}}>{error}</div>}
       {status?.last_error&&<div style={{color:"#fbbf24",fontSize:12}}>Engine issue: {status.last_error}</div>}
-      <div style={muted}>V1 has no automatic take-profit, stop-loss or position closing. Close Demo positions manually in Binance. One open position per pair; other pairs may trade simultaneously.</div>
+      <div style={muted}>Momentum exits are automatic: adaptive target extension, reversal exit and trailing-profit exit. A verified exchange-side emergency stop protects each position. One open position per pair; other pairs may trade simultaneously.</div>
     </section>
     <section style={{...card,display:"grid",gap:9}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
