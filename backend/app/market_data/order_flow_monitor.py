@@ -142,7 +142,7 @@ class OrderFlowMonitor:
             gross = buys + sells
             delta_share = abs(delta) / gross if gross else 0
             if move_pct <= 0.02 and delta_share >= 0.25:
-                absorption = "POSSIBLE_SELL_ABSORPTION" if delta < 0 else "POSSIBLE_BUY_ABSORPTION"
+                absorption = "POSSIBLE_BUY_ABSORPTION" if delta < 0 else "POSSIBLE_SELL_ABSORPTION"
             else:
                 absorption = "NO_CLEAR_ABSORPTION"
         return {
