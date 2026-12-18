@@ -126,6 +126,43 @@ class OrderFlowMonitor:
         best_bid = float(bids[0][0]) if bids else None
         best_ask = float(asks[0][0]) if asks else None
         mid = (best_bid + best_ask) / 2 if best_bid and best_ask else None
+        # Compare visible depth levels with the previous snapshot. A level
+        # disappearing from the visible book is only a book change; it is not
+        # evidence that the resting order was executed.
+        previous = self._previous_books.get(env, {})
+        current = {}
+        for side, levels in (("BID", bids), ("ASK", asks)):
+            for level_price, level_qty in levels:
+                level_price = float(level_price)
+                level_qty = float(level_qty)
+                current[f"{side}:{level_price}"] = {
+                    "side": side,
+                    "price": level_price,
+                    "quantity": level_qty,
+                    "notional_usdt": level_price * level_qty,
+                }
+        wall_changes = []
+        for side in ("BID", "ASK"):
+            candidates = [v for v in current.values() if v["side"] == side]
+            candidates.sort(key=lambda item: item["notional_usdt"], reverse=True)
+            for level in candidates[:5]:
+                key = f"{side}:{level['price']}"
+                prior = previous.get(key)
+                if prior is None:
+                    change = "NEW"
+                    delta_quantity = None
+                else:
+                    delta_quantity = level["quantity"] - prior["quantity"]
+                    if abs(delta_quantity) < 1e-12:
+                        change = "UNCHANGED"
+                    elif delta_quantity > 0:
+                        change = "INCREASED"
+                    else:
+                        change = "DECREASED"
+                wall_changes.append({**level, "change": change,
+                                     "delta_quantity": delta_quantity})
+        self._previous_books[env] = current
+
         tape = list(self._trades.get(env, []))
         now_ms = int(time.time() * 1000)
         recent = [t for t in tape if now_ms - t["timestamp_ms"] <= 15000]
