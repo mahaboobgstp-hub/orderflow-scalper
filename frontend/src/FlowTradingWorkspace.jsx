@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
+import { Directory, Filesystem } from "@capacitor/filesystem";
+import { Share } from "@capacitor/share";
 import OrderFlowMonitor from "./OrderFlowMonitor.jsx";
 
 const card = { background:"#111827", border:"1px solid #263244", borderRadius:12, padding:12, minWidth:0 };
@@ -22,6 +25,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [report,setReport] = useState(null);
   const [reportBusy,setReportBusy] = useState(false);
   const [reportDownloadBusy,setReportDownloadBusy] = useState(false);
+  const [reportDownloadMessage,setReportDownloadMessage] = useState("");
   const reportRequestInFlight = useRef(false);
   const headers = useMemo(()=>({"Content-Type":"application/json","X-Control-Token":controlToken}),[controlToken]);
   const request = useCallback(async(path,options={})=>{
@@ -47,7 +51,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   },[base,controlToken,startDate,endDate,request]);
   const downloadExcel=useCallback(async()=>{
     if(!base||!controlToken||!startDate||!endDate)return;
-    setReportDownloadBusy(true);setError("");
+    setReportDownloadBusy(true);setError("");setReportDownloadMessage("");
     try{
       const q=new URLSearchParams({start_date:startDate,end_date:endDate,output:"xlsx"});
       const response=await fetch(base+"/api/independent-flow/report?"+q.toString(),{
@@ -59,12 +63,31 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       }
       const blob=await response.blob();
       if(!blob.size)throw new Error("Binance returned an empty Excel report.");
+      const filename="binance_demo_trades_"+startDate+"_to_"+endDate+".xlsx";
+      if(Capacitor.isNativePlatform()){
+        const base64=await new Promise((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>{const value=String(reader.result||"");const comma=value.indexOf(",");resolve(comma>=0?value.slice(comma+1):"");};
+          reader.onerror=()=>reject(new Error("Could not prepare the Excel file for Android storage."));
+          reader.readAsDataURL(blob);
+        });
+        if(!base64)throw new Error("The Excel report could not be encoded for Android storage.");
+        const saved=await Filesystem.writeFile({path:filename,data:base64,directory:Directory.Documents,recursive:true});
+        setReportDownloadMessage("Excel saved to Documents: "+filename);
+        try{
+          await Share.share({title:"Binance Demo Excel report",text:"Binance Futures Demo trade report",url:saved.uri,dialogTitle:"Save or share Excel report"});
+        }catch(shareError){
+          setReportDownloadMessage("Excel saved to Documents: "+filename+". The share sheet was unavailable.");
+        }
+        return;
+      }
       const url=URL.createObjectURL(blob);
       const link=document.createElement("a");
-      link.href=url;
-      link.download="binance_demo_trades_"+startDate+"_to_"+endDate+".xlsx";
-      document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
-    }catch(e){setError(e.message);}
+      link.href=url;link.download=filename;link.style.display="none";
+      document.body.appendChild(link);link.click();link.remove();
+      window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+      setReportDownloadMessage("Excel download started: "+filename);
+    }catch(e){setError(e.message||"Excel export failed.");}
     finally{setReportDownloadBusy(false);}
   },[base,controlToken,startDate,endDate]);
   useEffect(()=>{
@@ -159,6 +182,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         </button>
         <button style={btn} onClick={refreshReport} disabled={reportBusy}>REFRESH</button>
       </div>
+      {reportDownloadMessage&&<div style={{color:"#86efac",fontSize:13}}>{reportDownloadMessage}</div>}
       <div style={muted}>Excel includes account-wide Binance Futures Demo fills (manual and Flow), orders, fees, funding and P&L for the selected India-time date range.</div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Identified opportunities</div><b style={{fontSize:22}}>{report?.identified??"--"}</b></div>
