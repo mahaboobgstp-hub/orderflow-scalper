@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OrderFlowMonitor from "./OrderFlowMonitor.jsx";
 
 const card = { background:"#111827", border:"1px solid #263244", borderRadius:12, padding:12, minWidth:0 };
@@ -22,6 +22,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [report,setReport] = useState(null);
   const [reportBusy,setReportBusy] = useState(false);
   const [reportDownloadBusy,setReportDownloadBusy] = useState(false);
+  const reportRequestInFlight = useRef(false);
   const headers = useMemo(()=>({"Content-Type":"application/json","X-Control-Token":controlToken}),[controlToken]);
   const request = useCallback(async(path,options={})=>{
     if(!base) throw new Error("Backend API URL is not configured.");
@@ -37,11 +38,12 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   },[base,controlToken,request]);
   useEffect(()=>{void refresh();const t=setInterval(refresh,status?.running?1000:5000);return()=>clearInterval(t);},[refresh,status?.running]);
   const refreshReport=useCallback(async()=>{
-    if(!base||!controlToken||!startDate||!endDate)return;
+    if(!base||!controlToken||!startDate||!endDate||reportRequestInFlight.current)return;
+    reportRequestInFlight.current=true;
     setReportBusy(true);
     try{const q=new URLSearchParams({start_date:startDate,end_date:endDate});const data=await request("/api/independent-flow/metrics?"+q.toString());setReport(data);setError("");}
-    catch(e){setReport(null);setError(e.message);}
-    finally{setReportBusy(false);}
+    catch(e){setError(e.message);}
+    finally{reportRequestInFlight.current=false;setReportBusy(false);}
   },[base,controlToken,startDate,endDate,request]);
   const downloadExcel=useCallback(async()=>{
     if(!base||!controlToken||!startDate||!endDate)return;
@@ -65,7 +67,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     }catch(e){setError(e.message);}
     finally{setReportDownloadBusy(false);}
   },[base,controlToken,startDate,endDate]);
-  useEffect(()=>{void refreshReport();},[refreshReport]);
+  useEffect(()=>{
+    void refreshReport();
+    const timer=setInterval(()=>{void refreshReport();},status?.running?5000:15000);
+    return ()=>clearInterval(timer);
+  },[refreshReport,status?.running]);
   const setPreset=(days)=>{
     const end=today;const d=new Date(end+"T00:00:00+05:30");d.setDate(d.getDate()-(days-1));
     setStartDate(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(d));setEndDate(end);
