@@ -72,17 +72,28 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
     # sequentially rather than launching a burst of concurrent requests.
     results = []
     for symbol in normalized:
-        fills, cursor = [], None
-        while True:
+        # Binance forbids combining fromId with startTime/endTime. Apply
+        # the time window on page one, then continue by trade ID and stop at
+        # the requested end boundary.
+        fills = []
+        page = await client.get_user_trades(
+            symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms,
+            limit=1000,
+        )
+        fills.extend(row for row in page if start_ms <= int(row.get("time", 0)) <= end_ms)
+        cursor = int(page[-1]["id"]) + 1 if len(page) == 1000 else None
+        while cursor is not None:
+            await asyncio.sleep(0.15)
             page = await client.get_user_trades(
-                symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms,
-                limit=1000, from_id=cursor,
+                symbol=symbol, limit=1000, from_id=cursor,
             )
-            fills.extend(page)
-            if len(page) < 1000:
+            if not page:
+                break
+            in_window = [row for row in page if start_ms <= int(row.get("time", 0)) <= end_ms]
+            fills.extend(in_window)
+            if any(int(row.get("time", 0)) > end_ms for row in page) or len(page) < 1000:
                 break
             cursor = int(page[-1]["id"]) + 1
-            await asyncio.sleep(0.15)
 
         # One bounded order-history request per symbol. The executions endpoint
         # remains the authoritative fill ledger; avoiding aggressive order-history
