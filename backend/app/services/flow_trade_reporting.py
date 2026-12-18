@@ -30,7 +30,11 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
         return {"trades": [], "orders": [], "income": [], "positions": [], "summary": {}}
 
     import asyncio
-    async def one_symbol(symbol):
+
+    # Binance signed history endpoints consume request weight. Query symbols
+    # sequentially rather than launching a burst of concurrent requests.
+    results = []
+    for symbol in normalized:
         fills, cursor = [], None
         while True:
             page = await client.get_user_trades(
@@ -41,21 +45,16 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
             if len(page) < 1000:
                 break
             cursor = int(page[-1]["id"]) + 1
-        history, cursor_time = [], int(start_ms)
-        while cursor_time <= int(end_ms):
-            page = await client.get_all_orders(
-                symbol=symbol, start_time_ms=cursor_time, end_time_ms=end_ms, limit=1000,
-            )
-            history.extend(page)
-            if len(page) < 1000:
-                break
-            next_time = max(int(x.get("updateTime") or x.get("time") or cursor_time) for x in page) + 1
-            if next_time <= cursor_time:
-                break
-            cursor_time = next_time
-        return symbol, fills, history
+            await asyncio.sleep(0.15)
 
-    results = await asyncio.gather(*(one_symbol(s) for s in normalized))
+        # One bounded order-history request per symbol. The executions endpoint
+        # remains the authoritative fill ledger; avoiding aggressive order-history
+        # pagination prevents a report from exhausting the account request budget.
+        history = await client.get_all_orders(
+            symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000,
+        )
+        results.append((symbol, fills, history))
+        await asyncio.sleep(0.15)
     trades, orders = [], []
     for symbol, fills, history in results:
         for row in fills:
