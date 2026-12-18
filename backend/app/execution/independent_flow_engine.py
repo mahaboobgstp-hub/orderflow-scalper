@@ -138,7 +138,7 @@ class IndependentFlowExecutionEngine:
             try:
                 # One account-position read reconciles all symbols, including manual
                 # closes made directly on Binance Demo.
-                await self.reconcile_exchange_positions()
+                exchange_positions = await self.reconcile_exchange_positions()
                 for symbol in list(self.watchlist):
                     if not self.running:
                         break
@@ -211,7 +211,7 @@ class IndependentFlowExecutionEngine:
             for symbol, row in exchange_positions.items()
         }
         self._positions_initialized = True
-        return self.open_positions
+        return exchange_positions
 
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
@@ -464,8 +464,12 @@ class IndependentFlowExecutionEngine:
         if remaining_amount:
             raise BinanceDemoError(f"Exit was submitted but position remains open with quantity {abs(remaining_amount)}.")
         self.exit_states.pop(symbol, None)
+        was_open = symbol in self.open_positions
         self.open_positions.pop(symbol, None)
         self.exit_count += 1
+        if was_open:
+            self._roll_metrics_day()
+            self.positions_closed_today += 1
         ui_state.update({
             "exit_status": "CLOSED", "exit_reason": reason, "exit_verified": True,
             "exit_order_id": response.get("orderId"), "exit_price": response.get("avgPrice") or price,
