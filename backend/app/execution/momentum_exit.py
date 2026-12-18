@@ -78,7 +78,7 @@ def update_exit_decision(state: MomentumExitState, *, price: float,
     if aligned:
         # Momentum strength extends the virtual target outward; no fixed
         # take-profit percentage is supplied by the operator.
-        candidate = state.entry_price * (1 + target_distance_pct / 100 if is_long else 1 - target_distance_pct / 100)
+        candidate = (state.peak_price * (1 + target_distance_pct / 100) if is_long else state.trough_price * (1 - target_distance_pct / 100))
         if state.target_price is None:
             state.target_price = candidate
         elif is_long:
