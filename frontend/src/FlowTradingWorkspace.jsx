@@ -107,6 +107,16 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Top 10 imbalance</div><b>{selectedState?.top10_imbalance_pct==null?"--":Number(selectedState.top10_imbalance_pct).toFixed(2)+"%"}</b></div>
       </div>
       <div style={muted}>{selectedState?.reason||"Waiting for synchronized market data."}</div>
+      {#if selectedState?.exit_status}
+      <div style={{...muted,display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,marginTop:4}}>
+        <span>Exit manager: <b style={{color:"#4ade80"}}>{selectedState.exit_status}</b></span>
+        <span>Momentum: <b>{selectedState.momentum_strength==null?"--":(Number(selectedState.momentum_strength)*100).toFixed(0)+"%"}</b></span>
+        <span>Dynamic target: <b>{selectedState.dynamic_target_price==null?"Extending / calculating":Number(selectedState.dynamic_target_price).toPrecision(7)}</b></span>
+        <span>Trailing: <b>{selectedState.trailing_armed?"ARMED":"WAITING"}</b></span>
+        <span>Exchange stop: <b style={{color:selectedState.protective_stop_verified?"#4ade80":"#fbbf24"}}>{selectedState.protective_stop_verified?"VERIFIED":"VERIFYING"}</b></span>
+        <span>Stop trigger: <b>{selectedState.protective_stop_price==null?"--":Number(selectedState.protective_stop_price).toPrecision(7)}</b></span>
+      </div>
+      {/if}
     </section>
     <section style={{...card,display:"grid",gap:8}}>
       <b>All watched pairs</b>
