@@ -45,7 +45,11 @@ class IndependentFlowExecutionEngine:
         result = []
         for raw in symbols:
             symbol = str(raw or "").strip().upper()
-            if symbol and symbol.isalnum() and symbol.endswith("USDT") and len(symbol) <= 24 and symbol not in result:
+            if not symbol:
+                continue
+            if not symbol.isalnum() or not symbol.endswith("USDT") or len(symbol) > 24:
+                raise ValueError(f"Invalid Binance USD-M USDT perpetual symbol: {symbol}")
+            if symbol not in result:
                 result.append(symbol)
         if len(result) > 10:
             raise ValueError("The Flow watchlist supports up to 10 currency pairs.")
