@@ -54,6 +54,8 @@ class IndependentFlowExecutionEngine:
     async def configure_watchlist(self, symbols: list[str]) -> dict[str, Any]:
         normalized = self.normalize_symbols(symbols)
         async with self.lock:
+            if self.running and normalized != self.watchlist:
+                raise ValueError("Stop the Flow engine before changing its watchlist.")
             removed = set(self.watchlist) - set(normalized)
             added = set(normalized) - set(self.watchlist)
             for symbol in removed:
@@ -198,9 +200,12 @@ class IndependentFlowExecutionEngine:
             return
         # A short per-symbol duplicate window protects against a repeated market
         # signal being submitted twice while Binance's position endpoint catches up.
-        if int(time.time() * 1000) - self.last_execution_ms.get(symbol, 0) < 3000:
+        if int(time.time() * 1000) - self.last_execution_ms.get(symbol, 0) < 15000:
             return
         self._inflight_symbols.add(symbol)
+        # Mark the attempt before the network call. If the response times out
+        # after Binance accepted the order, do not immediately submit a duplicate.
+        self.last_execution_ms[symbol] = int(time.time() * 1000)
         try:
             await self._submit_entry(symbol, side, data)
         except Exception as exc:
