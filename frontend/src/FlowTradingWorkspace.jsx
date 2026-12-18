@@ -170,6 +170,17 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       </div>
       <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Metrics loaded from persisted Flow events.":"Metrics unavailable; values are not being replaced with zero."}</div>
       <div style={muted}>Each identified pair-and-direction opportunity is tracked by one-minute bucket and receives a terminal outcome: filled, skipped (with reason), or rejected (with reason). Active now counts Flow-owned open positions; manual Binance positions are excluded. A small number may remain pending while an order is being confirmed.</div>
+      {Array.isArray(report?.outcomes)&&report.outcomes.length>0&&<div style={{display:"grid",gap:6}}>
+        <b style={{fontSize:13}}>Recent skipped / rejected opportunities</b>
+        {report.outcomes.slice(0,10).map(item=><div key={item.event_id} style={{background:"#0b1220",padding:9,borderRadius:8,display:"grid",gap:3}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
+            <b style={{fontSize:13}}>{item.symbol} · {item.side}</b>
+            <b style={{fontSize:12,color:item.event_type==="REJECTED"?"#fca5a5":"#fbbf24"}}>{item.event_type}</b>
+          </div>
+          <span style={{...muted,color:"#d1d5db"}}>{item.metadata?.outcome_reason||"Reason not recorded"}</span>
+          <span style={muted}>{item.occurred_at?new Date(item.occurred_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"}):""}</span>
+        </div>)}
+      </div>}
       {error&&<div style={{color:"#fca5a5",fontSize:13}}>{error}</div>}
     </section>
     <section style={{...card,display:"grid",gap:9}}>
