@@ -1,10 +1,9 @@
-"""Independent multi-pair order-flow Demo execution engine (V1).
+"""Independent multi-pair order-flow Demo execution engine with momentum exits.
 
-This runtime is deliberately separate from the nine-layer decision engine and
-existing autonomous execution lifecycle. V1 has no TP/SL or automated exits.
-It uses isolated read-only order-flow monitors and direct Binance Futures Demo
-market entries. A symbol is eligible only while Binance reports no open
-position for that symbol (One-way mode).
+This runtime is separate from the nine-layer decision engine and existing
+execution lifecycle. It uses isolated order-flow monitors, Demo market entries,
+software momentum/trailing exits, and a verified exchange-side emergency stop.
+A symbol is eligible only while Binance reports no open position for it.
 """
 from __future__ import annotations
 
@@ -17,6 +16,7 @@ from typing import Any
 
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.market_data.order_flow_monitor import OrderFlowMonitor
+from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, update_exit_decision
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,8 @@ class IndependentFlowExecutionEngine:
         self.last_cycle_ms: int | None = None
         self.execution_count = 0
         self._inflight_symbols: set[str] = set()
+        self.exit_states: dict[str, MomentumExitState] = {}
+        self.exit_count = 0
 
     @staticmethod
     def normalize_symbols(symbols: list[str]) -> list[str]:
@@ -131,16 +133,22 @@ class IndependentFlowExecutionEngine:
                         continue
                     if amount:
                         exchange_positions[str(row.get("symbol", "")).upper()] = row
+                closed_by_external = set(self.exit_states) - set(exchange_positions)
+                for closed_symbol in closed_by_external:
+                    self.exit_states.pop(closed_symbol, None)
+                    if closed_symbol in self.symbol_state:
+                        self.symbol_state[closed_symbol].update({"exit_status": "POSITION_CLOSED_ON_EXCHANGE", "exit_verified": True})
                 self.open_positions = {
                     symbol: {"symbol": symbol, "side": "BUY" if float(row.get("positionAmt", 0)) > 0 else "SELL",
                              "quantity": abs(float(row.get("positionAmt", 0))),
-                             "entry_price": float(row.get("entryPrice", 0))}
+                             "entry_price": float(row.get("entryPrice", 0)),
+                             "mark_price": float(row.get("markPrice", 0))}
                     for symbol, row in exchange_positions.items() if symbol in self.watchlist
                 }
                 for symbol in list(self.watchlist):
                     if not self.running:
                         break
-                    await self._evaluate_symbol(symbol, symbol in exchange_positions)
+                    await self._evaluate_symbol(symbol, exchange_positions.get(symbol))
                 self.last_error = None
                 self.last_cycle_ms = int(time.time() * 1000)
             except asyncio.CancelledError:
@@ -151,7 +159,7 @@ class IndependentFlowExecutionEngine:
             elapsed = time.perf_counter() - started
             await asyncio.sleep(max(0.15, 0.5 - elapsed))
 
-    async def _evaluate_symbol(self, symbol: str, has_position: bool):
+    async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
         if not monitor:
             return
@@ -193,11 +201,13 @@ class IndependentFlowExecutionEngine:
             "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
             "last_update_ms": data.get("captured_at_ms"),
         })
-        if not side:
+        if position_row is not None:
+            await self._manage_open_position(symbol, position_row, data, state)
+            if side:
+                state.update({"signal": side, "execution": "POSITION_ALREADY_OPEN",
+                              "reason": "Signal detected, but this pair already has an open position."})
             return
-        if has_position:
-            state.update({"signal": side, "execution": "POSITION_ALREADY_OPEN",
-                          "reason": "Signal detected, but this pair already has an open position."})
+        if not side:
             return
         if symbol in self._inflight_symbols:
             state.update({"execution": "ORDER_SUBMISSION_IN_PROGRESS"})
@@ -263,6 +273,150 @@ class IndependentFlowExecutionEngine:
         })
         logger.info("INDEPENDENT_FLOW_DEMO_ORDER_FILLED symbol=%s side=%s qty=%s notional=%s", symbol, side, quantity, rounded_notional)
 
+    async def _manage_open_position(self, symbol: str, position_row: dict, data: dict, ui_state: dict):
+        """Manage an open Demo position independently from entry-signal evaluation."""
+        try:
+            amount = float(position_row.get("positionAmt", 0))
+            entry = float(position_row.get("entryPrice", 0))
+            quantity = abs(amount)
+            side = "BUY" if amount > 0 else "SELL"
+            if not amount or entry <= 0 or quantity <= 0:
+                return
+            exit_state = self.exit_states.get(symbol)
+            if exit_state is None or exit_state.side != side or not math.isclose(exit_state.entry_price, entry, rel_tol=1e-6):
+                exit_state = MomentumExitState(
+                    symbol=symbol, side=side, entry_price=entry, quantity=quantity,
+                    peak_price=entry, trough_price=entry, created_at_ms=int(time.time()*1000),
+                )
+                self.exit_states[symbol] = exit_state
+                exit_state.samples.append((int(data.get("captured_at_ms") or time.time()*1000), float(data.get("price") or data.get("mid_price") or entry)))
+            else:
+                exit_state.quantity = quantity
+            if not exit_state.protective_order_id:
+                try:
+                    await self._ensure_exchange_protection(exit_state)
+                except Exception as protection_error:
+                    ui_state.update({
+                        "exit_status": "PROTECTION_FAILED_CLOSING",
+                        "exit_error": str(protection_error)[:180],
+                    })
+                    logger.exception("Exchange-side fallback protection failed; attempting immediate reduce-only close symbol=%s", symbol)
+                    await self._close_managed_position(
+                        exit_state, "PROTECTIVE_ORDER_FAILED_FAILSAFE_CLOSE",
+                        float(data.get("price") or data.get("mid_price") or entry), ui_state,
+                    )
+                    return
+            price = float(data.get("price") or data.get("mid_price") or position_row.get("markPrice") or 0)
+            flow = data.get("trade_flow_15s", {})
+            depth = data.get("depth", {}).get("10", {})
+            decision = update_exit_decision(
+                exit_state, price=price,
+                aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
+                aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
+                top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
+                captured_at_ms=int(data.get("captured_at_ms") or time.time()*1000),
+            )
+            ui_state.update({
+                "exit_status": "MONITORING", "exit_reason": decision["reason"],
+                "momentum_strength": decision["momentum_strength"],
+                "dynamic_target_price": decision["target_price"],
+                "trailing_armed": decision["trailing_armed"],
+                "favorable_move_pct": decision["favorable_move_pct"],
+                "protective_stop_price": exit_state.protective_trigger,
+                "protective_stop_verified": bool(exit_state.protective_order_id),
+            })
+            if decision["exit"]:
+                await self._close_managed_position(exit_state, decision["reason"], price, ui_state)
+        except Exception as exc:
+            ui_state.update({"exit_status": "ERROR", "exit_error": str(exc)[:180]})
+            logger.exception("Independent Flow exit management failed symbol=%s", symbol)
+
+    async def _ensure_exchange_protection(self, exit_state: MomentumExitState):
+        """Install and verify an exchange-hosted catastrophe stop before monitoring exits."""
+        symbol, side, entry = exit_state.symbol, exit_state.side, exit_state.entry_price
+        open_algos = await self.client.get_open_algo_orders(symbol=symbol)
+        close_side = "SELL" if side == "BUY" else "BUY"
+        for row in open_algos:
+            if (str(row.get("type", "")).upper() == "STOP_MARKET"
+                and str(row.get("side", "")).upper() == close_side
+                and str(row.get("closePosition", "")).lower() == "true"):
+                trigger = float(row.get("stopPrice") or row.get("triggerPrice") or 0)
+                if trigger > 0:
+                    verified = await self.client.verify_protective_algo_order(
+                        symbol=symbol, algo_id=row.get("orderId"),
+                        client_algo_id=row.get("clientOrderId"),
+                        expected_side=close_side, expected_type="STOP_MARKET",
+                        expected_trigger=trigger,
+                    )
+                    exit_state.protective_order_id = str(verified.get("orderId"))
+                    exit_state.protective_trigger = trigger
+                    return
+        filters = await self.order_service.get_symbol_filters(symbol)
+        prices = [float(item[1]) for item in exit_state.samples]
+        trigger = calculate_emergency_stop(
+            side=side, entry_price=entry, recent_prices=prices,
+            price_tick=float(filters.get("price_tick", 0)),
+        )
+        client_id = f"flowx{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        order = await self.client.place_stop_loss(
+            symbol=symbol, side=close_side,
+            position_side="LONG" if side == "BUY" else "SHORT",
+            entry_price=entry, stop_price=trigger, client_order_id=client_id,
+        )
+        exit_state.protective_order_id = str(order.get("orderId"))
+        verified = await self.client.verify_protective_algo_order(
+            symbol=symbol, algo_id=order.get("orderId"),
+            client_algo_id=order.get("clientOrderId") or client_id,
+            expected_side=close_side, expected_type="STOP_MARKET",
+            expected_trigger=trigger,
+        )
+        exit_state.protective_order_id = str(verified.get("orderId"))
+        exit_state.protective_trigger = trigger
+        logger.info("FLOW_EXIT_PROTECTION_VERIFIED symbol=%s trigger=%s algo_id=%s", symbol, trigger, exit_state.protective_order_id)
+
+    async def _close_managed_position(self, exit_state: MomentumExitState, reason: str, price: float, ui_state: dict):
+        """Close only the currently open quantity using reduceOnly, then verify flat."""
+        symbol, side = exit_state.symbol, exit_state.side
+        close_side = "SELL" if side == "BUY" else "BUY"
+        if exit_state.protective_order_id:
+            try:
+                await self.client.cancel_algo_order(symbol=symbol, algo_id=exit_state.protective_order_id)
+            except Exception:
+                # A reduce-only close remains non-reversing if the stop races
+                # the software close; verify position state immediately after.
+                logger.exception("Could not cancel fallback stop before software exit symbol=%s", symbol)
+        positions = await self.client.get_position_risk(symbol=symbol)
+        current = next((row for row in positions if str(row.get("symbol", "")).upper() == symbol), None)
+        amount = float((current or {}).get("positionAmt", 0) or 0)
+        if not amount:
+            self.exit_states.pop(symbol, None)
+            ui_state.update({"exit_status": "CLOSED", "exit_reason": reason, "exit_verified": True})
+            return
+        if (amount > 0) != (side == "BUY"):
+            raise BinanceDemoError("Position direction changed before exit; refusing an unsafe close.")
+        quantity = abs(amount)
+        client_id = f"flowc{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        response = await self.client.close_position_market_order(
+            symbol=symbol, position_side="LONG" if side == "BUY" else "SHORT",
+            side=close_side, quantity=quantity, client_order_id=client_id,
+        )
+        if str(response.get("status", "")).upper() not in {"FILLED", "PARTIALLY_FILLED"}:
+            raise BinanceDemoError(f"Exit market order was not confirmed filled: {response.get('status')}")
+        after = await self.client.get_position_risk(symbol=symbol)
+        remaining = next((row for row in after if str(row.get("symbol", "")).upper() == symbol), None)
+        remaining_amount = float((remaining or {}).get("positionAmt", 0) or 0)
+        if remaining_amount:
+            raise BinanceDemoError(f"Exit was submitted but position remains open with quantity {abs(remaining_amount)}.")
+        self.exit_states.pop(symbol, None)
+        self.open_positions.pop(symbol, None)
+        self.exit_count += 1
+        ui_state.update({
+            "exit_status": "CLOSED", "exit_reason": reason, "exit_verified": True,
+            "exit_order_id": response.get("orderId"), "exit_price": response.get("avgPrice") or price,
+            "exit_at_ms": int(time.time()*1000),
+        })
+        logger.info("FLOW_EXIT_FILLED symbol=%s side=%s reason=%s order_id=%s", symbol, side, reason, response.get("orderId"))
+
     def status(self) -> dict[str, Any]:
         return {
             "running": self.running, "environment": "BINANCE_FUTURES_DEMO",
@@ -271,9 +425,9 @@ class IndependentFlowExecutionEngine:
             "notional_per_trade_usdt": self.margin_usdt * self.leverage,
             "symbols": [dict(self.symbol_state.get(s, {"symbol": s})) for s in self.watchlist],
             "open_positions": [dict(v) for v in self.open_positions.values()],
-            "execution_count": self.execution_count, "last_cycle_ms": self.last_cycle_ms,
-            "last_error": self.last_error, "take_profit_enabled": False,
-            "stop_loss_enabled": False, "existing_nine_layer_engine_connected": False,
+            "execution_count": self.execution_count, "exit_count": self.exit_count, "last_cycle_ms": self.last_cycle_ms,
+            "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True, "exchange_protective_exit_enabled": True,
+            "stop_loss_enabled": True, "existing_nine_layer_engine_connected": False,
         }
 
     async def close(self):

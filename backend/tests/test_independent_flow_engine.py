@@ -35,6 +35,6 @@ def test_initial_status_is_stopped_and_demo_only():
     assert status["running"] is False
     assert status["environment"] == "BINANCE_FUTURES_DEMO"
     assert status["position_mode"] == "ONE_WAY"
-    assert status["take_profit_enabled"] is False
-    assert status["stop_loss_enabled"] is False
+    assert status["take_profit_enabled"] is True
+    assert status["stop_loss_enabled"] is True
     assert status["existing_nine_layer_engine_connected"] is False
