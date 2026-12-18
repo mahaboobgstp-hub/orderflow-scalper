@@ -27,7 +27,8 @@ class OrderFlowMonitor:
         self._streams: dict[str, BinanceOrderBookStream] = {}
         self._trades: dict[str, deque] = {}
         self._lock = asyncio.Lock()
-        self._symbols: dict[str, str] = {}\n        self._previous_books: dict[str, dict[str, float]] = {}
+        self._symbols: dict[str, str] = {}
+        self._previous_books: dict[str, dict[str, float]] = {}
 
     async def select(self, environment: str, symbol: str) -> dict[str, Any]:
         env = str(environment).lower()
@@ -157,7 +158,8 @@ class OrderFlowMonitor:
                                "aggressive_buy_usdt": buy_quote, "aggressive_sell_usdt": sell_quote,
                                "delta": delta, "delta_usdt": buy_quote - sell_quote,
                                "trade_count": len(recent)},
-            "cvd_quantity": cvd, "absorption_watch": absorption,\n            "liquidity_wall_changes": wall_changes,
+            "cvd_quantity": cvd, "absorption_watch": absorption,
+            "liquidity_wall_changes": wall_changes,
             "recent_trades": list(reversed(tape))[:40],
             "captured_at_ms": now_ms,
             "notes": ["Order-book quantities are displayed resting liquidity, not executed volume.",
@@ -170,4 +172,5 @@ class OrderFlowMonitor:
             await stream.stop()
         self._streams.clear()
         self._trades.clear()
-        self._symbols.clear()\n        self._previous_books.clear()
+        self._symbols.clear()
+        self._previous_books.clear()
