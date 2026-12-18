@@ -33,7 +33,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   },[base,headers]);
   const refresh=useCallback(async()=>{
     if(!base||!controlToken) return;
-    try { const s=await request("/api/independent-flow/status"); setStatus(s); }
+    try { const s=await request("/api/independent-flow/status"); setStatus(s); if(Array.isArray(s.watchlist)){const restored=s.watchlist.map(x=>String(x||"").trim().toUpperCase()).filter(Boolean);setSymbols(restored);setSelected(current=>restored.includes(current)?current:(restored[0]||""));} }
     catch(e){setError(e.message);}
   },[base,controlToken,request]);
   useEffect(()=>{void refresh();const t=setInterval(refresh,status?.running?1000:5000);return()=>clearInterval(t);},[refresh,status?.running]);
