@@ -719,7 +719,15 @@ class IndependentFlowExecutionEngine:
         close_side = "SELL" if side == "BUY" else "BUY"
         for row in open_algos:
             client_id_existing = str(row.get("clientOrderId") or row.get("clientAlgoId") or "")
-            if (client_id_existing.startswith("flowx")
+            owned_by_this_position = (
+                bool(exit_state.pending_client_algo_id)
+                and client_id_existing == exit_state.pending_client_algo_id
+            ) or (
+                bool(exit_state.protective_order_id)
+                and str(row.get("orderId") or "") == str(exit_state.protective_order_id)
+            )
+            if (owned_by_this_position
+                and client_id_existing.startswith("flowx")
                 and str(row.get("type", "")).upper() == "STOP_MARKET"
                 and str(row.get("side", "")).upper() == close_side
                 and str(row.get("closePosition", "")).lower() == "true"):
