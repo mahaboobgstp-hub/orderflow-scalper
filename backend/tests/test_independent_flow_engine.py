@@ -361,3 +361,92 @@ async def test_deliberate_no_protective_stop_mode_skips_exchange_stop_and_keeps_
     assert engine.status()["exchange_protective_exit_enabled"] is False
     assert engine.status()["take_profit_enabled"] is True
     assert engine.status()["momentum_exit_enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_paired_entry_verifies_close_position_stop_before_market_entry():
+    calls = []
+
+    class PairClient(DummyClient):
+        async def get_account(self):
+            return {"availableBalance": "1000"}
+        async def get_leverage_bracket_for_notional(self, **kwargs):
+            return {"max_leverage": 20}
+        async def set_leverage(self, **kwargs):
+            calls.append("leverage")
+        async def get_open_algo_orders(self, **kwargs):
+            return []
+        async def place_stop_loss(self, **kwargs):
+            calls.append("stop_submit")
+            return {"orderId": "stop-1", "clientOrderId": kwargs["client_order_id"]}
+        async def verify_protective_algo_order(self, **kwargs):
+            calls.append("stop_verify")
+            return {"orderId": "stop-1", "status": "NEW", "verified": True}
+        async def place_market_order(self, **kwargs):
+            calls.append("entry_submit")
+            return {"orderId": "entry-1", "status": "FILLED", "executedQty": "0.5", "avgPrice": "100"}
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"quantity_step": 0.001, "min_quantity": 0.001, "min_notional": 5, "price_tick": 0.01}
+    class Persistence:
+        async def persist_independent_flow_fill(self, **kwargs):
+            calls.append("ledger_fill")
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
+        async def independent_flow_metrics_24h(self):
+            return {"identified": 1, "taken": 1, "closed": 0, "window": "24h"}
+
+    engine = IndependentFlowExecutionEngine(PairClient(), Filters(), persistence=Persistence())
+    engine.margin_usdt = 10
+    engine.leverage = 5
+    engine.symbol_state["BTCUSDT"] = {}
+    await engine._submit_entry(
+        "BTCUSDT", "BUY", {"best_ask": 100, "price": 100},
+        opportunity_id="BTCUSDT:BUY:pair-test",
+    )
+    assert calls.index("stop_submit") < calls.index("entry_submit")
+    assert calls.index("stop_verify") < calls.index("entry_submit")
+    assert calls.index("entry_submit") < calls.index("ledger_fill")
+    assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
+    assert engine.symbol_state["BTCUSDT"]["pair_status"] == "ENTRY_AND_PROTECTION_VERIFIED"
+
+
+@pytest.mark.asyncio
+async def test_paired_entry_cancels_staged_stop_when_entry_is_rejected():
+    calls = []
+
+    class PairClient(DummyClient):
+        async def get_account(self):
+            return {"availableBalance": "1000"}
+        async def get_leverage_bracket_for_notional(self, **kwargs):
+            return {"max_leverage": 20}
+        async def set_leverage(self, **kwargs):
+            pass
+        async def get_open_algo_orders(self, **kwargs):
+            return []
+        async def place_stop_loss(self, **kwargs):
+            calls.append("stop_submit")
+            return {"orderId": "stop-2", "clientOrderId": kwargs["client_order_id"]}
+        async def verify_protective_algo_order(self, **kwargs):
+            calls.append("stop_verify")
+            return {"orderId": "stop-2", "status": "NEW", "verified": True}
+        async def place_market_order(self, **kwargs):
+            calls.append("entry_submit")
+            return {"orderId": "entry-2", "status": "REJECTED", "executedQty": "0"}
+        async def cancel_algo_order(self, **kwargs):
+            calls.append("stop_cancel")
+            return {"algoId": "stop-2", "status": "CANCELED"}
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"quantity_step": 0.001, "min_quantity": 0.001, "min_notional": 5, "price_tick": 0.01}
+    engine = IndependentFlowExecutionEngine(PairClient(), Filters())
+    engine.margin_usdt = 10
+    engine.leverage = 5
+    engine.symbol_state["BTCUSDT"] = {}
+    with pytest.raises(Exception, match="Entry was not filled"):
+        await engine._submit_entry(
+            "BTCUSDT", "BUY", {"best_ask": 100, "price": 100},
+            opportunity_id="BTCUSDT:BUY:pair-reject",
+        )
+    assert calls.index("stop_submit") < calls.index("entry_submit") < calls.index("stop_cancel")
+    assert "BTCUSDT" not in engine.owned_positions
