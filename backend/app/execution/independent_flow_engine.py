@@ -256,10 +256,12 @@ class IndependentFlowExecutionEngine:
             end_ms = int(time.time() * 1000)
             history = await self.client.get_all_algo_orders(
                 symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
+            opened_ms = int(opened.timestamp() * 1000) if opened_at else start_ms
             candidates = [row for row in history
                           if str(row.get("clientOrderId") or "").startswith("flowx")
                           and str(row.get("type") or "").upper() == "STOP_MARKET"
-                          and str(row.get("status") or "").upper() in {"TRIGGERED", "FINISHED", "EXECUTED"}]
+                          and str(row.get("status") or "").upper() in {"TRIGGERED", "FINISHED", "EXECUTED"}
+                          and int(row.get("createTime") or row.get("time") or 0) >= opened_ms]
             if candidates:
                 order = max(candidates, key=lambda row: int(row.get("updateTime") or row.get("createTime") or 0))
                 return "STOP_LOSS", {"algo_order_id": str(order.get("orderId") or ""),
