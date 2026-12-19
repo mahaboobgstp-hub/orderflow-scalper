@@ -31,3 +31,11 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/backend
         run: pytest -q tests/test_phase5_imbalance_detector.py
+      - name: Compile backend modules
+        working-directory: backend
+        run: python -m compileall -q app
+      - name: Run Binance Demo client and protection tests
+        working-directory: backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend
+        run: pytest -q tests/test_stage6_7_demo_client.py
