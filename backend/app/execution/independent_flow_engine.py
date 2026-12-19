@@ -632,16 +632,49 @@ class IndependentFlowExecutionEngine:
                 try:
                     await self._ensure_exchange_protection(exit_state)
                 except Exception as protection_error:
-                    ui_state.update({
-                        "exit_status": "PROTECTION_FAILED_CLOSING",
-                        "exit_error": str(protection_error)[:180],
-                    })
-                    logger.exception("Exchange-side fallback protection failed; attempting immediate reduce-only close symbol=%s", symbol)
-                    await self._close_managed_position(
-                        exit_state, "PROTECTIVE_ORDER_FAILED_FAILSAFE_CLOSE",
-                        float(data.get("price") or data.get("mid_price") or entry), ui_state,
-                    )
-                    return
+                    exit_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:240]}"
+                    reconciled = False
+                    try:
+                        if exit_state.pending_client_algo_id:
+                            pending = await self.client.get_algo_order(
+                                symbol=symbol, client_algo_id=exit_state.pending_client_algo_id)
+                            verified = await self.client.verify_protective_algo_order(
+                                symbol=symbol, algo_id=pending.get("orderId"),
+                                client_algo_id=exit_state.pending_client_algo_id,
+                                expected_side="SELL" if side == "BUY" else "BUY",
+                                expected_type="STOP_MARKET",
+                                expected_trigger=float(exit_state.protective_trigger or 0))
+                            exit_state.protective_order_id = str(verified.get("orderId"))
+                            exit_state.protection_status = "PROTECTED"
+                            reconciled = True
+                    except Exception as lookup_error:
+                        # A timeout or lookup outage is not proof that Binance rejected
+                        # the order. Keep the position under fresh-mark supervision and
+                        # retry reconciliation; never blindly submit a duplicate.
+                        exit_state.protection_status = "ACKNOWLEDGEMENT_UNCERTAIN"
+                        exit_state.protection_error = (
+                            f"{exit_state.protection_error}; reconcile: "
+                            f"{type(lookup_error).__name__}: {str(lookup_error)[:160]}"
+                        )[:400]
+                        ui_state.update({
+                            "exit_status": "PROTECTION_ACK_UNCERTAIN",
+                            "protective_stop_enabled": True,
+                            "protective_stop_verified": False,
+                            "protection_mode": "EXCHANGE_PROTECTION_RECONCILIATION_PENDING",
+                            "exit_error": exit_state.protection_error,
+                        })
+                        await self._persist_exit_state(symbol, exit_state)
+                        return
+                    if not reconciled:
+                        ui_state.update({
+                            "exit_status": "PROTECTION_FAILED_CLOSING",
+                            "exit_error": exit_state.protection_error,
+                        })
+                        await self._close_managed_position(
+                            exit_state, "PROTECTIVE_ORDER_FAILED_FAILSAFE_CLOSE",
+                            float(data.get("price") or data.get("mid_price") or entry), ui_state,
+                        )
+                        return
             price = float(data.get("price") or data.get("mid_price") or position_row.get("markPrice") or 0)
             flow = data.get("trade_flow_15s", {})
             depth = data.get("depth", {}).get("10", {})
@@ -652,6 +685,7 @@ class IndependentFlowExecutionEngine:
                 top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
                 captured_at_ms=int(data.get("captured_at_ms") or time.time()*1000),
             )
+            await self._persist_exit_state(symbol, exit_state)
             ui_state.update({
                 "exit_status": "MONITORING", "exit_reason": decision["reason"],
                 "momentum_strength": decision["momentum_strength"],
@@ -680,19 +714,24 @@ class IndependentFlowExecutionEngine:
         open_algos = await self.client.get_open_algo_orders(symbol=symbol)
         close_side = "SELL" if side == "BUY" else "BUY"
         for row in open_algos:
-            if (str(row.get("type", "")).upper() == "STOP_MARKET"
+            client_id_existing = str(row.get("clientOrderId") or row.get("clientAlgoId") or "")
+            if (client_id_existing.startswith("flowx")
+                and str(row.get("type", "")).upper() == "STOP_MARKET"
                 and str(row.get("side", "")).upper() == close_side
                 and str(row.get("closePosition", "")).lower() == "true"):
                 trigger = float(row.get("stopPrice") or row.get("triggerPrice") or 0)
                 if trigger > 0:
                     verified = await self.client.verify_protective_algo_order(
                         symbol=symbol, algo_id=row.get("orderId"),
-                        client_algo_id=row.get("clientOrderId"),
+                        client_algo_id=client_id_existing,
                         expected_side=close_side, expected_type="STOP_MARKET",
                         expected_trigger=trigger,
                     )
                     exit_state.protective_order_id = str(verified.get("orderId"))
                     exit_state.protective_trigger = trigger
+                    exit_state.protection_status = "PROTECTED"
+                    exit_state.protection_error = None
+                    await self._persist_exit_state(symbol, exit_state)
                     return
         filters = await self.order_service.get_symbol_filters(symbol)
         prices = [float(item[1]) for item in exit_state.samples]
@@ -700,7 +739,11 @@ class IndependentFlowExecutionEngine:
             side=side, entry_price=entry, recent_prices=prices,
             price_tick=float(filters.get("price_tick", 0)),
         )
-        client_id = f"flowx{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        client_id = exit_state.pending_client_algo_id or f"flowx{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        exit_state.pending_client_algo_id = client_id
+        exit_state.protective_trigger = trigger
+        exit_state.protection_status = "SUBMISSION_PENDING"
+        await self._persist_exit_state(symbol, exit_state)
         order = await self.client.place_stop_loss(
             symbol=symbol, side=close_side,
             position_side="LONG" if side == "BUY" else "SHORT",
@@ -715,6 +758,10 @@ class IndependentFlowExecutionEngine:
         )
         exit_state.protective_order_id = str(verified.get("orderId"))
         exit_state.protective_trigger = trigger
+        exit_state.pending_client_algo_id = None
+        exit_state.protection_status = "PROTECTED"
+        exit_state.protection_error = None
+        await self._persist_exit_state(symbol, exit_state)
         logger.info("FLOW_EXIT_PROTECTION_VERIFIED symbol=%s trigger=%s algo_id=%s", symbol, trigger, exit_state.protective_order_id)
 
     async def _close_managed_position(self, exit_state: MomentumExitState, reason: str, price: float, ui_state: dict):
