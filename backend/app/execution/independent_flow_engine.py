@@ -93,6 +93,7 @@ class IndependentFlowExecutionEngine:
                         pending_client_algo_id=str(saved["pending_client_algo_id"]) if saved.get("pending_client_algo_id") else None,
                         protection_status=str(saved.get("protection_status") or "UNPROTECTED"),
                         protection_error=str(saved["protection_error"]) if saved.get("protection_error") else None,
+                        pending_close_client_order_id=str(saved["pending_close_client_order_id"]) if saved.get("pending_close_client_order_id") else None,
                         created_at_ms=int(saved.get("created_at_ms") or 0),
                     )
                     restored.samples = deque([(int(item[0]), float(item[1])) for item in (saved.get("samples") or [])[-40:]], maxlen=40)
@@ -142,7 +143,9 @@ class IndependentFlowExecutionEngine:
             "protective_trigger": state.protective_trigger,
             "pending_client_algo_id": state.pending_client_algo_id,
             "protection_status": state.protection_status,
-            "protection_error": state.protection_error, "created_at_ms": state.created_at_ms,
+            "protection_error": state.protection_error,
+            "pending_close_client_order_id": state.pending_close_client_order_id,
+            "created_at_ms": state.created_at_ms,
         }
         saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
         if not saved:
@@ -786,11 +789,26 @@ class IndependentFlowExecutionEngine:
         if (amount > 0) != (side == "BUY"):
             raise BinanceDemoError("Position direction changed before exit; refusing an unsafe close.")
         quantity = abs(amount)
-        client_id = f"flowc{symbol[:8]}{int(time.time()*1000)%1000000000}"
-        response = await self.client.close_position_market_order(
-            symbol=symbol, position_side="LONG" if side == "BUY" else "SHORT",
-            side=close_side, quantity=quantity, client_order_id=client_id,
-        )
+        client_id = exit_state.pending_close_client_order_id or f"flowc{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        exit_state.pending_close_client_order_id = client_id
+        await self._persist_exit_state(symbol, exit_state)
+        try:
+            response = await self.client.close_position_market_order(
+                symbol=symbol, position_side="LONG" if side == "BUY" else "SHORT",
+                side=close_side, quantity=quantity, client_order_id=client_id,
+            )
+        except Exception as close_error:
+            # Market-order POST may have reached Binance even if its response was
+            # lost. Resolve the same client ID before ever creating another close.
+            try:
+                response = await self.client.get_order(symbol=symbol, client_order_id=client_id)
+            except Exception as lookup_error:
+                ui_state.update({
+                    "exit_status": "CLOSE_ACK_UNCERTAIN",
+                    "exit_error": f"{type(close_error).__name__}: {str(close_error)[:120]} | lookup: {type(lookup_error).__name__}: {str(lookup_error)[:120]}",
+                })
+                await self._persist_exit_state(symbol, exit_state)
+                return
         if str(response.get("status", "")).upper() not in {"FILLED", "PARTIALLY_FILLED"}:
             raise BinanceDemoError(f"Exit market order was not confirmed filled: {response.get('status')}")
         after = await self.client.get_position_risk(symbol=symbol)
@@ -798,6 +816,7 @@ class IndependentFlowExecutionEngine:
         remaining_amount = float((remaining or {}).get("positionAmt", 0) or 0)
         if remaining_amount:
             raise BinanceDemoError(f"Exit was submitted but position remains open with quantity {abs(remaining_amount)}.")
+        exit_state.pending_close_client_order_id = None
         self.exit_states.pop(symbol, None)
         owned = self.owned_positions.get(symbol) or {}
         order_id = str(owned.get("order_id") or "")
