@@ -217,7 +217,7 @@ async def test_exchange_flattened_flow_position_is_stop_loss_only_when_algo_hist
     class AlgoClient(DummyClient):
         async def get_all_algo_orders(self, **kwargs):
             return [{"orderId": "algo-1", "clientOrderId": "flowxETHUSDT1",
-                     "type": "STOP_MARKET", "status": "TRIGGERED", "stopPrice": "2100"}]
+                     "type": "STOP_MARKET", "status": "TRIGGERED", "stopPrice": "2100",\n                     "createTime": 1797732000000}]
     engine = IndependentFlowExecutionEngine(AlgoClient(), DummyOrderService())
     reason, evidence = await engine._classify_exchange_flattened_position(
         "ETHUSDT", {"opened_at": "2026-12-19T01:00:00+00:00"}
@@ -231,7 +231,7 @@ async def test_exchange_flattened_flow_position_without_trigger_evidence_is_unkn
     class AlgoClient(DummyClient):
         async def get_all_algo_orders(self, **kwargs):
             return [{"orderId": "algo-2", "clientOrderId": "flowxETHUSDT2",
-                     "type": "STOP_MARKET", "status": "CANCELED", "stopPrice": "2100"}]
+                     "type": "STOP_MARKET", "status": "CANCELED", "stopPrice": "2100",\n                     "createTime": 1797732000000}]
     engine = IndependentFlowExecutionEngine(AlgoClient(), DummyOrderService())
     reason, evidence = await engine._classify_exchange_flattened_position(
         "ETHUSDT", {"opened_at": "2026-12-19T01:00:00+00:00"}
