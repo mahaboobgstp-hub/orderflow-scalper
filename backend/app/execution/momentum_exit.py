@@ -28,6 +28,10 @@ class MomentumExitState:
     last_exit_reason: str | None = None
     protective_order_id: str | None = None
     protective_trigger: float | None = None
+    pending_client_algo_id: str | None = None
+    protection_status: str = "UNPROTECTED"
+    protection_error: str | None = None
+    pending_close_client_order_id: str | None = None
     created_at_ms: int = 0
 
 
