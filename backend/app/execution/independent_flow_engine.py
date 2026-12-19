@@ -546,6 +546,12 @@ class IndependentFlowExecutionEngine:
         position exists; if it triggers before the entry, it is re-armed after fill.
         """
         client = self.client
+        self.symbol_state.setdefault(symbol, {}).update({
+            "execution": "PAIR_PREPARING",
+            "pair_status": "PREPARING_PROTECTIVE_LEG",
+            "protection_status": "PENDING",
+            "protective_stop_verified": False,
+        })
         if self.no_protective_stops_test:
             raise BinanceDemoError("Paired execution requires exchange protective stops; stop bypass mode blocks entries.")
         account = await client.get_account()
@@ -579,7 +585,20 @@ class IndependentFlowExecutionEngine:
         staged_state.samples.append((now_ms, price))
         # Protection must be accepted and independently verified before the
         # entry POST is allowed to leave this process.
-        await self._ensure_exchange_protection(staged_state)
+        try:
+            await self._ensure_exchange_protection(staged_state)
+        except Exception:
+            # A stop may have been accepted even if its verification failed.
+            # Attempt cleanup by the acknowledged Algo ID before refusing entry.
+            if staged_state.protective_order_id:
+                try:
+                    await client.cancel_algo_order(symbol=symbol, algo_id=staged_state.protective_order_id)
+                    staged_state.protection_status = "CANCELLED_PRE_ENTRY_VERIFICATION_FAILED"
+                except Exception as cleanup_error:
+                    staged_state.protection_status = "ORPHAN_CLEANUP_PENDING"
+                    staged_state.protection_error = f"{type(cleanup_error).__name__}: {str(cleanup_error)[:180]}"
+                    self.exit_states[symbol] = staged_state
+            raise
         if not staged_state.protective_order_id or staged_state.protection_status != "PROTECTED":
             raise BinanceDemoError("Paired entry blocked: exchange protective stop was not verified.")
 
@@ -621,8 +640,31 @@ class IndependentFlowExecutionEngine:
                 logger.exception("FLOW_PAIRED_ORPHAN_STOP_CLEANUP_PENDING symbol=%s", symbol)
             raise BinanceDemoError(f"Entry was not filled ({entry_status or 'UNKNOWN'}); paired stop cleanup status={staged_state.protection_status}.")
 
-        try:
+        if entry_status == "PARTIALLY_FILLED":
+            # Do not leave the unfilled remainder working outside the paired
+            # lifecycle. Cancel it, then size protection to Binance's actual
+            # net position quantity rather than the requested order quantity.
+            try:
+                await client.cancel_order(symbol=symbol, client_order_id=entry_client_id)
+                position_rows = await client.get_position_risk(symbol=symbol)
+                actual_position = next((row for row in position_rows
+                    if str(row.get("symbol") or "").upper() == symbol), None)
+                actual_amount = float((actual_position or {}).get("positionAmt") or 0)
+                if not actual_amount:
+                    await client.cancel_algo_order(symbol=symbol, algo_id=staged_state.protective_order_id)
+                    staged_state.protection_status = "CANCELLED_NO_REMAINING_POSITION"
+                    raise BinanceDemoError("Partial entry remainder cancelled and Binance reports no open position; paired stop cancelled.")
+                if (actual_amount > 0) != (side == "BUY"):
+                    raise BinanceDemoError("Partial entry reconciliation found an opposite-side position; refusing to continue.")
+                executed_quantity = abs(actual_amount)
+            except Exception as partial_error:
+                self.exit_states[symbol] = staged_state
+                staged_state.protection_status = "PARTIAL_ENTRY_RECONCILIATION_REQUIRED"
+                staged_state.protection_error = f"{type(partial_error).__name__}: {str(partial_error)[:180]}"
+                raise BinanceDemoError("Partial entry could not be fully reconciled; staged protection retained and new entries must stop for this symbol.") from partial_error
+        else:
             executed_quantity = float(response.get("executedQty") or quantity)
+        try:
             if not math.isfinite(executed_quantity) or executed_quantity <= 0:
                 raise ValueError("invalid executed quantity")
         except (TypeError, ValueError, OverflowError) as exc:
