@@ -258,6 +258,17 @@ class OrderFlowRepository:
             "closed_at": None, "close_reason": None, "metadata": metadata or {},
         }, on_conflict="order_id")
 
+    async def persist_independent_flow_fill(self, *, order_id: str, event_id: str,
+            symbol: str, side: str, quantity: float, entry_price: float,
+            metadata: dict[str, Any] | None = None) -> None:
+        """Atomically persist a confirmed fill and its execution event."""
+        await self.db._request("POST", "rpc/persist_independent_flow_fill", payload={
+            "p_order_id": str(order_id), "p_event_id": str(event_id),
+            "p_symbol": symbol.upper(), "p_side": side.upper(),
+            "p_quantity": quantity, "p_entry_price": entry_price,
+            "p_metadata": metadata or {},
+        })
+
     async def close_independent_flow_position(self, *, order_id: str,
             reason: str = "EXCHANGE_CONFIRMED_FLAT") -> None:
         await self.db.update("independent_flow_positions", {
