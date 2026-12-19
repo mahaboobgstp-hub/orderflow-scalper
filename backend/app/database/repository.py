@@ -269,6 +269,21 @@ class OrderFlowRepository:
             "p_metadata": metadata or {},
         })
 
+    async def save_independent_flow_exit_state(self, *, order_id: str, exit_state: dict[str, Any]) -> bool:
+        """Durably merge Flow exit/protection state without overwriting entry metadata."""
+        try:
+            rows = await self.db.select("independent_flow_positions", columns="metadata,status", filters={"order_id": f"eq.{order_id}"}, limit=1)
+            if not rows or str(rows[0].get("status") or "").upper() != "ACTIVE":
+                return False
+            prior = rows[0].get("metadata") or {}
+            if not isinstance(prior, dict):
+                prior = {"legacy_metadata": prior}
+            merged = {**prior, "flow_exit_state": exit_state}
+            updated = await self.db.update("independent_flow_positions", {"metadata": merged}, filters={"order_id": f"eq.{order_id}", "status": "eq.ACTIVE"}, returning=True)
+            return bool(updated)
+        except Exception:
+            return False
+
     async def close_independent_flow_position(self, *, order_id: str,
             reason: str = "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN",
             exit_metadata: dict[str, Any] | None = None) -> bool:
@@ -309,7 +324,7 @@ class OrderFlowRepository:
 
     async def load_independent_flow_active_positions(self) -> list[dict[str, Any]]:
         return await self.db.select("independent_flow_positions",
-            columns="order_id,symbol,side,quantity,entry_price,opened_at",
+            columns="order_id,symbol,side,quantity,entry_price,opened_at,metadata",
             filters={"status": "eq.ACTIVE"}, limit=500, order="opened_at.asc")
 
     async def independent_flow_opportunity_outcomes(self, start_at: str, end_at: str, limit: int = 50) -> list[dict[str, Any]]:
