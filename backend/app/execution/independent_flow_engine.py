@@ -8,6 +8,7 @@ A symbol is eligible only while Binance reports no open position for it.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import math
 import os
@@ -689,6 +690,8 @@ class IndependentFlowExecutionEngine:
                 top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
                 captured_at_ms=int(data.get("captured_at_ms") or time.time()*1000),
             )
+            if inspect.isawaitable(decision):
+                decision = await decision
             await self._persist_exit_state(symbol, exit_state)
             ui_state.update({
                 "exit_status": "MONITORING", "exit_reason": decision["reason"],
