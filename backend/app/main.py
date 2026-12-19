@@ -1158,9 +1158,12 @@ async def independent_flow_metrics(
         metrics = await repository.independent_flow_metrics(start_at.isoformat(), end_at.isoformat())
         outcomes = await repository.independent_flow_opportunity_outcomes(
             start_at.isoformat(), end_at.isoformat(), limit=50)
+        exit_reasons = await repository.independent_flow_exit_reason_breakdown(
+            start_at.isoformat(), end_at.isoformat())
         engine = app.state.independent_flow_engine
         return {
-            **metrics, "outcomes": outcomes, "active": len(engine.owned_positions),
+            **metrics, "outcomes": outcomes, "exit_reason_breakdown": exit_reasons,
+            "active": len(engine.owned_positions),
             "start_date": start_day.isoformat(), "end_date": end_day.isoformat(),
             "timezone": "Asia/Kolkata", "persistence_status": "AVAILABLE",
         }
