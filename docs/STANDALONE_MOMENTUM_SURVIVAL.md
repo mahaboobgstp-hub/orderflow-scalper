@@ -6,7 +6,7 @@ Momentum Survival is a standalone research subsystem. It is not a Stage 2, Stage
 
 The research worker has its own FastAPI entrypoint at `app.momentum_survival_worker:app`. Run exactly one worker instance: startup marks any previously PENDING origins INCOMPLETE_GAP because their in-memory forward paths cannot survive a process restart; multiple concurrent worker replicas would invalidate each other's pending samples. It owns a separate Binance USD-M Futures Demo public market-data feeder, its own bounded research worker, estimator, and persistence queue. Deploy it as a separate Render private service with its own CPU and memory allocation. Do not run its sampling loop inside the latency-sensitive trading API process.
 
-The trading API exposes the same authenticated read-only assessment routes and proxies them to the private worker using `MOMENTUM_SURVIVAL_WORKER_URL` and `MOMENTUM_SURVIVAL_WORKER_TOKEN`. If the worker is not configured or is unavailable, the API returns a research-unavailable status. It does not block, halt, or change manual or automatic execution.
+The intended isolated deployment has the trading API expose authenticated read-only assessment routes and proxy them to a private worker. A separately provisioned private worker is not available under the current no-additional-cost constraint. The interim free-service implementation therefore retains a small inline shadow worker in the trading API process. Its queue is hard-capped at 256 events; high-frequency observe/predict events are shed once the queue reaches 75% occupancy, reserving the remaining capacity for candidate and Stage 4 outcome audit events. Research dispatch yields after each item and inference is routed through a dedicated single-thread executor rather than the shared default executor. This bounds research thread fan-out but does not provide CPU/RAM isolation and is NOT production resource certification. Trading execution must never wait for or depend on research work.
 
 ## Independent market universe
 
@@ -23,7 +23,7 @@ At worker startup, Binance exchange metadata is used to discover all currently t
 - Historical sample hydration runs asynchronously after worker startup and shares the bounded compute permit.
 - On restart, previously pending origins are marked INCOMPLETE_GAP before completed history is loaded; they are never falsely completed from missing in-memory paths.
 - Stale or delayed observations are discarded. A research worker exception is recorded and cannot activate a trading kill switch.
-- The trading API has no local research worker. Its proxy has a short timeout and converts worker failures into advisory status responses.
+- In the separately provisioned architecture, the trading API has no local research worker and its proxy has a short timeout. In the no-additional-cost interim mode, the inline shadow worker uses a bounded queue and drops research events under pressure; this mode still shares process CPU/RAM and requires production soak evidence before certification.
 - The research worker has no authority to submit, cancel, or modify orders. It is permanently SHADOW_ONLY in this build; execution_authorized is always false.
 
 These controls bound research-owned queues and histories. Separate Render instances provide the critical CPU/RAM isolation boundary. Production worker sizing and soak tests are still required; no absolute CPU or RSS guarantee is claimed from unit tests alone.
@@ -51,7 +51,7 @@ The private worker needs the existing backend database environment configuration
 
 ## Certification gates
 
-- Provision and configure the separate Render private worker with a resource plan that does not share the trading API's CPU/RAM quota.
+- For the no-additional-cost interim mode, pass sustained resource/latency soak tests on the actual free Render instance without delaying Stage 3/4. A separately provisioned worker remains the stronger isolation architecture but is not assumed or required for this interim path.
 - Durable replayable raw market-microstructure history.
 - Validate TP-before-SL barrier outcomes against exchange-tick replay; current labels use sampled mid-price points and may miss intrainterval touches.
 - Supply verified exchange fee, slippage, and funding inputs for transaction-cost-adjusted expected value.
