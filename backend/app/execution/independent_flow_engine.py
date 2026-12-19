@@ -457,14 +457,23 @@ class IndependentFlowExecutionEngine:
         }
         self.owned_positions[symbol] = {"order_id": order_id, "symbol": symbol, "side": side,
             "quantity": float(quantity), "entry_price": entry_price}
-        await self.persistence.save_independent_flow_position(
-            order_id=order_id, symbol=symbol, side=side, quantity=float(quantity),
-            entry_price=entry_price, metadata={"client_order_id": client_order_id})
-        await self._record_opportunity_outcome(
-            event_id=opportunity_id, event_type="EXECUTED", symbol=symbol,
-            side=side, order_id=order_id, reason="BINANCE_DEMO_FILL_CONFIRMED",
-            metadata={"quantity": float(quantity), "entry_price": entry_price,
-                      "client_order_id": client_order_id})
+        # Persist the confirmed fill, position row, and EXECUTED event in one
+        # database transaction so a partial write cannot undercount real fills.
+        await self.persistence.persist_independent_flow_fill(
+            order_id=order_id,
+            event_id=f"OUTCOME:{opportunity_id}",
+            symbol=symbol,
+            side=side,
+            quantity=float(quantity),
+            entry_price=entry_price,
+            metadata={
+                "opportunity_id": opportunity_id,
+                "quantity": float(quantity),
+                "entry_price": entry_price,
+                "client_order_id": client_order_id,
+                "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
+            },
+        )
         await self.refresh_persisted_metrics(force=True)
         self.symbol_state[symbol].update({
             "execution_persisted": True,
