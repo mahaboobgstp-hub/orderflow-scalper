@@ -238,3 +238,25 @@ async def test_exchange_flattened_flow_position_without_trigger_evidence_is_unkn
     )
     assert reason == "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN"
     assert evidence["flow_stop_trigger_found"] is False
+
+
+@pytest.mark.asyncio
+async def test_exit_reason_breakdown_groups_closed_positions_by_persisted_reason():
+    from app.database.repository import OrderFlowRepository
+
+    class FakeDatabase:
+        async def select(self, table, **kwargs):
+            assert table == "independent_flow_positions"
+            assert kwargs["filters"]["status"] == "eq.CLOSED"
+            return [
+                {"close_reason": "TRAILING_PROFIT_RETRACE"},
+                {"close_reason": "TRAILING_PROFIT_RETRACE"},
+                {"close_reason": "STOP_LOSS"},
+                {"close_reason": "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN"},
+            ]
+
+    rows = await OrderFlowRepository(FakeDatabase()).independent_flow_exit_reason_breakdown(
+        "2026-12-19T00:00:00+05:30", "2026-12-20T00:00:00+05:30"
+    )
+    assert rows[0] == {"exit_reason": "TRAILING_PROFIT_RETRACE", "count": 2, "percentage": 50.0}
+    assert sum(row["count"] for row in rows) == 4
