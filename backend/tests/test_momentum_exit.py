@@ -69,6 +69,30 @@ def test_trailing_profit_exit_fires_on_retrace_after_arming():
     assert result["reason"] == "TRAILING_PROFIT_RETRACE"
 
 
+def test_trailing_retrace_threshold_is_fixed_and_not_widened_by_volatility():
+    low_vol = state()
+    high_vol = state()
+    # Same peak and same pullback, but very different prior price ranges.
+    low_vol.samples.extend([(10, 100.0), (11, 100.1), (12, 100.2)])
+    high_vol.samples.extend([(10, 98.0), (11, 102.0), (12, 100.2)])
+    for s in (low_vol, high_vol):
+        s.peak_price = 101.0
+        s.trailing_armed = True
+    low = update_exit_decision(
+        low_vol, price=100.84, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
+        top10_imbalance_pct=0, captured_at_ms=2000,
+    )
+    high = update_exit_decision(
+        high_vol, price=100.84, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
+        top10_imbalance_pct=0, captured_at_ms=2000,
+    )
+    assert low["trail_distance_pct"] == pytest.approx(0.10)
+    assert high["trail_distance_pct"] == pytest.approx(0.10)
+    assert low["exit"] is True
+    assert high["exit"] is True
+    assert low["reason"] == high["reason"] == "TRAILING_PROFIT_RETRACE"
+
+
 def test_emergency_stop_is_on_protective_side_for_both_directions():
     long_stop = calculate_emergency_stop(side="BUY", entry_price=100, recent_prices=[100, 100.1, 100.2], price_tick=0.01)
     short_stop = calculate_emergency_stop(side="SELL", entry_price=100, recent_prices=[100, 99.9, 99.8], price_tick=0.01)
