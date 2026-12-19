@@ -530,7 +530,17 @@ class IndependentFlowExecutionEngine:
             self._inflight_symbols.discard(symbol)
 
     async def _submit_entry(self, symbol: str, side: str, data: dict[str, Any], *, opportunity_id: str):
+        """Submit a linked protection+entry pair with compensating cleanup.
+
+        Binance does not provide an atomic multi-order transaction. We therefore
+        stage and verify a closePosition STOP_MARKET first, submit the entry only
+        after that acknowledgement, and reconcile/cancel the pair by stable IDs.
+        The staged closePosition order cannot create reverse exposure when no
+        position exists; if it triggers before the entry, it is re-armed after fill.
+        """
         client = self.client
+        if self.no_protective_stops_test:
+            raise BinanceDemoError("Paired execution requires exchange protective stops; stop bypass mode blocks entries.")
         account = await client.get_account()
         available = float(account.get("availableBalance", 0) or 0)
         if not math.isfinite(available) or available < self.margin_usdt:
@@ -552,55 +562,165 @@ class IndependentFlowExecutionEngine:
         if rounded_notional < Decimal(str(filters.get("min_notional", 0))):
             raise BinanceDemoError("Order notional is below Binance Demo market minimum.")
         await client.set_leverage(symbol=symbol, leverage=self.leverage)
-        client_order_id = f"flowv1{symbol[:8]}{int(time.time()*1000)%1000000000}"
-        response = await client.place_market_order(
-            symbol=symbol, side=side, quantity=float(quantity),
-            client_order_id=client_order_id,
+
+        now_ms = int(time.time() * 1000)
+        entry_client_id = f"flowv1{symbol[:8]}{now_ms % 1000000000}"
+        staged_state = MomentumExitState(
+            symbol=symbol, side=side, entry_price=price, quantity=float(quantity),
+            peak_price=price, trough_price=price, created_at_ms=now_ms,
         )
-        if str(response.get("status", "")).upper() not in {"FILLED", "PARTIALLY_FILLED"}:
-            raise BinanceDemoError(f"Binance returned order status {response.get('status') or 'UNKNOWN'}; inspect Demo order history.")
+        staged_state.samples.append((now_ms, price))
+        # Protection must be accepted and independently verified before the
+        # entry POST is allowed to leave this process.
+        await self._ensure_exchange_protection(staged_state)
+        if not staged_state.protective_order_id or staged_state.protection_status != "PROTECTED":
+            raise BinanceDemoError("Paired entry blocked: exchange protective stop was not verified.")
+
+        try:
+            response = await client.place_market_order(
+                symbol=symbol, side=side, quantity=float(quantity),
+                client_order_id=entry_client_id,
+            )
+        except Exception as entry_error:
+            # POST acknowledgement can be lost after Binance accepted the entry.
+            # Query the exact client ID before deciding whether to cancel the stop.
+            try:
+                response = await client.get_order(symbol=symbol, client_order_id=entry_client_id)
+            except Exception as lookup_error:
+                self.symbol_state[symbol].update({
+                    "execution": "PAIR_ACK_UNCERTAIN",
+                    "pair_status": "ENTRY_ACK_UNCERTAIN_PROTECTION_RETAINED",
+                    "protection_status": "PROTECTED",
+                    "protective_stop_verified": True,
+                    "entry_client_order_id": entry_client_id,
+                    "pair_error": f"{type(entry_error).__name__}: {str(entry_error)[:120]} | lookup: {type(lookup_error).__name__}: {str(lookup_error)[:120]}",
+                })
+                self.exit_states[symbol] = staged_state
+                logger.error("FLOW_PAIRED_ENTRY_ACK_UNCERTAIN symbol=%s entry_client_id=%s; staged stop retained", symbol, entry_client_id)
+                raise BinanceDemoError("Entry acknowledgement is uncertain; paired protective stop retained and duplicate entry blocked pending reconciliation.") from entry_error
+
+        entry_status = str(response.get("status", "")).upper()
+        if entry_status not in {"FILLED", "PARTIALLY_FILLED"}:
+            # Definitive non-fill: remove the staged protection so no orphan
+            # conditional order remains. If cancellation acknowledgement is
+            # uncertain, record it and let reconciliation clean it up.
+            try:
+                await client.cancel_algo_order(symbol=symbol, algo_id=staged_state.protective_order_id)
+                staged_state.protection_status = "CANCELLED_ENTRY_NOT_FILLED"
+            except Exception as cancel_error:
+                staged_state.protection_status = "ORPHAN_CLEANUP_PENDING"
+                staged_state.protection_error = f"{type(cancel_error).__name__}: {str(cancel_error)[:180]}"
+                self.exit_states[symbol] = staged_state
+                logger.exception("FLOW_PAIRED_ORPHAN_STOP_CLEANUP_PENDING symbol=%s", symbol)
+            raise BinanceDemoError(f"Entry was not filled ({entry_status or 'UNKNOWN'}); paired stop cleanup status={staged_state.protection_status}.")
+
+        try:
+            executed_quantity = float(response.get("executedQty") or quantity)
+            if not math.isfinite(executed_quantity) or executed_quantity <= 0:
+                raise ValueError("invalid executed quantity")
+        except (TypeError, ValueError, OverflowError) as exc:
+            self.exit_states[symbol] = staged_state
+            raise BinanceDemoError("Binance confirmed an entry status but returned no valid executed quantity; staged stop retained.") from exc
+        entry_price = float(response.get("avgPrice") or price)
+        if not math.isfinite(entry_price) or entry_price <= 0:
+            entry_price = price
+
+        # If the conditional stop triggered before the market fill, re-arm it
+        # against the actual average fill. Never send a second entry to do this.
+        staged_state.entry_price = entry_price
+        staged_state.quantity = executed_quantity
+        if ((side == "BUY" and staged_state.protective_trigger is not None and staged_state.protective_trigger >= entry_price)
+            or (side == "SELL" and staged_state.protective_trigger is not None and staged_state.protective_trigger <= entry_price)):
+            try:
+                await client.cancel_algo_order(symbol=symbol, algo_id=staged_state.protective_order_id)
+            except Exception:
+                logger.exception("Could not cancel stale pre-entry stop before re-arming symbol=%s", symbol)
+            staged_state.protective_order_id = None
+            staged_state.pending_client_algo_id = None
+            staged_state.protection_status = "REARM_REQUIRED"
+            await self._ensure_exchange_protection(staged_state)
+
+        try:
+            verified = await client.verify_protective_algo_order(
+                symbol=symbol, algo_id=staged_state.protective_order_id,
+                client_algo_id=staged_state.pending_client_algo_id,
+                expected_side="SELL" if side == "BUY" else "BUY",
+                expected_type="STOP_MARKET",
+                expected_trigger=float(staged_state.protective_trigger or 0),
+            )
+            staged_state.protective_order_id = str(verified.get("orderId"))
+            staged_state.protection_status = "PROTECTED"
+            staged_state.pending_client_algo_id = None
+        except Exception as protection_error:
+            staged_state.protection_status = "POST_FILL_RECONCILIATION_FAILED"
+            staged_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:220]}"
+            self.exit_states[symbol] = staged_state
+            # A filled position must not be left knowingly unprotected.
+            provisional_id = str(response.get("orderId") or entry_client_id)
+            self.owned_positions[symbol] = {
+                "order_id": provisional_id, "symbol": symbol, "side": side,
+                "quantity": executed_quantity, "entry_price": entry_price,
+            }
+            self.open_positions[symbol] = {
+                "symbol": symbol, "side": side, "quantity": executed_quantity,
+                "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
+            }
+            ui = self.symbol_state[symbol]
+            ui.update({"execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_REPAIR_FAILED",
+                       "protection_status": staged_state.protection_status})
+            await self._close_managed_position(
+                staged_state, "PROTECTIVE_ORDER_FAILED_FAILSAFE_CLOSE", price, ui,
+            )
+            raise BinanceDemoError("Entry filled but its paired stop could not be re-verified; fail-safe recovery was initiated.") from protection_error
+
         self.last_execution_ms[symbol] = int(time.time() * 1000)
+        order_id = str(response.get("orderId") or entry_client_id)
         self.symbol_state[symbol].update({
             "execution": "FILLED", "execution_side": side,
-            "order_id": response.get("orderId"), "executed_quantity": float(quantity),
-            "execution_notional_usdt": float(rounded_notional),
+            "order_id": order_id, "executed_quantity": executed_quantity,
+            "execution_notional_usdt": executed_quantity * entry_price,
             "execution_at_ms": self.last_execution_ms[symbol],
-            "reason": "Binance Demo market order fill confirmed; recording the ledger.",
+            "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
+            "protection_status": "PROTECTED",
+            "protective_stop_verified": True,
+            "protective_stop_price": staged_state.protective_trigger,
+            "entry_client_order_id": entry_client_id,
+            "reason": "Entry filled; linked exchange stop verified.",
         })
         self.execution_count += 1
         self._roll_metrics_day()
         self.positions_taken_today += 1
-        entry_price = float(response.get("avgPrice") or data.get("price") or 0)
-        order_id = str(response.get("orderId") or client_order_id)
         self.open_positions[symbol] = {
-            "symbol": symbol, "side": side, "quantity": float(quantity),
-            "entry_price": entry_price, "order_id": order_id, "status": response.get("status"),
+            "symbol": symbol, "side": side, "quantity": executed_quantity,
+            "entry_price": entry_price, "order_id": order_id, "status": entry_status,
         }
-        self.owned_positions[symbol] = {"order_id": order_id, "symbol": symbol, "side": side,
-            "quantity": float(quantity), "entry_price": entry_price}
-        # Persist the confirmed fill, position row, and EXECUTED event in one
-        # database transaction so a partial write cannot undercount real fills.
+        self.owned_positions[symbol] = {
+            "order_id": order_id, "symbol": symbol, "side": side,
+            "quantity": executed_quantity, "entry_price": entry_price,
+        }
+        self.exit_states[symbol] = staged_state
         await self.persistence.persist_independent_flow_fill(
-            order_id=order_id,
-            event_id=f"OUTCOME:{opportunity_id}",
-            symbol=symbol,
-            side=side,
-            quantity=float(quantity),
+            order_id=order_id, event_id=f"OUTCOME:{opportunity_id}",
+            symbol=symbol, side=side, quantity=executed_quantity,
             entry_price=entry_price,
             metadata={
-                "opportunity_id": opportunity_id,
-                "quantity": float(quantity),
-                "entry_price": entry_price,
-                "client_order_id": client_order_id,
+                "opportunity_id": opportunity_id, "quantity": executed_quantity,
+                "entry_price": entry_price, "client_order_id": entry_client_id,
                 "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
+                "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
+                "protective_order_id": staged_state.protective_order_id,
+                "protective_trigger": staged_state.protective_trigger,
+                "protection_status": staged_state.protection_status,
             },
         )
+        await self._persist_exit_state(symbol, staged_state)
         await self.refresh_persisted_metrics(force=True)
         self.symbol_state[symbol].update({
             "execution_persisted": True,
-            "reason": "Demo market order filled and persisted.",
+            "reason": "Demo entry and exchange protective stop both verified.",
         })
-        logger.info("INDEPENDENT_FLOW_DEMO_ORDER_FILLED symbol=%s side=%s qty=%s notional=%s", symbol, side, quantity, rounded_notional)
+        logger.info("FLOW_PAIRED_ENTRY_PROTECTED symbol=%s side=%s qty=%s stop=%s order=%s",
+                    symbol, side, executed_quantity, staged_state.protective_trigger, order_id)
 
     async def _manage_open_position(self, symbol: str, position_row: dict, data: dict, ui_state: dict):
         """Manage an open Demo position independently from entry-signal evaluation."""
