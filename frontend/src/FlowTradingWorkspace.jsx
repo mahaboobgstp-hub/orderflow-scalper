@@ -239,6 +239,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <span>Dynamic target: <b>{selectedState.dynamic_target_price==null?"Extending / calculating":Number(selectedState.dynamic_target_price).toPrecision(7)}</b></span>
         <span>Trailing: <b>{selectedState.trailing_armed?"ARMED":"WAITING"}</b></span>
         <span>Exchange stop: <b style={{color:selectedState.protective_stop_verified?"#4ade80":"#fbbf24"}}>{selectedState.protective_stop_verified?"VERIFIED":"VERIFYING"}</b></span>
+        <span>Protection state: <b>{selectedState.protection_status||"CHECKING"}</b></span>
         <span>Stop trigger: <b>{selectedState.protective_stop_price==null?"--":Number(selectedState.protective_stop_price).toPrecision(7)}</b></span>
       </div>}
     </section>
