@@ -289,6 +289,24 @@ class OrderFlowRepository:
         }, filters={"order_id": f"eq.{order_id}", "status": "eq.ACTIVE"}, returning=True)
         return bool(updated)
 
+    async def independent_flow_exit_reason_breakdown(self, start_at: str, end_at: str) -> list[dict[str, Any]]:
+        """Return persisted Flow exit reasons for the requested closed-at window."""
+        rows = await self.db.select(
+            "independent_flow_positions",
+            columns="close_reason,closed_at,metadata,symbol,side",
+            filters={"status": "eq.CLOSED", "closed_at": f"gte.{start_at}",
+                     "and": f"(closed_at.lt.{end_at})"},
+            limit=5000,
+            order="closed_at.desc",
+        )
+        counts: dict[str, int] = {}
+        for row in rows or []:
+            reason = str(row.get("close_reason") or "UNKNOWN").upper()
+            counts[reason] = counts.get(reason, 0) + 1
+        return [{"exit_reason": reason, "count": count,
+                 "percentage": round(count * 100 / max(len(rows or []), 1), 2)}
+                for reason, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+
     async def load_independent_flow_active_positions(self) -> list[dict[str, Any]]:
         return await self.db.select("independent_flow_positions",
             columns="order_id,symbol,side,quantity,entry_price,opened_at",
