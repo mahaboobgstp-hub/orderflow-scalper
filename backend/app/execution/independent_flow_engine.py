@@ -481,6 +481,12 @@ class IndependentFlowExecutionEngine:
             return
         if not side:
             return
+        if state.get("execution") in {"PAIR_ACK_UNCERTAIN", "PAIR_RECONCILIATION_REQUIRED"}:
+            state.update({
+                "pair_status": state.get("pair_status") or "RECONCILIATION_REQUIRED",
+                "reason": "New entries for this symbol are blocked until the prior paired order is reconciled.",
+            })
+            return
         if symbol in self._inflight_symbols:
             await self._record_opportunity_outcome(
                 event_id=opportunity_id, event_type="SKIPPED", symbol=symbol,
@@ -516,7 +522,7 @@ class IndependentFlowExecutionEngine:
                 except Exception:
                     logger.exception("Could not persist confirmed Flow fill outcome symbol=%s side=%s", symbol, side)
                 logger.exception("Flow fill confirmed but persistence needs reconciliation symbol=%s", symbol)
-            elif state.get("execution") == "PAIR_ACK_UNCERTAIN":
+            elif state.get("execution") in {"PAIR_ACK_UNCERTAIN", "PAIR_RECONCILIATION_REQUIRED"}:
                 # The exchange may have accepted the entry while its response was
                 # lost. Keep the staged closePosition stop and do not label this
                 # as rejected or submit another entry; reconciliation must resolve it.
@@ -661,6 +667,8 @@ class IndependentFlowExecutionEngine:
                 self.exit_states[symbol] = staged_state
                 staged_state.protection_status = "PARTIAL_ENTRY_RECONCILIATION_REQUIRED"
                 staged_state.protection_error = f"{type(partial_error).__name__}: {str(partial_error)[:180]}"
+                self.symbol_state[symbol].update({"execution": "PAIR_RECONCILIATION_REQUIRED",
+                    "pair_status": "PARTIAL_ENTRY_RECONCILIATION_REQUIRED"})
                 raise BinanceDemoError("Partial entry could not be fully reconciled; staged protection retained and new entries must stop for this symbol.") from partial_error
         else:
             executed_quantity = float(response.get("executedQty") or quantity)
