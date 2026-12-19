@@ -270,11 +270,24 @@ class OrderFlowRepository:
         })
 
     async def close_independent_flow_position(self, *, order_id: str,
-            reason: str = "EXCHANGE_CONFIRMED_FLAT") -> None:
-        await self.db.update("independent_flow_positions", {
+            reason: str = "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN",
+            exit_metadata: dict[str, Any] | None = None) -> bool:
+        """Persist the actual exit cause and evidence without erasing entry metadata."""
+        rows = await self.db.select(
+            "independent_flow_positions", columns="metadata,status",
+            filters={"order_id": f"eq.{order_id}"}, limit=1,
+        )
+        if not rows or str(rows[0].get("status") or "").upper() != "ACTIVE":
+            return False
+        metadata = rows[0].get("metadata") or {}
+        if not isinstance(metadata, dict):
+            metadata = {"legacy_metadata": metadata}
+        metadata = {**metadata, **(exit_metadata or {})}
+        updated = await self.db.update("independent_flow_positions", {
             "status": "CLOSED", "closed_at": datetime.now(timezone.utc).isoformat(),
-            "close_reason": reason,
-        }, filters={"order_id": f"eq.{order_id}", "status": "eq.ACTIVE"})
+            "close_reason": str(reason or "UNKNOWN")[:120], "metadata": metadata,
+        }, filters={"order_id": f"eq.{order_id}", "status": "eq.ACTIVE"}, returning=True)
+        return bool(updated)
 
     async def load_independent_flow_active_positions(self) -> list[dict[str, Any]]:
         return await self.db.select("independent_flow_positions",
