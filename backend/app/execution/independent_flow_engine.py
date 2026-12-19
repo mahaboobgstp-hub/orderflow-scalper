@@ -661,6 +661,7 @@ class IndependentFlowExecutionEngine:
                         )[:400]
                         ui_state.update({
                             "exit_status": "PROTECTION_ACK_UNCERTAIN",
+                            "protection_status": "ACKNOWLEDGEMENT_UNCERTAIN",
                             "protective_stop_enabled": True,
                             "protective_stop_verified": False,
                             "protection_mode": "EXCHANGE_PROTECTION_RECONCILIATION_PENDING",
