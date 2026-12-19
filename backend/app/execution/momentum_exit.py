@@ -1,9 +1,8 @@
-"""Deterministic momentum-driven exit decisions for the independent Demo Flow engine.
+"""Fee-aware momentum and trailing profit protection for independent Demo Flow.
 
-No operator-defined profit target is used. A volatility-scaled virtual target
-extends while momentum remains aligned; a peak/trough trailing exit and a
-confirmed momentum reversal can close the position. Exchange STOP_MARKET
-protection is managed separately by IndependentFlowExecutionEngine.
+The fee model mirrors the verified Binance Demo taker fills: 0.05% per side.
+It estimates round-trip commission from each position's entry and current
+exit notionals. Funding and slippage are intentionally excluded.
 """
 from __future__ import annotations
 
@@ -11,6 +10,8 @@ from collections import deque
 from dataclasses import dataclass, field
 import math
 from typing import Any
+
+DEFAULT_TAKER_FEE_RATE = 0.0005
 
 
 @dataclass
@@ -40,9 +41,40 @@ def _finite_positive(value: Any, label: str) -> float:
     return result
 
 
+def calculate_fee_aware_pnl(*, side: str, entry_price: float, current_price: float,
+                            quantity: float, taker_fee_rate: float = DEFAULT_TAKER_FEE_RATE) -> dict:
+    """Estimate unrealized net P&L after entry fee and expected taker exit fee."""
+    entry = _finite_positive(entry_price, "entry_price")
+    current = _finite_positive(current_price, "current_price")
+    qty = _finite_positive(quantity, "quantity")
+    rate = float(taker_fee_rate)
+    if not math.isfinite(rate) or rate < 0 or rate >= 1:
+        raise ValueError("taker_fee_rate must be finite and between 0 and 1")
+    normalized_side = str(side).upper()
+    if normalized_side not in {"BUY", "SELL"}:
+        raise ValueError("side must be BUY or SELL")
+    entry_notional = entry * qty
+    exit_notional = current * qty
+    gross = (current - entry) * qty if normalized_side == "BUY" else (entry - current) * qty
+    entry_fee = entry_notional * rate
+    expected_exit_fee = exit_notional * rate
+    total_fees = entry_fee + expected_exit_fee
+    return {
+        "gross_unrealized_pnl_usdt": gross,
+        "entry_fee_estimate_usdt": entry_fee,
+        "expected_exit_fee_usdt": expected_exit_fee,
+        "estimated_round_trip_fees_usdt": total_fees,
+        "estimated_net_unrealized_pnl_usdt": gross - total_fees,
+        "entry_notional_usdt": entry_notional,
+        "estimated_exit_notional_usdt": exit_notional,
+        "taker_fee_rate_per_side": rate,
+    }
+
+
 def update_exit_decision(state: MomentumExitState, *, price: float,
                          aggressive_buy_usdt: float, aggressive_sell_usdt: float,
-                         top10_imbalance_pct: float, captured_at_ms: int) -> dict:
+                         top10_imbalance_pct: float, captured_at_ms: int,
+                         taker_fee_rate: float = DEFAULT_TAKER_FEE_RATE) -> dict:
     """Update adaptive target/trailing state and return the first valid exit."""
     price = _finite_positive(price, "price")
     buy = max(0.0, float(aggressive_buy_usdt or 0))
@@ -52,55 +84,66 @@ def update_exit_decision(state: MomentumExitState, *, price: float,
     imbalance = float(top10_imbalance_pct or 0.0) / 100.0
     state.samples.append((int(captured_at_ms), price))
     is_long = state.side == "BUY"
-    favorable = price >= state.peak_price if is_long else price <= state.trough_price
     if is_long:
         state.peak_price = max(state.peak_price, price)
         favorable_move_pct = max(0.0, (state.peak_price / state.entry_price - 1) * 100)
-        adverse_move_pct = (price / state.entry_price - 1) * 100
         aligned = delta_share >= 0.20 and imbalance >= 0.0
-        reversal = delta_share <= -0.25 and imbalance <= -0.03 and adverse_move_pct < 0
+        reversal = delta_share <= -0.25 and imbalance <= -0.03
         pullback_pct = max(0.0, (state.peak_price - price) / state.peak_price * 100)
     else:
         state.trough_price = min(state.trough_price, price)
         favorable_move_pct = max(0.0, (state.entry_price / state.trough_price - 1) * 100)
-        adverse_move_pct = (state.entry_price / price - 1) * 100
         aligned = delta_share <= -0.20 and imbalance <= 0.0
-        reversal = delta_share >= 0.25 and imbalance >= 0.03 and adverse_move_pct < 0
+        reversal = delta_share >= 0.25 and imbalance >= 0.03
         pullback_pct = max(0.0, (price - state.trough_price) / state.trough_price * 100)
 
-    # Estimate short-horizon realized range from observed samples. The floor
-    # prevents a zero-width target when the market is temporarily static.
+    fee_pnl = calculate_fee_aware_pnl(
+        side=state.side, entry_price=state.entry_price, current_price=price,
+        quantity=state.quantity, taker_fee_rate=taker_fee_rate,
+    )
+    net_profit = fee_pnl["estimated_net_unrealized_pnl_usdt"]
+    net_profitable = net_profit > 0
+
     prices = [sample[1] for sample in state.samples]
     observed_range_pct = ((max(prices) - min(prices)) / price * 100) if len(prices) >= 3 else 0.0
     volatility_pct = max(0.04, observed_range_pct)
     momentum_strength = min(1.0, abs(delta_share) * 0.7 + abs(imbalance) * 0.3)
     target_distance_pct = max(0.08, volatility_pct * (1.5 + momentum_strength * 1.5))
     if aligned:
-        # Momentum strength extends the virtual target outward; no fixed
-        # take-profit percentage is supplied by the operator.
-        candidate = (state.peak_price * (1 + target_distance_pct / 100) if is_long else state.trough_price * (1 - target_distance_pct / 100))
+        candidate = (state.peak_price * (1 + target_distance_pct / 100) if is_long
+                     else state.trough_price * (1 - target_distance_pct / 100))
         if state.target_price is None:
             state.target_price = candidate
         elif is_long:
             state.target_price = max(state.target_price, candidate)
         else:
             state.target_price = min(state.target_price, candidate)
-    else:
-        state.trailing_armed = state.trailing_armed or favorable_move_pct >= max(0.08, volatility_pct)
+
+    # Arm profit trailing only after the favourable excursion has covered the
+    # estimated round-trip fee burden plus a small buffer. This prevents a
+    # nominal gross gain that is still net-negative from being called protected.
+    fee_break_even_pct = (fee_pnl["estimated_round_trip_fees_usdt"] /
+                          max(fee_pnl["entry_notional_usdt"], 1e-12)) * 100
+    arm_threshold_pct = max(0.08, fee_break_even_pct + 0.02)
+    if net_profitable and favorable_move_pct >= arm_threshold_pct:
+        state.trailing_armed = True
+
     trail_distance_pct = max(0.04, volatility_pct * (0.65 + momentum_strength * 0.35))
-    if state.trailing_armed and pullback_pct >= trail_distance_pct:
+    reason = None
+    # A confirmed opposing aggressive-flow + depth signal now protects a
+    # profitable position immediately; it no longer waits for price to cross
+    # the entry price. Trailing retrace remains a separate exit path.
+    if net_profitable and reversal:
+        reason = "MOMENTUM_WEAKENING_PROFIT_PROTECTION"
+    elif state.trailing_armed and net_profitable and pullback_pct >= trail_distance_pct:
         reason = "TRAILING_PROFIT_RETRACE"
-    elif reversal:
-        reason = "MOMENTUM_REVERSAL"
-    else:
-        reason = None
-    # When price reaches the adaptive target, take profit if momentum is no
-    # longer aligned; otherwise extend the target and keep following the move.
+
     target_reached = state.target_price is not None and (
         price >= state.target_price if is_long else price <= state.target_price
     )
-    if reason is None and target_reached and not aligned:
+    if reason is None and net_profitable and target_reached and not aligned:
         reason = "MOMENTUM_TARGET_REACHED"
+
     return {
         "exit": reason is not None,
         "reason": reason,
@@ -115,6 +158,10 @@ def update_exit_decision(state: MomentumExitState, *, price: float,
         "trail_distance_pct": round(trail_distance_pct, 4),
         "pullback_pct": round(pullback_pct, 4),
         "aligned": aligned,
+        "net_profitable_after_estimated_fees": net_profitable,
+        "fee_break_even_move_pct": round(fee_break_even_pct, 4),
+        **{key: round(value, 8) for key, value in fee_pnl.items()
+           if key.endswith("_usdt")},
         "captured_at_ms": int(captured_at_ms),
     }
 
@@ -128,7 +175,6 @@ def calculate_emergency_stop(*, side: str, entry_price: float,
     range_pct = ((max(valid) - min(valid)) / entry * 100) if len(valid) >= 3 else 0.0
     distance_pct = max(0.35, range_pct * 2.0)
     raw = entry * (1 - distance_pct / 100 if side == "BUY" else 1 + distance_pct / 100)
-    # Round away from the entry so the stop remains on the protective side.
     ticks = math.floor(raw / tick) if side == "BUY" else math.ceil(raw / tick)
     trigger = ticks * tick
     if trigger <= 0 or (side == "BUY" and trigger >= entry) or (side == "SELL" and trigger <= entry):
