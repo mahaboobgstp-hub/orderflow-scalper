@@ -195,6 +195,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       </div>
       <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Entries and closes counted from the position ledger; opportunity outcomes counted from persisted events.":"Metrics unavailable; values are not being replaced with zero."}</div>
       <div style={muted}>Identified, skipped, and rejected counts come from opportunity events. Filled entries and confirmed closes come from the durable position ledger. Missing execution-event links highlights positions whose legacy EXECUTED event is absent; it does not remove those fills from the entry count. Active now counts Flow-owned open positions; manual Binance positions are excluded.</div>
+      {Array.isArray(report?.exit_reason_breakdown)&&<div style={{display:"grid",gap:7}}>
+        <b style={{fontSize:13}}>Closed-position exit reasons</b>
+        {report.exit_reason_breakdown.length===0?<span style={muted}>No closed Flow positions in this date range.</span>:report.exit_reason_breakdown.map(item=><div key={item.exit_reason} style={{display:"flex",justifyContent:"space-between",gap:8,background:"#0b1220",padding:9,borderRadius:8}}>
+          <span style={{fontSize:13}}>{item.exit_reason}</span>
+          <b style={{fontSize:13}}>{item.count} · {Number(item.percentage||0).toFixed(1)}%</b>
+        </div>)}
+      </div>}
       {Array.isArray(report?.outcomes)&&report.outcomes.length>0&&<div style={{display:"grid",gap:6}}>
         <b style={{fontSize:13}}>Recent skipped / rejected opportunities</b>
         {report.outcomes.slice(0,10).map(item=><div key={item.event_id} style={{background:"#0b1220",padding:9,borderRadius:8,display:"grid",gap:3}}>

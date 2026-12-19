@@ -230,6 +230,50 @@ class IndependentFlowExecutionEngine:
             self.positions_taken_today = 0
             self.positions_closed_today = 0
 
+    async def _classify_exchange_flattened_position(self, symbol: str, owned: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Identify an exchange-side Flow stop only from authoritative Algo order history."""
+        state = self.exit_states.get(symbol)
+        algo_id = str(state.protective_order_id) if state and state.protective_order_id else ""
+        if algo_id:
+            try:
+                order = await self.client.get_algo_order(symbol=symbol, algo_id=algo_id)
+                status = str(order.get("status") or "").upper()
+                evidence = {"algo_order_id": algo_id, "algo_status": status,
+                            "algo_type": order.get("type"), "trigger_price": order.get("stopPrice")}
+                if str(order.get("type") or "").upper() == "STOP_MARKET" and status in {"TRIGGERED", "FINISHED", "EXECUTED"}:
+                    return "STOP_LOSS", evidence
+            except Exception as exc:
+                return "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN", {"algo_order_id": algo_id,
+                    "lookup_error": type(exc).__name__}
+        opened_at = owned.get("opened_at")
+        try:
+            from datetime import datetime, timezone
+            if opened_at:
+                opened = datetime.fromisoformat(str(opened_at).replace("Z", "+00:00"))
+                start_ms = max(int((time.time() - 7 * 24 * 3600) * 1000),
+                               max(0, int(opened.timestamp() * 1000) - 60_000))
+            else:
+                start_ms = int((time.time() - 7 * 24 * 3600) * 1000)
+            end_ms = int(time.time() * 1000)
+            history = await self.client.get_all_algo_orders(
+                symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
+            opened_ms = int(opened.timestamp() * 1000) if opened_at else start_ms
+            candidates = [row for row in history
+                          if str(row.get("clientOrderId") or "").startswith("flowx")
+                          and str(row.get("type") or "").upper() == "STOP_MARKET"
+                          and str(row.get("status") or "").upper() in {"TRIGGERED", "FINISHED", "EXECUTED"}
+                          and int(row.get("createTime") or row.get("time") or 0) >= opened_ms]
+            if candidates:
+                order = max(candidates, key=lambda row: int(row.get("updateTime") or row.get("createTime") or 0))
+                return "STOP_LOSS", {"algo_order_id": str(order.get("orderId") or ""),
+                    "algo_status": order.get("status"), "algo_type": order.get("type"),
+                    "trigger_price": order.get("stopPrice"), "matched_by": "FLOW_STOP_ALGO_HISTORY"}
+            return "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN", {
+                "algo_history_checked": True, "flow_stop_trigger_found": False}
+        except Exception as exc:
+            return "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN", {
+                "algo_history_checked": False, "lookup_error": type(exc).__name__}
+
     async def reconcile_exchange_positions(self):
         """Refresh watched open positions from Binance; count only confirmed flat transitions."""
         async with self.reconciliation_lock:
@@ -254,17 +298,25 @@ class IndependentFlowExecutionEngine:
                 if symbol not in current:
                     owned = self.owned_positions.pop(symbol)
                     order_id = str(owned.get("order_id") or "")
+                    reason, evidence = await self._classify_exchange_flattened_position(symbol, owned)
                     if order_id:
-                        await self.persistence.close_independent_flow_position(order_id=order_id)
-                        await self.persistence.record_independent_flow_event(
-                            event_id=f"CLOSED:{order_id}", event_type="CLOSED",
-                            symbol=symbol, side=str(owned.get("side") or "BUY"), order_id=order_id)
+                        persisted = await self.persistence.close_independent_flow_position(
+                            order_id=order_id, reason=reason,
+                            exit_metadata={"exit_reason": reason, "exit_reason_source": "BINANCE_RECONCILIATION",
+                                           "exit_evidence": evidence, "exit_at_ms": int(time.time() * 1000)})
+                        if persisted:
+                            await self.persistence.record_independent_flow_event(
+                                event_id=f"CLOSED:{order_id}", event_type="CLOSED",
+                                symbol=symbol, side=str(owned.get("side") or "BUY"), order_id=order_id,
+                                metadata={"exit_reason": reason, "exit_reason_source": "BINANCE_RECONCILIATION",
+                                          "exit_evidence": evidence})
                     self.exit_states.pop(symbol, None)
                     if symbol in self.symbol_state:
                         self.symbol_state[symbol].update({
-                            "exit_status": "POSITION_CLOSED_ON_EXCHANGE",
+                            "exit_status": "POSITION_CLOSED_ON_EXCHANGE", "exit_reason": reason,
+                            "exit_reason_source": "BINANCE_RECONCILIATION",
                             "exit_verified": True, "reconciled_at_ms": int(time.time() * 1000)})
-                    logger.info("FLOW_OWNED_POSITION_RECONCILED_CLOSED symbol=%s source=BINANCE", symbol)
+                    logger.info("FLOW_OWNED_POSITION_RECONCILED_CLOSED symbol=%s reason=%s source=BINANCE", symbol, reason)
 
             self.open_positions = {
                 symbol: {
@@ -621,6 +673,30 @@ class IndependentFlowExecutionEngine:
         if remaining_amount:
             raise BinanceDemoError(f"Exit was submitted but position remains open with quantity {abs(remaining_amount)}.")
         self.exit_states.pop(symbol, None)
+        owned = self.owned_positions.get(symbol) or {}
+        order_id = str(owned.get("order_id") or "")
+        exit_at_ms = int(time.time() * 1000)
+        exit_metadata = {
+            "exit_reason": str(reason or "UNKNOWN"),
+            "exit_reason_source": "FLOW_MOMENTUM_EXIT",
+            "exit_order_id": str(response.get("orderId") or ""),
+            "exit_client_order_id": client_id,
+            "exit_price": float(response.get("avgPrice") or price),
+            "exit_decision_price": float(price),
+            "exit_at_ms": exit_at_ms,
+            "emergency_stop_price": exit_state.protective_trigger,
+            "dynamic_target_price": exit_state.target_price,
+            "trailing_armed": bool(exit_state.trailing_armed),
+            "peak_price": float(exit_state.peak_price),
+            "trough_price": float(exit_state.trough_price),
+        }
+        if order_id:
+            persisted = await self.persistence.close_independent_flow_position(
+                order_id=order_id, reason=reason, exit_metadata=exit_metadata)
+            if persisted:
+                await self.persistence.record_independent_flow_event(
+                    event_id=f"CLOSED:{order_id}", event_type="CLOSED",
+                    symbol=symbol, side=side, order_id=order_id, metadata=exit_metadata)
         was_open = symbol in self.open_positions
         self.open_positions.pop(symbol, None)
         self.exit_count += 1

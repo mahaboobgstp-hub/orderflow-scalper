@@ -270,11 +270,42 @@ class OrderFlowRepository:
         })
 
     async def close_independent_flow_position(self, *, order_id: str,
-            reason: str = "EXCHANGE_CONFIRMED_FLAT") -> None:
-        await self.db.update("independent_flow_positions", {
+            reason: str = "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN",
+            exit_metadata: dict[str, Any] | None = None) -> bool:
+        """Persist the actual exit cause and evidence without erasing entry metadata."""
+        rows = await self.db.select(
+            "independent_flow_positions", columns="metadata,status",
+            filters={"order_id": f"eq.{order_id}"}, limit=1,
+        )
+        if not rows or str(rows[0].get("status") or "").upper() != "ACTIVE":
+            return False
+        metadata = rows[0].get("metadata") or {}
+        if not isinstance(metadata, dict):
+            metadata = {"legacy_metadata": metadata}
+        metadata = {**metadata, **(exit_metadata or {})}
+        updated = await self.db.update("independent_flow_positions", {
             "status": "CLOSED", "closed_at": datetime.now(timezone.utc).isoformat(),
-            "close_reason": reason,
-        }, filters={"order_id": f"eq.{order_id}", "status": "eq.ACTIVE"})
+            "close_reason": str(reason or "UNKNOWN")[:120], "metadata": metadata,
+        }, filters={"order_id": f"eq.{order_id}", "status": "eq.ACTIVE"}, returning=True)
+        return bool(updated)
+
+    async def independent_flow_exit_reason_breakdown(self, start_at: str, end_at: str) -> list[dict[str, Any]]:
+        """Return persisted Flow exit reasons for the requested closed-at window."""
+        rows = await self.db.select(
+            "independent_flow_positions",
+            columns="close_reason,closed_at,metadata,symbol,side",
+            filters={"status": "eq.CLOSED", "closed_at": f"gte.{start_at}",
+                     "and": f"(closed_at.lt.{end_at})"},
+            limit=5000,
+            order="closed_at.desc",
+        )
+        counts: dict[str, int] = {}
+        for row in rows or []:
+            reason = str(row.get("close_reason") or "UNKNOWN").upper()
+            counts[reason] = counts.get(reason, 0) + 1
+        return [{"exit_reason": reason, "count": count,
+                 "percentage": round(count * 100 / max(len(rows or []), 1), 2)}
+                for reason, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
     async def load_independent_flow_active_positions(self) -> list[dict[str, Any]]:
         return await self.db.select("independent_flow_positions",
