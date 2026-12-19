@@ -250,7 +250,7 @@ class IndependentFlowExecutionEngine:
             from datetime import datetime, timezone
             if opened_at:
                 opened = datetime.fromisoformat(str(opened_at).replace("Z", "+00:00"))
-                start_ms = max(0, int(opened.timestamp() * 1000) - 60_000)
+                start_ms = max(int((time.time() - 7 * 24 * 3600) * 1000),\n                               max(0, int(opened.timestamp() * 1000) - 60_000))
             else:
                 start_ms = int((time.time() - 7 * 24 * 3600) * 1000)
             end_ms = int(time.time() * 1000)
