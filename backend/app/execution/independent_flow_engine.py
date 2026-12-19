@@ -72,6 +72,34 @@ class IndependentFlowExecutionEngine:
                     watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
             active = await self.persistence.load_independent_flow_active_positions()
             self.owned_positions = {str(row["symbol"]): dict(row) for row in active if row.get("symbol")}
+            from collections import deque
+            for row in active:
+                metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+                saved = metadata.get("flow_exit_state") if isinstance(metadata, dict) else None
+                if not isinstance(saved, dict) or not row.get("symbol"):
+                    continue
+                try:
+                    restored = MomentumExitState(
+                        symbol=str(row["symbol"]).upper(),
+                        side=str(saved.get("side") or row.get("side") or "").upper(),
+                        entry_price=float(saved.get("entry_price") or row.get("entry_price") or 0),
+                        quantity=float(saved.get("quantity") or row.get("quantity") or 0),
+                        peak_price=float(saved.get("peak_price") or row.get("entry_price") or 0),
+                        trough_price=float(saved.get("trough_price") or row.get("entry_price") or 0),
+                        target_price=float(saved["target_price"]) if saved.get("target_price") is not None else None,
+                        trailing_armed=bool(saved.get("trailing_armed")),
+                        protective_order_id=str(saved["protective_order_id"]) if saved.get("protective_order_id") else None,
+                        protective_trigger=float(saved["protective_trigger"]) if saved.get("protective_trigger") is not None else None,
+                        pending_client_algo_id=str(saved["pending_client_algo_id"]) if saved.get("pending_client_algo_id") else None,
+                        protection_status=str(saved.get("protection_status") or "UNPROTECTED"),
+                        protection_error=str(saved["protection_error"]) if saved.get("protection_error") else None,
+                        created_at_ms=int(saved.get("created_at_ms") or 0),
+                    )
+                    restored.samples = deque([(int(item[0]), float(item[1])) for item in (saved.get("samples") or [])[-40:]], maxlen=40)
+                    if restored.side in {"BUY", "SELL"} and restored.entry_price > 0 and restored.quantity > 0:
+                        self.exit_states[restored.symbol] = restored
+                except (TypeError, ValueError, KeyError):
+                    logger.exception("Ignoring invalid persisted Flow exit state symbol=%s", row.get("symbol"))
             await self.refresh_persisted_metrics(force=True)
             self.persistence_error = None
         except Exception as exc:
@@ -99,6 +127,26 @@ class IndependentFlowExecutionEngine:
             self.persistence_error = f"{type(exc).__name__}: {str(exc)[:180]}"
             logger.warning("Independent Flow metrics refresh unavailable: %s", self.persistence_error)
         return dict(self.metrics_24h)
+
+    async def _persist_exit_state(self, symbol: str, state: MomentumExitState) -> None:
+        owned = self.owned_positions.get(symbol) or {}
+        order_id = str(owned.get("order_id") or "")
+        if not order_id:
+            return
+        payload = {
+            "side": state.side, "entry_price": state.entry_price, "quantity": state.quantity,
+            "peak_price": state.peak_price, "trough_price": state.trough_price,
+            "samples": list(state.samples), "target_price": state.target_price,
+            "trailing_armed": state.trailing_armed,
+            "protective_order_id": state.protective_order_id,
+            "protective_trigger": state.protective_trigger,
+            "pending_client_algo_id": state.pending_client_algo_id,
+            "protection_status": state.protection_status,
+            "protection_error": state.protection_error, "created_at_ms": state.created_at_ms,
+        }
+        saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
+        if not saved:
+            logger.warning("FLOW_EXIT_STATE_PERSISTENCE_FAILED symbol=%s order_id=%s", symbol, order_id)
 
     @staticmethod
     def normalize_symbols(symbols: list[str]) -> list[str]:
@@ -363,7 +411,19 @@ class IndependentFlowExecutionEngine:
         feed = data.get("feed", {})
         if data.get("book_ready") is not True or feed.get("healthy") is not True:
             state.update({"feed_status": "SYNCING", "signal": "WAITING",
-                          "reason": "Waiting for a synchronized, fresh Demo order book"})
+                          "reason": "Entry scanning paused: waiting for synchronized, fresh Demo order book"})
+            if position_row is not None:
+                mark = float(position_row.get("markPrice") or 0)
+                if mark > 0:
+                    safe_data = {"price": mark, "mid_price": mark,
+                        "captured_at_ms": int(time.time() * 1000),
+                        "trade_flow_15s": {"aggressive_buy_usdt": 0, "aggressive_sell_usdt": 0},
+                        "depth": {"10": {"imbalance_pct": 0}}}
+                    await self._manage_open_position(symbol, position_row, safe_data, state)
+                    state["entry_feed_degraded"] = True
+                else:
+                    state.update({"exit_status": "DEGRADED_NO_FRESH_MARK_PRICE",
+                                  "exit_error": "Order book unhealthy and Binance mark price unavailable"})
             return
         flow = data.get("trade_flow_15s", {})
         depth = data.get("depth", {}).get("10", {})
