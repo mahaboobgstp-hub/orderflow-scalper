@@ -821,6 +821,18 @@ class IndependentFlowExecutionEngine:
         owned = self.owned_positions.get(symbol) or {}
         order_id = str(owned.get("order_id") or "")
         exit_at_ms = int(time.time() * 1000)
+        actual_exit_commission = 0.0
+        actual_exit_realized_pnl = 0.0
+        trade_fill_rows = []
+        try:
+            if response.get("orderId") is not None:
+                trade_fill_rows = await self.client.get_user_trades(
+                    symbol=symbol, order_id=response.get("orderId"), limit=1000)
+                actual_exit_commission = sum(float(row.get("commission") or 0) for row in trade_fill_rows)
+                actual_exit_realized_pnl = sum(float(row.get("realizedPnl") or 0) for row in trade_fill_rows)
+        except Exception as trade_error:
+            logger.warning("FLOW_EXIT_FILL_RECONCILIATION_PENDING symbol=%s order_id=%s error=%s",
+                           symbol, response.get("orderId"), str(trade_error)[:180])
         exit_metadata = {
             "exit_reason": str(reason or "UNKNOWN"),
             "exit_reason_source": "FLOW_MOMENTUM_EXIT",
@@ -829,6 +841,10 @@ class IndependentFlowExecutionEngine:
             "exit_price": float(response.get("avgPrice") or price),
             "exit_decision_price": float(price),
             "exit_at_ms": exit_at_ms,
+            "actual_exit_commission_usdt": actual_exit_commission,
+            "actual_exit_realized_pnl_usdt": actual_exit_realized_pnl,
+            "exit_trade_fill_count": len(trade_fill_rows),
+            "exit_trade_fills_reconciled": bool(trade_fill_rows),
             "emergency_stop_price": exit_state.protective_trigger if not self.no_protective_stops_test else None,
             "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
             "dynamic_target_price": exit_state.target_price,
