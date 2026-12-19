@@ -36,6 +36,38 @@ async def test_flow_exit_state_persistence_merges_metadata_without_reopening_pos
     assert db.updated["metadata"]["flow_exit_state"]["peak_price"] == 101.0
     assert db.updated["metadata"]["flow_exit_state"]["protection_status"] == "PROTECTED"
 
+
+@pytest.mark.asyncio
+async def test_flow_protection_does_not_adopt_unrelated_exchange_stop():
+    class ProtectionClient(DummyClient):
+        def __init__(self):
+            self.placed = 0
+        async def get_open_algo_orders(self, **kwargs):
+            return [{
+                "orderId": "unrelated-77", "clientOrderId": "manual-stop-77",
+                "type": "STOP_MARKET", "side": "SELL", "closePosition": "true",
+                "stopPrice": "98.0",
+            }]
+        async def place_stop_loss(self, **kwargs):
+            self.placed += 1
+            return {"orderId": "flow-stop-1", "clientOrderId": kwargs["client_order_id"]}
+        async def verify_protective_algo_order(self, **kwargs):
+            return {"orderId": "flow-stop-1", "verified": True}
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"price_tick": 0.01}
+    from app.execution.momentum_exit import MomentumExitState
+    client = ProtectionClient()
+    engine = IndependentFlowExecutionEngine(client, Filters())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+    )
+    await engine._ensure_exchange_protection(state)
+    assert client.placed == 1
+    assert state.protective_order_id == "flow-stop-1"
+    assert state.protection_status == "PROTECTED"
+
 def test_watchlist_normalizes_and_deduplicates_symbols():
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
     assert engine.normalize_symbols([" btcusdt ", "ETHUSDT", "BTCUSDT"]) == ["BTCUSDT", "ETHUSDT"]
