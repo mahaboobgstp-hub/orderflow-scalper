@@ -57,11 +57,11 @@ def test_trailing_profit_exit_fires_on_retrace_after_arming():
     s = state()
     # Establish a meaningful favourable excursion while momentum is still aligned.
     update_exit_decision(
-        s, price=100.5, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        s, price=100.4, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
         top10_imbalance_pct=10, captured_at_ms=1000,
     )
     result = update_exit_decision(
-        s, price=100.35, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
+        s, price=100.12, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
         top10_imbalance_pct=0, captured_at_ms=2000,
     )
     assert result["trailing_armed"] is True
