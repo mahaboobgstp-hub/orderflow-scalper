@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import time
 from decimal import Decimal, ROUND_DOWN
 from typing import Any
@@ -55,6 +56,8 @@ class IndependentFlowExecutionEngine:
         self._metrics_day = time.strftime('%Y-%m-%d', time.gmtime(time.time() + 19800))
         self.positions_taken_today = 0
         self.positions_closed_today = 0
+        # Deliberate research switch. Default preserves normal protective-stop behaviour.
+        self.no_protective_stops_test = os.getenv("INDEPENDENT_FLOW_NO_PROTECTIVE_STOPS", "false").strip().lower() in {"1", "true", "yes", "on"}
 
     async def initialize_persistence(self):
         try:
@@ -160,6 +163,8 @@ class IndependentFlowExecutionEngine:
             raise ValueError("Add at least one USDT perpetual pair to the Flow watchlist.")
         if self.client.base_url != "https://demo-fapi.binance.com":
             raise BinanceDemoError("Independent Flow execution is restricted to Binance Futures Demo.")
+        if self.no_protective_stops_test and self.client.base_url != "https://demo-fapi.binance.com":
+            raise BinanceDemoError("No-protective-stop research mode is restricted to Binance Futures Demo.")
         mode = await self.client.get_position_mode()
         if mode.get("dualSidePosition") is not False:
             raise BinanceDemoError("V1 requires Binance One-way Mode. The engine will not change your account position mode.")
@@ -552,7 +557,18 @@ class IndependentFlowExecutionEngine:
                 exit_state.samples.append((int(data.get("captured_at_ms") or time.time()*1000), float(data.get("price") or data.get("mid_price") or entry)))
             else:
                 exit_state.quantity = quantity
-            if not exit_state.protective_order_id:
+            if self.no_protective_stops_test:
+                # Intentional unplug: do not place, inspect, verify, or fail-safe-close
+                # on an exchange protective stop. Software profit exits remain active.
+                exit_state.protective_order_id = None
+                exit_state.protective_trigger = None
+                ui_state.update({
+                    "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST",
+                    "protective_stop_enabled": False,
+                    "protective_stop_verified": False,
+                    "exit_status": "MONITORING_NO_PROTECTIVE_STOP",
+                })
+            elif not exit_state.protective_order_id:
                 try:
                     await self._ensure_exchange_protection(exit_state)
                 except Exception as protection_error:
@@ -587,8 +603,10 @@ class IndependentFlowExecutionEngine:
                 "estimated_round_trip_fees_usdt": decision["estimated_round_trip_fees_usdt"],
                 "net_profitable_after_estimated_fees": decision["net_profitable_after_estimated_fees"],
                 "fee_break_even_move_pct": decision["fee_break_even_move_pct"],
-                "protective_stop_price": exit_state.protective_trigger,
-                "protective_stop_verified": bool(exit_state.protective_order_id),
+                "protective_stop_price": exit_state.protective_trigger if not self.no_protective_stops_test else None,
+                "protective_stop_enabled": not self.no_protective_stops_test,
+                "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
+                "protective_stop_verified": bool(exit_state.protective_order_id) and not self.no_protective_stops_test,
             })
             if decision["exit"]:
                 await self._close_managed_position(exit_state, decision["reason"], price, ui_state)
@@ -684,7 +702,8 @@ class IndependentFlowExecutionEngine:
             "exit_price": float(response.get("avgPrice") or price),
             "exit_decision_price": float(price),
             "exit_at_ms": exit_at_ms,
-            "emergency_stop_price": exit_state.protective_trigger,
+            "emergency_stop_price": exit_state.protective_trigger if not self.no_protective_stops_test else None,
+            "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
             "dynamic_target_price": exit_state.target_price,
             "trailing_armed": bool(exit_state.trailing_armed),
             "peak_price": float(exit_state.peak_price),
@@ -729,8 +748,12 @@ class IndependentFlowExecutionEngine:
             "metrics_window": "24h",
             "position_stream_connected": bool(self.user_stream and self.user_stream.connected),
             "persistence_error": self.persistence_error,
-            "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True, "exchange_protective_exit_enabled": True,
-            "stop_loss_enabled": True, "existing_nine_layer_engine_connected": False,
+            "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True,
+            "exchange_protective_exit_enabled": not self.no_protective_stops_test,
+            "stop_loss_enabled": not self.no_protective_stops_test,
+            "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
+            "no_protective_stops_test": self.no_protective_stops_test,
+            "existing_nine_layer_engine_connected": False,
         }
 
     async def close(self):
