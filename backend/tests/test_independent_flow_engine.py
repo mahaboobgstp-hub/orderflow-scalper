@@ -210,3 +210,31 @@ async def test_confirmed_flow_fill_uses_single_atomic_database_rpc():
             "p_metadata": {"opportunity_id": "BTCUSDT:BUY:123"},
         },
     )]
+
+
+@pytest.mark.asyncio
+async def test_exchange_flattened_flow_position_is_stop_loss_only_when_algo_history_confirms_trigger():
+    class AlgoClient(DummyClient):
+        async def get_all_algo_orders(self, **kwargs):
+            return [{"orderId": "algo-1", "clientOrderId": "flowxETHUSDT1",
+                     "type": "STOP_MARKET", "status": "TRIGGERED", "stopPrice": "2100"}]
+    engine = IndependentFlowExecutionEngine(AlgoClient(), DummyOrderService())
+    reason, evidence = await engine._classify_exchange_flattened_position(
+        "ETHUSDT", {"opened_at": "2026-12-19T01:00:00+00:00"}
+    )
+    assert reason == "STOP_LOSS"
+    assert evidence["algo_order_id"] == "algo-1"
+
+
+@pytest.mark.asyncio
+async def test_exchange_flattened_flow_position_without_trigger_evidence_is_unknown():
+    class AlgoClient(DummyClient):
+        async def get_all_algo_orders(self, **kwargs):
+            return [{"orderId": "algo-2", "clientOrderId": "flowxETHUSDT2",
+                     "type": "STOP_MARKET", "status": "CANCELED", "stopPrice": "2100"}]
+    engine = IndependentFlowExecutionEngine(AlgoClient(), DummyOrderService())
+    reason, evidence = await engine._classify_exchange_flattened_position(
+        "ETHUSDT", {"opened_at": "2026-12-19T01:00:00+00:00"}
+    )
+    assert reason == "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN"
+    assert evidence["flow_stop_trigger_found"] is False
