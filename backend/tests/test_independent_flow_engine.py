@@ -11,6 +11,31 @@ class DummyOrderService:
     pass
 
 
+
+@pytest.mark.asyncio
+async def test_flow_exit_state_persistence_merges_metadata_without_reopening_position():
+    from app.database.repository import OrderFlowRepository
+
+    class FakeDatabase:
+        def __init__(self):
+            self.updated = None
+        async def select(self, table, **kwargs):
+            assert table == "independent_flow_positions"
+            return [{"metadata": {"client_order_id": "entry-1", "prior": True}, "status": "ACTIVE"}]
+        async def update(self, table, payload, **kwargs):
+            self.updated = payload
+            return [{"order_id": "entry-1"}]
+
+    db = FakeDatabase()
+    saved = await OrderFlowRepository(db).save_independent_flow_exit_state(
+        order_id="entry-1",
+        exit_state={"peak_price": 101.0, "trailing_armed": True, "protection_status": "PROTECTED"},
+    )
+    assert saved is True
+    assert db.updated["metadata"]["client_order_id"] == "entry-1"
+    assert db.updated["metadata"]["flow_exit_state"]["peak_price"] == 101.0
+    assert db.updated["metadata"]["flow_exit_state"]["protection_status"] == "PROTECTED"
+
 def test_watchlist_normalizes_and_deduplicates_symbols():
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
     assert engine.normalize_symbols([" btcusdt ", "ETHUSDT", "BTCUSDT"]) == ["BTCUSDT", "ETHUSDT"]
