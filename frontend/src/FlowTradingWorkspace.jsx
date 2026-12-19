@@ -73,11 +73,18 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         });
         if(!base64)throw new Error("The Excel report could not be encoded for Android storage.");
         const saved=await Filesystem.writeFile({path:filename,data:base64,directory:Directory.Documents,recursive:true});
-        setReportDownloadMessage("Excel saved to Documents: "+filename);
         try{
-          await Share.share({title:"Binance Demo Excel report",text:"Binance Futures Demo trade report",url:saved.uri,dialogTitle:"Save or share Excel report"});
+          await Share.share({
+            title:"Binance Demo Excel report",
+            text:"Binance Futures Demo trade report",
+            files:[saved.uri],
+            dialogTitle:"Save or share Excel report"
+          });
+          setReportDownloadMessage("Excel file ready to save/share: "+filename);
         }catch(shareError){
-          setReportDownloadMessage("Excel saved to Documents: "+filename+". The share sheet was unavailable.");
+          const detail=shareError?.message||String(shareError||"Unknown Android share error");
+          setReportDownloadMessage("Excel was written to the app Documents directory, but Android could not open the file share sheet. URI: "+saved.uri+" · "+detail);
+          throw new Error("Excel file created, but Android sharing failed: "+detail);
         }
         return;
       }
