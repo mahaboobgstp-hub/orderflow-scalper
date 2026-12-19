@@ -178,3 +178,35 @@ def test_flow_metrics_range_rejects_empty_or_reversed_range_in_database_rpc_cont
     start_at = "2026-12-18T18:30:00+00:00"
     end_at = "2026-12-19T18:30:00+00:00"
     assert start_at < end_at
+
+
+@pytest.mark.asyncio
+async def test_confirmed_flow_fill_uses_single_atomic_database_rpc():
+    from app.database.repository import OrderFlowRepository
+
+    class FakeDatabase:
+        def __init__(self):
+            self.calls = []
+        async def _request(self, method, path, payload=None):
+            self.calls.append((method, path, payload))
+            return None
+
+    db = FakeDatabase()
+    repo = OrderFlowRepository(db)
+    await repo.persist_independent_flow_fill(
+        order_id="binance-123", event_id="OUTCOME:BTCUSDT:BUY:123",
+        symbol="btcusdt", side="buy", quantity=0.25, entry_price=40000.0,
+        metadata={"opportunity_id": "BTCUSDT:BUY:123"},
+    )
+    assert db.calls == [(
+        "POST", "rpc/persist_independent_flow_fill",
+        {
+            "p_order_id": "binance-123",
+            "p_event_id": "OUTCOME:BTCUSDT:BUY:123",
+            "p_symbol": "BTCUSDT",
+            "p_side": "BUY",
+            "p_quantity": 0.25,
+            "p_entry_price": 40000.0,
+            "p_metadata": {"opportunity_id": "BTCUSDT:BUY:123"},
+        },
+    )]
