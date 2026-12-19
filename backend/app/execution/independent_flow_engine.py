@@ -530,6 +530,11 @@ class IndependentFlowExecutionEngine:
                 "dynamic_target_price": decision["target_price"],
                 "trailing_armed": decision["trailing_armed"],
                 "favorable_move_pct": decision["favorable_move_pct"],
+                "estimated_net_unrealized_pnl_usdt": decision["estimated_net_unrealized_pnl_usdt"],
+                "gross_unrealized_pnl_usdt": decision["gross_unrealized_pnl_usdt"],
+                "estimated_round_trip_fees_usdt": decision["estimated_round_trip_fees_usdt"],
+                "net_profitable_after_estimated_fees": decision["net_profitable_after_estimated_fees"],
+                "fee_break_even_move_pct": decision["fee_break_even_move_pct"],
                 "protective_stop_price": exit_state.protective_trigger,
                 "protective_stop_verified": bool(exit_state.protective_order_id),
             })
