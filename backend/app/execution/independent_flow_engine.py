@@ -516,6 +516,13 @@ class IndependentFlowExecutionEngine:
                 except Exception:
                     logger.exception("Could not persist confirmed Flow fill outcome symbol=%s side=%s", symbol, side)
                 logger.exception("Flow fill confirmed but persistence needs reconciliation symbol=%s", symbol)
+            elif state.get("execution") == "PAIR_ACK_UNCERTAIN":
+                # The exchange may have accepted the entry while its response was
+                # lost. Keep the staged closePosition stop and do not label this
+                # as rejected or submit another entry; reconciliation must resolve it.
+                state.update({"pair_status": "ENTRY_ACK_UNCERTAIN_PROTECTION_RETAINED",
+                              "execution_reason": reason})
+                logger.error("Independent Flow paired entry remains acknowledgement-uncertain symbol=%s side=%s", symbol, side)
             else:
                 try:
                     await self._record_opportunity_outcome(
