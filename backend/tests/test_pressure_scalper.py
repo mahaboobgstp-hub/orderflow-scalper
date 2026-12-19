@@ -78,6 +78,19 @@ class PressureExecutionGateTests(unittest.TestCase):
     class Ledger:
         pass
 
+    def test_closed_pressure_rows_do_not_keep_position_manager_alive(self):
+        class HistoricalLedger:
+            def get_open_positions(self):
+                return [{"execution_mode": "PRESSURE_SCALPER_DEMO", "status": "CLOSED"}]
+        service = PressureScalperService()
+        service.risk_ledger = HistoricalLedger()
+        self.assertFalse(service._has_open_positions())
+        class ActiveLedger:
+            def get_open_positions(self):
+                return [{"execution_mode": "PRESSURE_SCALPER_DEMO", "status": "OPEN"}]
+        service.risk_ledger = ActiveLedger()
+        self.assertTrue(service._has_open_positions())
+
     def test_execution_stays_blocked_without_verified_storage_and_exit_geometry(self):
         service = PressureScalperService()
         service.configure_execution(order_service=self.OrderService(), risk_ledger=self.Ledger(),
