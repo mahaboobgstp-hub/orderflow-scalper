@@ -701,6 +701,7 @@ class IndependentFlowExecutionEngine:
                 "protective_stop_enabled": not self.no_protective_stops_test,
                 "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
                 "protective_stop_verified": bool(exit_state.protective_order_id) and not self.no_protective_stops_test,
+                "protection_status": "DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else exit_state.protection_status,
             })
             if decision["exit"]:
                 await self._close_managed_position(exit_state, decision["reason"], price, ui_state)
