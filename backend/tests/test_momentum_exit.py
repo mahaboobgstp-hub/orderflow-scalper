@@ -3,6 +3,7 @@ import pytest
 from app.execution.momentum_exit import (
     MomentumExitState,
     calculate_emergency_stop,
+    calculate_fee_aware_pnl,
     update_exit_decision,
 )
 
@@ -30,35 +31,37 @@ def test_aligned_momentum_extends_virtual_target_without_manual_target():
     assert second["exit"] is False
 
 
-def test_confirmed_momentum_reversal_triggers_exit_for_long():
+def test_profitable_long_exits_on_confirmed_momentum_weakening_before_entry_break():
     s = state()
     result = update_exit_decision(
-        s, price=99.8, aggressive_buy_usdt=100, aggressive_sell_usdt=900,
+        s, price=100.2, aggressive_buy_usdt=100, aggressive_sell_usdt=900,
         top10_imbalance_pct=-10, captured_at_ms=1000,
     )
+    assert result["estimated_net_unrealized_pnl_usdt"] > 0
     assert result["exit"] is True
-    assert result["reason"] == "MOMENTUM_REVERSAL"
+    assert result["reason"] == "MOMENTUM_WEAKENING_PROFIT_PROTECTION"
 
 
-def test_confirmed_momentum_reversal_triggers_exit_for_short():
+def test_profitable_short_exits_on_confirmed_momentum_weakening_before_entry_break():
     s = state("SELL")
     result = update_exit_decision(
-        s, price=100.2, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        s, price=99.8, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
         top10_imbalance_pct=10, captured_at_ms=1000,
     )
+    assert result["estimated_net_unrealized_pnl_usdt"] > 0
     assert result["exit"] is True
-    assert result["reason"] == "MOMENTUM_REVERSAL"
+    assert result["reason"] == "MOMENTUM_WEAKENING_PROFIT_PROTECTION"
 
 
 def test_trailing_profit_exit_fires_on_retrace_after_arming():
     s = state()
     # Establish a meaningful favourable excursion while momentum is still aligned.
     update_exit_decision(
-        s, price=100.3, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        s, price=100.5, aggressive_buy_usdt=900, aggressive_sell_usdt=100,
         top10_imbalance_pct=10, captured_at_ms=1000,
     )
     result = update_exit_decision(
-        s, price=100.05, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
+        s, price=100.35, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
         top10_imbalance_pct=0, captured_at_ms=2000,
     )
     assert result["trailing_armed"] is True
@@ -76,3 +79,24 @@ def test_emergency_stop_is_on_protective_side_for_both_directions():
 def test_emergency_stop_rejects_invalid_tick():
     with pytest.raises(ValueError):
         calculate_emergency_stop(side="BUY", entry_price=100, recent_prices=[], price_tick=0)
+
+
+
+def test_fee_aware_pnl_matches_verified_binance_round_trip_baseline():
+    result = calculate_fee_aware_pnl(
+        side="BUY", entry_price=100.0, current_price=100.0,
+        quantity=2.0,
+    )
+    assert result["entry_fee_estimate_usdt"] == pytest.approx(0.1)
+    assert result["expected_exit_fee_usdt"] == pytest.approx(0.1)
+    assert result["estimated_net_unrealized_pnl_usdt"] == pytest.approx(-0.2)
+
+
+def test_gross_profit_below_round_trip_fees_is_not_marked_net_profitable():
+    s = state()
+    result = update_exit_decision(
+        s, price=100.05, aggressive_buy_usdt=100, aggressive_sell_usdt=900,
+        top10_imbalance_pct=-10, captured_at_ms=1000,
+    )
+    assert result["net_profitable_after_estimated_fees"] is False
+    assert result["exit"] is False
