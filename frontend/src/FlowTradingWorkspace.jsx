@@ -191,9 +191,10 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Active now</div><b style={{fontSize:22}}>{report?.active??"--"}</b></div>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Skipped · reason recorded</div><b style={{fontSize:22}}>{report?.skipped??"--"}</b></div>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Rejected · reason recorded</div><b style={{fontSize:22}}>{report?.rejected??"--"}</b></div>
+        <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Missing execution-event links</div><b style={{fontSize:22,color:Number(report?.execution_event_gaps||0)>0?"#fca5a5":"#86efac"}}>{report?.execution_event_gaps??"--"}</b></div>
       </div>
-      <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Metrics loaded from persisted Flow events.":"Metrics unavailable; values are not being replaced with zero."}</div>
-      <div style={muted}>Each identified pair-and-direction opportunity is tracked by one-minute bucket and receives a terminal outcome: filled, skipped (with reason), or rejected (with reason). Active now counts Flow-owned open positions; manual Binance positions are excluded. A small number may remain pending while an order is being confirmed.</div>
+      <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Entries and closes counted from the position ledger; opportunity outcomes counted from persisted events.":"Metrics unavailable; values are not being replaced with zero."}</div>
+      <div style={muted}>Identified, skipped, and rejected counts come from opportunity events. Filled entries and confirmed closes come from the durable position ledger. Missing execution-event links highlights positions whose legacy EXECUTED event is absent; it does not remove those fills from the entry count. Active now counts Flow-owned open positions; manual Binance positions are excluded.</div>
       {Array.isArray(report?.outcomes)&&report.outcomes.length>0&&<div style={{display:"grid",gap:6}}>
         <b style={{fontSize:13}}>Recent skipped / rejected opportunities</b>
         {report.outcomes.slice(0,10).map(item=><div key={item.event_id} style={{background:"#0b1220",padding:9,borderRadius:8,display:"grid",gap:3}}>
