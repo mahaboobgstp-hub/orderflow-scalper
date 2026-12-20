@@ -485,29 +485,6 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("Flow protective trigger rounds to zero.")
         return float(rounded)
 
-    def _unresolved_protection_symbols(self) -> list[str]:
-        """Return every symbol whose filled/uncertain position lacks verified paired protection."""
-        unresolved: set[str] = set()
-        for symbol, exit_state in self.exit_states.items():
-            if str(getattr(exit_state, "protection_status", "") or "").upper() != "PROTECTED":
-                unresolved.add(str(symbol).upper())
-        for symbol in self.owned_positions:
-            exit_state = self.exit_states.get(symbol)
-            if exit_state is None or str(getattr(exit_state, "protection_status", "") or "").upper() != "PROTECTED":
-                unresolved.add(str(symbol).upper())
-        blocking_executions = {"PAIR_ACK_UNCERTAIN", "PAIR_RECONCILIATION_REQUIRED"}
-        blocking_pairs = {
-            "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
-            "PARTIAL_ENTRY_RECONCILIATION_REQUIRED",
-            "ENTRY_ACK_UNCERTAIN_PROTECTION_RETAINED",
-        }
-        for symbol, status in self.symbol_state.items():
-            if not isinstance(status, dict):
-                continue
-            if status.get("entry_blocked") or status.get("execution") in blocking_executions or status.get("pair_status") in blocking_pairs:
-                unresolved.add(str(symbol).upper())
-        return sorted(unresolved)
-
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
         if not monitor:
@@ -601,24 +578,6 @@ class IndependentFlowExecutionEngine:
                               "reason": "Signal identified, but this pair already has an open position."})
             return
         if not side:
-            if not self._unresolved_protection_symbols():
-                state.pop("global_entry_blocked", None)
-            return
-        unresolved_symbols = self._unresolved_protection_symbols()
-        if not unresolved_symbols:
-            state.pop("global_entry_blocked", None)
-        if unresolved_symbols:
-            reason = "New entries globally blocked until protection is verified/reconciled for: " + ", ".join(unresolved_symbols)
-            state.update({
-                "execution": "GLOBAL_PROTECTION_ENTRY_BLOCK",
-                "global_entry_blocked": True,
-                "reason": reason,
-            })
-            await self._record_opportunity_outcome(
-                event_id=opportunity_id, event_type="SKIPPED", symbol=symbol,
-                side=side, reason="GLOBAL_UNRESOLVED_PROTECTION",
-                metadata={"unresolved_protection_symbols": unresolved_symbols},
-            )
             return
         if state.get("execution") in {"PAIR_ACK_UNCERTAIN", "PAIR_RECONCILIATION_REQUIRED"}:
             state.update({
@@ -1267,7 +1226,6 @@ class IndependentFlowExecutionEngine:
             "protective_stop_verified": True,
             "take_profit_verified": True,
             "entry_blocked": False,
-            "global_entry_blocked": False,
             "reason": "Both Binance protective Algo orders verified after reconciliation.",
         })
         logger.info("FLOW_PAIRED_PROTECTION_RECONCILED symbol=%s sl=%s tp=%s",
