@@ -919,6 +919,11 @@ class IndependentFlowExecutionEngine:
             units = Decimal(str(raw)) / Decimal(str(tick))
             rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP)
             tp_trigger = float(rounded * Decimal(str(tick)))
+        # Store and verify the exact tick-aligned prices that Binance will receive.
+        stop_trigger = float(await self.client.normalize_protective_trigger(
+            symbol=symbol, side=close_side, order_type="STOP_MARKET", stop_price=stop_trigger))
+        tp_trigger = float(await self.client.normalize_protective_trigger(
+            symbol=symbol, side=close_side, order_type="TAKE_PROFIT_MARKET", stop_price=tp_trigger))
         self.client.validate_protective_order_params(
             symbol=symbol, side=close_side, position_side=position_side,
             order_type="STOP_MARKET", entry_price=entry, stop_price=stop_trigger,
@@ -1042,6 +1047,15 @@ class IndependentFlowExecutionEngine:
             client_id = pending_id or (
                 f"flowxsl{symbol[:8]}{int(time.time()*1000)%1000000000}" if is_stop
                 else f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}")
+            # Quantize persisted and expected values to the exact exchange tick.
+            # A missing TP remains missing; recovery must not invent a target.
+            if trigger is not None:
+                trigger = float(await self.client.normalize_protective_trigger(
+                    symbol=symbol, side=close_side, order_type=kind, stop_price=trigger))
+                if is_stop:
+                    state.protective_trigger = trigger
+                else:
+                    state.take_profit_trigger = trigger
             # Persist the stable clientAlgoId before any POST so a lost ACK is resolvable.
             if is_stop:
                 state.pending_client_algo_id = client_id
