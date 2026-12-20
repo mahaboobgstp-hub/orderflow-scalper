@@ -29,6 +29,9 @@ class MomentumExitState:
     protective_order_id: str | None = None
     protective_trigger: float | None = None
     pending_client_algo_id: str | None = None
+    take_profit_order_id: str | None = None
+    take_profit_trigger: float | None = None
+    pending_take_profit_client_algo_id: str | None = None
     protection_status: str = "UNPROTECTED"
     protection_error: str | None = None
     pending_close_client_order_id: str | None = None
@@ -132,7 +135,11 @@ def update_exit_decision(state: MomentumExitState, *, price: float,
     if net_profitable and favorable_move_pct >= arm_threshold_pct:
         state.trailing_armed = True
 
-    trail_distance_pct = max(0.04, volatility_pct * (0.65 + momentum_strength * 0.35))
+    # Trailing retracement is a price-giveback rule, not a volatility rule.
+    # Once armed, close after a fixed 0.10% pullback from the best favourable
+    # price. Volatility and momentum may shape the target, but must never widen
+    # the amount of already-earned profit that is allowed to be given back.
+    trail_distance_pct = 0.10
     reason = None
     # A confirmed opposing aggressive-flow + depth signal now protects a
     # profitable position immediately; it no longer waits for price to cross

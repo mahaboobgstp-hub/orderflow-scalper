@@ -696,6 +696,44 @@ class BinanceDemoClient:
         return result
 
 
+    def validate_protective_order_params(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
+        """Validate a conditional-order payload locally without sending it to Binance."""
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        pos_side = str(position_side or "").strip().upper()
+        kind = str(order_type or "").strip().upper()
+        if direction not in {"BUY", "SELL"}:
+            raise BinanceDemoError("Protective order side must be BUY or SELL.")
+        if pos_side not in {"LONG", "SHORT"}:
+            raise BinanceDemoError("position_side must be LONG or SHORT.")
+        if kind not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
+            raise BinanceDemoError("Only STOP_MARKET and TAKE_PROFIT_MARKET protective order types are allowed.")
+        try:
+            entry = float(entry_price)
+            trigger = float(stop_price)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("entry_price and stop_price must be numeric and finite.") from exc
+        if isinstance(entry_price, bool) or isinstance(stop_price, bool) or not math.isfinite(entry) or not math.isfinite(trigger) or entry <= 0 or trigger <= 0:
+            raise BinanceDemoError("entry_price and stop_price must be positive and finite.")
+        expected_side = "SELL" if pos_side == "LONG" else "BUY"
+        if direction != expected_side:
+            raise BinanceDemoError("Protective order must be opposite the position side.")
+        if pos_side == "LONG":
+            if kind == "STOP_MARKET" and trigger >= entry:
+                raise BinanceDemoError("Long stop-loss trigger must be below entry.")
+            if kind == "TAKE_PROFIT_MARKET" and trigger <= entry:
+                raise BinanceDemoError("Long take-profit trigger must be above entry.")
+        else:
+            if kind == "STOP_MARKET" and trigger <= entry:
+                raise BinanceDemoError("Short stop-loss trigger must be above entry.")
+            if kind == "TAKE_PROFIT_MARKET" and trigger >= entry:
+                raise BinanceDemoError("Short take-profit trigger must be below entry.")
+        client_id = self._validate_client_order_id(client_order_id)
+        return {"symbol": sym, "side": direction, "position_side": pos_side,
+                "order_type": kind, "entry_price": entry, "trigger_price": trigger,
+                "client_order_id": client_id, "close_position": True,
+                "working_type": "MARK_PRICE"}
+
     async def place_protective_order(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         sym = self._validate_symbol(symbol)
         direction = str(side or "").strip().upper()
