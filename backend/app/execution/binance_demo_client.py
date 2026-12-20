@@ -303,6 +303,8 @@ class BinanceDemoClient:
         sym = self._validate_symbol(symbol)
         if self._exchange_info_cache is None:
             raise BinanceDemoError("Binance exchange rules are not loaded in memory.")
+        if time.monotonic() - self._exchange_info_cached_at >= self._exchange_info_cache_ttl_seconds:
+            raise BinanceDemoError("Binance exchange rules cache is expired; background refresh is required.")
         return self._exchange_symbols_by_name.get(sym)
 
     async def get_exchange_symbol_info(self, symbol: str) -> dict | None:
