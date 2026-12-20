@@ -977,16 +977,18 @@ class IndependentFlowExecutionEngine:
             else:
                 exit_state.quantity = quantity
             if self.no_protective_stops_test:
-                # Intentional unplug: do not place, inspect, verify, or fail-safe-close
-                # on an exchange protective stop. Software profit exits remain active.
-                exit_state.protective_order_id = None
-                exit_state.protective_trigger = None
+                # Paired brackets are mandatory for this strategy. Research mode
+                # cannot silently fall back to software-only exits.
                 ui_state.update({
-                    "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST",
+                    "protection_mode": "PROTECTION_REQUIRED",
                     "protective_stop_enabled": False,
                     "protective_stop_verified": False,
-                    "exit_status": "MONITORING_NO_PROTECTIVE_STOP",
+                    "take_profit_enabled": False,
+                    "take_profit_verified": False,
+                    "entry_blocked": True,
+                    "exit_status": "PROTECTION_REQUIRED_ENGINE_MUST_STOP",
                 })
+                return
             elif not exit_state.protective_order_id:
                 try:
                     await self._ensure_exchange_protection(exit_state)
