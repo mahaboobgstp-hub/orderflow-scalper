@@ -1096,7 +1096,7 @@ async def order_flow_monitor_status(environment: str):
 
 
 class IndependentFlowWatchlistRequest(BaseModel):
-    symbols: list[str] = Field(default_factory=list, max_length=10)
+    symbols: list[str] = Field(default_factory=list, max_length=30)
 
 
 class IndependentFlowStartRequest(BaseModel):
@@ -1217,13 +1217,38 @@ async def independent_flow_status(x_control_token: str | None = Header(default=N
     return app.state.independent_flow_engine.status()
 
 
+@app.get("/api/independent-flow/market-selection")
+async def independent_flow_market_selection(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return await app.state.independent_flow_engine.client.get_flow_market_selection()
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/independent-flow/symbol-check")
+async def independent_flow_symbol_check(symbol: str = Query(..., min_length=3, max_length=24), x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return await app.state.independent_flow_engine.client.check_flow_symbol(symbol)
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
 @app.post("/api/independent-flow/watchlist")
 async def independent_flow_watchlist(request: IndependentFlowWatchlistRequest, x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
     try:
+        client = app.state.independent_flow_engine.client
+        checks = await asyncio.gather(*(client.check_flow_symbol(symbol) for symbol in request.symbols))
+        unavailable = [item["symbol"] for item in checks if not item.get("tradable")]
+        if unavailable:
+            raise HTTPException(status_code=422, detail="Not tradable on Binance Futures Demo: " + ", ".join(unavailable))
         return await app.state.independent_flow_engine.configure_watchlist(request.symbols)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @app.post("/api/independent-flow/start")
