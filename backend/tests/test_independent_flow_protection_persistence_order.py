@@ -46,7 +46,9 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
     class Persistence:
         async def persist_independent_flow_fill(self, **kwargs):
             calls.append("ledger_active_row")
-            assert kwargs["metadata"]["protection_status"] == "PENDING"
+            assert kwargs["metadata"]["protection_status"] == "PROTECTED"
+            assert kwargs["metadata"]["protective_order_id"] == "sl-1"
+            assert kwargs["metadata"]["take_profit_order_id"] == "tp-1"
             raise RuntimeError("simulated temporary database outage")
 
         async def save_independent_flow_exit_state(self, **kwargs):
@@ -75,9 +77,9 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
     )
 
     assert calls.index("entry") < calls.index("ledger_active_row")
-    assert calls.index("ledger_active_row") < calls.index("stop")
-    assert calls.index("ledger_active_row") < calls.index("tp")
-    assert calls.index("stop") < calls.index("verify_STOP_MARKET")
-    assert calls.index("tp") < calls.index("verify_TAKE_PROFIT_MARKET")
+    assert calls.index("stop") < calls.index("ledger_active_row")
+    assert calls.index("tp") < calls.index("ledger_active_row")
+    assert calls.index("verify_STOP_MARKET") < calls.index("ledger_active_row")
+    assert calls.index("verify_TAKE_PROFIT_MARKET") < calls.index("ledger_active_row")
     assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
     assert engine.symbol_state["BTCUSDT"]["execution_persistence_error"].startswith("RuntimeError:")
