@@ -897,19 +897,38 @@ class IndependentFlowExecutionEngine:
             return await self.client.place_take_profit(
                 symbol=symbol, side=close_side, position_side=position_side,
                 entry_price=entry, stop_price=tp_trigger, client_order_id=tp_id)
-        results = await asyncio.gather(submit_stop(), submit_target(), return_exceptions=True)
-        if not isinstance(results[0], Exception):
-            state.protective_order_id = str(results[0].get("orderId") or "") or None
-        if not isinstance(results[1], Exception):
-            state.take_profit_order_id = str(results[1].get("orderId") or "") or None
-
-        async def verify(algo_id, client_id, kind, trigger):
+        async def submit_resolve_verify(submitter, client_id, kind, trigger):
+            submit_error = None
+            try:
+                acknowledged = await submitter()
+                algo_id = acknowledged.get("orderId")
+            except Exception as exc:
+                submit_error = exc
+                algo_id = None
+            # A lost acknowledgement is not proof of rejection. Resolve by the
+            # stable clientAlgoId before deciding whether a retry is safe.
+            if not algo_id:
+                try:
+                    existing = await self.client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+                    algo_id = existing.get("orderId")
+                except Exception as lookup_error:
+                    if submit_error is not None:
+                        raise BinanceDemoError(
+                            f"{kind} acknowledgement and clientAlgoId lookup uncertain: "
+                            f"{type(submit_error).__name__}; {type(lookup_error).__name__}"
+                        ) from submit_error
+                    raise
+            if not algo_id:
+                raise BinanceDemoError(f"{kind} submission has no resolvable Binance algo ID.")
             return await self.client.verify_protective_algo_order(
                 symbol=symbol, algo_id=algo_id, client_algo_id=client_id,
                 expected_side=close_side, expected_type=kind, expected_trigger=trigger)
+
+        # Keep both independent: a failure on one leg must not discard or
+        # duplicate the acknowledged sibling.
         checks = await asyncio.gather(
-            verify(state.protective_order_id, stop_id, "STOP_MARKET", stop_trigger),
-            verify(state.take_profit_order_id, tp_id, "TAKE_PROFIT_MARKET", tp_trigger),
+            submit_resolve_verify(submit_stop, stop_id, "STOP_MARKET", stop_trigger),
+            submit_resolve_verify(submit_target, tp_id, "TAKE_PROFIT_MARKET", tp_trigger),
             return_exceptions=True)
         errors = []
         if isinstance(checks[0], Exception):
@@ -1041,6 +1060,9 @@ class IndependentFlowExecutionEngine:
                 "protective_stop_enabled": not self.no_protective_stops_test,
                 "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
                 "protective_stop_verified": bool(exit_state.protective_order_id) and not self.no_protective_stops_test,
+                "take_profit_enabled": not self.no_protective_stops_test,
+                "take_profit_verified": bool(exit_state.take_profit_order_id) and not self.no_protective_stops_test,
+                "take_profit_price": exit_state.take_profit_trigger if not self.no_protective_stops_test else None,
                 "protection_status": "DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else exit_state.protection_status,
             })
             if decision["exit"]:
@@ -1124,11 +1146,14 @@ class IndependentFlowExecutionEngine:
             try:
                 await self.client.cancel_algo_order(symbol=symbol, algo_id=algo_id)
             except Exception:
-                open_algos = await self.client.get_open_algo_orders(symbol=symbol)
-                if any(str(row.get("orderId") or "") == str(algo_id) for row in open_algos):
-                    raise BinanceDemoError(
-                        f"Cannot safely submit software exit while protective sibling {algo_id} remains active."
-                    )
+                # Continue to authoritative open-order verification below;
+                # cancellation transport errors are not proof of failure.
+                pass
+            open_algos = await self.client.get_open_algo_orders(symbol=symbol)
+            if any(str(row.get("orderId") or "") == str(algo_id) for row in open_algos):
+                raise BinanceDemoError(
+                    f"Cannot safely submit software exit while protective sibling {algo_id} remains active."
+                )
         positions = await self.client.get_position_risk(symbol=symbol)
         current = next((row for row in positions if str(row.get("symbol", "")).upper() == symbol), None)
         amount = float((current or {}).get("positionAmt", 0) or 0)
