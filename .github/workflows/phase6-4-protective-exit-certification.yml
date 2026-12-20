@@ -1,12 +1,4 @@
-name: Phase 6.4 Protective Exit Certification
-
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
