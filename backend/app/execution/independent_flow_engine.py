@@ -1044,6 +1044,8 @@ class IndependentFlowExecutionEngine:
             )
             if inspect.isawaitable(decision):
                 decision = await decision
+            if not self.no_protective_stops_test and exit_state.take_profit_order_id:
+                await self._sync_exchange_take_profit(exit_state)
             await self._persist_exit_state(symbol, exit_state)
             ui_state.update({
                 "exit_status": "MONITORING", "exit_reason": decision["reason"],
@@ -1070,6 +1072,67 @@ class IndependentFlowExecutionEngine:
         except Exception as exc:
             ui_state.update({"exit_status": "ERROR", "exit_error": str(exc)[:180]})
             logger.exception("Independent Flow exit management failed symbol=%s", symbol)
+
+    async def _sync_exchange_take_profit(self, exit_state: MomentumExitState):
+        """Replace the exchange TP only after its successor is independently verified."""
+        target = exit_state.target_price
+        old_id = exit_state.take_profit_order_id
+        old_trigger = exit_state.take_profit_trigger
+        if target is None or not old_id or old_trigger is None:
+            return
+        symbol, side = exit_state.symbol, exit_state.side
+        filters = await self.order_service.get_symbol_filters(symbol)
+        tick = float(filters.get("price_tick", 0) or 0)
+        if tick <= 0 or abs(float(target) - float(old_trigger)) < tick * 0.5:
+            return
+        # Momentum targets only ratchet outward. Reject any accidental widening
+        # of protection in the adverse direction.
+        if (side == "BUY" and target < old_trigger) or (side == "SELL" and target > old_trigger):
+            return
+        close_side = "SELL" if side == "BUY" else "BUY"
+        position_side = "LONG" if side == "BUY" else "SHORT"
+        client_id = f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        self.client.validate_protective_order_params(
+            symbol=symbol, side=close_side, position_side=position_side,
+            order_type="TAKE_PROFIT_MARKET", entry_price=exit_state.entry_price,
+            stop_price=float(target), client_order_id=client_id)
+        exit_state.pending_take_profit_client_algo_id = client_id
+        await self._persist_exit_state(symbol, exit_state)
+        try:
+            placed = await self.client.place_take_profit(
+                symbol=symbol, side=close_side, position_side=position_side,
+                entry_price=exit_state.entry_price, stop_price=float(target),
+                client_order_id=client_id)
+        except Exception:
+            # Resolve a potentially accepted POST by its stable ID; never blindly retry.
+            placed = await self.client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+        verified = await self.client.verify_protective_algo_order(
+            symbol=symbol, algo_id=placed.get("orderId"), client_algo_id=client_id,
+            expected_side=close_side, expected_type="TAKE_PROFIT_MARKET",
+            expected_trigger=float(target))
+        new_id = str(verified.get("orderId") or "")
+        if not new_id:
+            raise BinanceDemoError("Replacement TP was not assigned a verifiable Algo ID.")
+        # The new target is live before the old target is cancelled. If cleanup
+        # cannot be confirmed, retain both IDs and block further entries.
+        try:
+            await self.client.cancel_algo_order(symbol=symbol, algo_id=old_id)
+        except Exception:
+            pass
+        open_algos = await self.client.get_open_algo_orders(symbol=symbol)
+        if any(str(row.get("orderId") or "") == str(old_id) for row in open_algos):
+            exit_state.protection_status = "TP_REPLACEMENT_CLEANUP_REQUIRED"
+            exit_state.protection_error = f"Old TP {old_id} remains active after replacement."
+            self.symbol_state.setdefault(symbol, {}).update({"entry_blocked": True,
+                "pair_status": "TP_REPLACEMENT_CLEANUP_REQUIRED"})
+            await self._persist_exit_state(symbol, exit_state)
+            raise BinanceDemoError(exit_state.protection_error)
+        exit_state.take_profit_order_id = new_id
+        exit_state.take_profit_trigger = float(target)
+        exit_state.pending_take_profit_client_algo_id = None
+        exit_state.protection_status = "PROTECTED"
+        exit_state.protection_error = None
+        await self._persist_exit_state(symbol, exit_state)
 
     async def _ensure_exchange_protection(self, exit_state: MomentumExitState):
         """Install and verify an exchange-hosted catastrophe stop before monitoring exits."""
