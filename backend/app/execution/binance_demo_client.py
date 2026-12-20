@@ -42,7 +42,7 @@ class BinanceDemoClient:
         self._exchange_info_cache: dict | None = None
         self._exchange_info_cached_at = 0.0
         self._exchange_symbols_by_name: dict[str, dict] = {}
-        self._exchange_info_cache_ttl_seconds = 900.0
+        self._exchange_info_cache_ttl_seconds = 86400.0
         self._exchange_info_lock = asyncio.Lock()
         # Reuse keep-alive connections across the multi-request order lifecycle.
         # The client is lazy so unit tests and read-only construction do not
@@ -285,6 +285,25 @@ class BinanceDemoClient:
             self._exchange_info_cache = payload
             self._exchange_info_cached_at = time.monotonic()
             return payload
+
+    def install_exchange_info_snapshot(self, payload: dict, *, fetched_at_monotonic: float | None = None) -> None:
+        """Atomically install a validated persistent snapshot in memory."""
+        if not isinstance(payload, dict) or not isinstance(payload.get("symbols"), list):
+            raise BinanceDemoError("Persisted Binance exchange-rule snapshot is invalid.")
+        indexed = {str(item.get("symbol", "")).upper(): item for item in payload["symbols"]
+                   if isinstance(item, dict) and item.get("symbol")}
+        if not indexed:
+            raise BinanceDemoError("Persisted Binance exchange-rule snapshot contains no symbols.")
+        self._exchange_symbols_by_name = indexed
+        self._exchange_info_cache = payload
+        self._exchange_info_cached_at = fetched_at_monotonic if fetched_at_monotonic is not None else time.monotonic()
+
+    def get_cached_exchange_symbol_info(self, symbol: str) -> dict | None:
+        """Synchronous O(1) lookup; never performs I/O or awaits a refresh."""
+        sym = self._validate_symbol(symbol)
+        if self._exchange_info_cache is None:
+            raise BinanceDemoError("Binance exchange rules are not loaded in memory.")
+        return self._exchange_symbols_by_name.get(sym)
 
     async def get_exchange_symbol_info(self, symbol: str) -> dict | None:
         sym = self._validate_symbol(symbol)
