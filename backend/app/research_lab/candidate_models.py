@@ -145,6 +145,6 @@ def ofi_best_level(previous: dict, current: dict) -> float:
         raise ValueError("book states require four numeric best-quote fields") from exc
     if not all(isfinite(x) for x in (pb, pbq, pa, paq, cb, cbq, ca, caq)):
         raise ValueError("book values must be finite")
-    bid_flow = cbq if cb >= pb else (-pbq if cb <= pb else cbq - pbq)
-    ask_flow = -caq if ca <= pa else (paq if ca >= pa else paq - caq)
+    bid_flow = cbq if cb > pb else (-pbq if cb < pb else cbq - pbq)
+    ask_flow = -caq if ca < pa else (paq if ca > pa else paq - caq)
     return bid_flow + ask_flow
