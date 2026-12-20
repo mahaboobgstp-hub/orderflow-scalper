@@ -156,7 +156,10 @@ class IndependentFlowExecutionEngine:
         }
         saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
         if not saved:
-            logger.warning("FLOW_EXIT_STATE_PERSISTENCE_FAILED symbol=%s order_id=%s", symbol, order_id)
+            raise BinanceDemoError(
+                f"Flow protection state could not be durably saved for {symbol}; "
+                "exchange protection must remain unresolved until persistence succeeds."
+            )
 
     @staticmethod
     def normalize_symbols(symbols: list[str]) -> list[str]:
@@ -947,8 +950,28 @@ class IndependentFlowExecutionEngine:
             state.take_profit_order_id = str(checks[1].get("orderId"))
             state.pending_take_profit_client_algo_id = None
         if errors:
+            # Repair each leg independently. A verified sibling remains in
+            # state and is discovered/verified again; only the missing leg is
+            # submitted. Use short bounded retries here, then the 500 ms Flow
+            # reconciliation cycle continues recovery without operator action.
+            retry_delays = (0.20, 0.40, 0.80, 1.60)
+            last_error = " | ".join(errors)[:400]
+            for attempt, delay in enumerate(retry_delays, start=1):
+                state.protection_status = "PAIR_RECOVERY_RETRYING"
+                state.protection_error = last_error
+                await self._persist_exit_state(symbol, state)
+                logger.warning(
+                    "FLOW_PAIRED_PROTECTION_RETRY symbol=%s attempt=%s missing=%s",
+                    symbol, attempt, last_error[:220],
+                )
+                await asyncio.sleep(delay)
+                try:
+                    await self._ensure_exchange_paired_protection(state)
+                    return
+                except Exception as retry_error:
+                    last_error = f"{type(retry_error).__name__}: {str(retry_error)[:360]}"
             state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
-            state.protection_error = " | ".join(errors)[:400]
+            state.protection_error = last_error[:400]
             await self._persist_exit_state(symbol, state)
             raise BinanceDemoError(state.protection_error)
         state.protection_status = "PROTECTED"
@@ -1043,7 +1066,10 @@ class IndependentFlowExecutionEngine:
                         else:
                             state.pending_take_profit_client_algo_id = client_id
                     await self._persist_exit_state(symbol, state)
-            if order_id:
+            # A matching openAlgoOrders row is already authoritative discovery.
+            # Do not overwrite it with a stale stored-ID lookup: that can discard
+            # a live sibling and cause an unnecessary duplicate submission.
+            if candidate is None and order_id:
                 try:
                     candidate = await self.client.get_algo_order(symbol=symbol, algo_id=order_id)
                 except Exception as exc:
@@ -1170,6 +1196,7 @@ class IndependentFlowExecutionEngine:
                         "take_profit_enabled": True,
                         "take_profit_verified": bool(exit_state.take_profit_order_id),
                         "entry_blocked": True,
+                        "protection_recovery": "AUTOMATIC_RETRY_ACTIVE",
                         "exit_error": exit_state.protection_error,
                     })
                     await self._persist_exit_state(symbol, exit_state)
