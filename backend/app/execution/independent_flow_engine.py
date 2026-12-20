@@ -13,7 +13,7 @@ import logging
 import math
 import os
 import time
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from typing import Any
 
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
@@ -664,7 +664,7 @@ class IndependentFlowExecutionEngine:
         target_distance_pct = 0.15
         raw_target = price * (1 + target_distance_pct / 100 if side == "BUY" else 1 - target_distance_pct / 100)
         target_ticks = (Decimal(str(raw_target)) / tick).to_integral_value(
-            rounding=ROUND_DOWN if side == "BUY" else __import__("decimal").ROUND_UP
+            rounding=ROUND_DOWN if side == "BUY" else ROUND_UP
         )
         target_trigger = float(target_ticks * tick)
         close_side = "SELL" if side == "BUY" else "BUY"
@@ -872,7 +872,7 @@ class IndependentFlowExecutionEngine:
             distance = 0.15
             raw = entry * (1 + distance / 100 if side == "BUY" else 1 - distance / 100)
             units = Decimal(str(raw)) / Decimal(str(tick))
-            rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else __import__("decimal").ROUND_UP)
+            rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP)
             tp_trigger = float(rounded * Decimal(str(tick)))
         self.client.validate_protective_order_params(
             symbol=symbol, side=close_side, position_side=position_side,
