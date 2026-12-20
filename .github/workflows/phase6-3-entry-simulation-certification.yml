@@ -1,3 +1,5 @@
+name: Phase 6.3 Entry Simulation Certification
+
 on:
   workflow_dispatch:
 
