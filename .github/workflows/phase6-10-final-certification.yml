@@ -1,3 +1,5 @@
+name: Phase 6.10 Final Certification
+
 on:
   workflow_dispatch:
 
