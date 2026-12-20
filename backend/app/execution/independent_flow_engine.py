@@ -18,7 +18,7 @@ from typing import Any
 
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.market_data.order_flow_monitor import OrderFlowMonitor
-from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, update_exit_decision
+from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, calculate_momentum_bracket
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
 
@@ -657,16 +657,18 @@ class IndependentFlowExecutionEngine:
         tick = Decimal(str(filters.get("price_tick", 0)))
         if tick <= 0:
             raise BinanceDemoError("Valid Binance price tick is unavailable for paired protection.")
-        stop_trigger = calculate_emergency_stop(
-            side=side, entry_price=price, recent_prices=[price],
+        flow = data.get("trade_flow_15s", {})
+        depth = data.get("depth", {}).get("10", {})
+        bracket = calculate_momentum_bracket(
+            side=side, entry_price=price, quantity=float(quantity),
+            aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
+            aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
+            top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
+            spread_bps=float(data.get("spread_bps") or 0),
             price_tick=float(tick),
         )
-        target_distance_pct = 0.15
-        raw_target = price * (1 + target_distance_pct / 100 if side == "BUY" else 1 - target_distance_pct / 100)
-        target_ticks = (Decimal(str(raw_target)) / tick).to_integral_value(
-            rounding=ROUND_DOWN if side == "BUY" else ROUND_UP
-        )
-        target_trigger = float(target_ticks * tick)
+        stop_trigger = float(bracket["stop_loss"])
+        target_trigger = float(bracket["take_profit"])
         close_side = "SELL" if side == "BUY" else "BUY"
         position_side = "LONG" if side == "BUY" else "SHORT"
         stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}"
@@ -689,6 +691,9 @@ class IndependentFlowExecutionEngine:
             "pair_status": "SL_TP_PREFLIGHT_VERIFIED",
             "protective_stop_preflight_verified": True,
             "take_profit_preflight_verified": True,
+            "calculated_tp_distance_pct": bracket["tp_distance_pct"],
+            "calculated_sl_distance_pct": bracket["sl_distance_pct"],
+            "entry_momentum_strength": bracket["momentum_strength"],
         })
 
         try:
@@ -1033,44 +1038,21 @@ class IndependentFlowExecutionEngine:
                         await self._persist_exit_state(symbol, exit_state)
                         return
             price = float(data.get("price") or data.get("mid_price") or position_row.get("markPrice") or 0)
-            flow = data.get("trade_flow_15s", {})
-            depth = data.get("depth", {}).get("10", {})
-            decision = update_exit_decision(
-                exit_state, price=price,
-                aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
-                aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
-                top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
-                captured_at_ms=int(data.get("captured_at_ms") or time.time()*1000),
-            )
-            if inspect.isawaitable(decision):
-                decision = await decision
-            if not self.no_protective_stops_test and exit_state.protective_order_id:
-                await self._sync_exchange_trailing_stop(exit_state, price)
-            if not self.no_protective_stops_test and exit_state.take_profit_order_id:
-                await self._sync_exchange_take_profit(exit_state)
+            # Exits are now exchange-hosted fixed bracket orders only. Do not
+            # run dynamic TP, trailing-profit, or momentum-weakening software exits.
             await self._persist_exit_state(symbol, exit_state)
             ui_state.update({
-                "exit_status": "MONITORING", "exit_reason": decision["reason"],
-                "momentum_strength": decision["momentum_strength"],
-                "dynamic_target_price": decision["target_price"],
-                "trailing_armed": decision["trailing_armed"],
-                "favorable_move_pct": decision["favorable_move_pct"],
-                "estimated_net_unrealized_pnl_usdt": decision["estimated_net_unrealized_pnl_usdt"],
-                "gross_unrealized_pnl_usdt": decision["gross_unrealized_pnl_usdt"],
-                "estimated_round_trip_fees_usdt": decision["estimated_round_trip_fees_usdt"],
-                "net_profitable_after_estimated_fees": decision["net_profitable_after_estimated_fees"],
-                "fee_break_even_move_pct": decision["fee_break_even_move_pct"],
-                "protective_stop_price": exit_state.protective_trigger if not self.no_protective_stops_test else None,
-                "protective_stop_enabled": not self.no_protective_stops_test,
-                "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
-                "protective_stop_verified": bool(exit_state.protective_order_id) and not self.no_protective_stops_test,
-                "take_profit_enabled": not self.no_protective_stops_test,
-                "take_profit_verified": bool(exit_state.take_profit_order_id) and not self.no_protective_stops_test,
-                "take_profit_price": exit_state.take_profit_trigger if not self.no_protective_stops_test else None,
-                "protection_status": "DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else exit_state.protection_status,
+                "exit_status": "MONITORING_PAIRED_BRACKET",
+                "protective_stop_price": exit_state.protective_trigger,
+                "protective_stop_enabled": True,
+                "protection_mode": "EXCHANGE_PAIRED_TP_SL",
+                "protective_stop_verified": bool(exit_state.protective_order_id),
+                "take_profit_enabled": True,
+                "take_profit_verified": bool(exit_state.take_profit_order_id),
+                "take_profit_price": exit_state.take_profit_trigger,
+                "protection_status": exit_state.protection_status,
+                "entry_blocked": exit_state.protection_status != "PROTECTED",
             })
-            if decision["exit"]:
-                await self._close_managed_position(exit_state, decision["reason"], price, ui_state)
         except Exception as exc:
             ui_state.update({"exit_status": "ERROR", "exit_error": str(exc)[:180]})
             logger.exception("Independent Flow exit management failed symbol=%s", symbol)
