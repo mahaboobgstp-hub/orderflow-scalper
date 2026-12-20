@@ -37,16 +37,16 @@ class ExchangeRulesManager:
         saved = await self.persistence.load_exchange_rule_snapshot()
         if saved and isinstance(saved.get("payload"), dict):
             payload = saved["payload"]
-            self.client.install_exchange_info_snapshot(payload)
             self.snapshot_version = str(saved.get("snapshot_version") or self._version(payload))
             self.last_success_at = str(saved.get("fetched_at") or "")
             self.source = "SUPABASE_RESTORED"
-            logger.info("EXCHANGE_RULES_RESTORED version=%s symbols=%s", self.snapshot_version[:12], len(payload.get("symbols", [])))
             try:
                 fetched = datetime.fromisoformat(self.last_success_at.replace("Z", "+00:00"))
-                age = (datetime.now(timezone.utc) - fetched).total_seconds()
+                age = max(0.0, (datetime.now(timezone.utc) - fetched).total_seconds())
             except (ValueError, TypeError):
                 age = self.refresh_interval_seconds + 1
+            self.client.install_exchange_info_snapshot(payload, fetched_at_monotonic=asyncio.get_running_loop().time() - age)
+            logger.info("EXCHANGE_RULES_RESTORED version=%s symbols=%s age_seconds=%.0f", self.snapshot_version[:12], len(payload.get("symbols", [])), age)
             if age >= self.refresh_interval_seconds:
                 await self.refresh(force=True)
         else:
