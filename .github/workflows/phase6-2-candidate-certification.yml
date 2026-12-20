@@ -1,3 +1,5 @@
+name: Phase 6.2 Signal-to-Trade Certification
+
 on:
   workflow_dispatch:
 
