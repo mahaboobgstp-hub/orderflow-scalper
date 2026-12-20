@@ -92,6 +92,9 @@ class IndependentFlowExecutionEngine:
                         protective_order_id=str(saved["protective_order_id"]) if saved.get("protective_order_id") else None,
                         protective_trigger=float(saved["protective_trigger"]) if saved.get("protective_trigger") is not None else None,
                         pending_client_algo_id=str(saved["pending_client_algo_id"]) if saved.get("pending_client_algo_id") else None,
+                        take_profit_order_id=str(saved["take_profit_order_id"]) if saved.get("take_profit_order_id") else None,
+                        take_profit_trigger=float(saved["take_profit_trigger"]) if saved.get("take_profit_trigger") is not None else None,
+                        pending_take_profit_client_algo_id=str(saved["pending_take_profit_client_algo_id"]) if saved.get("pending_take_profit_client_algo_id") else None,
                         protection_status=str(saved.get("protection_status") or "UNPROTECTED"),
                         protection_error=str(saved["protection_error"]) if saved.get("protection_error") else None,
                         pending_close_client_order_id=str(saved["pending_close_client_order_id"]) if saved.get("pending_close_client_order_id") else None,
@@ -143,6 +146,9 @@ class IndependentFlowExecutionEngine:
             "protective_order_id": state.protective_order_id,
             "protective_trigger": state.protective_trigger,
             "pending_client_algo_id": state.pending_client_algo_id,
+            "take_profit_order_id": state.take_profit_order_id,
+            "take_profit_trigger": state.take_profit_trigger,
+            "pending_take_profit_client_algo_id": state.pending_take_profit_client_algo_id,
             "protection_status": state.protection_status,
             "protection_error": state.protection_error,
             "pending_close_client_order_id": state.pending_close_client_order_id,
@@ -935,14 +941,16 @@ class IndependentFlowExecutionEngine:
                         await self._persist_exit_state(symbol, exit_state)
                         return
                     if not reconciled:
+                        # Never issue an emergency market close because a
+                        # conditional order is missing. Reconcile by stable IDs.
+                        exit_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
                         ui_state.update({
-                            "exit_status": "PROTECTION_FAILED_CLOSING",
+                            "exit_status": "PROTECTION_RECONCILIATION_REQUIRED",
+                            "protection_status": exit_state.protection_status,
+                            "entry_blocked": True,
                             "exit_error": exit_state.protection_error,
                         })
-                        await self._close_managed_position(
-                            exit_state, "PROTECTIVE_ORDER_FAILED_FAILSAFE_CLOSE",
-                            float(data.get("price") or data.get("mid_price") or entry), ui_state,
-                        )
+                        await self._persist_exit_state(symbol, exit_state)
                         return
             price = float(data.get("price") or data.get("mid_price") or position_row.get("markPrice") or 0)
             flow = data.get("trade_flow_15s", {})
@@ -1048,13 +1056,18 @@ class IndependentFlowExecutionEngine:
         """Close only the currently open quantity using reduceOnly, then verify flat."""
         symbol, side = exit_state.symbol, exit_state.side
         close_side = "SELL" if side == "BUY" else "BUY"
-        if exit_state.protective_order_id:
+        # Cancel both sibling conditionals before a software reduce-only exit.
+        for algo_id in (exit_state.protective_order_id, exit_state.take_profit_order_id):
+            if not algo_id:
+                continue
             try:
-                await self.client.cancel_algo_order(symbol=symbol, algo_id=exit_state.protective_order_id)
+                await self.client.cancel_algo_order(symbol=symbol, algo_id=algo_id)
             except Exception:
-                # A reduce-only close remains non-reversing if the stop races
-                # the software close; verify position state immediately after.
-                logger.exception("Could not cancel fallback stop before software exit symbol=%s", symbol)
+                open_algos = await self.client.get_open_algo_orders(symbol=symbol)
+                if any(str(row.get("orderId") or "") == str(algo_id) for row in open_algos):
+                    raise BinanceDemoError(
+                        f"Cannot safely submit software exit while protective sibling {algo_id} remains active."
+                    )
         positions = await self.client.get_position_risk(symbol=symbol)
         current = next((row for row in positions if str(row.get("symbol", "")).upper() == symbol), None)
         amount = float((current or {}).get("positionAmt", 0) or 0)
