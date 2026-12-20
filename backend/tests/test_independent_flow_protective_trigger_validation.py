@@ -85,3 +85,16 @@ async def test_protective_trigger_already_crossed_by_mark_price_is_rejected_befo
             client_order_id="flow-crossed-test",
         )
     assert captured == []
+
+
+def test_unresolved_protection_on_one_symbol_blocks_entries_globally():
+    from types import SimpleNamespace
+    from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
+
+    engine = IndependentFlowExecutionEngine(client=None, order_service=None, persistence=object())
+    engine.exit_states["BTCUSDT"] = SimpleNamespace(protection_status="PAIR_RECONCILIATION_REQUIRED")
+    engine.owned_positions["BTCUSDT"] = {"symbol": "BTCUSDT"}
+    assert engine._unresolved_protection_symbols() == ["BTCUSDT"]
+
+    engine.exit_states["BTCUSDT"].protection_status = "PROTECTED"
+    assert engine._unresolved_protection_symbols() == []
