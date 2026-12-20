@@ -836,7 +836,7 @@ class IndependentFlowExecutionEngine:
                         "opportunity_id": opportunity_id, "quantity": executed_quantity,
                         "entry_price": entry_price, "client_order_id": entry_client_id,
                         "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
-                        "pair_status": self.symbol_state[symbol].get("pair_status", "POST_FILL_PROTECTION_PENDING"),
+                        "pair_status": ("ENTRY_AND_PROTECTION_VERIFIED" if staged_state.protection_status == "PROTECTED" else "POST_FILL_PAIR_RECONCILIATION_REQUIRED"),
                         "protective_order_id": staged_state.protective_order_id,
                         "protective_trigger": staged_state.protective_trigger,
                         "take_profit_order_id": staged_state.take_profit_order_id,
