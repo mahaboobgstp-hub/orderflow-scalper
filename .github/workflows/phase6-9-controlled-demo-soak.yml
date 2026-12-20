@@ -1,11 +1,4 @@
-name: Phase 6.9 Controlled Demo Readiness Soak
-
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - docs/STAGE_6_9_CONTROLLED_DEMO_SOAK.md
   workflow_dispatch:
 
 permissions:
