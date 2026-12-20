@@ -849,12 +849,13 @@ class IndependentFlowExecutionEngine:
             staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
             staged_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:220]}"
             self.symbol_state[symbol].update({
-                "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",                "protection_status": staged_state.protection_status,
+                "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
+                "protection_status": staged_state.protection_status,
                 "protective_stop_verified": bool(staged_state.protective_order_id),
                 "take_profit_verified": bool(staged_state.take_profit_order_id),
                 "entry_blocked": True,
             })
-            await self._persist_exit_state(symbol, staged_state)
+            await self._persist_exit_state_best_effort(symbol, staged_state)
             raise BinanceDemoError(
                 "Entry filled; SL/TP pair is not fully verified. Position retained for reconciliation; new entries blocked."
             ) from protection_error
