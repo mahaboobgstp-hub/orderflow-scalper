@@ -383,7 +383,7 @@ async def test_paired_entry_verifies_close_position_stop_before_market_entry():
     engine.leverage = 5
     engine.symbol_state["BTCUSDT"] = {}
     await engine._submit_entry(
-        "BTCUSDT", "BUY", {"best_ask": 100, "price": 100},
+        "BTCUSDT", "BUY", {"best_ask": 100, "price": 100, "trade_flow_15s": {"aggressive_buy_usdt": 900, "aggressive_sell_usdt": 100}, "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
         opportunity_id="BTCUSDT:BUY:pair-test",
     )
     assert calls.index("preflight_STOP_MARKET") < calls.index("entry_submit")
@@ -427,7 +427,7 @@ async def test_paired_entry_cancels_staged_stop_when_entry_is_rejected():
     engine.symbol_state["BTCUSDT"] = {}
     with pytest.raises(Exception, match="Entry was not filled"):
         await engine._submit_entry(
-            "BTCUSDT", "BUY", {"best_ask": 100, "price": 100},
+            "BTCUSDT", "BUY", {"best_ask": 100, "price": 100, "trade_flow_15s": {"aggressive_buy_usdt": 900, "aggressive_sell_usdt": 100}, "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
             opportunity_id="BTCUSDT:BUY:pair-reject",
         )
     assert calls.index("preflight_STOP_MARKET") < calls.index("entry_submit")
