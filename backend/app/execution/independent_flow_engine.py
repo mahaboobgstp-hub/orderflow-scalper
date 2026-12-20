@@ -580,8 +580,12 @@ class IndependentFlowExecutionEngine:
                               "reason": "Signal identified, but this pair already has an open position."})
             return
         if not side:
+            if not self._unresolved_protection_symbols():
+                state.pop("global_entry_blocked", None)
             return
         unresolved_symbols = self._unresolved_protection_symbols()
+        if not unresolved_symbols:
+            state.pop("global_entry_blocked", None)
         if unresolved_symbols:
             reason = "New entries globally blocked until protection is verified/reconciled for: " + ", ".join(unresolved_symbols)
             state.update({
