@@ -1,0 +1,1 @@
+grant select, insert, update on public.exchange_rule_snapshots to service_role;
