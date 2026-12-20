@@ -257,7 +257,7 @@ class BinanceDemoClient:
     def set_exchange_rules_refresh_callback(self, callback) -> None:
         self._exchange_rules_refresh_callback = callback
 
-    def _schedule_exchange_rules_refresh_after_rejection(self, detail: Any) -> None:
+    def _schedule_exchange_rules_refresh_after_rejection(self, detail) -> None:
         try:
             code = detail.get("code") if isinstance(detail, dict) else None
             if code == -1111 and self._exchange_rules_refresh_callback is not None:
