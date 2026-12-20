@@ -26,15 +26,16 @@ class ResearchEventStore:
     def __init__(self, url: str, key: str, client: httpx.AsyncClient | None = None):
         if not url or not key:
             raise ValueError("SUPABASE_URL and service-role key are required")
+        headers = {
+            "apikey": key,
+            "Content-Type": "application/json",
+            "Accept-Profile": "research_lab",
+            "Content-Profile": "research_lab",
+        }
+        if not key.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {key}"
         self.client = client or httpx.AsyncClient(
-            base_url=url.rstrip("/") + "/rest/v1/",
-            headers={
-                "apikey": key,
-                "Authorization": f"Bearer {key}" if not key.startswith("sb_secret_") else key,
-                "Content-Type": "application/json",
-                "Accept-Profile": "research_lab",
-                "Content-Profile": "research_lab",
-            },
+            base_url=url.rstrip("/") + "/rest/v1/", headers=headers,
             timeout=httpx.Timeout(15.0, connect=5.0),
         )
         self.owns_client = client is None
