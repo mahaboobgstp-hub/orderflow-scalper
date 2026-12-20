@@ -464,6 +464,50 @@ class IndependentFlowExecutionEngine:
             symbol=symbol, side=side, order_id=order_id, metadata=details,
         )
 
+    @staticmethod
+    def _round_flow_trigger_to_tick(trigger: float, tick: float, *, side: str, order_type: str) -> float:
+        """Round Flow triggers to exchange tick without requiring a concrete client implementation."""
+        try:
+            price = Decimal(str(trigger))
+            step = Decimal(str(tick))
+        except Exception as exc:
+            raise BinanceDemoError("Invalid Flow protective trigger or symbol tick size.") from exc
+        if not price.is_finite() or not step.is_finite() or price <= 0 or step <= 0:
+            raise BinanceDemoError("Flow protective trigger and tick size must be positive and finite.")
+        direction = str(side or "").upper()
+        kind = str(order_type or "").upper()
+        if direction not in {"BUY", "SELL"} or kind not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
+            raise BinanceDemoError("Invalid Flow protective trigger direction or type.")
+        round_up = (kind == "STOP_MARKET" and direction == "BUY") or (kind == "TAKE_PROFIT_MARKET" and direction == "SELL")
+        units = (price / step).to_integral_value(rounding=ROUND_UP if round_up else ROUND_DOWN)
+        rounded = units * step
+        if rounded <= 0:
+            raise BinanceDemoError("Flow protective trigger rounds to zero.")
+        return float(rounded)
+
+    def _unresolved_protection_symbols(self) -> list[str]:
+        """Return every symbol whose filled/uncertain position lacks verified paired protection."""
+        unresolved: set[str] = set()
+        for symbol, exit_state in self.exit_states.items():
+            if str(getattr(exit_state, "protection_status", "") or "").upper() != "PROTECTED":
+                unresolved.add(str(symbol).upper())
+        for symbol in self.owned_positions:
+            exit_state = self.exit_states.get(symbol)
+            if exit_state is None or str(getattr(exit_state, "protection_status", "") or "").upper() != "PROTECTED":
+                unresolved.add(str(symbol).upper())
+        blocking_executions = {"PAIR_ACK_UNCERTAIN", "PAIR_RECONCILIATION_REQUIRED"}
+        blocking_pairs = {
+            "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
+            "PARTIAL_ENTRY_RECONCILIATION_REQUIRED",
+            "ENTRY_ACK_UNCERTAIN_PROTECTION_RETAINED",
+        }
+        for symbol, status in self.symbol_state.items():
+            if not isinstance(status, dict):
+                continue
+            if status.get("entry_blocked") or status.get("execution") in blocking_executions or status.get("pair_status") in blocking_pairs:
+                unresolved.add(str(symbol).upper())
+        return sorted(unresolved)
+
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
         if not monitor:
@@ -557,6 +601,24 @@ class IndependentFlowExecutionEngine:
                               "reason": "Signal identified, but this pair already has an open position."})
             return
         if not side:
+            if not self._unresolved_protection_symbols():
+                state.pop("global_entry_blocked", None)
+            return
+        unresolved_symbols = self._unresolved_protection_symbols()
+        if not unresolved_symbols:
+            state.pop("global_entry_blocked", None)
+        if unresolved_symbols:
+            reason = "New entries globally blocked until protection is verified/reconciled for: " + ", ".join(unresolved_symbols)
+            state.update({
+                "execution": "GLOBAL_PROTECTION_ENTRY_BLOCK",
+                "global_entry_blocked": True,
+                "reason": reason,
+            })
+            await self._record_opportunity_outcome(
+                event_id=opportunity_id, event_type="SKIPPED", symbol=symbol,
+                side=side, reason="GLOBAL_UNRESOLVED_PROTECTION",
+                metadata={"unresolved_protection_symbols": unresolved_symbols},
+            )
             return
         if state.get("execution") in {"PAIR_ACK_UNCERTAIN", "PAIR_RECONCILIATION_REQUIRED"}:
             state.update({
@@ -868,6 +930,7 @@ class IndependentFlowExecutionEngine:
             "order_id": order_id, "executed_quantity": executed_quantity,
             "execution_notional_usdt": executed_quantity * entry_price,
             "execution_at_ms": self.last_execution_ms[symbol],
+            "execution": "FILLED",
             "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
             "protection_status": "PROTECTED",
             "protective_stop_verified": True,
@@ -919,6 +982,11 @@ class IndependentFlowExecutionEngine:
             units = Decimal(str(raw)) / Decimal(str(tick))
             rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP)
             tp_trigger = float(rounded * Decimal(str(tick)))
+        # Store and verify the exact tick-aligned prices that Binance will receive.
+        stop_trigger = self._round_flow_trigger_to_tick(
+            stop_trigger, tick, side=close_side, order_type="STOP_MARKET")
+        tp_trigger = self._round_flow_trigger_to_tick(
+            tp_trigger, tick, side=close_side, order_type="TAKE_PROFIT_MARKET")
         self.client.validate_protective_order_params(
             symbol=symbol, side=close_side, position_side=position_side,
             order_type="STOP_MARKET", entry_price=entry, stop_price=stop_trigger,
@@ -1042,6 +1110,15 @@ class IndependentFlowExecutionEngine:
             client_id = pending_id or (
                 f"flowxsl{symbol[:8]}{int(time.time()*1000)%1000000000}" if is_stop
                 else f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}")
+            # Quantize persisted and expected values to the exact exchange tick.
+            # A missing TP remains missing; recovery must not invent a target.
+            if trigger is not None:
+                trigger = self._round_flow_trigger_to_tick(
+                    trigger, tick, side=close_side, order_type=kind)
+                if is_stop:
+                    state.protective_trigger = trigger
+                else:
+                    state.take_profit_trigger = trigger
             # Persist the stable clientAlgoId before any POST so a lost ACK is resolvable.
             if is_stop:
                 state.pending_client_algo_id = client_id
@@ -1184,6 +1261,15 @@ class IndependentFlowExecutionEngine:
         state.protection_status = "PROTECTED"
         state.protection_error = None
         await self._persist_exit_state(symbol, state)
+        self.symbol_state.setdefault(symbol, {}).update({
+            "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
+            "protection_status": "PROTECTED",
+            "protective_stop_verified": True,
+            "take_profit_verified": True,
+            "entry_blocked": False,
+            "global_entry_blocked": False,
+            "reason": "Both Binance protective Algo orders verified after reconciliation.",
+        })
         logger.info("FLOW_PAIRED_PROTECTION_RECONCILED symbol=%s sl=%s tp=%s",
                     symbol, state.protective_order_id, state.take_profit_order_id)
 

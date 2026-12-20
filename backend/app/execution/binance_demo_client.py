@@ -1,4 +1,5 @@
 import asyncio
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 import hashlib
 import hmac
 import logging
@@ -696,6 +697,48 @@ class BinanceDemoClient:
         return result
 
 
+    async def get_mark_price(self, symbol: str) -> Decimal:
+        """Return Binance MARK_PRICE as Decimal for conditional-trigger validation."""
+        sym = self._validate_symbol(symbol)
+        payload = await self._public_get("/fapi/v1/premiumIndex", {"symbol": sym}, timeout_seconds=3.0)
+        try:
+            mark = Decimal(str(payload.get("markPrice")))
+        except (AttributeError, InvalidOperation, TypeError, ValueError) as exc:
+            raise BinanceDemoError("Binance Demo mark-price response is invalid.") from exc
+        if not mark.is_finite() or mark <= 0:
+            raise BinanceDemoError("Binance Demo mark price must be positive and finite.")
+        return mark
+
+    async def normalize_protective_trigger(self, *, symbol: str, side: str, order_type: str, stop_price: float) -> str:
+        """Quantize a trigger to the symbol tick size, rounding away from the market."""
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        kind = str(order_type or "").strip().upper()
+        if direction not in {"BUY", "SELL"} or kind not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
+            raise BinanceDemoError("Invalid protective trigger direction or type.")
+        try:
+            requested = Decimal(str(stop_price))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise BinanceDemoError("Protective trigger must be a valid decimal.") from exc
+        if not requested.is_finite() or requested <= 0:
+            raise BinanceDemoError("Protective trigger must be positive and finite.")
+        info = await self.get_exchange_symbol_info(sym)
+        filters = info.get("filters") if isinstance(info, dict) else None
+        price_filter = next((item for item in filters or [] if isinstance(item, dict) and item.get("filterType") == "PRICE_FILTER"), None)
+        try:
+            tick = Decimal(str(price_filter["tickSize"]))
+        except (KeyError, TypeError, InvalidOperation, ValueError) as exc:
+            raise BinanceDemoError(f"Binance PRICE_FILTER tickSize is unavailable for {sym}.") from exc
+        if not tick.is_finite() or tick <= 0:
+            raise BinanceDemoError(f"Binance PRICE_FILTER tickSize is invalid for {sym}.")
+        # Stops round away from the current market; targets round away from entry.
+        round_up = (kind == "STOP_MARKET" and direction == "BUY") or (kind == "TAKE_PROFIT_MARKET" and direction == "SELL")
+        units = (requested / tick).to_integral_value(rounding=ROUND_UP if round_up else ROUND_DOWN)
+        normalized = units * tick
+        if normalized <= 0:
+            raise BinanceDemoError(f"Protective trigger rounds to zero for {sym}.")
+        return format(normalized.normalize(), "f")
+
     def validate_protective_order_params(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         """Validate a conditional-order payload locally without sending it to Binance."""
         sym = self._validate_symbol(symbol)
@@ -768,13 +811,30 @@ class BinanceDemoClient:
         mode = await self.get_position_mode()
         if bool(mode["dualSidePosition"]):
             raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
+        # Normalize with the live symbol PRICE_FILTER and compare against the same
+        # MARK_PRICE basis used by the exchange Algo order. This prevents -1111
+        # precision rejections and -2021 immediately-triggering submissions.
+        trigger_text = await self.normalize_protective_trigger(
+            symbol=sym, side=direction, order_type=kind, stop_price=trigger,
+        )
+        normalized_trigger = Decimal(trigger_text)
+        mark_price = await self.get_mark_price(sym)
+        if kind == "STOP_MARKET":
+            market_valid = normalized_trigger < mark_price if direction == "SELL" else normalized_trigger > mark_price
+        else:
+            market_valid = normalized_trigger > mark_price if direction == "SELL" else normalized_trigger < mark_price
+        if not market_valid:
+            raise BinanceDemoError(
+                f"Protective {kind} trigger {trigger_text} is already crossed or immediately executable "
+                f"against MARK_PRICE {format(mark_price, 'f')} for {sym}; protection remains unresolved."
+            )
         client_id = self._validate_client_order_id(client_order_id)
         params = {
             "algoType": "CONDITIONAL",
             "symbol": sym,
             "side": direction,
             "type": kind,
-            "triggerPrice": trigger,
+            "triggerPrice": trigger_text,
             "closePosition": "true",
             "workingType": "MARK_PRICE",
             "clientAlgoId": client_id,
