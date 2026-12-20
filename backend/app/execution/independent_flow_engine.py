@@ -297,6 +297,22 @@ class IndependentFlowExecutionEngine:
         """Identify an exchange-side Flow stop only from authoritative Algo order history."""
         state = self.exit_states.get(symbol)
         algo_id = str(state.protective_order_id) if state and state.protective_order_id else ""
+        tp_algo_id = str(state.take_profit_order_id) if state and state.take_profit_order_id else ""
+        for candidate_id, expected_type, reason in (
+            (algo_id, "STOP_MARKET", "STOP_LOSS"),
+            (tp_algo_id, "TAKE_PROFIT_MARKET", "TAKE_PROFIT"),
+        ):
+            if not candidate_id:
+                continue
+            try:
+                order = await self.client.get_algo_order(symbol=symbol, algo_id=candidate_id)
+                status = str(order.get("status") or "").upper()
+                if str(order.get("type") or "").upper() == expected_type and status in {"TRIGGERED", "FINISHED", "EXECUTED"}:
+                    return reason, {"algo_order_id": candidate_id, "algo_status": status,
+                                    "algo_type": expected_type, "trigger_price": order.get("stopPrice")}
+            except Exception as exc:
+                logger.warning("Flow protective algo classification lookup failed symbol=%s id=%s error=%s",
+                               symbol, candidate_id, type(exc).__name__)
         if algo_id:
             try:
                 order = await self.client.get_algo_order(symbol=symbol, algo_id=algo_id)
@@ -362,6 +378,30 @@ class IndependentFlowExecutionEngine:
                     owned = self.owned_positions.pop(symbol)
                     order_id = str(owned.get("order_id") or "")
                     reason, evidence = await self._classify_exchange_flattened_position(symbol, owned)
+                    state = self.exit_states.get(symbol)
+                    if state:
+                        triggered_id = str(evidence.get("algo_order_id") or "")
+                        sibling_ids = [str(value) for value in
+                                       (state.protective_order_id, state.take_profit_order_id)
+                                       if value and str(value) != triggered_id]
+                        cleanup_failed = False
+                        for sibling_id in sibling_ids:
+                            try:
+                                await self.client.cancel_algo_order(symbol=symbol, algo_id=sibling_id)
+                            except Exception:
+                                cleanup_failed = True
+                        try:
+                            remaining_algos = await self.client.get_open_algo_orders(symbol=symbol)
+                            stale = [row for row in remaining_algos
+                                     if str(row.get("orderId") or "") in sibling_ids]
+                            cleanup_failed = cleanup_failed or bool(stale)
+                        except Exception:
+                            cleanup_failed = True
+                        if cleanup_failed and symbol in self.symbol_state:
+                            self.symbol_state[symbol].update({
+                                "entry_blocked": True,
+                                "protection_cleanup_status": "SIBLING_CANCELLATION_UNVERIFIED",
+                            })
                     if order_id:
                         persisted = await self.persistence.close_independent_flow_position(
                             order_id=order_id, reason=reason,
@@ -413,6 +453,25 @@ class IndependentFlowExecutionEngine:
         if not monitor:
             return
         state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
+        if state.get("entry_blocked"):
+            try:
+                remaining = await self.client.get_open_algo_orders(symbol=symbol)
+                owned_ids = {
+                    str(value) for value in (
+                        (self.exit_states.get(symbol).protective_order_id if self.exit_states.get(symbol) else None),
+                        (self.exit_states.get(symbol).take_profit_order_id if self.exit_states.get(symbol) else None),
+                    ) if value
+                }
+                if any(str(row.get("orderId") or "") in owned_ids for row in remaining):
+                    state["signal"] = "WAITING"
+                    state["reason"] = "Entry blocked until stale protective sibling cancellation is verified."
+                    return
+                state["entry_blocked"] = False
+                state["protection_cleanup_status"] = "VERIFIED_CLEAR"
+            except Exception as cleanup_error:
+                state["signal"] = "WAITING"
+                state["reason"] = f"Entry blocked; protective-order cleanup lookup unavailable: {type(cleanup_error).__name__}"
+                return
         try:
             data = await monitor.snapshot("demo", symbol)
         except Exception as exc:
