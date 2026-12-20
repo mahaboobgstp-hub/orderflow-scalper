@@ -1044,6 +1044,8 @@ class IndependentFlowExecutionEngine:
             )
             if inspect.isawaitable(decision):
                 decision = await decision
+            if not self.no_protective_stops_test and exit_state.protective_order_id:
+                await self._sync_exchange_trailing_stop(exit_state, price)
             if not self.no_protective_stops_test and exit_state.take_profit_order_id:
                 await self._sync_exchange_take_profit(exit_state)
             await self._persist_exit_state(symbol, exit_state)
@@ -1072,6 +1074,74 @@ class IndependentFlowExecutionEngine:
         except Exception as exc:
             ui_state.update({"exit_status": "ERROR", "exit_error": str(exc)[:180]})
             logger.exception("Independent Flow exit management failed symbol=%s", symbol)
+
+    async def _sync_exchange_trailing_stop(self, exit_state: MomentumExitState, current_price: float):
+        """Tighten the exchange SL after fee-positive trailing arms; never widen it."""
+        if not exit_state.trailing_armed or not exit_state.protective_order_id:
+            return
+        symbol, side = exit_state.symbol, exit_state.side
+        filters = await self.order_service.get_symbol_filters(symbol)
+        tick = Decimal(str(filters.get("price_tick", 0) or 0))
+        if tick <= 0:
+            raise BinanceDemoError("Cannot tighten Flow stop without a valid price tick.")
+        # Use a fixed 0.10% giveback from the best favourable price, with a
+        # 0.12% fee/buffer floor. The catastrophe stop can only move inward.
+        if side == "BUY":
+            raw = max(exit_state.entry_price * 1.0012, exit_state.peak_price * 0.999)
+            trigger = float((Decimal(str(raw)) / tick).to_integral_value(rounding=ROUND_UP) * tick)
+            improves = trigger > float(exit_state.protective_trigger or 0)
+            valid_side = trigger < current_price
+        else:
+            raw = min(exit_state.entry_price * 0.9988, exit_state.trough_price * 1.001)
+            trigger = float((Decimal(str(raw)) / tick).to_integral_value(rounding=ROUND_DOWN) * tick)
+            improves = trigger < float(exit_state.protective_trigger or float("inf"))
+            valid_side = trigger > current_price
+        if not improves or not valid_side:
+            return
+        close_side = "SELL" if side == "BUY" else "BUY"
+        position_side = "LONG" if side == "BUY" else "SHORT"
+        client_id = exit_state.pending_client_algo_id or f"flowxsl{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        self.client.validate_protective_order_params(
+            symbol=symbol, side=close_side, position_side=position_side,
+            order_type="STOP_MARKET", entry_price=exit_state.entry_price,
+            stop_price=trigger, client_order_id=client_id)
+        exit_state.pending_client_algo_id = client_id
+        await self._persist_exit_state(symbol, exit_state)
+        try:
+            placed = await self.client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+        except Exception as lookup_error:
+            if "-2013" not in str(lookup_error) or "Order does not exist" not in str(lookup_error):
+                raise BinanceDemoError("Trailing SL lookup uncertain; refusing duplicate submission.") from lookup_error
+            placed = await self.client.place_stop_loss(
+                symbol=symbol, side=close_side, position_side=position_side,
+                entry_price=exit_state.entry_price, stop_price=trigger,
+                client_order_id=client_id)
+        verified = await self.client.verify_protective_algo_order(
+            symbol=symbol, algo_id=placed.get("orderId"), client_algo_id=client_id,
+            expected_side=close_side, expected_type="STOP_MARKET",
+            expected_trigger=trigger)
+        new_id = str(verified.get("orderId") or "")
+        if not new_id:
+            raise BinanceDemoError("Replacement trailing SL has no verifiable Algo ID.")
+        old_id = exit_state.protective_order_id
+        try:
+            await self.client.cancel_algo_order(symbol=symbol, algo_id=old_id)
+        except Exception:
+            pass
+        open_algos = await self.client.get_open_algo_orders(symbol=symbol)
+        if any(str(row.get("orderId") or "") == str(old_id) for row in open_algos):
+            exit_state.protection_status = "SL_REPLACEMENT_CLEANUP_REQUIRED"
+            exit_state.protection_error = f"Previous SL {old_id} remains active."
+            self.symbol_state.setdefault(symbol, {}).update({"entry_blocked": True,
+                "pair_status": "SL_REPLACEMENT_CLEANUP_REQUIRED"})
+            await self._persist_exit_state(symbol, exit_state)
+            raise BinanceDemoError(exit_state.protection_error)
+        exit_state.protective_order_id = new_id
+        exit_state.protective_trigger = trigger
+        exit_state.pending_client_algo_id = None
+        exit_state.protection_status = "PROTECTED"
+        exit_state.protection_error = None
+        await self._persist_exit_state(symbol, exit_state)
 
     async def _sync_exchange_take_profit(self, exit_state: MomentumExitState):
         """Replace the exchange TP only after its successor is independently verified."""
