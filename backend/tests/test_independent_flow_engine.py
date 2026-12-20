@@ -494,3 +494,51 @@ async def test_paired_reconciler_preserves_existing_leg_and_repairs_only_missing
     assert state.take_profit_order_id == "tp-repaired" if missing_leg == "TP" else state.take_profit_order_id == "tp-existing"
     assert state.protection_status == "PROTECTED"
     assert set(client.verified) == {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
+
+
+@pytest.mark.asyncio
+async def test_legacy_missing_tp_trigger_fails_closed_without_inventing_target():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class LegacyClient(DummyClient):
+        def __init__(self):
+            self.submitted = []
+        async def get_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
+            raise Exception("-2013 Order does not exist")
+        def validate_protective_order_params(self, **kwargs):
+            return kwargs
+        async def place_stop_loss(self, **kwargs):
+            self.submitted.append("SL")
+            return {"orderId": "sl-repaired", "clientAlgoId": kwargs["client_order_id"]}
+        async def place_take_profit(self, **kwargs):
+            self.submitted.append("TP")
+            return {"orderId": "tp-should-not-be-submitted", "clientAlgoId": kwargs["client_order_id"]}
+        async def verify_protective_algo_order(self, **kwargs):
+            return {"orderId": kwargs["algo_id"]}
+
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"price_tick": 0.01}
+
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
+
+    client = LegacyClient()
+    engine = IndependentFlowExecutionEngine(client, Filters(), persistence=Persistence())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+        protective_trigger=99,
+        pending_client_algo_id="flowxslBTCUSDTold",
+        take_profit_trigger=None,
+        pending_take_profit_client_algo_id="flowxtpBTCUSDTold",
+    )
+    with pytest.raises(Exception, match="Saved TP trigger is unavailable"):
+        await engine._ensure_exchange_paired_protection(state)
+
+    assert client.submitted == ["SL"]
+    assert state.protective_order_id == "sl-repaired"
+    assert state.take_profit_order_id is None
+    assert state.take_profit_trigger is None
+    assert state.protection_status == "PAIR_RECONCILIATION_REQUIRED"
