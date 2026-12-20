@@ -1160,7 +1160,7 @@ class IndependentFlowExecutionEngine:
 
         state.protection_status = "PAIR_RECONCILIATION_IN_PROGRESS"
         state.protection_error = None
-        await self._persist_exit_state(symbol, state)
+        await self._persist_exit_state_best_effort(symbol, state)
         errors = []
         try:
             state.protective_order_id = await ensure_leg(
