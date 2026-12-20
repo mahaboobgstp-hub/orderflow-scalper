@@ -755,6 +755,8 @@ class IndependentFlowExecutionEngine:
             "protection_status": "PROTECTED",
             "protective_stop_verified": True,
             "protective_stop_price": staged_state.protective_trigger,
+            "take_profit_verified": True,
+            "take_profit_price": staged_state.take_profit_trigger,
             "entry_client_order_id": entry_client_id,
             "reason": "Entry filled; linked exchange stop verified.",
         })
@@ -781,6 +783,8 @@ class IndependentFlowExecutionEngine:
                 "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
                 "protective_order_id": staged_state.protective_order_id,
                 "protective_trigger": staged_state.protective_trigger,
+                "take_profit_order_id": staged_state.take_profit_order_id,
+                "take_profit_trigger": staged_state.take_profit_trigger,
                 "protection_status": staged_state.protection_status,
             },
         )
@@ -788,10 +792,11 @@ class IndependentFlowExecutionEngine:
         await self.refresh_persisted_metrics(force=True)
         self.symbol_state[symbol].update({
             "execution_persisted": True,
-            "reason": "Demo entry and exchange protective stop both verified.",
+            "reason": "Demo entry and both exchange conditional orders verified.",
         })
-        logger.info("FLOW_PAIRED_ENTRY_PROTECTED symbol=%s side=%s qty=%s stop=%s order=%s",
-                    symbol, side, executed_quantity, staged_state.protective_trigger, order_id)
+        logger.info("FLOW_PAIRED_ENTRY_PROTECTED symbol=%s side=%s qty=%s sl=%s tp=%s order=%s",
+                    symbol, side, executed_quantity, staged_state.protective_trigger,
+                    staged_state.take_profit_trigger, order_id)
 
     async def _submit_and_verify_protective_pair(self, state: MomentumExitState):
         """Submit distinct Binance SL/TP algos after fill and verify both legs."""
