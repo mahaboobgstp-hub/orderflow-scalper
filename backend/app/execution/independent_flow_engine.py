@@ -520,7 +520,7 @@ class IndependentFlowExecutionEngine:
         })
         opportunity_id = None
         if side:
-            bucket = int(time.time() // 60)
+            bucket = int(time.time())
             opportunity_id = f"{symbol}:{side}:{bucket}"
             opportunity_key = f"{symbol}:{side}"
             if self._last_identified_bucket.get(opportunity_key) != bucket:
@@ -557,7 +557,7 @@ class IndependentFlowExecutionEngine:
             return
         # A short per-symbol duplicate window protects against a repeated market
         # signal being submitted twice while Binance's position endpoint catches up.
-        if int(time.time() * 1000) - self.last_execution_ms.get(symbol, 0) < 15000:
+        if int(time.time() * 1000) - self.last_execution_ms.get(symbol, 0) < 1000:
             await self._record_opportunity_outcome(
                 event_id=opportunity_id, event_type="SKIPPED", symbol=symbol,
                 side=side, reason="DUPLICATE_SUBMISSION_COOLDOWN")
@@ -1039,6 +1039,18 @@ class IndependentFlowExecutionEngine:
                         })
                         await self._persist_exit_state(symbol, exit_state)
                         return
+            if not exit_state.protective_order_id or not exit_state.take_profit_order_id or exit_state.protection_status != "PROTECTED":
+                exit_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+                ui_state.update({
+                    "exit_status": "PROTECTION_RECONCILIATION_REQUIRED",
+                    "protection_status": exit_state.protection_status,
+                    "protective_stop_verified": bool(exit_state.protective_order_id),
+                    "take_profit_verified": bool(exit_state.take_profit_order_id),
+                    "entry_blocked": True,
+                    "exit_error": "Both exchange-side TP and SL must be verified before normal Flow monitoring.",
+                })
+                await self._persist_exit_state(symbol, exit_state)
+                return
             price = float(data.get("price") or data.get("mid_price") or position_row.get("markPrice") or 0)
             # Exits are now exchange-hosted fixed bracket orders only. Do not
             # run dynamic TP, trailing-profit, or momentum-weakening software exits.
