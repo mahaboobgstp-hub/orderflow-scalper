@@ -35,7 +35,7 @@ class ResearchEventStore:
         if not key.startswith("sb_secret_"):
             headers["Authorization"] = f"Bearer {key}"
         self.client = client or httpx.AsyncClient(
-            base_url=url.rstrip("/") + "/rest/v1/", headers=headers,
+            base_url=(url.rstrip("/").removesuffix("/rest/v1") + "/rest/v1/"), headers=headers,
             timeout=httpx.Timeout(15.0, connect=5.0),
         )
         self.owns_client = client is None
