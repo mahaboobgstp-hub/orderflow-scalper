@@ -517,14 +517,17 @@ class PressureScalperService:
             self._schedule_action(symbol)
 
     async def discover_symbols(self) -> list[str]:
+        # Exchange trading status and contract filters come from the shared
+        # persistent rules manager's in-memory snapshot via DemoOrderService.
+        # Only the changing 24h ticker statistics are fetched on this scan.
+        rules_client = getattr(self.order_service, "client", None)
+        if rules_client is not None and hasattr(rules_client, "get_exchange_info"):
+            info = await rules_client.get_exchange_info()
+        else:
+            raise RuntimeError("Shared persistent Binance exchange rules are unavailable for Pressure symbol discovery.")
         async with httpx.AsyncClient(timeout=12) as client:
-            info_response, ticker_response = await asyncio.gather(
-                client.get(f"{DEMO_REST}/fapi/v1/exchangeInfo"),
-                client.get(f"{DEMO_REST}/fapi/v1/ticker/24hr"),
-            )
-            info_response.raise_for_status()
+            ticker_response = await client.get(f"{DEMO_REST}/fapi/v1/ticker/24hr")
             ticker_response.raise_for_status()
-            info = info_response.json()
             tickers = ticker_response.json()
         tradable = {
             item["symbol"] for item in info.get("symbols", [])
