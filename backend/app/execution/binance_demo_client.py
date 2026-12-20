@@ -44,6 +44,7 @@ class BinanceDemoClient:
         self._exchange_symbols_by_name: dict[str, dict] = {}
         self._exchange_info_cache_ttl_seconds = 86400.0
         self._exchange_info_lock = asyncio.Lock()
+        self._exchange_rules_refresh_callback = None
         # Reuse keep-alive connections across the multi-request order lifecycle.
         # The client is lazy so unit tests and read-only construction do not
         # allocate sockets until the first HTTP request.
@@ -212,6 +213,7 @@ class BinanceDemoClient:
                     detail = response.json()
                 except ValueError:
                     detail = response.text[:500]
+                self._schedule_exchange_rules_refresh_after_rejection(detail)
                 raise BinanceDemoError(
                     f"Binance Demo API error for {path} ({response.status_code}): {detail}"
                 )
@@ -251,6 +253,18 @@ class BinanceDemoClient:
             )
 
         return response.json()
+
+    def set_exchange_rules_refresh_callback(self, callback) -> None:
+        self._exchange_rules_refresh_callback = callback
+
+    def _schedule_exchange_rules_refresh_after_rejection(self, detail: Any) -> None:
+        try:
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if code == -1111 and self._exchange_rules_refresh_callback is not None:
+                asyncio.create_task(self._exchange_rules_refresh_callback(), name="exchange-rules-rejection-refresh")
+                logger.warning("BINANCE_FILTER_REJECTION_REFRESH_SCHEDULED code=%s", code)
+        except RuntimeError:
+            logger.exception("Could not schedule exchange-rule refresh after filter rejection")
 
     async def warm_preflight(self) -> None:
         """Warm immutable exchange rules and signed-request clock before execution."""
