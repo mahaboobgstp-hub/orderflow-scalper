@@ -1091,7 +1091,7 @@ class IndependentFlowExecutionEngine:
             return
         close_side = "SELL" if side == "BUY" else "BUY"
         position_side = "LONG" if side == "BUY" else "SHORT"
-        client_id = f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        client_id = exit_state.pending_take_profit_client_algo_id or f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}"
         self.client.validate_protective_order_params(
             symbol=symbol, side=close_side, position_side=position_side,
             order_type="TAKE_PROFIT_MARKET", entry_price=exit_state.entry_price,
@@ -1099,13 +1099,15 @@ class IndependentFlowExecutionEngine:
         exit_state.pending_take_profit_client_algo_id = client_id
         await self._persist_exit_state(symbol, exit_state)
         try:
+            # Reuse the persisted clientAlgoId after a restart/uncertain attempt.
+            placed = await self.client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+        except Exception as lookup_error:
+            if "-2013" not in str(lookup_error) or "Order does not exist" not in str(lookup_error):
+                raise BinanceDemoError("Replacement TP lookup is uncertain; refusing a duplicate submission.") from lookup_error
             placed = await self.client.place_take_profit(
                 symbol=symbol, side=close_side, position_side=position_side,
                 entry_price=exit_state.entry_price, stop_price=float(target),
                 client_order_id=client_id)
-        except Exception:
-            # Resolve a potentially accepted POST by its stable ID; never blindly retry.
-            placed = await self.client.get_algo_order(symbol=symbol, client_algo_id=client_id)
         verified = await self.client.verify_protective_algo_order(
             symbol=symbol, algo_id=placed.get("orderId"), client_algo_id=client_id,
             expected_side=close_side, expected_type="TAKE_PROFIT_MARKET",
