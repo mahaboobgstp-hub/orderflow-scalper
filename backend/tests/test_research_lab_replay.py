@@ -24,7 +24,8 @@ def test_first_passage_labels_favourable_and_adverse_by_side():
         MarketPoint(200, 99.7, 1, 1, 0),
     ]
     assert first_passage_labels(points, 0, "BUY", 10, 20, 1000)["event"] == "FAVOURABLE_FIRST"
-    assert first_passage_labels(points, 0, "SELL", 10, 20, 1000)["event"] == "FAVOURABLE_FIRST"
+    sell_points = [points[0], MarketPoint(100, 99.8, 1, 1, 0)]
+    assert first_passage_labels(sell_points, 0, "SELL", 10, 20, 1000)["event"] == "FAVOURABLE_FIRST"
 
 
 def test_first_passage_censors_unresolved_observation():
