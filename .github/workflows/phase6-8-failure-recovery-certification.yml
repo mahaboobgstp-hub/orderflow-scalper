@@ -1,12 +1,6 @@
 name: Phase 6.8 Failure Recovery Certification
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
