@@ -971,15 +971,12 @@ class IndependentFlowExecutionEngine:
                 side=side, entry_price=entry,
                 recent_prices=[float(item[1]) for item in state.samples] or [entry],
                 price_tick=tick)
-        if not state.take_profit_trigger:
-            # Recovery for legacy persisted positions without a TP trigger.
-            distance = 0.15
-            raw = entry * (1 + distance / 100 if side == "BUY" else 1 - distance / 100)
-            units = Decimal(str(raw)) / Decimal(str(tick))
-            rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP)
-            state.take_profit_trigger = float(rounded * Decimal(str(tick)))
+        # A legacy position may have a live TP whose trigger was not persisted.
+        # Never invent a replacement target: it could be below round-trip fees,
+        # spread and slippage. Resolve an existing order by its stable identifiers
+        # first; if none exists and no saved trigger is available, fail closed.
 
-        async def ensure_leg(kind: str, trigger: float, order_id: str | None,
+        async def ensure_leg(kind: str, trigger: float | None, order_id: str | None,
                              pending_id: str | None):
             is_stop = kind == "STOP_MARKET"
             client_id = pending_id or (
@@ -1006,6 +1003,11 @@ class IndependentFlowExecutionEngine:
                     if "-2013" not in str(exc) and "Order does not exist" not in str(exc):
                         raise BinanceDemoError(f"{kind} client ID lookup uncertain; refusing duplicate.") from exc
             if candidate is None:
+                if trigger is None:
+                    raise BinanceDemoError(
+                        "Saved TP trigger is unavailable and no existing TP was found; "
+                        "refusing to invent a potentially fee-negative recovery target."
+                    )
                 self.client.validate_protective_order_params(
                     symbol=symbol, side=close_side, position_side=position_side,
                     order_type=kind, entry_price=entry, stop_price=trigger,
@@ -1018,6 +1020,19 @@ class IndependentFlowExecutionEngine:
                     candidate = await self.client.place_take_profit(
                         symbol=symbol, side=close_side, position_side=position_side,
                         entry_price=entry, stop_price=trigger, client_order_id=client_id)
+            if trigger is None:
+                try:
+                    trigger = float(candidate.get("stopPrice"))
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise BinanceDemoError(
+                        f"{kind} exists but its trigger price is unavailable; refusing to mark it verified."
+                    ) from exc
+                if not math.isfinite(trigger) or trigger <= 0:
+                    raise BinanceDemoError(f"{kind} has an invalid recovered trigger price.")
+                if is_stop:
+                    state.protective_trigger = trigger
+                else:
+                    state.take_profit_trigger = trigger
             verified = await self.client.verify_protective_algo_order(
                 symbol=symbol, algo_id=candidate.get("orderId"),
                 client_algo_id=(candidate.get("clientAlgoId") or candidate.get("clientOrderId") or client_id),
@@ -1040,7 +1055,7 @@ class IndependentFlowExecutionEngine:
             errors.append(f"SL: {type(exc).__name__}: {str(exc)[:160]}")
         try:
             state.take_profit_order_id = await ensure_leg(
-                "TAKE_PROFIT_MARKET", float(state.take_profit_trigger),
+                "TAKE_PROFIT_MARKET", (float(state.take_profit_trigger) if state.take_profit_trigger is not None else None),
                 state.take_profit_order_id, state.pending_take_profit_client_algo_id)
             state.pending_take_profit_client_algo_id = None
         except Exception as exc:
