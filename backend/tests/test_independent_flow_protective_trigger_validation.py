@@ -1,0 +1,87 @@
+import pytest
+
+from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+
+
+def _client(monkeypatch, mark_price="100"):
+    client = BinanceDemoClient()
+    captured = []
+
+    async def position_mode():
+        return {"dualSidePosition": False}
+
+    async def symbol_info(symbol):
+        return {
+            "symbol": symbol,
+            "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.10"}],
+        }
+
+    async def mark(symbol):
+        from decimal import Decimal
+        return Decimal(mark_price)
+
+    async def signed(method, path, params):
+        captured.append((method, path, params))
+        return {"algoId": 123, "clientAlgoId": params["clientAlgoId"], "algoStatus": "NEW",
+                "orderType": params["type"], "triggerPrice": params["triggerPrice"],
+                "symbol": params["symbol"], "side": params["side"]}
+
+    monkeypatch.setattr(client, "get_position_mode", position_mode)
+    monkeypatch.setattr(client, "get_exchange_symbol_info", symbol_info)
+    monkeypatch.setattr(client, "get_mark_price", mark)
+    monkeypatch.setattr(client, "_signed_request", signed)
+    return client, captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "order_type,side,requested,expected",
+    [
+        ("STOP_MARKET", "SELL", 99.123, "99.1"),
+        ("STOP_MARKET", "BUY", 100.123, "100.2"),
+        ("TAKE_PROFIT_MARKET", "SELL", 100.123, "100.2"),
+        ("TAKE_PROFIT_MARKET", "BUY", 99.123, "99.1"),
+    ],
+)
+async def test_protective_trigger_uses_symbol_tick_size_and_directional_rounding(
+    monkeypatch, order_type, side, requested, expected
+):
+    client, captured = _client(monkeypatch, mark_price="100")
+    result = await client.place_protective_order(
+        symbol="BTCUSDT",
+        side=side,
+        position_side="LONG" if side == "SELL" else "SHORT",
+        order_type=order_type,
+        entry_price=100,
+        stop_price=requested,
+        client_order_id="flow-protection-test",
+    )
+    assert captured[0][2]["triggerPrice"] == expected
+    assert result["verified"] if "verified" in result else result["orderId"] == 123
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "order_type,side,trigger",
+    [
+        ("STOP_MARKET", "SELL", 100.0),
+        ("STOP_MARKET", "BUY", 99.9),
+        ("TAKE_PROFIT_MARKET", "SELL", 99.9),
+        ("TAKE_PROFIT_MARKET", "BUY", 100.0),
+    ],
+)
+async def test_protective_trigger_already_crossed_by_mark_price_is_rejected_before_post(
+    monkeypatch, order_type, side, trigger
+):
+    client, captured = _client(monkeypatch, mark_price="100")
+    with pytest.raises(BinanceDemoError, match="already crossed or immediately executable"):
+        await client.place_protective_order(
+            symbol="BTCUSDT",
+            side=side,
+            position_side="LONG" if side == "SELL" else "SHORT",
+            order_type=order_type,
+            entry_price=101 if side == "SELL" else 99,
+            stop_price=trigger,
+            client_order_id="flow-crossed-test",
+        )
+    assert captured == []
