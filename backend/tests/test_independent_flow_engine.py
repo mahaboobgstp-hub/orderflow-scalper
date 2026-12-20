@@ -643,3 +643,75 @@ async def test_paired_reconciler_fails_closed_when_multiple_orphan_flow_stops_ex
     )
     with pytest.raises(Exception, match="multiple possible live Flow orders"):
         await engine._ensure_exchange_paired_protection(state)
+
+
+@pytest.mark.asyncio
+async def test_paired_reconciler_keeps_discovered_live_leg_when_saved_order_id_is_stale():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class DiscoveredClient(DummyClient):
+        def __init__(self):
+            self.submitted = []
+            self.verified = []
+        async def get_open_algo_orders(self, **kwargs):
+            return [{
+                "orderId": "live-sl", "clientOrderId": "flowxslBTCUSDTstable",
+                "symbol": "BTCUSDT", "type": "STOP_MARKET", "side": "SELL",
+                "stopPrice": "99", "status": "NEW",
+            }]
+        async def get_algo_order(self, **kwargs):
+            raise AssertionError("a discovered live protection leg must not be overwritten by stale-ID lookup")
+        def validate_protective_order_params(self, **kwargs):
+            return kwargs
+        async def place_stop_loss(self, **kwargs):
+            self.submitted.append("SL")
+            raise AssertionError("must reuse the discovered SL")
+        async def place_take_profit(self, **kwargs):
+            self.submitted.append("TP")
+            return {"orderId": "live-tp", "clientAlgoId": kwargs["client_order_id"]}
+        async def verify_protective_algo_order(self, **kwargs):
+            self.verified.append(kwargs["expected_type"])
+            return {"orderId": kwargs["algo_id"] or ("live-sl" if kwargs["expected_type"] == "STOP_MARKET" else "live-tp")}
+
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"price_tick": 0.01}
+
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
+
+    client = DiscoveredClient()
+    engine = IndependentFlowExecutionEngine(client, Filters(), persistence=Persistence())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+        protective_order_id="stale-sl-id", protective_trigger=99,
+        pending_client_algo_id="flowxslBTCUSDTstable",
+        take_profit_trigger=101,
+        pending_take_profit_client_algo_id="flowxtpBTCUSDTstable",
+    )
+    await engine._ensure_exchange_paired_protection(state)
+    assert state.protective_order_id == "live-sl"
+    assert state.take_profit_order_id == "live-tp"
+    assert client.submitted == ["TP"]
+    assert set(client.verified) == {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
+    assert state.protection_status == "PROTECTED"
+
+
+@pytest.mark.asyncio
+async def test_flow_protection_persistence_failure_is_not_silently_ignored():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return False
+
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=Persistence())
+    engine.owned_positions["BTCUSDT"] = {"order_id": "entry-1"}
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+    )
+    with pytest.raises(Exception, match="could not be durably saved"):
+        await engine._persist_exit_state("BTCUSDT", state)
