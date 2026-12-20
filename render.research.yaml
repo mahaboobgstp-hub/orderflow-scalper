@@ -2,7 +2,7 @@ services:
   - type: worker
     name: orderflow-research-lab
     runtime: python
-    plan: free
+    plan: starter
     region: singapore
     rootDir: backend
     buildCommand: pip install -r requirements.txt
