@@ -586,7 +586,7 @@ class IndependentFlowExecutionEngine:
             reason = "New entries globally blocked until protection is verified/reconciled for: " + ", ".join(unresolved_symbols)
             state.update({
                 "execution": "GLOBAL_PROTECTION_ENTRY_BLOCK",
-                "entry_blocked": True,
+                "global_entry_blocked": True,
                 "reason": reason,
             })
             await self._record_opportunity_outcome(
