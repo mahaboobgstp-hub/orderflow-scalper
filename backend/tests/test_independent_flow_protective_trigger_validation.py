@@ -93,3 +93,21 @@ def test_global_unresolved_protection_entry_gate_is_removed():
     assert "GLOBAL_PROTECTION_ENTRY_BLOCK" not in source
     assert "GLOBAL_UNRESOLVED_PROTECTION" not in source
     assert "global_entry_blocked" not in source
+
+def test_flow_protection_recovery_submits_both_legs_concurrently():
+    from pathlib import Path
+
+    source = Path("app/execution/independent_flow_engine.py").read_text()
+    start = source.index("async def _ensure_exchange_paired_protection")
+    end = source.index("async def _manage_open_position", start)
+    recovery = source[start:end]
+
+    # A slow SL lookup must not hold the TP leg (or vice versa) behind it.
+    assert "await asyncio.gather(" in recovery
+    assert "await ensure_leg(" not in recovery
+    gather_at = recovery.index("await asyncio.gather(")
+    for marker in (
+        'ensure_leg(\n                "STOP_MARKET"',
+        'ensure_leg(\n                "TAKE_PROFIT_MARKET"',
+    ):
+        assert marker in recovery[gather_at:]
