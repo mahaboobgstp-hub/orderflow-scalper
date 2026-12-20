@@ -19,6 +19,10 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [status,setStatus] = useState(null);
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
+  const [marketSelection,setMarketSelection] = useState(null);
+  const [marketLoading,setMarketLoading] = useState(false);
+  const [marketError,setMarketError] = useState("");
+  const [symbolNotice,setSymbolNotice] = useState("");
   const today = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(new Date());
   const [startDate,setStartDate] = useState(today);
   const [endDate,setEndDate] = useState(today);
@@ -35,12 +39,20 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     if(!response.ok) throw new Error(body.detail||"Flow engine request failed ("+response.status+")");
     return body;
   },[base,headers]);
+  const refreshMarketSelection=useCallback(async()=>{
+    if(!base||!controlToken)return;
+    setMarketLoading(true);setMarketError("");
+    try{setMarketSelection(await request("/api/independent-flow/market-selection"));}
+    catch(e){setMarketError(e.message||"Could not load Demo market rankings.");}
+    finally{setMarketLoading(false);}
+  },[base,controlToken,request]);
   const refresh=useCallback(async()=>{
     if(!base||!controlToken) return;
     try { const s=await request("/api/independent-flow/status"); setStatus(s); if(Array.isArray(s.watchlist)){const restored=s.watchlist.map(x=>String(x||"").trim().toUpperCase()).filter(Boolean);setSymbols(current=>current.length===restored.length&&current.every((symbol,index)=>symbol===restored[index])?current:restored);setSelected(current=>restored.includes(current)?current:(restored[0]||""));} }
     catch(e){setError(e.message);}
   },[base,controlToken,request]);
   useEffect(()=>{void refresh();const t=setInterval(refresh,status?.running?1000:5000);return()=>clearInterval(t);},[refresh,status?.running]);
+  useEffect(()=>{void refreshMarketSelection();const t=setInterval(refreshMarketSelection,60000);return()=>clearInterval(t);},[refreshMarketSelection]);
   const refreshReport=useCallback(async()=>{
     if(!base||!controlToken||!startDate||!endDate||reportRequestInFlight.current)return;
     reportRequestInFlight.current=true;
@@ -116,8 +128,8 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     const s=draft.trim().toUpperCase();
     if(!/^[A-Z0-9]{3,20}USDT$/.test(s)){setError("Enter a USDT perpetual pair, for example SOLUSDT.");return;}
     if(symbols.includes(s)){setSelected(s);return;}
-    if(symbols.length>=10){setError("Maximum 10 pairs in this watchlist.");return;}
-    void saveSymbols([...symbols,s]);setSelected(s);setDraft("");
+    if(symbols.length>=30){setError("Maximum 30 pairs in this watchlist.");return;}
+    void (async()=>{try{const check=await request("/api/independent-flow/symbol-check?symbol="+encodeURIComponent(s));if(!check.tradable){setSymbolNotice(s+" is not tradable on Binance Futures Demo.");return;}await saveSymbols([...symbols,s]);setSelected(s);setDraft("");setSymbolNotice(s+" added · Demo tradable.");}catch(e){setSymbolNotice(e.message||"Demo availability check failed.");}})();
   };
   const removeSymbol=(s)=>{if(status?.running){setError("Stop the engine before changing its watchlist.");return;}void saveSymbols(symbols.filter(x=>x!==s));};
   const toggle=async()=>{
@@ -138,12 +150,28 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     </div>
     <section style={{...card,display:"grid",gap:10}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-        <b>Currency-pair watchlist</b><span style={muted}>{symbols.length}/10 pairs · monitoring all added pairs</span>
+        <b>Currency-pair watchlist</b><span style={muted}>{symbols.length}/30 pairs · monitoring all added pairs</span>
       </div>
       <div style={{display:"flex",gap:7}}>
         <input value={draft} onChange={e=>setDraft(e.target.value.toUpperCase())} onKeyDown={e=>{if(e.key==="Enter")addSymbol();}} placeholder="Add pair e.g. SOLUSDT" aria-label="Add currency pair" style={{...field,flex:1}} disabled={status?.running}/>
-        <button style={{...btn,background:"#2563eb",border:0}} onClick={addSymbol} disabled={busy||status?.running||symbols.length>=10}>ADD</button>
+        <button style={{...btn,background:"#2563eb",border:0}} onClick={addSymbol} disabled={busy||status?.running||symbols.length>=30}>ADD</button>
       </div>
+      {symbolNotice&&<div style={{fontSize:12,color:symbolNotice.includes("not tradable")?"#fca5a5":"#86efac"}}>{symbolNotice}</div>}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
+        {[["Top 20 Gainers · 24h",marketSelection?.gainers||[]],["Top 20 Losers · 24h",marketSelection?.losers||[]]].map(([title,items])=><details key={title} style={{border:"1px solid #374151",borderRadius:8,padding:8,minWidth:0}}>
+          <summary style={{cursor:"pointer",fontSize:12,fontWeight:800}}>{title}</summary>
+          <div style={{display:"grid",gap:7,marginTop:8,maxHeight:300,overflowY:"auto"}}>
+            {marketLoading&&<span style={muted}>Refreshing Demo rankings…</span>}
+            {!marketLoading&&items.length===0&&<span style={muted}>No ranking data available.</span>}
+            {items.map(item=><label key={item.symbol} style={{display:"grid",gridTemplateColumns:"auto minmax(0,1fr)",gap:6,alignItems:"center",fontSize:12,opacity:item.tradable?1:0.65}}>
+              <input type="checkbox" checked={symbols.includes(item.symbol)} disabled={status?.running||busy||!item.tradable||(!symbols.includes(item.symbol)&&symbols.length>=30)} onChange={e=>{const next=e.target.checked?[...symbols,item.symbol]:symbols.filter(s=>s!==item.symbol);void saveSymbols(next);setSymbolNotice(e.target.checked?item.symbol+" added.":item.symbol+" removed.");}}/>
+              <span style={{minWidth:0}}><b>{item.symbol}</b><small style={{display:"block",color:item.tradable?"#86efac":"#fca5a5"}}>{item.tradable?"Tradable":"Not tradable"} · {Number(item.change_pct||0).toFixed(2)}%</small></span>
+            </label>)}
+          </div>
+        </details>)}
+      </div>
+      {marketError&&<div style={{fontSize:12,color:"#fca5a5"}}>{marketError}</div>}
+      <div style={muted}>Rankings and Demo contract availability refresh automatically every minute. Unavailable pairs cannot be selected.</div>
       <div style={{display:"flex",gap:7,flexWrap:"wrap"}}>
         {symbols.map(s=><div key={s} style={{display:"flex",alignItems:"center",gap:5,border:"1px solid "+(selected===s?"#3b82f6":"#374151"),background:selected===s?"#172c49":"#0b1220",borderRadius:8,padding:"6px 8px"}}>
           <button onClick={()=>setSelected(s)} style={{background:"transparent",border:0,color:"#fff",fontWeight:800,padding:2}}>{s}</button>
