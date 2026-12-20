@@ -29,6 +29,9 @@ class MomentumExitState:
     protective_order_id: str | None = None
     protective_trigger: float | None = None
     pending_client_algo_id: str | None = None
+    take_profit_order_id: str | None = None
+    take_profit_trigger: float | None = None
+    pending_take_profit_client_algo_id: str | None = None
     protection_status: str = "UNPROTECTED"
     protection_error: str | None = None
     pending_close_client_order_id: str | None = None
