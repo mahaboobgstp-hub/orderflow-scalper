@@ -1,0 +1,83 @@
+import pytest
+
+from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
+
+
+@pytest.mark.asyncio
+async def test_confirmed_fill_persists_active_row_before_submitting_both_protection_legs_even_if_ledger_write_fails():
+    calls = []
+
+    class Client:
+        base_url = "https://demo-fapi.binance.com"
+
+        async def get_account(self):
+            return {"availableBalance": "1000"}
+
+        async def get_leverage_bracket_for_notional(self, **kwargs):
+            return {"max_leverage": 20}
+
+        async def set_leverage(self, **kwargs):
+            calls.append("leverage")
+
+        def validate_protective_order_params(self, **kwargs):
+            calls.append("preflight_" + kwargs["order_type"])
+            return kwargs
+
+        async def place_market_order(self, **kwargs):
+            calls.append("entry")
+            return {"orderId": "entry-1", "status": "FILLED", "executedQty": "0.5", "avgPrice": "100"}
+
+        async def place_stop_loss(self, **kwargs):
+            calls.append("stop")
+            return {"orderId": "sl-1", "clientOrderId": kwargs["client_order_id"]}
+
+        async def place_take_profit(self, **kwargs):
+            calls.append("tp")
+            return {"orderId": "tp-1", "clientOrderId": kwargs["client_order_id"]}
+
+        async def verify_protective_algo_order(self, **kwargs):
+            calls.append("verify_" + kwargs["expected_type"])
+            return {"orderId": kwargs["algo_id"], "status": "NEW", "verified": True}
+
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"quantity_step": 0.001, "min_quantity": 0.001, "min_notional": 5, "price_tick": 0.01}
+
+    class Persistence:
+        async def persist_independent_flow_fill(self, **kwargs):
+            calls.append("ledger_active_row")
+            assert kwargs["metadata"]["protection_status"] == "PENDING"
+            raise RuntimeError("simulated temporary database outage")
+
+        async def save_independent_flow_exit_state(self, **kwargs):
+            calls.append("persist_exit_state")
+            return True
+
+        async def independent_flow_metrics_24h(self):
+            return {"identified": 1, "taken": 1, "closed": 0, "window": "24h"}
+
+    engine = IndependentFlowExecutionEngine(Client(), Filters(), persistence=Persistence())
+    engine.margin_usdt = 10
+    engine.leverage = 5
+    engine.symbol_state["BTCUSDT"] = {}
+
+    await engine._submit_entry(
+        "BTCUSDT",
+        "BUY",
+        {
+            "best_ask": 100,
+            "price": 100,
+            "trade_flow_15s": {"aggressive_buy_usdt": 900, "aggressive_sell_usdt": 100},
+            "depth": {"10": {"imbalance_pct": 12}},
+            "spread_bps": 2,
+        },
+        opportunity_id="BTCUSDT:BUY:persist-order-test",
+    )
+
+    assert calls.index("entry") < calls.index("ledger_active_row")
+    assert calls.index("ledger_active_row") < calls.index("stop")
+    assert calls.index("ledger_active_row") < calls.index("tp")
+    assert calls.index("stop") < calls.index("verify_STOP_MARKET")
+    assert calls.index("tp") < calls.index("verify_TAKE_PROFIT_MARKET")
+    assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
+    assert engine.symbol_state["BTCUSDT"]["execution_persistence_error"].startswith("RuntimeError:")
