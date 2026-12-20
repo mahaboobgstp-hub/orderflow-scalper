@@ -985,6 +985,12 @@ class IndependentFlowExecutionEngine:
             client_id = pending_id or (
                 f"flowxsl{symbol[:8]}{int(time.time()*1000)%1000000000}" if is_stop
                 else f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}")
+            # Persist the stable clientAlgoId before any POST so a lost ACK is resolvable.
+            if is_stop:
+                state.pending_client_algo_id = client_id
+            else:
+                state.pending_take_profit_client_algo_id = client_id
+            await self._persist_exit_state(symbol, state)
             # Resolve a persisted Binance ID first, then its stable clientAlgoId.
             candidate = None
             if order_id:
