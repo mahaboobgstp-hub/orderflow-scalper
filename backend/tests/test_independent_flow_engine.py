@@ -374,14 +374,20 @@ async def test_paired_entry_verifies_close_position_stop_before_market_entry():
             return {"max_leverage": 20}
         async def set_leverage(self, **kwargs):
             calls.append("leverage")
+        def validate_protective_order_params(self, **kwargs):
+            calls.append("preflight_" + kwargs["order_type"])
+            return kwargs
         async def get_open_algo_orders(self, **kwargs):
             return []
         async def place_stop_loss(self, **kwargs):
             calls.append("stop_submit")
             return {"orderId": "stop-1", "clientOrderId": kwargs["client_order_id"]}
+        async def place_take_profit(self, **kwargs):
+            calls.append("tp_submit")
+            return {"orderId": "tp-1", "clientOrderId": kwargs["client_order_id"]}
         async def verify_protective_algo_order(self, **kwargs):
-            calls.append("stop_verify")
-            return {"orderId": "stop-1", "status": "NEW", "verified": True}
+            calls.append("verify_" + kwargs["expected_type"])
+            return {"orderId": "stop-1" if kwargs["expected_type"] == "STOP_MARKET" else "tp-1", "status": "NEW", "verified": True}
         async def place_market_order(self, **kwargs):
             calls.append("entry_submit")
             return {"orderId": "entry-1", "status": "FILLED", "executedQty": "0.5", "avgPrice": "100"}
@@ -404,10 +410,15 @@ async def test_paired_entry_verifies_close_position_stop_before_market_entry():
         "BTCUSDT", "BUY", {"best_ask": 100, "price": 100},
         opportunity_id="BTCUSDT:BUY:pair-test",
     )
-    assert calls.index("stop_submit") < calls.index("entry_submit")
-    assert calls.index("stop_verify") < calls.index("entry_submit")
+    assert calls.index("preflight_STOP_MARKET") < calls.index("entry_submit")
+    assert calls.index("preflight_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
+    assert calls.index("entry_submit") < calls.index("stop_submit")
+    assert calls.index("entry_submit") < calls.index("tp_submit")
+    assert calls.index("verify_STOP_MARKET") > calls.index("stop_submit")
+    assert calls.index("verify_TAKE_PROFIT_MARKET") > calls.index("tp_submit")
     assert calls.index("entry_submit") < calls.index("ledger_fill")
     assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
+    assert engine.exit_states["BTCUSDT"].take_profit_order_id == "tp-1"
     assert engine.symbol_state["BTCUSDT"]["pair_status"] == "ENTRY_AND_PROTECTION_VERIFIED"
 
 
@@ -422,14 +433,9 @@ async def test_paired_entry_cancels_staged_stop_when_entry_is_rejected():
             return {"max_leverage": 20}
         async def set_leverage(self, **kwargs):
             pass
-        async def get_open_algo_orders(self, **kwargs):
-            return []
-        async def place_stop_loss(self, **kwargs):
-            calls.append("stop_submit")
-            return {"orderId": "stop-2", "clientOrderId": kwargs["client_order_id"]}
-        async def verify_protective_algo_order(self, **kwargs):
-            calls.append("stop_verify")
-            return {"orderId": "stop-2", "status": "NEW", "verified": True}
+        def validate_protective_order_params(self, **kwargs):
+            calls.append("preflight_" + kwargs["order_type"])
+            return kwargs
         async def place_market_order(self, **kwargs):
             calls.append("entry_submit")
             return {"orderId": "entry-2", "status": "REJECTED", "executedQty": "0"}
@@ -448,5 +454,7 @@ async def test_paired_entry_cancels_staged_stop_when_entry_is_rejected():
             "BTCUSDT", "BUY", {"best_ask": 100, "price": 100},
             opportunity_id="BTCUSDT:BUY:pair-reject",
         )
-    assert calls.index("stop_submit") < calls.index("entry_submit") < calls.index("stop_cancel")
+    assert calls.index("preflight_STOP_MARKET") < calls.index("entry_submit")
+    assert calls.index("preflight_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
+    assert "stop_submit" not in calls and "tp_submit" not in calls
     assert "BTCUSDT" not in engine.owned_positions
