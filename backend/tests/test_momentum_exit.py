@@ -3,6 +3,7 @@ import pytest
 from app.execution.momentum_exit import (
     MomentumExitState,
     calculate_emergency_stop,
+    calculate_momentum_bracket,
     calculate_fee_aware_pnl,
     update_exit_decision,
 )
@@ -124,3 +125,29 @@ def test_gross_profit_below_round_trip_fees_is_not_marked_net_profitable():
     )
     assert result["net_profitable_after_estimated_fees"] is False
     assert result["exit"] is False
+
+
+def test_momentum_bracket_calculates_fixed_tp_and_sl_for_long_and_short():
+    long = calculate_momentum_bracket(
+        side="BUY", entry_price=100, quantity=1,
+        aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        top10_imbalance_pct=12, spread_bps=2, price_tick=0.01,
+    )
+    short = calculate_momentum_bracket(
+        side="SELL", entry_price=100, quantity=1,
+        aggressive_buy_usdt=100, aggressive_sell_usdt=900,
+        top10_imbalance_pct=-12, spread_bps=2, price_tick=0.01,
+    )
+    assert long["stop_loss"] < 100 < long["take_profit"]
+    assert short["take_profit"] < 100 < short["stop_loss"]
+    assert long["tp_distance_pct"] >= 0.15
+    assert 0.25 <= long["sl_distance_pct"] <= 0.40
+
+
+def test_momentum_bracket_rejects_unaligned_or_weak_flow():
+    with pytest.raises(ValueError, match="not sufficiently aligned"):
+        calculate_momentum_bracket(
+            side="BUY", entry_price=100, quantity=1,
+            aggressive_buy_usdt=500, aggressive_sell_usdt=500,
+            top10_imbalance_pct=0, spread_bps=2, price_tick=0.01,
+        )
