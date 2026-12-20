@@ -53,9 +53,9 @@ async def test_concurrent_exchange_info_reads_share_one_request():
 
 
 @pytest.mark.asyncio
-async def test_exchange_info_cache_is_kept_warm_for_fifteen_minutes():
+async def test_exchange_info_cache_is_kept_warm_for_twenty_four_hours():
     client = BinanceDemoClient()
-    assert client._exchange_info_cache_ttl_seconds == 900.0
+    assert client._exchange_info_cache_ttl_seconds == 86400.0
 
 
 @pytest.mark.asyncio
