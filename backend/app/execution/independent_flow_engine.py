@@ -400,6 +400,7 @@ class IndependentFlowExecutionEngine:
                         if cleanup_failed and symbol in self.symbol_state:
                             self.symbol_state[symbol].update({
                                 "entry_blocked": True,
+                                "stale_protective_algo_ids": sibling_ids,
                                 "protection_cleanup_status": "SIBLING_CANCELLATION_UNVERIFIED",
                             })
                     if order_id:
@@ -456,17 +457,13 @@ class IndependentFlowExecutionEngine:
         if state.get("entry_blocked"):
             try:
                 remaining = await self.client.get_open_algo_orders(symbol=symbol)
-                owned_ids = {
-                    str(value) for value in (
-                        (self.exit_states.get(symbol).protective_order_id if self.exit_states.get(symbol) else None),
-                        (self.exit_states.get(symbol).take_profit_order_id if self.exit_states.get(symbol) else None),
-                    ) if value
-                }
+                owned_ids = {str(value) for value in state.get("stale_protective_algo_ids", []) if value}
                 if any(str(row.get("orderId") or "") in owned_ids for row in remaining):
                     state["signal"] = "WAITING"
                     state["reason"] = "Entry blocked until stale protective sibling cancellation is verified."
                     return
                 state["entry_blocked"] = False
+                state["stale_protective_algo_ids"] = []
                 state["protection_cleanup_status"] = "VERIFIED_CLEAR"
             except Exception as cleanup_error:
                 state["signal"] = "WAITING"
