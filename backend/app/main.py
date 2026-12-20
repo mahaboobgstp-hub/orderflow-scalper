@@ -2544,6 +2544,13 @@ async def infrastructure_status():
         },
     }
 
+@app.get("/api/exchange-rules/status")
+async def exchange_rules_status():
+    manager = getattr(app.state, "exchange_rules_manager", None)
+    if manager is None:
+        return {"status": "UNAVAILABLE", "reason": "MANAGER_NOT_INITIALIZED"}
+    return manager.status()
+
 @app.get("/ready")
 async def readiness():
     diagnostics = app.state.monitoring_service.diagnostics(app)
