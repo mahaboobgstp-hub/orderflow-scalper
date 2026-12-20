@@ -409,7 +409,8 @@ class IndependentFlowExecutionEngine:
                             remaining_algos = await self.client.get_open_algo_orders(symbol=symbol)
                             stale = [row for row in remaining_algos
                                      if str(row.get("orderId") or "") in sibling_ids]
-                            cleanup_failed = cleanup_failed or bool(stale)                        except Exception:
+                            cleanup_failed = cleanup_failed or bool(stale)
+                        except Exception:
                             cleanup_failed = True
                         if cleanup_failed and symbol in self.symbol_state:
                             self.symbol_state[symbol].update({
@@ -1233,7 +1234,8 @@ class IndependentFlowExecutionEngine:
                         "take_profit_verified": bool(exit_state.take_profit_order_id),
                         "entry_blocked": True,
                         "protection_recovery": "AUTOMATIC_RETRY_ACTIVE",
-                        "exit_error": exit_state.protection_error,                    })
+                        "exit_error": exit_state.protection_error,
+                    })
                     await self._persist_exit_state(symbol, exit_state)
                     return
             if not exit_state.protective_order_id or not exit_state.take_profit_order_id or exit_state.protection_status != "PROTECTED":
