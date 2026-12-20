@@ -660,7 +660,10 @@ async def test_paired_reconciler_keeps_discovered_live_leg_when_saved_order_id_i
                 "stopPrice": "99", "status": "NEW",
             }]
         async def get_algo_order(self, **kwargs):
-            raise AssertionError("a discovered live protection leg must not be overwritten by stale-ID lookup")
+            if kwargs.get("algo_id"):
+                raise AssertionError("a discovered live protection leg must not be overwritten by stale-ID lookup")
+            # No matching TP exists by client ID; not-found permits a fresh submission.
+            return None
         def validate_protective_order_params(self, **kwargs):
             return kwargs
         async def place_stop_loss(self, **kwargs):
