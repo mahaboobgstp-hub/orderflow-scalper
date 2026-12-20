@@ -300,27 +300,42 @@ class BinanceDemoClient:
             self._exchange_info_cached_at = time.monotonic()
             return payload
 
+    async def _public_live_futures_tickers(self) -> list:
+        """Read public Binance USD-M market rankings; never used for order execution."""
+        try:
+            client = await self._get_http_client()
+            response = await asyncio.wait_for(
+                client.get("https://fapi.binance.com/fapi/v1/ticker/24hr"),
+                timeout=8.0,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError) as exc:
+            raise BinanceDemoError("Binance public 24-hour Futures rankings are unavailable.") from exc
+        if not isinstance(payload, list):
+            raise BinanceDemoError("Binance public 24-hour ticker response is invalid.")
+        return payload
+
     async def get_flow_market_selection(self) -> dict:
         """Return 24h leaders that are confirmed tradable on this Demo USD-M account."""
         exchange_info = await self.get_exchange_info()
-        eligible = {
+        demo_symbols = {
             str(item.get("symbol", "")).upper(): item
             for item in exchange_info.get("symbols", [])
             if isinstance(item, dict)
-            and item.get("status") == "TRADING"
             and item.get("contractType") == "PERPETUAL"
             and item.get("quoteAsset") == "USDT"
         }
-        tickers = await self._public_get("/fapi/v1/ticker/24hr", timeout_seconds=8.0)
-        if not isinstance(tickers, list):
-            raise BinanceDemoError("Binance Demo 24-hour ticker response is invalid.")
+        tickers = await self._public_live_futures_tickers()
         ranked = []
         for item in tickers:
             if not isinstance(item, dict):
                 continue
             symbol = str(item.get("symbol", "")).upper()
-            if symbol not in eligible:
+            if not symbol.endswith("USDT"):
                 continue
+            demo_contract = demo_symbols.get(symbol)
+            tradable = bool(demo_contract and demo_contract.get("status") == "TRADING")
             try:
                 change = float(item.get("priceChangePercent"))
                 quote_volume = float(item.get("quoteVolume", 0))
@@ -329,13 +344,14 @@ class BinanceDemoClient:
             if not math.isfinite(change) or not math.isfinite(quote_volume):
                 continue
             ranked.append({"symbol": symbol, "change_pct": change, "quote_volume": quote_volume,
-                           "tradable": True, "status": "TRADING"})
+                           "tradable": tradable,
+                           "status": demo_contract.get("status") if demo_contract else "NOT_LISTED_ON_DEMO"})
         ranked.sort(key=lambda row: (row["change_pct"], row["quote_volume"]), reverse=True)
         gainers = ranked[:20]
         losers = sorted(ranked, key=lambda row: (row["change_pct"], -row["quote_volume"]))[:20]
         return {"exchange": "BINANCE_FUTURES_DEMO", "window": "24h",
                 "gainers": gainers, "losers": losers,
-                "tradable_symbol_count": len(eligible),
+                "tradable_symbol_count": sum(1 for item in demo_symbols.values() if item.get("status") == "TRADING"),
                 "source": "DEMO_EXCHANGE_INFO_AND_DEMO_24H_TICKER"}
 
     async def check_flow_symbol(self, symbol: str) -> dict:
