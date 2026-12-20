@@ -464,6 +464,27 @@ class IndependentFlowExecutionEngine:
             symbol=symbol, side=side, order_id=order_id, metadata=details,
         )
 
+    @staticmethod
+    def _round_flow_trigger_to_tick(trigger: float, tick: float, *, side: str, order_type: str) -> float:
+        """Round Flow triggers to exchange tick without requiring a concrete client implementation."""
+        try:
+            price = Decimal(str(trigger))
+            step = Decimal(str(tick))
+        except Exception as exc:
+            raise BinanceDemoError("Invalid Flow protective trigger or symbol tick size.") from exc
+        if not price.is_finite() or not step.is_finite() or price <= 0 or step <= 0:
+            raise BinanceDemoError("Flow protective trigger and tick size must be positive and finite.")
+        direction = str(side or "").upper()
+        kind = str(order_type or "").upper()
+        if direction not in {"BUY", "SELL"} or kind not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
+            raise BinanceDemoError("Invalid Flow protective trigger direction or type.")
+        round_up = (kind == "STOP_MARKET" and direction == "BUY") or (kind == "TAKE_PROFIT_MARKET" and direction == "SELL")
+        units = (price / step).to_integral_value(rounding=ROUND_UP if round_up else ROUND_DOWN)
+        rounded = units * step
+        if rounded <= 0:
+            raise BinanceDemoError("Flow protective trigger rounds to zero.")
+        return float(rounded)
+
     def _unresolved_protection_symbols(self) -> list[str]:
         """Return every symbol whose filled/uncertain position lacks verified paired protection."""
         unresolved: set[str] = set()
@@ -962,10 +983,10 @@ class IndependentFlowExecutionEngine:
             rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP)
             tp_trigger = float(rounded * Decimal(str(tick)))
         # Store and verify the exact tick-aligned prices that Binance will receive.
-        stop_trigger = float(await self.client.normalize_protective_trigger(
-            symbol=symbol, side=close_side, order_type="STOP_MARKET", stop_price=stop_trigger))
-        tp_trigger = float(await self.client.normalize_protective_trigger(
-            symbol=symbol, side=close_side, order_type="TAKE_PROFIT_MARKET", stop_price=tp_trigger))
+        stop_trigger = self._round_flow_trigger_to_tick(
+            stop_trigger, tick, side=close_side, order_type="STOP_MARKET")
+        tp_trigger = self._round_flow_trigger_to_tick(
+            tp_trigger, tick, side=close_side, order_type="TAKE_PROFIT_MARKET")
         self.client.validate_protective_order_params(
             symbol=symbol, side=close_side, position_side=position_side,
             order_type="STOP_MARKET", entry_price=entry, stop_price=stop_trigger,
@@ -1092,8 +1113,8 @@ class IndependentFlowExecutionEngine:
             # Quantize persisted and expected values to the exact exchange tick.
             # A missing TP remains missing; recovery must not invent a target.
             if trigger is not None:
-                trigger = float(await self.client.normalize_protective_trigger(
-                    symbol=symbol, side=close_side, order_type=kind, stop_price=trigger))
+                trigger = self._round_flow_trigger_to_tick(
+                    trigger, tick, side=close_side, order_type=kind)
                 if is_stop:
                     state.protective_trigger = trigger
                 else:
