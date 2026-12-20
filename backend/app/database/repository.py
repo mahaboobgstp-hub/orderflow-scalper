@@ -15,6 +15,25 @@ class OrderFlowRepository:
     def __init__(self, db=database):
         self.db = db
 
+    async def load_exchange_rule_snapshot(self, exchange: str = "BINANCE", market_type: str = "USD_M_FUTURES") -> dict[str, Any] | None:
+        rows = await self.db.select("exchange_rule_snapshots", columns="snapshot_version,fetched_at,payload,symbol_count",
+            filters={"exchange": f"eq.{exchange}", "market_type": f"eq.{market_type}"},
+            limit=1, order="fetched_at.desc")
+        return rows[0] if rows else None
+
+    async def save_exchange_rule_snapshot(self, *, exchange: str, market_type: str,
+                                          snapshot_version: str, fetched_at: str,
+                                          payload: dict[str, Any], symbol_count: int) -> bool:
+        try:
+            await self.db.upsert("exchange_rule_snapshots", {
+                "exchange": exchange, "market_type": market_type,
+                "snapshot_version": snapshot_version, "fetched_at": fetched_at,
+                "payload": payload, "symbol_count": int(symbol_count),
+            }, on_conflict="exchange,market_type,snapshot_version")
+            return True
+        except Exception:
+            return False
+
     async def system_log(self, level: str, message: str, component: str | None = None,
                        details: dict[str, Any] | None = None) -> bool:
         try:
