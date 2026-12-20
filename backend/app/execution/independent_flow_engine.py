@@ -1083,7 +1083,9 @@ class IndependentFlowExecutionEngine:
                 state.pending_client_algo_id = client_id
             else:
                 state.pending_take_profit_client_algo_id = client_id
-            await self._persist_exit_state_best_effort(symbol, state)
+            # Do not put a database round-trip in front of an exchange protection
+            # repair. The stable clientAlgoId is already held in memory; persist
+            # the resulting pair state once both independent leg checks finish.
             # Discover live exchange-hosted Flow orders before considering a replacement.
             # This recovers orders whose Binance acknowledgement was received but whose
             # IDs were not durably persisted. Never infer ownership from symbol alone.
@@ -1138,7 +1140,6 @@ class IndependentFlowExecutionEngine:
                             state.pending_client_algo_id = client_id
                         else:
                             state.pending_take_profit_client_algo_id = client_id
-                    await self._persist_exit_state_best_effort(symbol, state)
             # A matching openAlgoOrders row is already authoritative discovery.
             # Do not overwrite it with a stale stored-ID lookup: that can discard
             # a live sibling and cause an unnecessary duplicate submission.
@@ -1196,26 +1197,35 @@ class IndependentFlowExecutionEngine:
 
         state.protection_status = "PAIR_RECONCILIATION_IN_PROGRESS"
         state.protection_error = None
-        await self._persist_exit_state_best_effort(symbol, state)
-        errors = []
-        try:
-            state.protective_order_id = await ensure_leg(
+
+        # SL and TP recovery must run concurrently. Sequential repair allowed a
+        # fast WOOUSDT position to hit its stop before the SL request was sent,
+        # while the TP request waited behind the SL lookup/verification path.
+        sl_result, tp_result = await asyncio.gather(
+            ensure_leg(
                 "STOP_MARKET", float(state.protective_trigger),
-                state.protective_order_id, state.pending_client_algo_id)
+                state.protective_order_id, state.pending_client_algo_id),
+            ensure_leg(
+                "TAKE_PROFIT_MARKET",
+                (float(state.take_profit_trigger) if state.take_profit_trigger is not None else None),
+                state.take_profit_order_id, state.pending_take_profit_client_algo_id),
+            return_exceptions=True,
+        )
+        errors = []
+        if isinstance(sl_result, Exception):
+            errors.append(f"SL: {type(sl_result).__name__}: {str(sl_result)[:160]}")
+        else:
+            state.protective_order_id = str(sl_result)
             state.pending_client_algo_id = None
-        except Exception as exc:
-            errors.append(f"SL: {type(exc).__name__}: {str(exc)[:160]}")
-        try:
-            state.take_profit_order_id = await ensure_leg(
-                "TAKE_PROFIT_MARKET", (float(state.take_profit_trigger) if state.take_profit_trigger is not None else None),
-                state.take_profit_order_id, state.pending_take_profit_client_algo_id)
+        if isinstance(tp_result, Exception):
+            errors.append(f"TP: {type(tp_result).__name__}: {str(tp_result)[:160]}")
+        else:
+            state.take_profit_order_id = str(tp_result)
             state.pending_take_profit_client_algo_id = None
-        except Exception as exc:
-            errors.append(f"TP: {type(exc).__name__}: {str(exc)[:160]}")
         if errors:
             state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
             state.protection_error = " | ".join(errors)[:400]
-            await self._persist_exit_state(symbol, state)
+            await self._persist_exit_state_best_effort(symbol, state)
             raise BinanceDemoError(state.protection_error)
         state.protection_status = "PROTECTED"
         state.protection_error = None
