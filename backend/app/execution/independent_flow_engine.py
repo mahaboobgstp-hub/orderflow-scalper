@@ -133,6 +133,18 @@ class IndependentFlowExecutionEngine:
             logger.warning("Independent Flow metrics refresh unavailable: %s", self.persistence_error)
         return dict(self.metrics_24h)
 
+    async def _persist_exit_state_best_effort(self, symbol: str, state: MomentumExitState) -> bool:
+        """Persist protection intent when storage is available, without blocking exchange safety orders."""
+        try:
+            await self._persist_exit_state(symbol, state)
+            return True
+        except Exception as exc:
+            logger.error(
+                "FLOW_PROTECTION_STATE_PERSIST_PENDING symbol=%s status=%s error=%s",
+                symbol, state.protection_status, f"{type(exc).__name__}: {str(exc)[:180]}",
+            )
+            return False
+
     async def _persist_exit_state(self, symbol: str, state: MomentumExitState) -> None:
         owned = self.owned_positions.get(symbol) or {}
         order_id = str(owned.get("order_id") or "")
@@ -397,8 +409,7 @@ class IndependentFlowExecutionEngine:
                             remaining_algos = await self.client.get_open_algo_orders(symbol=symbol)
                             stale = [row for row in remaining_algos
                                      if str(row.get("orderId") or "") in sibling_ids]
-                            cleanup_failed = cleanup_failed or bool(stale)
-                        except Exception:
+                            cleanup_failed = cleanup_failed or bool(stale)                        except Exception:
                             cleanup_failed = True
                         if cleanup_failed and symbol in self.symbol_state:
                             self.symbol_state[symbol].update({
@@ -789,6 +800,47 @@ class IndependentFlowExecutionEngine:
             "execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_PENDING",
             "protection_status": "PENDING",
         })
+        # Create the durable ACTIVE position before any exit-state upsert. The
+        # protection-state repository method intentionally updates existing ACTIVE
+        # rows only; previously this row was created after TP/SL, so every pre-submit
+        # save returned False and prevented both Binance Algo orders from being sent.
+        # A database outage must not suppress exchange-side protection submission.
+        order_id = str(response.get("orderId") or entry_client_id)
+        try:
+            await self.persistence.persist_independent_flow_fill(
+                order_id=order_id, event_id=f"OUTCOME:{opportunity_id}",
+                symbol=symbol, side=side, quantity=executed_quantity,
+                entry_price=entry_price,
+                metadata={
+                    "opportunity_id": opportunity_id, "quantity": executed_quantity,
+                    "entry_price": entry_price, "client_order_id": entry_client_id,
+                    "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
+                    "pair_status": "POST_FILL_PROTECTION_PENDING",
+                    "protective_order_id": None,
+                    "protective_trigger": staged_state.protective_trigger,
+                    "take_profit_order_id": None,
+                    "take_profit_trigger": staged_state.take_profit_trigger,
+                    "protection_status": "PENDING",
+                    "flow_exit_state": {
+                        "side": staged_state.side, "entry_price": staged_state.entry_price,
+                        "quantity": staged_state.quantity,
+                        "protective_trigger": staged_state.protective_trigger,
+                        "pending_client_algo_id": staged_state.pending_client_algo_id,
+                        "take_profit_trigger": staged_state.take_profit_trigger,
+                        "pending_take_profit_client_algo_id": staged_state.pending_take_profit_client_algo_id,
+                        "protection_status": "PENDING",
+                        "created_at_ms": staged_state.created_at_ms,
+                    },
+                },
+            )
+        except Exception as ledger_error:
+            logger.exception(
+                "FLOW_CONFIRMED_FILL_LEDGER_PENDING symbol=%s order_id=%s; continuing exchange protection",
+                symbol, order_id,
+            )
+            self.symbol_state[symbol]["execution_persistence_error"] = (
+                f"{type(ledger_error).__name__}: {str(ledger_error)[:180]}"
+            )
         # Binance requires a live position for closePosition conditional orders.
         # Submit SL and TP separately, then independently verify both.
         try:
@@ -797,8 +849,7 @@ class IndependentFlowExecutionEngine:
             staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
             staged_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:220]}"
             self.symbol_state[symbol].update({
-                "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
-                "protection_status": staged_state.protection_status,
+                "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",                "protection_status": staged_state.protection_status,
                 "protective_stop_verified": bool(staged_state.protective_order_id),
                 "take_profit_verified": bool(staged_state.take_profit_order_id),
                 "entry_blocked": True,
@@ -836,22 +887,6 @@ class IndependentFlowExecutionEngine:
             "quantity": executed_quantity, "entry_price": entry_price,
         }
         self.exit_states[symbol] = staged_state
-        await self.persistence.persist_independent_flow_fill(
-            order_id=order_id, event_id=f"OUTCOME:{opportunity_id}",
-            symbol=symbol, side=side, quantity=executed_quantity,
-            entry_price=entry_price,
-            metadata={
-                "opportunity_id": opportunity_id, "quantity": executed_quantity,
-                "entry_price": entry_price, "client_order_id": entry_client_id,
-                "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
-                "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
-                "protective_order_id": staged_state.protective_order_id,
-                "protective_trigger": staged_state.protective_trigger,
-                "take_profit_order_id": staged_state.take_profit_order_id,
-                "take_profit_trigger": staged_state.take_profit_trigger,
-                "protection_status": staged_state.protection_status,
-            },
-        )
         await self._persist_exit_state(symbol, staged_state)
         await self.refresh_persisted_metrics(force=True)
         self.symbol_state[symbol].update({
@@ -895,7 +930,7 @@ class IndependentFlowExecutionEngine:
         state.protective_trigger = stop_trigger
         state.take_profit_trigger = tp_trigger
         state.protection_status = "PAIR_SUBMISSION_PENDING"
-        await self._persist_exit_state(symbol, state)
+        await self._persist_exit_state_best_effort(symbol, state)
 
         async def submit_stop():
             return await self.client.place_stop_loss(
@@ -959,7 +994,7 @@ class IndependentFlowExecutionEngine:
             for attempt, delay in enumerate(retry_delays, start=1):
                 state.protection_status = "PAIR_RECOVERY_RETRYING"
                 state.protection_error = last_error
-                await self._persist_exit_state(symbol, state)
+                await self._persist_exit_state_best_effort(symbol, state)
                 logger.warning(
                     "FLOW_PAIRED_PROTECTION_RETRY symbol=%s attempt=%s missing=%s",
                     symbol, attempt, last_error[:220],
@@ -972,7 +1007,7 @@ class IndependentFlowExecutionEngine:
                     last_error = f"{type(retry_error).__name__}: {str(retry_error)[:360]}"
             state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
             state.protection_error = last_error[:400]
-            await self._persist_exit_state(symbol, state)
+            await self._persist_exit_state_best_effort(symbol, state)
             raise BinanceDemoError(state.protection_error)
         state.protection_status = "PROTECTED"
         state.protection_error = None
@@ -1010,7 +1045,7 @@ class IndependentFlowExecutionEngine:
                 state.pending_client_algo_id = client_id
             else:
                 state.pending_take_profit_client_algo_id = client_id
-            await self._persist_exit_state(symbol, state)
+            await self._persist_exit_state_best_effort(symbol, state)
             # Discover live exchange-hosted Flow orders before considering a replacement.
             # This recovers orders whose Binance acknowledgement was received but whose
             # IDs were not durably persisted. Never infer ownership from symbol alone.
@@ -1065,7 +1100,7 @@ class IndependentFlowExecutionEngine:
                             state.pending_client_algo_id = client_id
                         else:
                             state.pending_take_profit_client_algo_id = client_id
-                    await self._persist_exit_state(symbol, state)
+                    await self._persist_exit_state_best_effort(symbol, state)
             # A matching openAlgoOrders row is already authoritative discovery.
             # Do not overwrite it with a stale stored-ID lookup: that can discard
             # a live sibling and cause an unnecessary duplicate submission.
@@ -1197,8 +1232,7 @@ class IndependentFlowExecutionEngine:
                         "take_profit_verified": bool(exit_state.take_profit_order_id),
                         "entry_blocked": True,
                         "protection_recovery": "AUTOMATIC_RETRY_ACTIVE",
-                        "exit_error": exit_state.protection_error,
-                    })
+                        "exit_error": exit_state.protection_error,                    })
                     await self._persist_exit_state(symbol, exit_state)
                     return
             if not exit_state.protective_order_id or not exit_state.take_profit_order_id or exit_state.protection_status != "PROTECTED":
