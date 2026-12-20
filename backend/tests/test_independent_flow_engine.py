@@ -434,3 +434,111 @@ async def test_paired_entry_cancels_staged_stop_when_entry_is_rejected():
     assert calls.index("preflight_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
     assert "stop_submit" not in calls and "tp_submit" not in calls
     assert "BTCUSDT" not in engine.owned_positions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_leg", ["SL", "TP"])
+async def test_paired_reconciler_preserves_existing_leg_and_repairs_only_missing_leg(missing_leg):
+    from app.execution.momentum_exit import MomentumExitState
+
+    class RepairClient(DummyClient):
+        def __init__(self):
+            self.submitted = []
+            self.verified = []
+        async def get_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
+            known = {
+                "sl-existing": {"orderId": "sl-existing", "clientAlgoId": "flowxslBTCUSDTold",
+                                "type": "STOP_MARKET", "side": "SELL", "stopPrice": "99"},
+                "tp-existing": {"orderId": "tp-existing", "clientAlgoId": "flowxtpBTCUSDTold",
+                                "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "101"},
+            }
+            for row in known.values():
+                if (algo_id and row["orderId"] == str(algo_id)) or (client_algo_id and row["clientAlgoId"] == client_algo_id):
+                    if (missing_leg == "SL" and row["orderId"] == "sl-existing") or (missing_leg == "TP" and row["orderId"] == "tp-existing"):
+                        continue
+                    return row
+            raise Exception("-2013 Order does not exist")
+        def validate_protective_order_params(self, **kwargs):
+            return kwargs
+        async def place_stop_loss(self, **kwargs):
+            self.submitted.append("SL")
+            return {"orderId": "sl-repaired", "clientAlgoId": kwargs["client_order_id"]}
+        async def place_take_profit(self, **kwargs):
+            self.submitted.append("TP")
+            return {"orderId": "tp-repaired", "clientAlgoId": kwargs["client_order_id"]}
+        async def verify_protective_algo_order(self, **kwargs):
+            self.verified.append(kwargs["expected_type"])
+            return {"orderId": kwargs["algo_id"]}
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"price_tick": 0.01}
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
+
+    client = RepairClient()
+    engine = IndependentFlowExecutionEngine(client, Filters(), persistence=Persistence())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+        protective_order_id=None if missing_leg == "SL" else "sl-existing",
+        protective_trigger=99,
+        pending_client_algo_id="flowxslBTCUSDTold",
+        take_profit_order_id=None if missing_leg == "TP" else "tp-existing",
+        take_profit_trigger=101,
+        pending_take_profit_client_algo_id="flowxtpBTCUSDTold",
+    )
+    await engine._ensure_exchange_paired_protection(state)
+    assert client.submitted == [missing_leg]
+    assert state.protective_order_id == "sl-repaired" if missing_leg == "SL" else state.protective_order_id == "sl-existing"
+    assert state.take_profit_order_id == "tp-repaired" if missing_leg == "TP" else state.take_profit_order_id == "tp-existing"
+    assert state.protection_status == "PROTECTED"
+    assert set(client.verified) == {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
+
+
+@pytest.mark.asyncio
+async def test_legacy_missing_tp_trigger_fails_closed_without_inventing_target():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class LegacyClient(DummyClient):
+        def __init__(self):
+            self.submitted = []
+        async def get_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
+            raise Exception("-2013 Order does not exist")
+        def validate_protective_order_params(self, **kwargs):
+            return kwargs
+        async def place_stop_loss(self, **kwargs):
+            self.submitted.append("SL")
+            return {"orderId": "sl-repaired", "clientAlgoId": kwargs["client_order_id"]}
+        async def place_take_profit(self, **kwargs):
+            self.submitted.append("TP")
+            return {"orderId": "tp-should-not-be-submitted", "clientAlgoId": kwargs["client_order_id"]}
+        async def verify_protective_algo_order(self, **kwargs):
+            return {"orderId": kwargs["algo_id"]}
+
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"price_tick": 0.01}
+
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
+
+    client = LegacyClient()
+    engine = IndependentFlowExecutionEngine(client, Filters(), persistence=Persistence())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+        protective_trigger=99,
+        pending_client_algo_id="flowxslBTCUSDTold",
+        take_profit_trigger=None,
+        pending_take_profit_client_algo_id="flowxtpBTCUSDTold",
+    )
+    with pytest.raises(Exception, match="Saved TP trigger is unavailable"):
+        await engine._ensure_exchange_paired_protection(state)
+
+    assert client.submitted == ["SL"]
+    assert state.protective_order_id == "sl-repaired"
+    assert state.take_profit_order_id is None
+    assert state.take_profit_trigger is None
+    assert state.protection_status == "PAIR_RECONCILIATION_REQUIRED"

@@ -957,6 +957,120 @@ class IndependentFlowExecutionEngine:
         logger.info("FLOW_PAIRED_PROTECTION_VERIFIED symbol=%s sl=%s tp=%s", symbol,
                     state.protective_order_id, state.take_profit_order_id)
 
+    async def _ensure_exchange_paired_protection(self, state: MomentumExitState):
+        """Reconcile SL and TP independently; preserve verified legs and repair only missing legs."""
+        symbol, side, entry = state.symbol, state.side, state.entry_price
+        close_side = "SELL" if side == "BUY" else "BUY"
+        position_side = "LONG" if side == "BUY" else "SHORT"
+        filters = await self.order_service.get_symbol_filters(symbol)
+        tick = float(filters.get("price_tick", 0) or 0)
+        if tick <= 0:
+            raise BinanceDemoError("Cannot reconcile paired protection without a valid Binance price tick.")
+        if not state.protective_trigger:
+            state.protective_trigger = calculate_emergency_stop(
+                side=side, entry_price=entry,
+                recent_prices=[float(item[1]) for item in state.samples] or [entry],
+                price_tick=tick)
+        # A legacy position may have a live TP whose trigger was not persisted.
+        # Never invent a replacement target: it could be below round-trip fees,
+        # spread and slippage. Resolve an existing order by its stable identifiers
+        # first; if none exists and no saved trigger is available, fail closed.
+
+        async def ensure_leg(kind: str, trigger: float | None, order_id: str | None,
+                             pending_id: str | None):
+            is_stop = kind == "STOP_MARKET"
+            client_id = pending_id or (
+                f"flowxsl{symbol[:8]}{int(time.time()*1000)%1000000000}" if is_stop
+                else f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}")
+            # Persist the stable clientAlgoId before any POST so a lost ACK is resolvable.
+            if is_stop:
+                state.pending_client_algo_id = client_id
+            else:
+                state.pending_take_profit_client_algo_id = client_id
+            await self._persist_exit_state(symbol, state)
+            # Resolve a persisted Binance ID first, then its stable clientAlgoId.
+            candidate = None
+            if order_id:
+                try:
+                    candidate = await self.client.get_algo_order(symbol=symbol, algo_id=order_id)
+                except Exception as exc:
+                    if "-2013" not in str(exc) and "Order does not exist" not in str(exc):
+                        raise BinanceDemoError(f"{kind} ID lookup uncertain; refusing replacement.") from exc
+            if candidate is None:
+                try:
+                    candidate = await self.client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+                except Exception as exc:
+                    if "-2013" not in str(exc) and "Order does not exist" not in str(exc):
+                        raise BinanceDemoError(f"{kind} client ID lookup uncertain; refusing duplicate.") from exc
+            if candidate is None:
+                if trigger is None:
+                    raise BinanceDemoError(
+                        "Saved TP trigger is unavailable and no existing TP was found; "
+                        "refusing to invent a potentially fee-negative recovery target."
+                    )
+                self.client.validate_protective_order_params(
+                    symbol=symbol, side=close_side, position_side=position_side,
+                    order_type=kind, entry_price=entry, stop_price=trigger,
+                    client_order_id=client_id)
+                if is_stop:
+                    candidate = await self.client.place_stop_loss(
+                        symbol=symbol, side=close_side, position_side=position_side,
+                        entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                else:
+                    candidate = await self.client.place_take_profit(
+                        symbol=symbol, side=close_side, position_side=position_side,
+                        entry_price=entry, stop_price=trigger, client_order_id=client_id)
+            if trigger is None:
+                try:
+                    trigger = float(candidate.get("stopPrice"))
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise BinanceDemoError(
+                        f"{kind} exists but its trigger price is unavailable; refusing to mark it verified."
+                    ) from exc
+                if not math.isfinite(trigger) or trigger <= 0:
+                    raise BinanceDemoError(f"{kind} has an invalid recovered trigger price.")
+                if is_stop:
+                    state.protective_trigger = trigger
+                else:
+                    state.take_profit_trigger = trigger
+            verified = await self.client.verify_protective_algo_order(
+                symbol=symbol, algo_id=candidate.get("orderId"),
+                client_algo_id=(candidate.get("clientAlgoId") or candidate.get("clientOrderId") or client_id),
+                expected_side=close_side, expected_type=kind, expected_trigger=trigger)
+            verified_id = str(verified.get("orderId") or "")
+            if not verified_id:
+                raise BinanceDemoError(f"{kind} did not return a verified Binance Algo ID.")
+            return verified_id
+
+        state.protection_status = "PAIR_RECONCILIATION_IN_PROGRESS"
+        state.protection_error = None
+        await self._persist_exit_state(symbol, state)
+        errors = []
+        try:
+            state.protective_order_id = await ensure_leg(
+                "STOP_MARKET", float(state.protective_trigger),
+                state.protective_order_id, state.pending_client_algo_id)
+            state.pending_client_algo_id = None
+        except Exception as exc:
+            errors.append(f"SL: {type(exc).__name__}: {str(exc)[:160]}")
+        try:
+            state.take_profit_order_id = await ensure_leg(
+                "TAKE_PROFIT_MARKET", (float(state.take_profit_trigger) if state.take_profit_trigger is not None else None),
+                state.take_profit_order_id, state.pending_take_profit_client_algo_id)
+            state.pending_take_profit_client_algo_id = None
+        except Exception as exc:
+            errors.append(f"TP: {type(exc).__name__}: {str(exc)[:160]}")
+        if errors:
+            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+            state.protection_error = " | ".join(errors)[:400]
+            await self._persist_exit_state(symbol, state)
+            raise BinanceDemoError(state.protection_error)
+        state.protection_status = "PROTECTED"
+        state.protection_error = None
+        await self._persist_exit_state(symbol, state)
+        logger.info("FLOW_PAIRED_PROTECTION_RECONCILED symbol=%s sl=%s tp=%s",
+                    symbol, state.protective_order_id, state.take_profit_order_id)
+
     async def _manage_open_position(self, symbol: str, position_row: dict, data: dict, ui_state: dict):
         """Manage an open Demo position independently from entry-signal evaluation."""
         try:
@@ -989,56 +1103,24 @@ class IndependentFlowExecutionEngine:
                     "exit_status": "PROTECTION_REQUIRED_ENGINE_MUST_STOP",
                 })
                 return
-            elif not exit_state.protective_order_id:
+            else:
                 try:
-                    await self._ensure_exchange_protection(exit_state)
+                    # Always reconcile both legs. A valid SL must not hide a missing TP.
+                    await self._ensure_exchange_paired_protection(exit_state)
                 except Exception as protection_error:
-                    exit_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:240]}"
-                    reconciled = False
-                    try:
-                        if exit_state.pending_client_algo_id:
-                            pending = await self.client.get_algo_order(
-                                symbol=symbol, client_algo_id=exit_state.pending_client_algo_id)
-                            verified = await self.client.verify_protective_algo_order(
-                                symbol=symbol, algo_id=pending.get("orderId"),
-                                client_algo_id=exit_state.pending_client_algo_id,
-                                expected_side="SELL" if side == "BUY" else "BUY",
-                                expected_type="STOP_MARKET",
-                                expected_trigger=float(exit_state.protective_trigger or 0))
-                            exit_state.protective_order_id = str(verified.get("orderId"))
-                            exit_state.protection_status = "PROTECTED"
-                            reconciled = True
-                    except Exception as lookup_error:
-                        # A timeout or lookup outage is not proof that Binance rejected
-                        # the order. Keep the position under fresh-mark supervision and
-                        # retry reconciliation; never blindly submit a duplicate.
-                        exit_state.protection_status = "ACKNOWLEDGEMENT_UNCERTAIN"
-                        exit_state.protection_error = (
-                            f"{exit_state.protection_error}; reconcile: "
-                            f"{type(lookup_error).__name__}: {str(lookup_error)[:160]}"
-                        )[:400]
-                        ui_state.update({
-                            "exit_status": "PROTECTION_ACK_UNCERTAIN",
-                            "protection_status": "ACKNOWLEDGEMENT_UNCERTAIN",
-                            "protective_stop_enabled": True,
-                            "protective_stop_verified": False,
-                            "protection_mode": "EXCHANGE_PROTECTION_RECONCILIATION_PENDING",
-                            "exit_error": exit_state.protection_error,
-                        })
-                        await self._persist_exit_state(symbol, exit_state)
-                        return
-                    if not reconciled:
-                        # Never issue an emergency market close because a
-                        # conditional order is missing. Reconcile by stable IDs.
-                        exit_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
-                        ui_state.update({
-                            "exit_status": "PROTECTION_RECONCILIATION_REQUIRED",
-                            "protection_status": exit_state.protection_status,
-                            "entry_blocked": True,
-                            "exit_error": exit_state.protection_error,
-                        })
-                        await self._persist_exit_state(symbol, exit_state)
-                        return
+                    exit_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:320]}"
+                    ui_state.update({
+                        "exit_status": "PROTECTION_RECONCILIATION_REQUIRED",
+                        "protection_status": exit_state.protection_status,
+                        "protective_stop_enabled": True,
+                        "protective_stop_verified": bool(exit_state.protective_order_id),
+                        "take_profit_enabled": True,
+                        "take_profit_verified": bool(exit_state.take_profit_order_id),
+                        "entry_blocked": True,
+                        "exit_error": exit_state.protection_error,
+                    })
+                    await self._persist_exit_state(symbol, exit_state)
+                    return
             if not exit_state.protective_order_id or not exit_state.take_profit_order_id or exit_state.protection_status != "PROTECTED":
                 exit_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
                 ui_state.update({
