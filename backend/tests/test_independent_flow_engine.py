@@ -445,6 +445,17 @@ async def test_paired_reconciler_preserves_existing_leg_and_repairs_only_missing
         def __init__(self):
             self.submitted = []
             self.verified = []
+        async def get_open_algo_orders(self, **kwargs):
+            rows = [
+                {"orderId": "sl-existing", "clientOrderId": "flowxslBTCUSDTold", "symbol": "BTCUSDT",
+                 "type": "STOP_MARKET", "side": "SELL", "stopPrice": "99", "status": "NEW"},
+                {"orderId": "tp-existing", "clientOrderId": "flowxtpBTCUSDTold", "symbol": "BTCUSDT",
+                 "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "101", "status": "NEW"},
+            ]
+            return [row for row in rows if not (
+                (missing_leg == "SL" and row["orderId"] == "sl-existing") or
+                (missing_leg == "TP" and row["orderId"] == "tp-existing")
+            )]
         async def get_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
             known = {
                 "sl-existing": {"orderId": "sl-existing", "clientAlgoId": "flowxslBTCUSDTold",
@@ -503,6 +514,8 @@ async def test_legacy_missing_tp_trigger_fails_closed_without_inventing_target()
     class LegacyClient(DummyClient):
         def __init__(self):
             self.submitted = []
+        async def get_open_algo_orders(self, **kwargs):
+            return []
         async def get_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
             raise Exception("-2013 Order does not exist")
         def validate_protective_order_params(self, **kwargs):
@@ -542,3 +555,91 @@ async def test_legacy_missing_tp_trigger_fails_closed_without_inventing_target()
     assert state.take_profit_order_id is None
     assert state.take_profit_trigger is None
     assert state.protection_status == "PAIR_RECONCILIATION_REQUIRED"
+
+
+@pytest.mark.asyncio
+async def test_paired_reconciler_adopts_orphaned_live_flow_orders_without_duplicate_submission():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class OrphanClient(DummyClient):
+        def __init__(self):
+            self.submitted = []
+            self.verified = []
+        async def get_open_algo_orders(self, **kwargs):
+            return [
+                {"orderId": "orphan-sl", "clientOrderId": "flowxslBTCUSDTold", "symbol": "BTCUSDT",
+                 "type": "STOP_MARKET", "side": "SELL", "stopPrice": "98.75", "status": "NEW"},
+                {"orderId": "orphan-tp", "clientOrderId": "flowxtpBTCUSDTold", "symbol": "BTCUSDT",
+                 "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "101.25", "status": "NEW"},
+            ]
+        async def get_algo_order(self, **kwargs):
+            raise AssertionError("discovered live orders should be reused")
+        def validate_protective_order_params(self, **kwargs):
+            return kwargs
+        async def place_stop_loss(self, **kwargs):
+            self.submitted.append("SL")
+            raise AssertionError("must not duplicate live SL")
+        async def place_take_profit(self, **kwargs):
+            self.submitted.append("TP")
+            raise AssertionError("must not duplicate live TP")
+        async def verify_protective_algo_order(self, **kwargs):
+            self.verified.append(kwargs["expected_type"])
+            return {"orderId": kwargs["algo_id"], "verified": True}
+
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"price_tick": 0.01}
+
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
+
+    client = OrphanClient()
+    engine = IndependentFlowExecutionEngine(client, Filters(), persistence=Persistence())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+    )
+    await engine._ensure_exchange_paired_protection(state)
+    assert client.submitted == []
+    assert state.protective_order_id == "orphan-sl"
+    assert state.take_profit_order_id == "orphan-tp"
+    assert state.protective_trigger == 98.75
+    assert state.take_profit_trigger == 101.25
+    assert state.protection_status == "PROTECTED"
+
+
+@pytest.mark.asyncio
+async def test_paired_reconciler_fails_closed_when_multiple_orphan_flow_stops_exist():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class AmbiguousClient(DummyClient):
+        async def get_open_algo_orders(self, **kwargs):
+            return [
+                {"orderId": "orphan-sl-1", "clientOrderId": "flowxslBTCUSDT1", "symbol": "BTCUSDT",
+                 "type": "STOP_MARKET", "side": "SELL", "stopPrice": "99", "status": "NEW"},
+                {"orderId": "orphan-sl-2", "clientOrderId": "flowxslBTCUSDT2", "symbol": "BTCUSDT",
+                 "type": "STOP_MARKET", "side": "SELL", "stopPrice": "98", "status": "NEW"},
+            ]
+        async def get_algo_order(self, **kwargs):
+            raise AssertionError("ambiguous live orders must not be replaced")
+        async def place_stop_loss(self, **kwargs):
+            raise AssertionError("ambiguous live orders must not be replaced")
+        async def place_take_profit(self, **kwargs):
+            raise AssertionError("must not submit while SL state is ambiguous")
+
+    class Filters:
+        async def get_symbol_filters(self, symbol):
+            return {"price_tick": 0.01}
+
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
+
+    engine = IndependentFlowExecutionEngine(AmbiguousClient(), Filters(), persistence=Persistence())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+    )
+    with pytest.raises(Exception, match="multiple possible live Flow orders"):
+        await engine._ensure_exchange_paired_protection(state)
