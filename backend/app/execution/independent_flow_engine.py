@@ -184,8 +184,8 @@ class IndependentFlowExecutionEngine:
                 raise ValueError(f"Invalid Binance USD-M USDT perpetual symbol: {symbol}")
             if symbol not in result:
                 result.append(symbol)
-        if len(result) > 10:
-            raise ValueError("The Flow watchlist supports up to 10 currency pairs.")
+        if len(result) > 30:
+            raise ValueError("The Flow watchlist supports up to 30 currency pairs.")
         return result
 
     async def configure_watchlist(self, symbols: list[str], *, persist: bool = True) -> dict[str, Any]:
