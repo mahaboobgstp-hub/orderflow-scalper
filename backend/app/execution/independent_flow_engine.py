@@ -1239,6 +1239,15 @@ class IndependentFlowExecutionEngine:
         state.protection_status = "PROTECTED"
         state.protection_error = None
         await self._persist_exit_state(symbol, state)
+        self.symbol_state.setdefault(symbol, {}).update({
+            "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
+            "protection_status": "PROTECTED",
+            "protective_stop_verified": True,
+            "take_profit_verified": True,
+            "entry_blocked": False,
+            "global_entry_blocked": False,
+            "reason": "Both Binance protective Algo orders verified after reconciliation.",
+        })
         logger.info("FLOW_PAIRED_PROTECTION_RECONCILED symbol=%s sl=%s tp=%s",
                     symbol, state.protective_order_id, state.take_profit_order_id)
 
