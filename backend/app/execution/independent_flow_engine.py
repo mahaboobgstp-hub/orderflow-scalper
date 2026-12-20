@@ -822,47 +822,50 @@ class IndependentFlowExecutionEngine:
             "execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_PENDING",
             "protection_status": "PENDING",
         })
-        # Create the durable ACTIVE position before any exit-state upsert. The
-        # protection-state repository method intentionally updates existing ACTIVE
-        # rows only; previously this row was created after TP/SL, so every pre-submit
-        # save returned False and prevented both Binance Algo orders from being sent.
-        # A database outage must not suppress exchange-side protection submission.
-        order_id = str(response.get("orderId") or entry_client_id)
-        try:
-            await self.persistence.persist_independent_flow_fill(
-                order_id=order_id, event_id=f"OUTCOME:{opportunity_id}",
-                symbol=symbol, side=side, quantity=executed_quantity,
-                entry_price=entry_price,
-                metadata={
-                    "opportunity_id": opportunity_id, "quantity": executed_quantity,
-                    "entry_price": entry_price, "client_order_id": entry_client_id,
-                    "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
-                    "pair_status": "POST_FILL_PROTECTION_PENDING",
-                    "protective_order_id": None,
-                    "protective_trigger": staged_state.protective_trigger,
-                    "take_profit_order_id": None,
-                    "take_profit_trigger": staged_state.take_profit_trigger,
-                    "protection_status": "PENDING",
-                    "flow_exit_state": {
-                        "side": staged_state.side, "entry_price": staged_state.entry_price,
-                        "quantity": staged_state.quantity,
+        # Exchange protection has priority over database latency. The confirmed
+        # fill is already represented in memory; persist the durable ledger row
+        # immediately after both protective legs have been submitted/verified.
+        async def persist_filled_position():
+            try:
+                await self.persistence.persist_independent_flow_fill(
+                    order_id=str(response.get("orderId") or entry_client_id),
+                    event_id=f"OUTCOME:{opportunity_id}",
+                    symbol=symbol, side=side, quantity=executed_quantity,
+                    entry_price=entry_price,
+                    metadata={
+                        "opportunity_id": opportunity_id, "quantity": executed_quantity,
+                        "entry_price": entry_price, "client_order_id": entry_client_id,
+                        "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
+                        "pair_status": self.symbol_state[symbol].get("pair_status", "POST_FILL_PROTECTION_PENDING"),
+                        "protective_order_id": staged_state.protective_order_id,
                         "protective_trigger": staged_state.protective_trigger,
-                        "pending_client_algo_id": staged_state.pending_client_algo_id,
+                        "take_profit_order_id": staged_state.take_profit_order_id,
                         "take_profit_trigger": staged_state.take_profit_trigger,
-                        "pending_take_profit_client_algo_id": staged_state.pending_take_profit_client_algo_id,
-                        "protection_status": "PENDING",
-                        "created_at_ms": staged_state.created_at_ms,
+                        "protection_status": staged_state.protection_status,
+                        "flow_exit_state": {
+                            "side": staged_state.side, "entry_price": staged_state.entry_price,
+                            "quantity": staged_state.quantity,
+                            "protective_trigger": staged_state.protective_trigger,
+                            "protective_order_id": staged_state.protective_order_id,
+                            "pending_client_algo_id": staged_state.pending_client_algo_id,
+                            "take_profit_trigger": staged_state.take_profit_trigger,
+                            "take_profit_order_id": staged_state.take_profit_order_id,
+                            "pending_take_profit_client_algo_id": staged_state.pending_take_profit_client_algo_id,
+                            "protection_status": staged_state.protection_status,
+                            "protection_error": staged_state.protection_error,
+                            "created_at_ms": staged_state.created_at_ms,
+                        },
                     },
-                },
-            )
-        except Exception as ledger_error:
-            logger.exception(
-                "FLOW_CONFIRMED_FILL_LEDGER_PENDING symbol=%s order_id=%s; continuing exchange protection",
-                symbol, order_id,
-            )
-            self.symbol_state[symbol]["execution_persistence_error"] = (
-                f"{type(ledger_error).__name__}: {str(ledger_error)[:180]}"
-            )
+                )
+            except Exception as ledger_error:
+                logger.exception(
+                    "FLOW_CONFIRMED_FILL_LEDGER_PENDING symbol=%s order_id=%s; exchange protection remains primary",
+                    symbol, str(response.get("orderId") or entry_client_id),
+                )
+                self.symbol_state[symbol]["execution_persistence_error"] = (
+                    f"{type(ledger_error).__name__}: {str(ledger_error)[:180]}"
+                )
+
         # Binance requires a live position for closePosition conditional orders.
         # Submit SL and TP separately, then independently verify both.
         try:
@@ -877,11 +880,12 @@ class IndependentFlowExecutionEngine:
                 "take_profit_verified": bool(staged_state.take_profit_order_id),
                 "entry_blocked": True,
             })
-            await self._persist_exit_state_best_effort(symbol, staged_state)
+            await persist_filled_position()
             raise BinanceDemoError(
                 "Entry filled; SL/TP pair is not fully verified. Position retained for reconciliation; new entries blocked."
             ) from protection_error
 
+        await persist_filled_position()
         self.last_execution_ms[symbol] = int(time.time() * 1000)
         order_id = str(response.get("orderId") or entry_client_id)
         self.symbol_state[symbol].update({
@@ -959,7 +963,6 @@ class IndependentFlowExecutionEngine:
         state.protective_trigger = stop_trigger
         state.take_profit_trigger = tp_trigger
         state.protection_status = "PAIR_SUBMISSION_PENDING"
-        await self._persist_exit_state_best_effort(symbol, state)
 
         async def submit_stop():
             return await self.client.place_stop_loss(
@@ -1040,7 +1043,6 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError(state.protection_error)
         state.protection_status = "PROTECTED"
         state.protection_error = None
-        await self._persist_exit_state(symbol, state)
         logger.info("FLOW_PAIRED_PROTECTION_VERIFIED symbol=%s sl=%s tp=%s", symbol,
                     state.protective_order_id, state.take_profit_order_id)
 
