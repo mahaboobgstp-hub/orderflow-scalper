@@ -323,44 +323,20 @@ async def test_exit_reason_breakdown_groups_closed_positions_by_persisted_reason
 
 
 @pytest.mark.asyncio
-async def test_deliberate_no_protective_stop_mode_skips_exchange_stop_and_keeps_software_exits(monkeypatch):
+async def test_no_protective_stop_mode_fails_closed_without_software_exit(monkeypatch):
     import app.execution.independent_flow_engine as flow_module
 
     monkeypatch.setenv("INDEPENDENT_FLOW_NO_PROTECTIVE_STOPS", "true")
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
-    calls = {"software_exit": 0}
-
-    async def forbidden_protection(_state):
-        raise AssertionError("exchange protective-stop path must be unplugged")
-
-    async def software_decision(*args, **kwargs):
-        calls["software_exit"] += 1
-        return {
-            "exit": False, "reason": None, "momentum_strength": 0.5,
-            "target_price": 1.2, "trailing_armed": True,
-            "favorable_move_pct": 0.2, "estimated_net_unrealized_pnl_usdt": 0.1,
-            "gross_unrealized_pnl_usdt": 0.2, "estimated_round_trip_fees_usdt": 0.1,
-            "net_profitable_after_estimated_fees": True, "fee_break_even_move_pct": 0.1,
-        }
-
     engine.no_protective_stops_test = True
-    engine._ensure_exchange_protection = forbidden_protection
-    monkeypatch.setattr(flow_module, "update_exit_decision", software_decision)
     state = {"symbol": "BTCUSDT"}
     await engine._manage_open_position(
         "BTCUSDT", {"positionAmt": "1", "entryPrice": "100", "markPrice": "101"},
         {"price": 101, "captured_at_ms": 1234, "trade_flow_15s": {}, "depth": {"10": {}}}, state,
     )
-
-    assert calls["software_exit"] == 1
-    assert state["protection_mode"] == "DELIBERATELY_DISABLED_FOR_DEMO_TEST"
-    assert state["protective_stop_enabled"] is False
-    assert state["protective_stop_verified"] is False
-    assert state["protective_stop_price"] is None
-    assert engine.status()["stop_loss_enabled"] is False
-    assert engine.status()["exchange_protective_exit_enabled"] is False
-    assert engine.status()["take_profit_enabled"] is True
-    assert engine.status()["momentum_exit_enabled"] is True
+    assert state["protection_mode"] == "PROTECTION_REQUIRED"
+    assert state["entry_blocked"] is True
+    assert state["exit_status"] == "PROTECTION_REQUIRED_ENGINE_MUST_STOP"
 
 
 @pytest.mark.asyncio
@@ -407,7 +383,7 @@ async def test_paired_entry_verifies_close_position_stop_before_market_entry():
     engine.leverage = 5
     engine.symbol_state["BTCUSDT"] = {}
     await engine._submit_entry(
-        "BTCUSDT", "BUY", {"best_ask": 100, "price": 100},
+        "BTCUSDT", "BUY", {"best_ask": 100, "price": 100, "trade_flow_15s": {"aggressive_buy_usdt": 900, "aggressive_sell_usdt": 100}, "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
         opportunity_id="BTCUSDT:BUY:pair-test",
     )
     assert calls.index("preflight_STOP_MARKET") < calls.index("entry_submit")
@@ -451,7 +427,7 @@ async def test_paired_entry_cancels_staged_stop_when_entry_is_rejected():
     engine.symbol_state["BTCUSDT"] = {}
     with pytest.raises(Exception, match="Entry was not filled"):
         await engine._submit_entry(
-            "BTCUSDT", "BUY", {"best_ask": 100, "price": 100},
+            "BTCUSDT", "BUY", {"best_ask": 100, "price": 100, "trade_flow_15s": {"aggressive_buy_usdt": 900, "aggressive_sell_usdt": 100}, "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
             opportunity_id="BTCUSDT:BUY:pair-reject",
         )
     assert calls.index("preflight_STOP_MARKET") < calls.index("entry_submit")

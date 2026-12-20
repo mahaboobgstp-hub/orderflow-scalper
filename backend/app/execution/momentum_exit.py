@@ -177,6 +177,48 @@ def update_exit_decision(state: MomentumExitState, *, price: float,
     }
 
 
+
+def calculate_momentum_bracket(*, side: str, entry_price: float, quantity: float,
+                               aggressive_buy_usdt: float, aggressive_sell_usdt: float,
+                               top10_imbalance_pct: float, spread_bps: float,
+                               price_tick: float, taker_fee_rate: float = DEFAULT_TAKER_FEE_RATE) -> dict:
+    """Calculate a fixed, entry-specific TP/SL from live flow and execution costs."""
+    entry = _finite_positive(entry_price, "entry_price")
+    qty = _finite_positive(quantity, "quantity")
+    tick = _finite_positive(price_tick, "price_tick")
+    side = str(side).upper()
+    if side not in {"BUY", "SELL"}:
+        raise ValueError("side must be BUY or SELL")
+    buy = max(0.0, float(aggressive_buy_usdt or 0))
+    sell = max(0.0, float(aggressive_sell_usdt or 0))
+    gross = buy + sell
+    delta = (buy - sell) / gross if gross else 0.0
+    imbalance = float(top10_imbalance_pct or 0.0) / 100.0
+    spread = max(0.0, float(spread_bps or 0.0))
+    strength = min(1.0, max(0.0, (abs(delta) * 0.65 + abs(imbalance) * 0.35)))
+    aligned = (delta > 0 and imbalance > 0) if side == "BUY" else (delta < 0 and imbalance < 0)
+    if not aligned or strength < 0.25:
+        raise ValueError("Momentum is not sufficiently aligned to calculate a bracket")
+    # TP must clear estimated round-trip commission, spread and a slippage reserve.
+    fee_round_trip_pct = 2.0 * float(taker_fee_rate) * 100.0
+    tp_pct = max(0.15, fee_round_trip_pct + spread / 100.0 + 0.04 + strength * 0.10)
+    # Keep the hard stop independent and bounded; stronger confirmed flow permits
+    # a slightly tighter stop, while weaker qualified flow receives more room.
+    sl_pct = max(0.25, min(0.40, 0.40 - strength * 0.15))
+    tp_raw = entry * (1.0 + tp_pct / 100.0 if side == "BUY" else 1.0 - tp_pct / 100.0)
+    sl_raw = entry * (1.0 - sl_pct / 100.0 if side == "BUY" else 1.0 + sl_pct / 100.0)
+    tp_units = math.floor(tp_raw / tick) if side == "BUY" else math.ceil(tp_raw / tick)
+    sl_units = math.ceil(sl_raw / tick) if side == "BUY" else math.floor(sl_raw / tick)
+    tp = tp_units * tick
+    sl = sl_units * tick
+    if (side == "BUY" and not (sl < entry < tp)) or (side == "SELL" and not (tp < entry < sl)):
+        raise ValueError("Calculated TP/SL are not on valid protective sides of entry")
+    return {"take_profit": tp, "stop_loss": sl, "tp_distance_pct": tp_pct,
+            "sl_distance_pct": sl_pct, "momentum_strength": strength,
+            "delta_share_pct": delta * 100.0, "top10_imbalance_pct": imbalance * 100.0,
+            "spread_bps": spread, "estimated_round_trip_fee_pct": fee_round_trip_pct}
+
+
 def calculate_emergency_stop(*, side: str, entry_price: float,
                              recent_prices: list[float], price_tick: float) -> float:
     """Volatility-scaled exchange-side catastrophe stop, not a profit target."""
