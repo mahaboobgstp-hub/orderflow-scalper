@@ -111,3 +111,16 @@ def test_flow_protection_recovery_submits_both_legs_concurrently():
         'ensure_leg(\n                "TAKE_PROFIT_MARKET"',
     ):
         assert marker in recovery[gather_at:]
+
+def test_flow_fill_persistence_does_not_delay_initial_exchange_protection():
+    from pathlib import Path
+
+    source = Path("app/execution/independent_flow_engine.py").read_text()
+    start = source.index("async def _submit_entry")
+    end = source.index("async def _submit_and_verify_protective_pair", start)
+    entry = source[start:end]
+
+    # The Binance pair must be submitted before the durable ledger write.
+    assert entry.index("await self._submit_and_verify_protective_pair") < entry.index(
+        "await persist_filled_position()"
+    )
