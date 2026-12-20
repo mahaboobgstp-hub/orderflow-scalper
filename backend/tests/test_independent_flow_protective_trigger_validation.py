@@ -89,7 +89,7 @@ async def test_protective_trigger_already_crossed_by_mark_price_is_rejected_befo
 
 def test_global_unresolved_protection_entry_gate_is_removed():
     from pathlib import Path
-    source = Path("app/execution/independent_flow_engine.py").read_text()
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
     assert "GLOBAL_PROTECTION_ENTRY_BLOCK" not in source
     assert "GLOBAL_UNRESOLVED_PROTECTION" not in source
     assert "global_entry_blocked" not in source
