@@ -44,7 +44,10 @@ class ResearchEventStore:
         if not rows:
             return
         response = await self.client.post("market_events", json=rows, headers={"Prefer": "return=minimal"})
-        response.raise_for_status()
+        if response.is_error:
+            LOG.error("Supabase research write rejected: status=%s body=%s",
+                      response.status_code, response.text[:2000])
+            response.raise_for_status()
 
     async def close(self):
         if self.owns_client:
@@ -92,7 +95,10 @@ class BinanceResearchCollector:
             except Exception:
                 self.errors += 1
                 # Fail closed on persistence: restore the batch at the front.
+                # A bounded buffer prevents an unavailable API from exhausting RAM.
                 self.buffer = batch + self.buffer
+                if len(self.buffer) > self.batch_size * 3:
+                    raise RuntimeError("persistence unavailable; bounded buffer reached") from None
                 raise
 
     async def _snapshot(self, symbol: str) -> dict[str, Any]:
@@ -160,6 +166,9 @@ class BinanceResearchCollector:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if isinstance(exc, RuntimeError) and str(exc).startswith("persistence unavailable"):
+                    LOG.critical("%s", exc)
+                    raise
                 self.errors += 1
                 LOG.warning("research stream reconnect %s: %s", symbol, type(exc).__name__)
                 try:
