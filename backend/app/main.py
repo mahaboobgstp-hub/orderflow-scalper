@@ -562,9 +562,19 @@ async def lifespan(app: FastAPI):
             logger.exception("Could not persist private-stream disconnect halt; entry execution remains fail-closed")
 
     async def process_private_order_event(event: dict):
-        # Private events only wake the service. Entry and reduce-side fills are
-        # reconciled from authoritative Binance Demo REST order/trade history.
-        return await app.state.demo_order_service.process_private_order_event(event)
+        # Process the exact order/fill first, then run a coalesced authoritative
+        # account snapshot. A private event is never itself treated as proof of
+        # position or protection state.
+        result = await app.state.demo_order_service.process_private_order_event(event)
+        try:
+            snapshot = await app.state.demo_order_service.reconcile_account_snapshot()
+            app.state.demo_account_reconciliation = snapshot
+            if snapshot.get("status") != "COMPLETE":
+                logger.error("DEMO_ACCOUNT_RECONCILIATION_INCOMPLETE event=%s unresolved=%s",
+                             str(event.get("e") or "UNKNOWN"), snapshot.get("unresolved", [])[:20])
+        except Exception:
+            logger.exception("Event-triggered Demo account reconciliation failed; entries remain fail-closed")
+        return result
 
     app.state.binance_user_data_monitor = BinanceDemoUserDataMonitor(
         client=app.state.demo_order_service.client,
@@ -763,15 +773,19 @@ async def lifespan(app: FastAPI):
                     except Exception:
                         logger.exception("Consecutive-loss cooldown watchdog check failed; persistent lock remains fail-closed")
         async def run_unknown_protection_recovery():
-            # Retry only verification of already-acknowledged UNKNOWN Demo Algo
-            # protections. This worker never creates/cancels orders or clears halts.
+            # REST fallback covers missed/disconnected private-stream events.
+            # The account snapshot is read-only: no order replacement, no auto-
+            # close, and no automatic kill-switch clearing.
             while True:
                 await asyncio.sleep(30)
                 if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
                     try:
-                        await app.state.demo_order_service.reconcile_unknown_protections()
+                        snapshot = await app.state.demo_order_service.reconcile_account_snapshot()
+                        app.state.demo_account_reconciliation = snapshot
+                        if snapshot.get("status") != "COMPLETE":
+                            logger.error("Periodic Demo account reconciliation incomplete: %s", snapshot.get("unresolved", [])[:20])
                     except Exception:
-                        logger.exception("Periodic targeted Demo protection verification failed; unresolved protection remains fail-closed")
+                        logger.exception("Periodic Demo account reconciliation failed; unresolved state remains fail-closed")
         unknown_protection_task=asyncio.create_task(run_unknown_protection_recovery())
         cooldown_watchdog_task=asyncio.create_task(run_consecutive_loss_cooldown_watchdog())
         absorption_probe_task=asyncio.create_task(run_absorption_probe())

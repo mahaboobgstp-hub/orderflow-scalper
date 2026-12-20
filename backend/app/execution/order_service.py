@@ -765,6 +765,138 @@ class DemoOrderService:
         logger.info("DEMO_TARGETED_PROTECTION_RECOVERY result=%s", result)
         return result
 
+    async def reconcile_account_snapshot(self) -> dict:
+        """Read-only account-wide reconciliation of Demo positions and both Flow protection legs.
+
+        This method never creates/cancels orders and never clears a kill switch.
+        Unknown exchange positions, ledger mismatches, missing legs and ambiguous
+        protection records remain unresolved and therefore block entry.
+        """
+        started = time.perf_counter()
+        unresolved = []
+        checked_positions = 0
+        checked_legs = 0
+        verified_legs = 0
+        try:
+            exchange_rows = await self.client.get_position_risk()
+            if not isinstance(exchange_rows, list):
+                raise OrderRejected("BINANCE_POSITION_SNAPSHOT_INVALID")
+            exchange_by_symbol = {}
+            for item in exchange_rows:
+                if not isinstance(item, dict):
+                    raise OrderRejected("BINANCE_POSITION_ROW_INVALID")
+                symbol = str(item.get("symbol") or "").upper()
+                if not symbol:
+                    raise OrderRejected("BINANCE_POSITION_SYMBOL_MISSING")
+                amount = self._decimal(item.get("positionAmt", 0), "exchange position amount")
+                if abs(amount) > Decimal("1e-12"):
+                    if symbol in exchange_by_symbol:
+                        raise OrderRejected("BINANCE_DUPLICATE_NONZERO_POSITION_ROWS")
+                    exchange_by_symbol[symbol] = amount
+
+            ledger_rows = self.risk_ledger.get_open_positions()
+            if not isinstance(ledger_rows, list):
+                raise OrderRejected("DURABLE_LEDGER_SNAPSHOT_INVALID")
+            active = [row for row in ledger_rows
+                      if str(row.get("status") or "").upper() in {"OPEN", "PARTIAL"}
+                      and self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)),
+                                        "durable remaining quantity") > Decimal("1e-12")]
+            ledger_by_symbol = {}
+            for row in active:
+                symbol = str(row.get("symbol") or "").upper()
+                side = str(row.get("side") or "").upper()
+                if not symbol or side not in {"BUY", "SELL"}:
+                    unresolved.append({"symbol": symbol or "UNKNOWN", "reason": "DURABLE_POSITION_IDENTITY_OR_SIDE_INVALID"})
+                    continue
+                sign = Decimal("1") if side == "BUY" else Decimal("-1")
+                ledger_by_symbol[symbol] = ledger_by_symbol.get(symbol, Decimal("0")) + (
+                    self._decimal(row.get("remaining_quantity", row.get("filled_quantity", 0)),
+                                  "durable remaining quantity") * sign
+                )
+
+            for symbol in sorted(set(exchange_by_symbol) | set(ledger_by_symbol)):
+                actual = exchange_by_symbol.get(symbol, Decimal("0"))
+                expected = ledger_by_symbol.get(symbol, Decimal("0"))
+                checked_positions += 1
+                tolerance = max(Decimal("1e-10"), max(abs(actual), abs(expected)) * Decimal("1e-8"))
+                if abs(actual - expected) > tolerance:
+                    unresolved.append({"symbol": symbol, "reason": "EXCHANGE_POSITION_LEDGER_MISMATCH",
+                                       "exchange_amount": str(actual), "ledger_amount": str(expected)})
+                    continue
+                if abs(actual) <= tolerance:
+                    continue
+                symbol_rows = [row for row in active if str(row.get("symbol") or "").upper() == symbol]
+                for row in symbol_rows:
+                    key = str(row.get("idempotency_key") or "")
+                    if not key:
+                        unresolved.append({"symbol": symbol, "reason": "RESERVATION_IDENTITY_MISSING"})
+                        continue
+                    coverage = self.risk_ledger.protection_status(key)
+                    orders = coverage.get("orders", []) if isinstance(coverage, dict) else []
+                    by_role = {}
+                    for order in orders:
+                        role = str(order.get("role") or "").upper()
+                        if role in {"STOP_LOSS", "TAKE_PROFIT"}:
+                            by_role.setdefault(role, []).append(order)
+                    for role in ("STOP_LOSS", "TAKE_PROFIT"):
+                        candidates = by_role.get(role, [])
+                        if len(candidates) != 1:
+                            unresolved.append({"symbol": symbol, "role": role,
+                                               "reason": "PROTECTION_LEG_MISSING_OR_AMBIGUOUS"})
+                            continue
+                        item = candidates[0]
+                        checked_legs += 1
+                        exchange_id = str(item.get("exchange_order_id") or "").strip()
+                        client_id = str(item.get("client_order_id") or "").strip()
+                        try:
+                            trigger = self._decimal(item.get("trigger_price"), "protective trigger price")
+                            if not exchange_id or not client_id or trigger <= 0:
+                                raise OrderRejected("PROTECTION_ID_OR_TRIGGER_MISSING")
+                            expected_type = "STOP_MARKET" if role == "STOP_LOSS" else "TAKE_PROFIT_MARKET"
+                            verified = await self.client.verify_protective_algo_order(
+                                symbol=symbol, algo_id=exchange_id, client_algo_id=client_id,
+                                expected_side=str(item.get("side") or ""),
+                                expected_type=expected_type, expected_trigger=float(trigger),
+                            )
+                            status = str(verified.get("status") or "").upper()
+                            if status not in {"NEW", "ACTIVE", "WORKING", "PENDING"}:
+                                raise OrderRejected("PROTECTIVE_ORDER_NOT_ACTIVE")
+                            if str(item.get("status") or "").upper() == "UNKNOWN":
+                                self.reconcile_protection(
+                                    item["protection_id"],
+                                    reconciliation_id=f"ACCOUNT-SNAPSHOT:{item['protection_id']}:{status}:{exchange_id}",
+                                    client_order_id=client_id, exchange_status=status,
+                                    exchange_order_id=exchange_id,
+                                )
+                            verified_legs += 1
+                        except Exception as exc:
+                            unresolved.append({"symbol": symbol, "role": role,
+                                               "reason": f"PROTECTION_VERIFICATION_FAILED:{type(exc).__name__}"})
+            result = {
+                "status": "COMPLETE" if not unresolved and checked_positions == len(set(exchange_by_symbol) | set(ledger_by_symbol))
+                          and verified_legs == checked_legs else "INCOMPLETE",
+                "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                "checked_positions": checked_positions,
+                "exchange_nonzero_positions": len(exchange_by_symbol),
+                "durable_open_symbols": len(ledger_by_symbol),
+                "checked_protection_legs": checked_legs,
+                "verified_protection_legs": verified_legs,
+                "unresolved": unresolved,
+                "orders_placed": 0, "orders_cancelled": 0, "kill_switch_cleared": False,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+            }
+        except Exception as exc:
+            result = {
+                "status": "INCOMPLETE", "mode": "BINANCE_FUTURES_DEMO_ONLY",
+                "checked_positions": checked_positions, "checked_protection_legs": checked_legs,
+                "verified_protection_legs": verified_legs,
+                "unresolved": unresolved + [{"reason": f"ACCOUNT_SNAPSHOT_FAILED:{type(exc).__name__}"}],
+                "orders_placed": 0, "orders_cancelled": 0, "kill_switch_cleared": False,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+            }
+        logger.info("DEMO_ACCOUNT_RECONCILIATION result=%s", result)
+        return result
+
     async def execute_protected_demo_order(
         self,
         *,
