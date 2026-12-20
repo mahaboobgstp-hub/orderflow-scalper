@@ -26,6 +26,7 @@ class ExchangeRulesManager:
         self.last_error: str | None = None
         self.snapshot_version: str | None = None
         self.source = "UNINITIALIZED"
+        self.client.set_exchange_rules_refresh_callback(self.refresh_after_rejection)
 
     @staticmethod
     def _version(payload: dict) -> str:
@@ -76,6 +77,11 @@ class ExchangeRulesManager:
             self.source = "BINANCE_REFRESHED_AND_PERSISTED"
             logger.info("EXCHANGE_RULES_REFRESHED version=%s symbols=%d", version[:12], len(payload["symbols"]))
             return self.status()
+
+    async def refresh_after_rejection(self) -> dict:
+        """Refresh asynchronously after Binance reports a filter/precision rejection."""
+        logger.warning("EXCHANGE_RULES_EMERGENCY_REFRESH_STARTED reason=BINANCE_FILTER_REJECTION")
+        return await self.refresh(force=True)
 
     async def _refresh_loop(self) -> None:
         while True:
