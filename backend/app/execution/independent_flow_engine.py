@@ -589,24 +589,45 @@ class IndependentFlowExecutionEngine:
             peak_price=price, trough_price=price, created_at_ms=now_ms,
         )
         staged_state.samples.append((now_ms, price))
-        # Protection must be accepted and independently verified before the
-        # entry POST is allowed to leave this process.
-        try:
-            await self._ensure_exchange_protection(staged_state)
-        except Exception:
-            # A stop may have been accepted even if its verification failed.
-            # Attempt cleanup by the acknowledged Algo ID before refusing entry.
-            if staged_state.protective_order_id:
-                try:
-                    await client.cancel_algo_order(symbol=symbol, algo_id=staged_state.protective_order_id)
-                    staged_state.protection_status = "CANCELLED_PRE_ENTRY_VERIFICATION_FAILED"
-                except Exception as cleanup_error:
-                    staged_state.protection_status = "ORPHAN_CLEANUP_PENDING"
-                    staged_state.protection_error = f"{type(cleanup_error).__name__}: {str(cleanup_error)[:180]}"
-                    self.exit_states[symbol] = staged_state
-            raise
-        if not staged_state.protective_order_id or staged_state.protection_status != "PROTECTED":
-            raise BinanceDemoError("Paired entry blocked: exchange protective stop was not verified.")
+        # Pre-flight both conditional payloads locally immediately before entry.
+        # This performs no Binance order submission: an invalid/missing SL or TP
+        # blocks the entry before it can reach the exchange.
+        tick = Decimal(str(filters.get("price_tick", 0)))
+        if tick <= 0:
+            raise BinanceDemoError("Valid Binance price tick is unavailable for paired protection.")
+        stop_trigger = calculate_emergency_stop(
+            side=side, entry_price=price, recent_prices=[price],
+            price_tick=float(tick),
+        )
+        target_distance_pct = 0.15
+        raw_target = price * (1 + target_distance_pct / 100 if side == "BUY" else 1 - target_distance_pct / 100)
+        target_ticks = (Decimal(str(raw_target)) / tick).to_integral_value(
+            rounding=ROUND_DOWN if side == "BUY" else __import__("decimal").ROUND_UP
+        )
+        target_trigger = float(target_ticks * tick)
+        close_side = "SELL" if side == "BUY" else "BUY"
+        position_side = "LONG" if side == "BUY" else "SHORT"
+        stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}"
+        take_profit_client_id = f"flowxtp{symbol[:8]}{now_ms % 1000000000}"
+        client.validate_protective_order_params(
+            symbol=symbol, side=close_side, position_side=position_side,
+            order_type="STOP_MARKET", entry_price=price,
+            stop_price=stop_trigger, client_order_id=stop_client_id,
+        )
+        client.validate_protective_order_params(
+            symbol=symbol, side=close_side, position_side=position_side,
+            order_type="TAKE_PROFIT_MARKET", entry_price=price,
+            stop_price=target_trigger, client_order_id=take_profit_client_id,
+        )
+        staged_state.protective_trigger = stop_trigger
+        staged_state.pending_client_algo_id = stop_client_id
+        staged_state.take_profit_trigger = target_trigger
+        staged_state.pending_take_profit_client_algo_id = take_profit_client_id
+        self.symbol_state[symbol].update({
+            "pair_status": "SL_TP_PREFLIGHT_VERIFIED",
+            "protective_stop_preflight_verified": True,
+            "take_profit_preflight_verified": True,
+        })
 
         try:
             response = await client.place_market_order(
@@ -682,53 +703,40 @@ class IndependentFlowExecutionEngine:
         if not math.isfinite(entry_price) or entry_price <= 0:
             entry_price = price
 
-        # If the conditional stop triggered before the market fill, re-arm it
-        # against the actual average fill. Never send a second entry to do this.
         staged_state.entry_price = entry_price
         staged_state.quantity = executed_quantity
-        if ((side == "BUY" and staged_state.protective_trigger is not None and staged_state.protective_trigger >= entry_price)
-            or (side == "SELL" and staged_state.protective_trigger is not None and staged_state.protective_trigger <= entry_price)):
-            try:
-                await client.cancel_algo_order(symbol=symbol, algo_id=staged_state.protective_order_id)
-            except Exception:
-                logger.exception("Could not cancel stale pre-entry stop before re-arming symbol=%s", symbol)
-            staged_state.protective_order_id = None
-            staged_state.pending_client_algo_id = None
-            staged_state.protection_status = "REARM_REQUIRED"
-            await self._ensure_exchange_protection(staged_state)
-
+        provisional_id = str(response.get("orderId") or entry_client_id)
+        self.owned_positions[symbol] = {
+            "order_id": provisional_id, "symbol": symbol, "side": side,
+            "quantity": executed_quantity, "entry_price": entry_price,
+        }
+        self.open_positions[symbol] = {
+            "symbol": symbol, "side": side, "quantity": executed_quantity,
+            "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
+        }
+        self.exit_states[symbol] = staged_state
+        self.symbol_state[symbol].update({
+            "execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_PENDING",
+            "protection_status": "PENDING",
+        })
+        # Binance requires a live position for closePosition conditional orders.
+        # Submit SL and TP separately, then independently verify both.
         try:
-            verified = await client.verify_protective_algo_order(
-                symbol=symbol, algo_id=staged_state.protective_order_id,
-                client_algo_id=staged_state.pending_client_algo_id,
-                expected_side="SELL" if side == "BUY" else "BUY",
-                expected_type="STOP_MARKET",
-                expected_trigger=float(staged_state.protective_trigger or 0),
-            )
-            staged_state.protective_order_id = str(verified.get("orderId"))
-            staged_state.protection_status = "PROTECTED"
-            staged_state.pending_client_algo_id = None
+            await self._submit_and_verify_protective_pair(staged_state)
         except Exception as protection_error:
-            staged_state.protection_status = "POST_FILL_RECONCILIATION_FAILED"
+            staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
             staged_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:220]}"
-            self.exit_states[symbol] = staged_state
-            # A filled position must not be left knowingly unprotected.
-            provisional_id = str(response.get("orderId") or entry_client_id)
-            self.owned_positions[symbol] = {
-                "order_id": provisional_id, "symbol": symbol, "side": side,
-                "quantity": executed_quantity, "entry_price": entry_price,
-            }
-            self.open_positions[symbol] = {
-                "symbol": symbol, "side": side, "quantity": executed_quantity,
-                "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
-            }
-            ui = self.symbol_state[symbol]
-            ui.update({"execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_REPAIR_FAILED",
-                       "protection_status": staged_state.protection_status})
-            await self._close_managed_position(
-                staged_state, "PROTECTIVE_ORDER_FAILED_FAILSAFE_CLOSE", price, ui,
-            )
-            raise BinanceDemoError("Entry filled but its paired stop could not be re-verified; fail-safe recovery was initiated.") from protection_error
+            self.symbol_state[symbol].update({
+                "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
+                "protection_status": staged_state.protection_status,
+                "protective_stop_verified": bool(staged_state.protective_order_id),
+                "take_profit_verified": bool(staged_state.take_profit_order_id),
+                "entry_blocked": True,
+            })
+            await self._persist_exit_state(symbol, staged_state)
+            raise BinanceDemoError(
+                "Entry filled; SL/TP pair is not fully verified. Position retained for reconciliation; new entries blocked."
+            ) from protection_error
 
         self.last_execution_ms[symbol] = int(time.time() * 1000)
         order_id = str(response.get("orderId") or entry_client_id)
@@ -778,6 +786,85 @@ class IndependentFlowExecutionEngine:
         })
         logger.info("FLOW_PAIRED_ENTRY_PROTECTED symbol=%s side=%s qty=%s stop=%s order=%s",
                     symbol, side, executed_quantity, staged_state.protective_trigger, order_id)
+
+    async def _submit_and_verify_protective_pair(self, state: MomentumExitState):
+        """Submit distinct Binance SL/TP algos after fill and verify both legs."""
+        symbol, side, entry = state.symbol, state.side, state.entry_price
+        close_side = "SELL" if side == "BUY" else "BUY"
+        position_side = "LONG" if side == "BUY" else "SHORT"
+        stop_id = state.pending_client_algo_id or f"flowxsl{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        tp_id = state.pending_take_profit_client_algo_id or f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}"
+        filters = await self.order_service.get_symbol_filters(symbol)
+        tick = float(filters.get("price_tick", 0))
+        if tick <= 0:
+            raise BinanceDemoError("Cannot submit paired protection without a valid price tick.")
+        stop_trigger = state.protective_trigger or calculate_emergency_stop(
+            side=side, entry_price=entry, recent_prices=[entry], price_tick=tick)
+        tp_trigger = state.take_profit_trigger
+        if tp_trigger is None or (side == "BUY" and tp_trigger <= entry) or (side == "SELL" and tp_trigger >= entry):
+            distance = 0.15
+            raw = entry * (1 + distance / 100 if side == "BUY" else 1 - distance / 100)
+            units = Decimal(str(raw)) / Decimal(str(tick))
+            rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else __import__("decimal").ROUND_UP)
+            tp_trigger = float(rounded * Decimal(str(tick)))
+        self.client.validate_protective_order_params(
+            symbol=symbol, side=close_side, position_side=position_side,
+            order_type="STOP_MARKET", entry_price=entry, stop_price=stop_trigger,
+            client_order_id=stop_id)
+        self.client.validate_protective_order_params(
+            symbol=symbol, side=close_side, position_side=position_side,
+            order_type="TAKE_PROFIT_MARKET", entry_price=entry, stop_price=tp_trigger,
+            client_order_id=tp_id)
+        state.pending_client_algo_id = stop_id
+        state.pending_take_profit_client_algo_id = tp_id
+        state.protective_trigger = stop_trigger
+        state.take_profit_trigger = tp_trigger
+        state.protection_status = "PAIR_SUBMISSION_PENDING"
+        await self._persist_exit_state(symbol, state)
+
+        async def submit_stop():
+            return await self.client.place_stop_loss(
+                symbol=symbol, side=close_side, position_side=position_side,
+                entry_price=entry, stop_price=stop_trigger, client_order_id=stop_id)
+        async def submit_target():
+            return await self.client.place_take_profit(
+                symbol=symbol, side=close_side, position_side=position_side,
+                entry_price=entry, stop_price=tp_trigger, client_order_id=tp_id)
+        results = await asyncio.gather(submit_stop(), submit_target(), return_exceptions=True)
+        if not isinstance(results[0], Exception):
+            state.protective_order_id = str(results[0].get("orderId") or "") or None
+        if not isinstance(results[1], Exception):
+            state.take_profit_order_id = str(results[1].get("orderId") or "") or None
+
+        async def verify(algo_id, client_id, kind, trigger):
+            return await self.client.verify_protective_algo_order(
+                symbol=symbol, algo_id=algo_id, client_algo_id=client_id,
+                expected_side=close_side, expected_type=kind, expected_trigger=trigger)
+        checks = await asyncio.gather(
+            verify(state.protective_order_id, stop_id, "STOP_MARKET", stop_trigger),
+            verify(state.take_profit_order_id, tp_id, "TAKE_PROFIT_MARKET", tp_trigger),
+            return_exceptions=True)
+        errors = []
+        if isinstance(checks[0], Exception):
+            errors.append(f"SL: {type(checks[0]).__name__}: {checks[0]}")
+        else:
+            state.protective_order_id = str(checks[0].get("orderId"))
+            state.pending_client_algo_id = None
+        if isinstance(checks[1], Exception):
+            errors.append(f"TP: {type(checks[1]).__name__}: {checks[1]}")
+        else:
+            state.take_profit_order_id = str(checks[1].get("orderId"))
+            state.pending_take_profit_client_algo_id = None
+        if errors:
+            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+            state.protection_error = " | ".join(errors)[:400]
+            await self._persist_exit_state(symbol, state)
+            raise BinanceDemoError(state.protection_error)
+        state.protection_status = "PROTECTED"
+        state.protection_error = None
+        await self._persist_exit_state(symbol, state)
+        logger.info("FLOW_PAIRED_PROTECTION_VERIFIED symbol=%s sl=%s tp=%s", symbol,
+                    state.protective_order_id, state.take_profit_order_id)
 
     async def _manage_open_position(self, symbol: str, position_row: dict, data: dict, ui_state: dict):
         """Manage an open Demo position independently from entry-signal evaluation."""
