@@ -73,10 +73,10 @@ def test_watchlist_normalizes_and_deduplicates_symbols():
     assert engine.normalize_symbols([" btcusdt ", "ETHUSDT", "BTCUSDT"]) == ["BTCUSDT", "ETHUSDT"]
 
 
-def test_watchlist_rejects_more_than_ten_symbols():
+def test_watchlist_rejects_more_than_thirty_symbols():
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
-    symbols = [f"COIN{i}USDT" for i in range(11)]
-    with pytest.raises(ValueError, match="up to 10"):
+    symbols = [f"COIN{i}USDT" for i in range(31)]
+    with pytest.raises(ValueError, match="up to 30"):
         engine.normalize_symbols(symbols)
 
 
@@ -718,3 +718,46 @@ async def test_flow_protection_persistence_failure_is_not_silently_ignored():
     )
     with pytest.raises(Exception, match="could not be durably saved"):
         await engine._persist_exit_state("BTCUSDT", state)
+
+
+@pytest.mark.asyncio
+async def test_demo_market_selection_marks_contracts_unavailable_on_demo():
+    from app.execution.binance_demo_client import BinanceDemoClient
+
+    client = BinanceDemoClient()
+    async def exchange_info():
+        return {"symbols": [
+            {"symbol": "BTCUSDT", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+            {"symbol": "ETHUSDT", "status": "BREAK", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+        ]}
+    async def tickers():
+        return [
+            {"symbol": "BTCUSDT", "priceChangePercent": "5.2", "quoteVolume": "1000"},
+            {"symbol": "ETHUSDT", "priceChangePercent": "-4.1", "quoteVolume": "900"},
+            {"symbol": "SOLUSDT", "priceChangePercent": "3.0", "quoteVolume": "800"},
+        ]
+    client.get_exchange_info = exchange_info
+    client._public_live_futures_tickers = tickers
+    result = await client.get_flow_market_selection()
+    assert result["gainers"][0]["symbol"] == "BTCUSDT"
+    assert result["gainers"][0]["tradable"] is True
+    assert result["losers"][0]["symbol"] == "ETHUSDT"
+    assert result["losers"][0]["tradable"] is False
+    assert result["losers"][0]["status"] == "BREAK"
+
+
+@pytest.mark.asyncio
+async def test_demo_symbol_check_requires_trading_usdt_perpetual():
+    from app.execution.binance_demo_client import BinanceDemoClient
+
+    client = BinanceDemoClient()
+    async def exchange_info():
+        return {"symbols": [
+            {"symbol": "BTCUSDT", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+            {"symbol": "ETHUSDT", "status": "BREAK", "contractType": "PERPETUAL", "quoteAsset": "USDT"},
+            {"symbol": "BTCUSD_PERP", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "BTC"},
+        ]}
+    client.get_exchange_info = exchange_info
+    assert (await client.check_flow_symbol("BTCUSDT"))["tradable"] is True
+    assert (await client.check_flow_symbol("ETHUSDT"))["tradable"] is False
+    assert (await client.check_flow_symbol("BTCUSD_PERP"))["tradable"] is False
