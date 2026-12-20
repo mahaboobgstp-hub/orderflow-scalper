@@ -57,7 +57,7 @@ async def test_protective_trigger_uses_symbol_tick_size_and_directional_rounding
         client_order_id="flow-protection-test",
     )
     assert captured[0][2]["triggerPrice"] == expected
-    assert result["verified"] if "verified" in result else result["orderId"] == 123
+    assert result["orderId"] == 123
 
 
 @pytest.mark.asyncio
@@ -80,7 +80,7 @@ async def test_protective_trigger_already_crossed_by_mark_price_is_rejected_befo
             side=side,
             position_side="LONG" if side == "SELL" else "SHORT",
             order_type=order_type,
-            entry_price=101 if side == "SELL" else 99,
+            entry_price=(101 if order_type == "STOP_MARKET" else 99) if side == "SELL" else (99 if order_type == "STOP_MARKET" else 101),
             stop_price=trigger,
             client_order_id="flow-crossed-test",
         )
