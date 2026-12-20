@@ -1,3 +1,5 @@
+name: Phase 6.8 Failure Recovery Certification
+
 on:
   workflow_dispatch:
 
