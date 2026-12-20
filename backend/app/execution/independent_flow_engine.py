@@ -909,6 +909,7 @@ class IndependentFlowExecutionEngine:
             "order_id": order_id, "executed_quantity": executed_quantity,
             "execution_notional_usdt": executed_quantity * entry_price,
             "execution_at_ms": self.last_execution_ms[symbol],
+            "execution": "FILLED",
             "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
             "protection_status": "PROTECTED",
             "protective_stop_verified": True,
