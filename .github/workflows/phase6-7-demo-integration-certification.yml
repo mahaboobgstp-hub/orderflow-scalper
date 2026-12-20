@@ -1,3 +1,5 @@
+name: Phase 6.7 Binance Demo Integration Certification
+
 on:
   workflow_dispatch:
 
