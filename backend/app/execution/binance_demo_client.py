@@ -42,8 +42,9 @@ class BinanceDemoClient:
         self._exchange_info_cache: dict | None = None
         self._exchange_info_cached_at = 0.0
         self._exchange_symbols_by_name: dict[str, dict] = {}
-        self._exchange_info_cache_ttl_seconds = 900.0
+        self._exchange_info_cache_ttl_seconds = 86400.0
         self._exchange_info_lock = asyncio.Lock()
+        self._exchange_rules_refresh_callback = None
         # Reuse keep-alive connections across the multi-request order lifecycle.
         # The client is lazy so unit tests and read-only construction do not
         # allocate sockets until the first HTTP request.
@@ -212,6 +213,7 @@ class BinanceDemoClient:
                     detail = response.json()
                 except ValueError:
                     detail = response.text[:500]
+                self._schedule_exchange_rules_refresh_after_rejection(detail)
                 raise BinanceDemoError(
                     f"Binance Demo API error for {path} ({response.status_code}): {detail}"
                 )
@@ -252,6 +254,18 @@ class BinanceDemoClient:
 
         return response.json()
 
+    def set_exchange_rules_refresh_callback(self, callback) -> None:
+        self._exchange_rules_refresh_callback = callback
+
+    def _schedule_exchange_rules_refresh_after_rejection(self, detail) -> None:
+        try:
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if code == -1111 and self._exchange_rules_refresh_callback is not None:
+                asyncio.create_task(self._exchange_rules_refresh_callback(), name="exchange-rules-rejection-refresh")
+                logger.warning("BINANCE_FILTER_REJECTION_REFRESH_SCHEDULED code=%s", code)
+        except RuntimeError:
+            logger.exception("Could not schedule exchange-rule refresh after filter rejection")
+
     async def warm_preflight(self) -> None:
         """Warm immutable exchange rules and signed-request clock before execution."""
         started = time.perf_counter()
@@ -285,6 +299,27 @@ class BinanceDemoClient:
             self._exchange_info_cache = payload
             self._exchange_info_cached_at = time.monotonic()
             return payload
+
+    def install_exchange_info_snapshot(self, payload: dict, *, fetched_at_monotonic: float | None = None) -> None:
+        """Atomically install a validated persistent snapshot in memory."""
+        if not isinstance(payload, dict) or not isinstance(payload.get("symbols"), list):
+            raise BinanceDemoError("Persisted Binance exchange-rule snapshot is invalid.")
+        indexed = {str(item.get("symbol", "")).upper(): item for item in payload["symbols"]
+                   if isinstance(item, dict) and item.get("symbol")}
+        if not indexed:
+            raise BinanceDemoError("Persisted Binance exchange-rule snapshot contains no symbols.")
+        self._exchange_symbols_by_name = indexed
+        self._exchange_info_cache = payload
+        self._exchange_info_cached_at = fetched_at_monotonic if fetched_at_monotonic is not None else time.monotonic()
+
+    def get_cached_exchange_symbol_info(self, symbol: str) -> dict | None:
+        """Synchronous O(1) lookup; never performs I/O or awaits a refresh."""
+        sym = self._validate_symbol(symbol)
+        if self._exchange_info_cache is None:
+            raise BinanceDemoError("Binance exchange rules are not loaded in memory.")
+        if time.monotonic() - self._exchange_info_cached_at >= self._exchange_info_cache_ttl_seconds:
+            raise BinanceDemoError("Binance exchange rules cache is expired; background refresh is required.")
+        return self._exchange_symbols_by_name.get(sym)
 
     async def get_exchange_symbol_info(self, symbol: str) -> dict | None:
         sym = self._validate_symbol(symbol)

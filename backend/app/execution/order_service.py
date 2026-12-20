@@ -73,15 +73,19 @@ class DemoOrderService:
     async def get_symbol_filters(self, symbol: str) -> dict:
         """Return validated Binance Futures Demo market filters for sizing."""
         sym = str(symbol or "").strip().upper()
-        symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
-        if symbol_lookup is not None:
-            symbol_info = await symbol_lookup(sym)
+        cached_lookup = getattr(self.client, "get_cached_exchange_symbol_info", None)
+        if cached_lookup is not None:
+            try:
+                symbol_info = cached_lookup(sym)
+            except BinanceDemoError as exc:
+                raise OrderRejected(str(exc)) from exc
         else:
-            exchange_info = await self.client.get_exchange_info()
-            symbol_info = next(
-                (item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym),
-                None,
-            )
+            symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
+            if symbol_lookup is not None:
+                symbol_info = await symbol_lookup(sym)
+            else:
+                exchange_info = await self.client.get_exchange_info()
+                symbol_info = next((item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym), None)
         if not symbol_info or symbol_info.get("status") != "TRADING":
             raise OrderRejected(f"{sym} is not available for trading on Binance Futures Demo.")
         if "MARKET" not in symbol_info.get("orderTypes", []):
@@ -114,15 +118,19 @@ class DemoOrderService:
         quantity: Decimal,
     ) -> None:
         # Reuse the client's indexed exchangeInfo snapshot when available.
-        symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
-        if symbol_lookup is not None:
-            symbol_info = await symbol_lookup(symbol)
+        cached_lookup = getattr(self.client, "get_cached_exchange_symbol_info", None)
+        if cached_lookup is not None:
+            try:
+                symbol_info = cached_lookup(symbol)
+            except BinanceDemoError as exc:
+                raise OrderRejected(str(exc)) from exc
         else:
-            exchange_info = await self.client.get_exchange_info()
-            symbol_info = next(
-                (item for item in exchange_info.get("symbols", []) if item.get("symbol") == symbol),
-                None,
-            )
+            symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
+            if symbol_lookup is not None:
+                symbol_info = await symbol_lookup(symbol)
+            else:
+                exchange_info = await self.client.get_exchange_info()
+                symbol_info = next((item for item in exchange_info.get("symbols", []) if item.get("symbol") == symbol), None)
 
         if not symbol_info:
             raise OrderRejected(

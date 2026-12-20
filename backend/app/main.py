@@ -9,6 +9,7 @@ from app.config import settings
 from app.database.supabase_client import database
 from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.services.exchange_rules_manager import ExchangeRulesManager
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 from app.services.flow_trade_reporting import collect_demo_report, build_trade_workbook
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
@@ -481,6 +482,13 @@ async def lifespan(app: FastAPI):
     # Startup reads the durable reservation ledger but does not run the retired
     # account-wide recovery/reconciliation operation or set a global startup halt.
     app.state.demo_order_service=DemoOrderService(risk_ledger=app.state.demo_risk_ledger)
+    app.state.exchange_rules_manager = ExchangeRulesManager(
+        client=app.state.demo_order_service.client, persistence=repository, refresh_interval_seconds=86400,
+    )
+    try:
+        await app.state.exchange_rules_manager.start()
+    except Exception as exc:
+        logger.exception("Persistent exchange rules startup initialization failed: %s", type(exc).__name__)
     configure_pressure_execution(
         order_service=app.state.demo_order_service,
         risk_ledger=app.state.demo_risk_ledger,
@@ -831,6 +839,8 @@ async def lifespan(app: FastAPI):
         try:
             await app.state.demo_preview_service.client.aclose()
         except Exception: logger.exception("Binance Demo preview HTTP connection-pool shutdown error")
+        try: await app.state.exchange_rules_manager.stop()
+        except Exception: logger.exception('Exchange rules manager shutdown error')
         try:
             await app.state.demo_order_service.client.aclose()
         except Exception: logger.exception("Binance Demo execution HTTP connection-pool shutdown error")
@@ -2533,6 +2543,13 @@ async def infrastructure_status():
             "exchange_connections": await app.state.exchange_manager.status(),
         },
     }
+
+@app.get("/api/exchange-rules/status")
+async def exchange_rules_status():
+    manager = getattr(app.state, "exchange_rules_manager", None)
+    if manager is None:
+        return {"status": "UNAVAILABLE", "reason": "MANAGER_NOT_INITIALIZED"}
+    return manager.status()
 
 @app.get("/ready")
 async def readiness():
