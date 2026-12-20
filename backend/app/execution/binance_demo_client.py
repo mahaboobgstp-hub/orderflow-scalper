@@ -737,7 +737,7 @@ class BinanceDemoClient:
         normalized = units * tick
         if normalized <= 0:
             raise BinanceDemoError(f"Protective trigger rounds to zero for {sym}.")
-        return format(normalized, "f")
+        return format(normalized.normalize(), "f")
 
     def validate_protective_order_params(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
         """Validate a conditional-order payload locally without sending it to Binance."""
