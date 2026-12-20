@@ -988,8 +988,61 @@ class IndependentFlowExecutionEngine:
             else:
                 state.pending_take_profit_client_algo_id = client_id
             await self._persist_exit_state(symbol, state)
-            # Resolve a persisted Binance ID first, then its stable clientAlgoId.
+            # Discover live exchange-hosted Flow orders before considering a replacement.
+            # This recovers orders whose Binance acknowledgement was received but whose
+            # IDs were not durably persisted. Never infer ownership from symbol alone.
             candidate = None
+            open_rows = await self.client.get_open_algo_orders(symbol=symbol)
+            expected_prefix = "flowxsl" if is_stop else "flowxtp"
+            expected_type = kind
+            discovered = []
+            for row in open_rows:
+                row_id = str(row.get("orderId") or row.get("algoId") or "")
+                row_client_id = str(row.get("clientOrderId") or row.get("clientAlgoId") or "")
+                exact_saved_id = bool(order_id) and row_id == str(order_id)
+                exact_pending_id = bool(pending_id) and row_client_id == str(pending_id)
+                flow_owned = row_client_id.startswith(expected_prefix)
+                if not (exact_saved_id or exact_pending_id or flow_owned):
+                    continue
+                if (str(row.get("symbol") or "").upper() != symbol.upper()
+                    or str(row.get("side") or "").upper() != close_side
+                    or str(row.get("type") or "").upper() != expected_type):
+                    continue
+                discovered.append(row)
+            # Deduplicate rows returned under equivalent exchange/client identifiers.
+            unique = {}
+            for row in discovered:
+                key = str(row.get("orderId") or row.get("algoId") or row.get("clientOrderId") or row.get("clientAlgoId") or "")
+                if key:
+                    unique[key] = row
+            if len(unique) > 1:
+                raise BinanceDemoError(
+                    f"{kind} has multiple possible live Flow orders; refusing to choose or duplicate protection."
+                )
+            discovered_orphan = False
+            if unique:
+                candidate = next(iter(unique.values()))
+                discovered_client_id = str(candidate.get("clientOrderId") or candidate.get("clientAlgoId") or "")
+                discovered_orphan = not order_id and not pending_id and discovered_client_id.startswith(expected_prefix)
+                if discovered_orphan:
+                    try:
+                        recovered_trigger = float(candidate.get("stopPrice") or candidate.get("triggerPrice"))
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise BinanceDemoError(f"{kind} discovered but its live trigger is invalid.") from exc
+                    if not math.isfinite(recovered_trigger) or recovered_trigger <= 0:
+                        raise BinanceDemoError(f"{kind} discovered but its live trigger is invalid.")
+                    trigger = recovered_trigger
+                    if is_stop:
+                        state.protective_trigger = recovered_trigger
+                    else:
+                        state.take_profit_trigger = recovered_trigger
+                    if discovered_client_id:
+                        client_id = discovered_client_id
+                        if is_stop:
+                            state.pending_client_algo_id = client_id
+                        else:
+                            state.pending_take_profit_client_algo_id = client_id
+                    await self._persist_exit_state(symbol, state)
             if order_id:
                 try:
                     candidate = await self.client.get_algo_order(symbol=symbol, algo_id=order_id)
