@@ -776,3 +776,61 @@ async def test_demo_symbol_check_requires_trading_usdt_perpetual():
     assert (await client.check_flow_symbol("BTCUSDT"))["tradable"] is True
     assert (await client.check_flow_symbol("ETHUSDT"))["tradable"] is False
     assert (await client.check_flow_symbol("BTCUSD_PERP"))["tradable"] is False
+
+
+@pytest.mark.asyncio
+async def test_five_equation_validates_upstream_flow_side_and_reuses_shared_entry_path():
+    from types import SimpleNamespace
+    from app.execution.five_equation_engine import StrategyDecision
+
+    class Monitor:
+        async def snapshot(self, environment, symbol):
+            return {
+                "feed": {"healthy": True}, "book_ready": True,
+                "price": 100.0, "mid_price": 100.0,
+                "best_bid": 99.99, "best_ask": 100.01, "spread_bps": 1.0,
+                "depth": {"10": {"bid_quantity": 120, "ask_quantity": 80, "imbalance_pct": 10}},
+                "trade_flow_15s": {"aggressive_buy_usdt": 1200, "aggressive_sell_usdt": 100,
+                                   "aggressive_buy_qty": 12, "aggressive_sell_qty": 1,
+                                   "delta_usdt": 1100, "trade_count": 12},
+                "recent_trades": [], "captured_at_ms": 10000,
+            }
+
+    class Persistence:
+        async def record_independent_flow_event(self, **kwargs):
+            return None
+
+    class Features:
+        def build(self, snapshot, proposed_side=None):
+            assert proposed_side == "BUY"
+            return {"symbol": "BTCUSDT", "observed_at_ms": 10000, "now_ms": 10000,
+                    "mid_price": 100.0, "proposed_side": proposed_side}
+
+    class Validator:
+        def evaluate(self, snapshot, proposed_side=None):
+            assert proposed_side == "BUY"
+            return StrategyDecision(
+                strategy_id="FIVE_EQUATION", symbol="BTCUSDT", action="ENTER",
+                side="BUY", reference_price=100.0, take_profit_price=100.5,
+                stop_loss_price=99.5, confidence=0.9,
+                expected_direction_duration_ms=5000, estimated_reversal_eta_ms=6000,
+                reversal_probability=0.1, model_evidence={"test": True},
+                reason="TEST_CONFIRMED", observed_at_ms=10000,
+            )
+
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=Persistence())
+    engine.monitors["BTCUSDT"] = Monitor()
+    engine.selected_strategy_id = "FIVE_EQUATION"
+    engine.five_equation_features = Features()
+    engine.five_equation_engine = Validator()
+    submitted = {}
+
+    async def fake_submit(symbol, side, data, *, opportunity_id):
+        submitted.update({"symbol": symbol, "side": side, "decision": data["_five_equation_decision"]})
+
+    engine._submit_entry = fake_submit
+    await engine._evaluate_symbol("BTCUSDT", None)
+    assert submitted["symbol"] == "BTCUSDT"
+    assert submitted["side"] == "BUY"
+    assert submitted["decision"]["take_profit_price"] == 100.5
+
