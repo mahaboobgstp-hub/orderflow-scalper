@@ -565,19 +565,29 @@ class IndependentFlowExecutionEngine:
         strategy_decision = None
         if self.selected_strategy_id == "FIVE_EQUATION":
             try:
-                equation_snapshot = self.five_equation_features.build(data, proposed_side=side)
-                if side:
-                    strategy_decision = self.five_equation_engine.evaluate(equation_snapshot, proposed_side=side)
-                    if strategy_decision.action != "ENTER":
-                        reason = "FIVE_EQUATION_WAIT: " + strategy_decision.reason
-                        state.update({"feed_status": "CONNECTED", "signal": side,
-                                      "reason": reason, "strategy_id": self.selected_strategy_id,
-                                      "strategy_decision": strategy_decision.to_dict(),
-                                      "execution": "FIVE_EQUATION_WAIT"})
-                        return
-                    data["_five_equation_decision"] = strategy_decision.to_dict()
+                # Five-Equation originates its own direction from its OFI feature
+                # rather than borrowing the Independent Flow threshold signal.
+                equation_snapshot = self.five_equation_features.build(data)
+                equation_ofi = float(equation_snapshot.get("ofi") or 0.0)
+                side = "BUY" if equation_ofi > 0 else "SELL" if equation_ofi < 0 else None
+                if not side:
+                    state.update({"feed_status": "CONNECTED", "signal": "WAITING",
+                                  "reason": "FIVE_EQUATION_WAIT: NO_DIRECTIONAL_OFI",
+                                  "strategy_id": self.selected_strategy_id,
+                                  "strategy_decision": None, "execution": "FIVE_EQUATION_WAIT"})
+                    return
+                strategy_decision = self.five_equation_engine.evaluate(equation_snapshot, proposed_side=side)
+                if strategy_decision.action != "ENTER":
+                    reason = "FIVE_EQUATION_WAIT: " + strategy_decision.reason
+                    state.update({"feed_status": "CONNECTED", "signal": side,
+                                  "reason": reason, "strategy_id": self.selected_strategy_id,
+                                  "strategy_decision": strategy_decision.to_dict(),
+                                  "execution": "FIVE_EQUATION_WAIT"})
+                    return
+                data["_five_equation_decision"] = strategy_decision.to_dict()
+                reason = "Five-Equation independently generated and confirmed " + side
             except (ValueError, TypeError, KeyError) as exc:
-                state.update({"signal": side or "WAITING", "reason": "FIVE_EQUATION_FEATURE_ERROR: " + str(exc)[:120],
+                state.update({"signal": "WAITING", "reason": "FIVE_EQUATION_FEATURE_ERROR: " + str(exc)[:120],
                               "strategy_id": self.selected_strategy_id, "execution": "FIVE_EQUATION_WAIT"})
                 return
         state.update({
