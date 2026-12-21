@@ -769,6 +769,10 @@ class IndependentFlowExecutionEngine:
                 target_trigger = min(target_trigger, float(projected_ticks * tick))
             # Stop loss remains the existing adaptive, bounded momentum bracket.
             # It is not replaced by an uncalibrated reversal-time guess.
+            five_decision["take_profit_price"] = target_trigger
+            five_decision["stop_loss_price"] = stop_trigger
+            five_decision["execution_stop_loss_source"] = "FLOW_ADAPTIVE_MOMENTUM_BRACKET"
+            data["_five_equation_decision"] = five_decision
         close_side = "SELL" if side == "BUY" else "BUY"
         position_side = "LONG" if side == "BUY" else "SHORT"
         stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}"
@@ -791,8 +795,9 @@ class IndependentFlowExecutionEngine:
             "pair_status": "SL_TP_PREFLIGHT_VERIFIED",
             "protective_stop_preflight_verified": True,
             "take_profit_preflight_verified": True,
-            "calculated_tp_distance_pct": bracket["tp_distance_pct"],
+            "calculated_tp_distance_pct": round(abs(target_trigger - price) / price * 100.0, 6),
             "calculated_sl_distance_pct": bracket["sl_distance_pct"],
+            "strategy_decision": five_decision,
             "entry_momentum_strength": bracket["momentum_strength"],
             "strategy_id": self.selected_strategy_id,
             "take_profit_source": "FIVE_EQUATION_PROJECTED_TARGET" if isinstance(five_decision, dict) else "FLOW_COST_AWARE_MOMENTUM_BRACKET",
