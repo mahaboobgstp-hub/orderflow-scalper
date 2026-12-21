@@ -6,6 +6,10 @@ from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 class DummyClient:
     base_url = "https://demo-fapi.binance.com"
 
+    async def get_flow_cost_inputs(self, symbol):
+        return {"taker_fee_rate": 0.0005, "funding_rate": 0.0,
+                "next_funding_time_ms": 4102444800000, "mark_price": 100.0}
+
 
 class DummyOrderService:
     pass
