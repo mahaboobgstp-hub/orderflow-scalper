@@ -182,7 +182,7 @@ class FiveEquationEngine:
                 "ofi": ofi, "queue": queue, "markov": markov, "hazard": hazard, "hawkes": hawkes,
             })
 
-        queue_confirmed = queue["depletion_time_ms"] is not None and queue["score"] >= 0.15
+        queue_confirmed = queue["depletion_time_ms"] is not None and queue["score"] >= 0.005
         markov_survival = markov["survival_probability"]
         reversal_probability = hazard["reversal_probability"]
         hawkes_aligned = signed_hawkes > 0 if side == "BUY" else signed_hawkes < 0
