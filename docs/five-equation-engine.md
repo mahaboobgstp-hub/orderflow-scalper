@@ -43,8 +43,10 @@ The upstream Independent Flow signal engine remains the sole BUY/SELL direction 
   exchange-side SL continues to use the existing adaptive, bounded Flow bracket;
   it is not replaced by a raw reversal-time guess. The shared paired-order path
   still performs preflight, submission, verification and reconciliation.
-- These adaptive levels are not statistically calibrated to an out-of-sample
-  trade dataset yet. The current feature history estimates OFI impact and
+- Pre-entry model evidence and final TP/SL levels are persisted with confirmed
+  Demo fills so realized outcomes can be compared with the forecast. These
+  adaptive levels are not statistically calibrated to an out-of-sample trade
+  dataset yet. The current feature history estimates OFI impact and
   directional survival from live snapshots, but it does not contain enough
   completed trade outcomes to claim calibrated TP/SL probabilities. Keep the
   strategy in Binance Demo and record forecast-versus-realized outcomes before
