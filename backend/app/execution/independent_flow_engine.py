@@ -601,7 +601,9 @@ class IndependentFlowExecutionEngine:
                     event_id=f"IDENTIFIED:{opportunity_id}", event_type="IDENTIFIED",
                     symbol=symbol, side=side,
                     metadata={"opportunity_id": opportunity_id, "spread_bps": spread_bps,
-                              "delta_share_pct": round(delta_share * 100, 2)})
+                              "delta_share_pct": round(delta_share * 100, 2),
+                              "strategy_id": self.selected_strategy_id,
+                              "strategy_decision": strategy_decision.to_dict() if strategy_decision else None})
                 self._last_identified_bucket[opportunity_key] = bucket
         if position_row is not None:
             await self._manage_open_position(symbol, position_row, data, state)
@@ -997,6 +999,8 @@ class IndependentFlowExecutionEngine:
                         "opportunity_id": opportunity_id, "quantity": executed_quantity,
                         "entry_price": entry_price, "client_order_id": entry_client_id,
                         "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
+                        "strategy_id": self.selected_strategy_id,
+                        "strategy_decision": five_decision,
                         "pair_status": ("ENTRY_AND_PROTECTION_VERIFIED" if staged_state.protection_status == "PROTECTED" else "POST_FILL_PAIR_RECONCILIATION_REQUIRED"),
                         "protective_order_id": staged_state.protective_order_id,
                         "protective_trigger": staged_state.protective_trigger,
