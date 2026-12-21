@@ -1125,6 +1125,7 @@ class IndependentFlowExecutionEngine:
 
     async def _submit_and_verify_protective_pair(self, state: MomentumExitState):
         """Submit distinct Binance SL/TP algos after fill and verify both legs."""
+        pair_started_ns = time.perf_counter_ns()
         symbol, side, entry = state.symbol, state.side, state.entry_price
         close_side = "SELL" if side == "BUY" else "BUY"
         position_side = "LONG" if side == "BUY" else "SHORT"
@@ -1169,9 +1170,11 @@ class IndependentFlowExecutionEngine:
                 symbol=symbol, side=close_side, position_side=position_side,
                 entry_price=entry, stop_price=tp_trigger, client_order_id=tp_id)
         async def submit_resolve_verify(submitter, client_id, kind, trigger):
+            leg_started_ns = time.perf_counter_ns()
             submit_error = None
             try:
                 acknowledged = await submitter()
+                submit_ms = (time.perf_counter_ns() - leg_started_ns) / 1_000_000
                 algo_id = acknowledged.get("orderId")
             except Exception as exc:
                 submit_error = exc
@@ -1191,9 +1194,17 @@ class IndependentFlowExecutionEngine:
                     raise
             if not algo_id:
                 raise BinanceDemoError(f"{kind} submission has no resolvable Binance algo ID.")
-            return await self.client.verify_protective_algo_order(
+            verified = await self.client.verify_protective_algo_order(
                 symbol=symbol, algo_id=algo_id, client_algo_id=client_id,
                 expected_side=close_side, expected_type=kind, expected_trigger=trigger)
+            total_leg_ms = (time.perf_counter_ns() - leg_started_ns) / 1_000_000
+            logger.info(
+                "FLOW_PROTECTION_LEG_LATENCY symbol=%s type=%s submit_ms=%.3f total_ms=%.3f "
+                "acknowledgement_recovered=%s verified=%s",
+                symbol, kind, submit_ms if "submit_ms" in locals() else -1.0,
+                total_leg_ms, submit_error is not None, bool(verified.get("verified", True)),
+            )
+            return verified
 
         # Keep both independent: a failure on one leg must not discard or
         # duplicate the acknowledged sibling.
@@ -1239,6 +1250,11 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError(state.protection_error)
         state.protection_status = "PROTECTED"
         state.protection_error = None
+        pair_total_ms = (time.perf_counter_ns() - pair_started_ns) / 1_000_000
+        logger.info(
+            "FLOW_PROTECTION_PAIR_LATENCY symbol=%s total_ms=%.3f sl_verified=%s tp_verified=%s",
+            symbol, pair_total_ms, bool(state.protective_order_id), bool(state.take_profit_order_id),
+        )
         logger.info("FLOW_PAIRED_PROTECTION_VERIFIED symbol=%s sl=%s tp=%s", symbol,
                     state.protective_order_id, state.take_profit_order_id)
 
