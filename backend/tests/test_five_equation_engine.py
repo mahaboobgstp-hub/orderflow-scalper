@@ -1,0 +1,107 @@
+import pytest
+
+from app.execution.five_equation_engine import FiveEquationEngine, StrategySelector
+
+
+def snapshot(**overrides):
+    data = {
+        "symbol": "BTCUSDT",
+        "observed_at_ms": 10_000,
+        "now_ms": 10_100,
+        "mid_price": 100_000,
+        "ofi": 80,
+        "ofi_scale": 100,
+        "queue_ahead": 100,
+        "queue_consumption_rate": 50,
+        "queue_replenishment_rate": 10,
+        "markov_stay_count": 90,
+        "markov_flip_count": 5,
+        "markov_prior": 1,
+        "directional_episode_durations_ms": [1000, 1200, 900, 1100],
+        "reversal_count": 4,
+        "directional_exposure_ms": 4200,
+        "current_direction_age_ms": 100,
+        "forecast_horizon_ms": 500,
+        "hawkes_baseline": 0.1,
+        "hawkes_alpha": 3.0,
+        "hawkes_beta": 1.0,
+        "signed_events": [
+            {"side": "BUY", "timestamp_ms": 9950},
+            {"side": "BUY", "timestamp_ms": 9980},
+        ],
+        "expected_move_bps": 15,
+    }
+    data.update(overrides)
+    return data
+
+
+def test_five_equation_engine_emits_standardized_demo_decision_when_all_models_confirm():
+    decision = FiveEquationEngine().evaluate(snapshot())
+    assert decision.action == "ENTER"
+    assert decision.strategy_id == "FIVE_EQUATION"
+    assert decision.side == "BUY"
+    assert decision.take_profit_price > decision.reference_price
+    assert decision.stop_loss_price < decision.reference_price
+    assert len(decision.model_evidence["model_votes"]) == 5
+    assert all(decision.model_evidence["model_votes"])
+    assert decision.expected_direction_duration_ms > 0
+
+
+def test_engine_waits_when_snapshot_is_stale():
+    decision = FiveEquationEngine(max_snapshot_age_ms=500).evaluate(
+        snapshot(now_ms=12_000)
+    )
+    assert decision.action == "WAIT"
+    assert decision.reason == "MARKET_DATA_STALE_OR_INVALID"
+
+
+def test_engine_waits_when_queue_is_not_depleting():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        queue_consumption_rate=10, queue_replenishment_rate=20
+    ))
+    assert decision.action == "WAIT"
+    assert decision.reason == "FIVE_EQUATION_CONFIRMATION_INCOMPLETE"
+    assert decision.model_evidence["model_votes"][1] is False
+
+
+def test_engine_waits_when_markov_or_hazard_conflicts():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        markov_stay_count=5, markov_flip_count=90,
+        reversal_count=50, directional_exposure_ms=1000,
+    ))
+    assert decision.action == "WAIT"
+    assert decision.reason == "FIVE_EQUATION_CONFIRMATION_INCOMPLETE"
+
+
+def test_engine_does_not_invent_direction_without_ofi_or_hawkes_consensus():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        ofi=0,
+        signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
+    ))
+    assert decision.action == "WAIT"
+
+
+def test_strategy_selector_only_accepts_selected_strategy_entries():
+    selector = StrategySelector()
+    flow_decision = FiveEquationEngine().evaluate(snapshot())
+    assert selector.selected == "INDEPENDENT_FLOW"
+    assert selector.accepts(flow_decision) is False
+    assert selector.select("FIVE_EQUATION") == "FIVE_EQUATION"
+    assert selector.accepts(flow_decision) is True
+
+
+def test_strategy_selector_rejects_unknown_strategy():
+    with pytest.raises(ValueError, match="Unsupported strategy"):
+        StrategySelector("NINE_LAYER")
+
+
+def test_sell_decision_places_tp_below_and_sl_above_reference():
+    data = snapshot(
+        ofi=-80,
+        signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
+    )
+    decision = FiveEquationEngine().evaluate(data)
+    assert decision.action == "ENTER"
+    assert decision.side == "SELL"
+    assert decision.take_profit_price < decision.reference_price
+    assert decision.stop_loss_price > decision.reference_price
