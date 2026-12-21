@@ -54,7 +54,7 @@ def calculate_fee_aware_pnl(*, side: str, entry_price: float, current_price: flo
                             quantity: float, taker_fee_rate: float = DEFAULT_TAKER_FEE_RATE,
                             slippage_bps_per_side: float = 2.0,
                             funding_cost_usdt: float = 0.0) -> dict:
-    """Estimate unrealized net P&L after entry fee and expected taker exit fee."""
+    """Estimate net P&L after round-trip fees, slippage and expected funding."""
     entry = _finite_positive(entry_price, "entry_price")
     current = _finite_positive(current_price, "current_price")
     qty = _finite_positive(quantity, "quantity")
@@ -146,7 +146,7 @@ def update_exit_decision(state: MomentumExitState, *, price: float,
     # Arm profit trailing only after the favourable excursion has covered the
     # estimated round-trip fee burden plus a small buffer. This prevents a
     # nominal gross gain that is still net-negative from being called protected.
-    fee_break_even_pct = (fee_pnl["estimated_round_trip_fees_usdt"] /
+    fee_break_even_pct = (fee_pnl["estimated_total_round_trip_costs_usdt"] /
                           max(fee_pnl["entry_notional_usdt"], 1e-12)) * 100
     arm_threshold_pct = max(0.08, fee_break_even_pct + 0.02)
     if net_profitable and favorable_move_pct >= arm_threshold_pct:
