@@ -779,7 +779,7 @@ async def test_demo_symbol_check_requires_trading_usdt_perpetual():
 
 
 @pytest.mark.asyncio
-async def test_five_equation_validates_upstream_flow_side_and_reuses_shared_entry_path():
+async def test_five_equation_generates_own_direction_and_reuses_shared_entry_path():
     from types import SimpleNamespace
     from app.execution.five_equation_engine import StrategyDecision
 
@@ -802,9 +802,9 @@ async def test_five_equation_validates_upstream_flow_side_and_reuses_shared_entr
 
     class Features:
         def build(self, snapshot, proposed_side=None):
-            assert proposed_side == "BUY"
+            assert proposed_side is None
             return {"symbol": "BTCUSDT", "observed_at_ms": 10000, "now_ms": 10000,
-                    "mid_price": 100.0, "proposed_side": proposed_side}
+                    "mid_price": 100.0, "ofi": 1.25}
 
     class Validator:
         def evaluate(self, snapshot, proposed_side=None):
