@@ -1,0 +1,259 @@
+"""Five-equation directional survival decision engine.
+
+This module is deliberately decision-only: it never places, modifies, or cancels
+orders. A caller must pass an accepted StrategyDecision to the existing shared
+Demo execution/order lifecycle, which remains responsible for risk, exchange
+filters, TP/SL submission and verification, recovery, and reconciliation.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from math import exp, isfinite
+from typing import Any, Literal
+
+Side = Literal["BUY", "SELL"]
+
+
+def _number(value: Any, default: float = 0.0) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return result if isfinite(result) else default
+
+
+def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
+    return max(low, min(high, value))
+
+
+@dataclass(frozen=True)
+class StrategyDecision:
+    strategy_id: str
+    symbol: str
+    action: str
+    side: str | None
+    reference_price: float | None
+    take_profit_price: float | None
+    stop_loss_price: float | None
+    confidence: float
+    expected_direction_duration_ms: int | None
+    estimated_reversal_eta_ms: int | None
+    reversal_probability: float
+    model_evidence: dict[str, Any]
+    reason: str
+    observed_at_ms: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class FiveEquationEngine:
+    """Evaluate OFI, queue depletion, Markov survival, reversal hazard and Hawkes pressure."""
+
+    strategy_id = "FIVE_EQUATION"
+
+    def __init__(
+        self,
+        *,
+        min_confidence: float = 0.68,
+        min_survival_probability: float = 0.62,
+        max_reversal_probability: float = 0.30,
+        min_expected_move_bps: float = 4.0,
+        max_snapshot_age_ms: int = 1500,
+        fee_rate_per_side: float = 0.0005,
+        slippage_bps_per_side: float = 2.0,
+        tp_cost_buffer_bps: float = 2.0,
+        stop_distance_bps: float = 12.0,
+    ) -> None:
+        self.min_confidence = _clamp(_number(min_confidence, 0.68), 0.5, 0.99)
+        self.min_survival_probability = _clamp(_number(min_survival_probability, 0.62), 0.5, 0.99)
+        self.max_reversal_probability = _clamp(_number(max_reversal_probability, 0.30), 0.01, 0.5)
+        self.min_expected_move_bps = max(0.1, _number(min_expected_move_bps, 4.0))
+        self.max_snapshot_age_ms = max(100, int(max_snapshot_age_ms))
+        self.fee_rate_per_side = max(0.0, _number(fee_rate_per_side, 0.0005))
+        self.slippage_bps_per_side = max(0.0, _number(slippage_bps_per_side, 2.0))
+        self.tp_cost_buffer_bps = max(0.0, _number(tp_cost_buffer_bps, 2.0))
+        self.stop_distance_bps = max(1.0, _number(stop_distance_bps, 12.0))
+
+    @staticmethod
+    def _ofi(data: dict[str, Any]) -> dict[str, float]:
+        samples = data.get("ofi_samples")
+        if isinstance(samples, list) and samples:
+            ofi = sum(_number(x) for x in samples[-100:])
+        else:
+            ofi = _number(data.get("ofi"))
+        scale = max(abs(_number(data.get("ofi_scale"), 1.0)), 1e-9)
+        normalized = max(-1.0, min(1.0, ofi / scale))
+        return {"raw_ofi": ofi, "normalized": normalized, "score": abs(normalized)}
+
+    @staticmethod
+    def _queue(data: dict[str, Any]) -> dict[str, float | None]:
+        q = _number(data.get("queue_ahead"))
+        mu = _number(data.get("queue_consumption_rate"))
+        lam = _number(data.get("queue_replenishment_rate"))
+        if q <= 0 or mu <= lam or mu <= 0:
+            return {"depletion_time_ms": None, "score": 0.0, "net_depletion_rate": mu - lam}
+        seconds = q / (mu - lam)
+        return {"depletion_time_ms": seconds * 1000.0,
+                "score": _clamp(1.0 / max(seconds, 0.05)), "net_depletion_rate": mu - lam}
+
+    @staticmethod
+    def _markov(data: dict[str, Any]) -> dict[str, float]:
+        # Counts are observed transitions for the current directional regime:
+        # stay in direction vs transition to the opposite direction.
+        stay = max(0.0, _number(data.get("markov_stay_count")))
+        flip = max(0.0, _number(data.get("markov_flip_count")))
+        prior = max(0.0, _number(data.get("markov_prior"), 1.0))
+        survival = (stay + prior) / (stay + flip + 2.0 * prior) if stay + flip + 2 * prior else 0.5
+        return {"survival_probability": _clamp(survival), "transition_observations": stay + flip}
+
+    @staticmethod
+    def _hazard(data: dict[str, Any]) -> dict[str, float | None]:
+        # Exponential hazard estimate: reversals / total observed directional
+        # exposure. durations are in milliseconds and must be completed episodes.
+        durations = data.get("directional_episode_durations_ms")
+        durations = durations if isinstance(durations, list) else []
+        valid = [max(1.0, _number(x)) for x in durations if _number(x) > 0]
+        reversal_count = max(0.0, _number(data.get("reversal_count"), float(len(valid))))
+        exposure_ms = max(0.0, _number(data.get("directional_exposure_ms"), sum(valid)))
+        if exposure_ms <= 0 or reversal_count <= 0:
+            return {"hazard_per_ms": None, "reversal_probability": 0.5, "reversal_eta_ms": None}
+        hazard = reversal_count / exposure_ms
+        age = max(0.0, _number(data.get("current_direction_age_ms")))
+        horizon = max(1.0, _number(data.get("forecast_horizon_ms"), 1000.0))
+        probability = 1.0 - exp(-hazard * horizon)
+        eta = max(0.0, (1.0 / hazard) - age)
+        return {"hazard_per_ms": hazard, "reversal_probability": _clamp(probability),
+                "reversal_eta_ms": eta}
+
+    @staticmethod
+    def _hawkes(data: dict[str, Any]) -> dict[str, float]:
+        # Exponential Hawkes intensity: lambda(t)=mu+sum(alpha*exp(-beta*age)).
+        baseline = max(0.0, _number(data.get("hawkes_baseline")))
+        alpha = max(0.0, _number(data.get("hawkes_alpha")))
+        beta = max(1e-9, _number(data.get("hawkes_beta"), 1.0))
+        now = _number(data.get("observed_at_ms"))
+        events = data.get("signed_events")
+        events = events if isinstance(events, list) else []
+        buy_intensity = baseline
+        sell_intensity = baseline
+        for event in events[-200:]:
+            if not isinstance(event, dict):
+                continue
+            age_seconds = max(0.0, (now - _number(event.get("timestamp_ms"), now)) / 1000.0)
+            contribution = alpha * exp(-beta * age_seconds)
+            if str(event.get("side", "")).upper() in {"BUY", "B"}:
+                buy_intensity += contribution
+            elif str(event.get("side", "")).upper() in {"SELL", "S"}:
+                sell_intensity += contribution
+        total = buy_intensity + sell_intensity
+        directional = (buy_intensity - sell_intensity) / total if total > 0 else 0.0
+        return {"buy_intensity": buy_intensity, "sell_intensity": sell_intensity,
+                "normalized_direction": directional, "score": abs(directional)}
+
+    def evaluate(self, snapshot: dict[str, Any]) -> StrategyDecision:
+        if not isinstance(snapshot, dict):
+            raise ValueError("Market snapshot must be a mapping")
+        symbol = str(snapshot.get("symbol") or "").strip().upper()
+        if not symbol or not symbol.endswith("USDT"):
+            raise ValueError("A valid USDT perpetual symbol is required")
+        now = int(_number(snapshot.get("observed_at_ms")))
+        current = int(_number(snapshot.get("now_ms"), now))
+        price = _number(snapshot.get("mid_price"))
+        if now <= 0 or current < now or current - now > self.max_snapshot_age_ms:
+            return self._wait(symbol, now, "MARKET_DATA_STALE_OR_INVALID")
+        if price <= 0:
+            return self._wait(symbol, now, "REFERENCE_PRICE_UNAVAILABLE")
+
+        ofi = self._ofi(snapshot)
+        queue = self._queue(snapshot)
+        markov = self._markov(snapshot)
+        hazard = self._hazard(snapshot)
+        hawkes = self._hawkes(snapshot)
+
+        # Direction is the signed consensus of OFI and Hawkes flow. Queue
+        # depletion is a confirmation, not a standalone directional predictor.
+        signed_ofi = ofi["normalized"]
+        signed_hawkes = hawkes["normalized_direction"]
+        directional_score = 0.55 * signed_ofi + 0.45 * signed_hawkes
+        side = "BUY" if directional_score > 0 else "SELL" if directional_score < 0 else None
+        if side is None:
+            return self._wait(symbol, now, "NO_DIRECTIONAL_CONSENSUS", {
+                "ofi": ofi, "queue": queue, "markov": markov, "hazard": hazard, "hawkes": hawkes,
+            })
+
+        queue_confirmed = queue["depletion_time_ms"] is not None and queue["score"] >= 0.15
+        markov_survival = markov["survival_probability"]
+        reversal_probability = hazard["reversal_probability"]
+        hawkes_aligned = signed_hawkes > 0 if side == "BUY" else signed_hawkes < 0
+        ofi_aligned = signed_ofi > 0 if side == "BUY" else signed_ofi < 0
+        model_votes = [ofi_aligned, queue_confirmed, markov_survival >= self.min_survival_probability,
+                       reversal_probability <= self.max_reversal_probability, hawkes_aligned]
+        confidence = (sum(1.0 for vote in model_votes if vote) / 5.0) * (
+            0.5 + 0.5 * abs(directional_score)
+        )
+        expected_move_bps = max(0.0, _number(snapshot.get("expected_move_bps")))
+        evidence = {"ofi_price_impact": ofi, "queue_depletion": queue,
+                    "markov_survival": markov, "reversal_hazard": hazard,
+                    "hawkes_event_intensity": hawkes, "model_votes": model_votes,
+                    "directional_score": directional_score, "expected_move_bps": expected_move_bps}
+
+        if not all(model_votes):
+            return self._wait(symbol, now, "FIVE_EQUATION_CONFIRMATION_INCOMPLETE", evidence)
+        if confidence < self.min_confidence or expected_move_bps < self.min_expected_move_bps:
+            return self._wait(symbol, now, "EDGE_OR_CONFIDENCE_BELOW_THRESHOLD", evidence)
+
+        survival_ms = max(0.0, _number(queue["depletion_time_ms"], 0.0))
+        if hazard["reversal_eta_ms"] is not None:
+            survival_ms = min(survival_ms, hazard["reversal_eta_ms"]) if survival_ms else hazard["reversal_eta_ms"]
+        expected_duration = int(max(100.0, min(survival_ms, _number(snapshot.get("max_hold_ms"), 120000))))
+        fee_bps = self.fee_rate_per_side * 2.0 * 10000.0
+        tp_bps = max(expected_move_bps, fee_bps + self.slippage_bps_per_side * 2 + self.tp_cost_buffer_bps)
+        sl_bps = self.stop_distance_bps
+        tp = price * (1 + tp_bps / 10000 if side == "BUY" else 1 - tp_bps / 10000)
+        sl = price * (1 - sl_bps / 10000 if side == "BUY" else 1 + sl_bps / 10000)
+        return StrategyDecision(
+            strategy_id=self.strategy_id, symbol=symbol, action="ENTER", side=side,
+            reference_price=price, take_profit_price=tp, stop_loss_price=sl,
+            confidence=round(confidence, 4), expected_direction_duration_ms=expected_duration,
+            estimated_reversal_eta_ms=int(hazard["reversal_eta_ms"]) if hazard["reversal_eta_ms"] is not None else None,
+            reversal_probability=round(reversal_probability, 4), model_evidence=evidence,
+            reason="ALL_FIVE_EQUATIONS_CONFIRMED", observed_at_ms=now,
+        )
+
+    def _wait(self, symbol: str, observed_at_ms: int, reason: str,
+              evidence: dict[str, Any] | None = None) -> StrategyDecision:
+        return StrategyDecision(
+            strategy_id=self.strategy_id, symbol=symbol, action="WAIT", side=None,
+            reference_price=None, take_profit_price=None, stop_loss_price=None,
+            confidence=0.0, expected_direction_duration_ms=None,
+            estimated_reversal_eta_ms=None, reversal_probability=1.0,
+            model_evidence=evidence or {}, reason=reason, observed_at_ms=observed_at_ms,
+        )
+
+
+class StrategySelector:
+    """Select the strategy for new opportunities; does not alter open positions."""
+
+    ALLOWED = {"INDEPENDENT_FLOW", "FIVE_EQUATION"}
+
+    def __init__(self, selected: str = "INDEPENDENT_FLOW") -> None:
+        self._selected = self._validate(selected)
+
+    @classmethod
+    def _validate(cls, value: str) -> str:
+        normalized = str(value or "").strip().upper()
+        if normalized not in cls.ALLOWED:
+            raise ValueError(f"Unsupported strategy: {normalized}")
+        return normalized
+
+    @property
+    def selected(self) -> str:
+        return self._selected
+
+    def select(self, strategy_id: str) -> str:
+        self._selected = self._validate(strategy_id)
+        return self._selected
+
+    def accepts(self, decision: StrategyDecision) -> bool:
+        return decision.strategy_id == self._selected and decision.action == "ENTER"
