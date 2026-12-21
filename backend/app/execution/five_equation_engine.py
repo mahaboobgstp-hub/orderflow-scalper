@@ -359,12 +359,12 @@ class FiveEquationFeatureBuilder:
         self._previous[symbol] = {
             "timestamp_ms": float(now), "direction": float(direction),
             "direction_started_ms": float(direction_started_ms),
-            "queue_ahead": float(queue_ahead),
+            "queue_ahead": float(queue_ahead), "ofi": float(raw_ofi), "mid_price": float(price),
         }
         return {
             "symbol": symbol, "observed_at_ms": now, "now_ms": now,
-            "mid_price": _number(snapshot.get("mid_price")),
-            "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),
+            "mid_price": price,
+            "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),\n            "ofi_beta_price_per_unit": beta,
             "queue_ahead": queue_ahead,
             "queue_consumption_rate": consumption_rate,
             "queue_replenishment_rate": replenishment,
@@ -377,5 +377,5 @@ class FiveEquationFeatureBuilder:
             "forecast_horizon_ms": 1000.0,
             "hawkes_baseline": 0.01, "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
             "signed_events": list(events),
-            "expected_move_bps": max(0.0, _number(snapshot.get("expected_move_bps"))),
+            "expected_move_bps": max(0.0, expected_move_bps),
         }
