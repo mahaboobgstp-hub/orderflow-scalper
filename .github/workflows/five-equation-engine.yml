@@ -12,6 +12,7 @@ on:
       - "backend/app/database/in_memory_strategy_store.py"
       - "backend/tests/test_five_equation_*.py"
       - "backend/tests/test_in_memory_strategy_store.py"
+      - "backend/tests/test_independent_flow_engine.py"
       - ".github/workflows/five-equation-engine.yml"
   push:
     branches:
