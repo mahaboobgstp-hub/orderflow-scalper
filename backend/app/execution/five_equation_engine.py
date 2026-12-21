@@ -152,7 +152,11 @@ class FiveEquationEngine:
                 "normalized_direction": directional, "score": abs(directional)}
 
     def evaluate(self, snapshot: dict[str, Any], proposed_side: str | None = None) -> StrategyDecision:
-        """Validate an upstream Flow BUY/SELL signal; never originate direction."""
+        """Originate direction from Five-Equation OFI; other models confirm it.
+
+        proposed_side is accepted for backward compatibility but deliberately
+        ignored so an upstream Flow signal cannot steer this engine.
+        """
         if not isinstance(snapshot, dict):
             raise ValueError("Market snapshot must be a mapping")
         symbol = str(snapshot.get("symbol") or "").strip().upper()
@@ -165,11 +169,10 @@ class FiveEquationEngine:
             return self._wait(symbol, now, "MARKET_DATA_STALE_OR_INVALID")
         if price <= 0:
             return self._wait(symbol, now, "REFERENCE_PRICE_UNAVAILABLE")
-        side = str(proposed_side or snapshot.get("proposed_side") or "").strip().upper()
-        if side not in {"BUY", "SELL"}:
-            return self._wait(symbol, now, "UPSTREAM_FLOW_DIRECTION_UNAVAILABLE")
-
         ofi = self._ofi(snapshot)
+        if ofi["normalized"] == 0:
+            return self._wait(symbol, now, "FIVE_EQUATION_OFI_HAS_NO_DIRECTION")
+        side = "BUY" if ofi["normalized"] > 0 else "SELL"
         queue = self._queue(snapshot)
         markov = self._markov(snapshot)
         hazard = self._hazard(snapshot)
