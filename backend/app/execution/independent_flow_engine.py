@@ -934,37 +934,46 @@ class IndependentFlowExecutionEngine:
                 # The synchronized entry snapshot remains a bounded fallback;
                 # never reuse the indicative entry price after a confirmed fill.
                 fresh_spread_bps = float(data.get("spread_bps") or 0)
-            rebased = calculate_momentum_bracket(
-                side=side, entry_price=entry_price, quantity=executed_quantity,
-                aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
-                aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
-                top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
-                spread_bps=fresh_spread_bps, price_tick=float(tick),
-                taker_fee_rate=float(cost_inputs["taker_fee_rate"]),
-                slippage_bps_per_side=slippage_bps_per_side,
-                funding_rate=float(cost_inputs["funding_rate"]),
-                funding_events=funding_events,
-            )
-            stop_trigger = float(rebased["stop_loss"])
-            target_trigger = float(rebased["take_profit"])
             if isinstance(five_decision, dict):
+                # Rebase Five-Equation's own TP and SL distances to the actual
+                # exchange fill. Do not call or inherit the Flow bracket here.
                 projected_reference = float(five_decision.get("reference_price") or 0)
-                projected_price = float(five_decision.get("take_profit_price") or 0)
-                if projected_reference > 0 and projected_price > 0:
-                    projected_distance_bps = abs(projected_price - projected_reference) / projected_reference * 10000.0
-                    if side == "BUY":
-                        projected_raw = Decimal(str(entry_price)) * (Decimal("1") + Decimal(str(projected_distance_bps)) / Decimal("10000"))
-                        projected_ticks = (projected_raw / tick).to_integral_value(rounding=ROUND_UP)
-                        target_trigger = max(target_trigger, float(projected_ticks * tick))
-                    else:
-                        projected_raw = Decimal(str(entry_price)) * (Decimal("1") - Decimal(str(projected_distance_bps)) / Decimal("10000"))
-                        projected_ticks = (projected_raw / tick).to_integral_value(rounding=ROUND_DOWN)
-                        if projected_raw > 0:
-                            target_trigger = min(target_trigger, float(projected_ticks * tick))
+                projected_target = float(five_decision.get("take_profit_price") or 0)
+                projected_stop = float(five_decision.get("stop_loss_price") or 0)
+                if projected_reference <= 0 or projected_target <= 0 or projected_stop <= 0:
+                    raise BinanceDemoError("Five-Equation post-fill TP/SL plan is incomplete.")
+                tp_bps = abs(projected_target - projected_reference) / projected_reference * 10000.0
+                sl_bps = abs(projected_reference - projected_stop) / projected_reference * 10000.0
+                if tp_bps <= 0 or sl_bps <= 0 or not math.isfinite(tp_bps + sl_bps):
+                    raise BinanceDemoError("Five-Equation post-fill TP/SL distances are invalid.")
+                tp_raw = Decimal(str(entry_price)) * (Decimal("1") + Decimal(str(tp_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") - Decimal(str(tp_bps)) / Decimal("10000"))
+                sl_raw = Decimal(str(entry_price)) * (Decimal("1") - Decimal(str(sl_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") + Decimal(str(sl_bps)) / Decimal("10000"))
+                target_trigger = float((tp_raw / tick).to_integral_value(rounding=ROUND_UP if side == "BUY" else ROUND_DOWN) * tick)
+                stop_trigger = float((sl_raw / tick).to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP) * tick)
                 five_decision["take_profit_price"] = target_trigger
                 five_decision["stop_loss_price"] = stop_trigger
                 five_decision["post_fill_entry_price"] = entry_price
+                five_decision["execution_tp_source"] = "FIVE_EQUATION_MODEL"
+                five_decision["execution_sl_source"] = "FIVE_EQUATION_MODEL"
                 data["_five_equation_decision"] = five_decision
+                sl_distance_pct = abs(stop_trigger - entry_price) / entry_price * 100.0
+                estimated_cost_floor_pct = None
+            else:
+                rebased = calculate_momentum_bracket(
+                    side=side, entry_price=entry_price, quantity=executed_quantity,
+                    aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
+                    aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
+                    top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
+                    spread_bps=fresh_spread_bps, price_tick=float(tick),
+                    taker_fee_rate=float(cost_inputs["taker_fee_rate"]),
+                    slippage_bps_per_side=slippage_bps_per_side,
+                    funding_rate=float(cost_inputs["funding_rate"]),
+                    funding_events=funding_events,
+                )
+                stop_trigger = float(rebased["stop_loss"])
+                target_trigger = float(rebased["take_profit"])
+                sl_distance_pct = rebased["sl_distance_pct"]
+                estimated_cost_floor_pct = rebased["estimated_total_cost_floor_pct"]
             client.validate_protective_order_params(
                 symbol=symbol, side=close_side, position_side=position_side,
                 order_type="STOP_MARKET", entry_price=entry_price,
@@ -984,7 +993,7 @@ class IndependentFlowExecutionEngine:
             )
             self.symbol_state[symbol].update({
                 "calculated_tp_distance_pct": round(abs(target_trigger - entry_price) / entry_price * 100.0, 6),
-                "calculated_sl_distance_pct": rebased["sl_distance_pct"],
+                "calculated_sl_distance_pct": sl_distance_pct,
                 "strategy_decision": five_decision,
                 "price_awareness_rebased_after_fill": True,
                 "price_awareness_entry_fill_price": entry_price,
@@ -992,7 +1001,7 @@ class IndependentFlowExecutionEngine:
                 "price_awareness_slippage_bps_per_side": slippage_bps_per_side,
                 "price_awareness_funding_rate": cost_inputs["funding_rate"],
                 "price_awareness_funding_events": funding_events,
-                "price_awareness_estimated_cost_floor_pct": rebased["estimated_total_cost_floor_pct"],
+                "price_awareness_estimated_cost_floor_pct": estimated_cost_floor_pct,
             })
         except Exception as rebase_error:
             # A filled position must retain the staged emergency stop; do not
