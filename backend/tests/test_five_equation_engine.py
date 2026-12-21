@@ -36,7 +36,7 @@ def snapshot(**overrides):
 
 
 def test_five_equation_engine_emits_standardized_demo_decision_when_all_models_confirm():
-    decision = FiveEquationEngine().evaluate(snapshot())
+    decision = FiveEquationEngine().evaluate(snapshot(), proposed_side="BUY")
     assert decision.action == "ENTER"
     assert decision.strategy_id == "FIVE_EQUATION"
     assert decision.side == "BUY"
@@ -49,7 +49,7 @@ def test_five_equation_engine_emits_standardized_demo_decision_when_all_models_c
 
 def test_engine_waits_when_snapshot_is_stale():
     decision = FiveEquationEngine(max_snapshot_age_ms=500).evaluate(
-        snapshot(now_ms=12_000)
+        snapshot(now_ms=12_000), proposed_side="BUY"
     )
     assert decision.action == "WAIT"
     assert decision.reason == "MARKET_DATA_STALE_OR_INVALID"
@@ -58,7 +58,7 @@ def test_engine_waits_when_snapshot_is_stale():
 def test_engine_waits_when_queue_is_not_depleting():
     decision = FiveEquationEngine().evaluate(snapshot(
         queue_consumption_rate=10, queue_replenishment_rate=20
-    ))
+    ), proposed_side="BUY")
     assert decision.action == "WAIT"
     assert decision.reason == "FIVE_EQUATION_CONFIRMATION_INCOMPLETE"
     assert decision.model_evidence["model_votes"][1] is False
@@ -68,7 +68,7 @@ def test_engine_waits_when_markov_or_hazard_conflicts():
     decision = FiveEquationEngine().evaluate(snapshot(
         markov_stay_count=5, markov_flip_count=90,
         reversal_count=50, directional_exposure_ms=1000,
-    ))
+    ), proposed_side="BUY")
     assert decision.action == "WAIT"
     assert decision.reason == "FIVE_EQUATION_CONFIRMATION_INCOMPLETE"
 
@@ -77,7 +77,7 @@ def test_engine_does_not_invent_direction_without_ofi_or_hawkes_consensus():
     decision = FiveEquationEngine().evaluate(snapshot(
         ofi=0,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
-    ))
+    ), proposed_side="BUY")
     assert decision.action == "WAIT"
 
 
@@ -100,8 +100,21 @@ def test_sell_decision_places_tp_below_and_sl_above_reference():
         ofi=-80,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     )
-    decision = FiveEquationEngine().evaluate(data)
+    decision = FiveEquationEngine().evaluate(data, proposed_side="SELL")
     assert decision.action == "ENTER"
     assert decision.side == "SELL"
     assert decision.take_profit_price < decision.reference_price
     assert decision.stop_loss_price > decision.reference_price
+
+
+def test_engine_never_originates_or_reverses_flow_direction():
+    engine = FiveEquationEngine()
+    assert engine.evaluate(snapshot()).reason == "UPSTREAM_FLOW_DIRECTION_UNAVAILABLE"
+    # A BUY signal facing SELL-dominant OFI/Hawkes is rejected, never changed to SELL.
+    rejected = engine.evaluate(snapshot(
+        ofi=-80,
+        signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
+    ), proposed_side="BUY")
+    assert rejected.action == "WAIT"
+    assert rejected.side is None
+    assert rejected.reason == "FIVE_EQUATION_CONFIRMATION_INCOMPLETE"
