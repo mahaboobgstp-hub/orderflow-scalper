@@ -257,3 +257,109 @@ class StrategySelector:
 
     def accepts(self, decision: StrategyDecision) -> bool:
         return decision.strategy_id == self._selected and decision.action == "ENTER"
+
+
+
+class FiveEquationFeatureBuilder:
+    """Build causal, rolling equation inputs from synchronized Flow snapshots.
+
+    All rates are estimated from timestamped adjacent snapshots. A missing
+    observation is not replaced with a fabricated zero-rate confirmation.
+    """
+
+    def __init__(self, *, max_history: int = 240) -> None:
+        from collections import deque
+        self.max_history = max(20, int(max_history))
+        self._previous: dict[str, dict[str, float]] = {}
+        self._directions: dict[str, list[tuple[int, int]]] = {}
+        self._episodes: dict[str, list[int]] = {}
+        self._signed_events: dict[str, list[dict[str, Any]]] = {}
+
+    def build(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        from collections import deque
+        symbol = str(snapshot.get("symbol") or "").upper()
+        now = int(_number(snapshot.get("captured_at_ms")))
+        if not symbol or now <= 0:
+            raise ValueError("Snapshot requires symbol and captured_at_ms")
+        depth = snapshot.get("depth", {}).get("10", {})
+        flow = snapshot.get("trade_flow_15s", {})
+        bid_qty = _number(depth.get("bid_quantity"))
+        ask_qty = _number(depth.get("ask_quantity"))
+        buy_qty = _number(flow.get("aggressive_buy_qty"))
+        sell_qty = _number(flow.get("aggressive_sell_qty"))
+        imbalance = _number(depth.get("imbalance_pct")) / 100.0
+        delta = buy_qty - sell_qty
+        total_flow = buy_qty + sell_qty
+        raw_ofi = delta + imbalance * max(total_flow, 1e-9)
+
+        prior = self._previous.get(symbol)
+        dt_seconds = max(0.001, (now - prior["timestamp_ms"]) / 1000.0) if prior else 0.0
+        if prior and now <= prior["timestamp_ms"]:
+            raise ValueError("Snapshots must be strictly increasing in time")
+        if prior:
+            direction = 1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0
+            old_direction = int(prior["direction"])
+            transitions = self._directions.setdefault(symbol, [])
+            transitions.append((old_direction, direction))
+            transitions[:] = transitions[-self.max_history:]
+        else:
+            direction = 1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0
+
+        transitions = self._directions.get(symbol, [])
+        stay = sum(1 for old, new in transitions if old == new and old != 0)
+        flip = sum(1 for old, new in transitions if old != 0 and new == -old)
+        episodes = self._episodes.setdefault(symbol, [])
+        if prior and prior["direction"] and direction and prior["direction"] != direction:
+            episodes.append(max(1, now - int(prior["direction_started_ms"])))
+            episodes[:] = episodes[-self.max_history:]
+            direction_started_ms = now
+        else:
+            direction_started_ms = int(prior["direction_started_ms"]) if prior and prior["direction"] == direction else now
+
+        # Approximate queue consumption with executed aggressive volume; visible
+        # depth replenishment is only inferred from adjacent snapshots and never
+        # described as executed volume.
+        queue_ahead = bid_qty if direction >= 0 else ask_qty
+        consumed = buy_qty if direction >= 0 else sell_qty
+        consumption_rate = consumed / 15.0
+        replenishment = 0.0
+        if prior and dt_seconds > 0:
+            previous_queue = prior["queue_ahead"]
+            replenishment = max(0.0, queue_ahead - previous_queue) / dt_seconds
+        # If no meaningful tape consumption exists, queue equation is explicitly
+        # unable to confirm rather than manufacturing a positive depletion rate.
+        trades = snapshot.get("recent_trades")
+        events = self._signed_events.setdefault(symbol, [])
+        if isinstance(trades, list):
+            for trade in trades:
+                if not isinstance(trade, dict):
+                    continue
+                side = str(trade.get("aggressor") or "").upper()
+                timestamp = int(_number(trade.get("timestamp_ms")))
+                if side in {"BUY", "SELL"} and timestamp > 0:
+                    events.append({"side": side, "timestamp_ms": timestamp})
+        events[:] = [event for event in events if now - event["timestamp_ms"] <= 30000][-200:]
+
+        self._previous[symbol] = {
+            "timestamp_ms": float(now), "direction": float(direction),
+            "direction_started_ms": float(direction_started_ms),
+            "queue_ahead": float(queue_ahead),
+        }
+        return {
+            "symbol": symbol, "observed_at_ms": now, "now_ms": now,
+            "mid_price": _number(snapshot.get("mid_price")),
+            "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),
+            "queue_ahead": queue_ahead,
+            "queue_consumption_rate": consumption_rate,
+            "queue_replenishment_rate": replenishment,
+            "markov_stay_count": stay, "markov_flip_count": flip,
+            "markov_prior": 1.0,
+            "directional_episode_durations_ms": list(episodes),
+            "reversal_count": len(episodes),
+            "directional_exposure_ms": sum(episodes),
+            "current_direction_age_ms": max(0, now - direction_started_ms),
+            "forecast_horizon_ms": 1000.0,
+            "hawkes_baseline": 0.01, "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
+            "signed_events": list(events),
+            "expected_move_bps": max(0.0, _number(snapshot.get("expected_move_bps"))),
+        }
