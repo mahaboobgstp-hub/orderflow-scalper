@@ -151,7 +151,8 @@ class FiveEquationEngine:
         return {"buy_intensity": buy_intensity, "sell_intensity": sell_intensity,
                 "normalized_direction": directional, "score": abs(directional)}
 
-    def evaluate(self, snapshot: dict[str, Any]) -> StrategyDecision:
+    def evaluate(self, snapshot: dict[str, Any], proposed_side: str | None = None) -> StrategyDecision:
+        """Validate an upstream Flow BUY/SELL signal; never originate direction."""
         if not isinstance(snapshot, dict):
             raise ValueError("Market snapshot must be a mapping")
         symbol = str(snapshot.get("symbol") or "").strip().upper()
@@ -164,6 +165,9 @@ class FiveEquationEngine:
             return self._wait(symbol, now, "MARKET_DATA_STALE_OR_INVALID")
         if price <= 0:
             return self._wait(symbol, now, "REFERENCE_PRICE_UNAVAILABLE")
+        side = str(proposed_side or snapshot.get("proposed_side") or "").strip().upper()
+        if side not in {"BUY", "SELL"}:
+            return self._wait(symbol, now, "UPSTREAM_FLOW_DIRECTION_UNAVAILABLE")
 
         ofi = self._ofi(snapshot)
         queue = self._queue(snapshot)
@@ -171,22 +175,16 @@ class FiveEquationEngine:
         hazard = self._hazard(snapshot)
         hawkes = self._hawkes(snapshot)
 
-        # Direction is the signed consensus of OFI and Hawkes flow. Queue
-        # depletion is a confirmation, not a standalone directional predictor.
         signed_ofi = ofi["normalized"]
         signed_hawkes = hawkes["normalized_direction"]
         directional_score = 0.55 * signed_ofi + 0.45 * signed_hawkes
-        side = "BUY" if directional_score > 0 else "SELL" if directional_score < 0 else None
-        if side is None:
-            return self._wait(symbol, now, "NO_DIRECTIONAL_CONSENSUS", {
-                "ofi": ofi, "queue": queue, "markov": markov, "hazard": hazard, "hawkes": hawkes,
-            })
 
         queue_confirmed = queue["depletion_time_ms"] is not None and queue["score"] >= 0.005
         markov_survival = markov["survival_probability"]
         reversal_probability = hazard["reversal_probability"]
         hawkes_aligned = signed_hawkes > 0 if side == "BUY" else signed_hawkes < 0
         ofi_aligned = signed_ofi > 0 if side == "BUY" else signed_ofi < 0
+        directional_score = directional_score if side == "BUY" else -directional_score
         model_votes = [ofi_aligned, queue_confirmed, markov_survival >= self.min_survival_probability,
                        reversal_probability <= self.max_reversal_probability, hawkes_aligned]
         confidence = (sum(1.0 for vote in model_votes if vote) / 5.0) * (
