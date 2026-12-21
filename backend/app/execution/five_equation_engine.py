@@ -347,13 +347,16 @@ class FiveEquationFeatureBuilder:
         trades = snapshot.get("recent_trades")
         events = self._signed_events.setdefault(symbol, [])
         if isinstance(trades, list):
+            known = {(event["side"], event["timestamp_ms"]) for event in events}
             for trade in trades:
                 if not isinstance(trade, dict):
                     continue
                 side = str(trade.get("aggressor") or "").upper()
                 timestamp = int(_number(trade.get("timestamp_ms")))
-                if side in {"BUY", "SELL"} and timestamp > 0:
+                key = (side, timestamp)
+                if side in {"BUY", "SELL"} and timestamp > 0 and key not in known:
                     events.append({"side": side, "timestamp_ms": timestamp})
+                    known.add(key)
         events[:] = [event for event in events if now - event["timestamp_ms"] <= 30000][-200:]
 
         self._previous[symbol] = {
