@@ -1103,6 +1103,9 @@ class IndependentFlowStartRequest(BaseModel):
     margin_usdt: float = Field(gt=0, le=1000000)
     leverage: int = Field(ge=1, le=20)
 
+class IndependentFlowStrategyRequest(BaseModel):
+    strategy_id: str = Field(pattern="^(INDEPENDENT_FLOW|FIVE_EQUATION)$")
+
 
 @app.get("/api/independent-flow/report")
 async def independent_flow_report(
@@ -1249,6 +1252,25 @@ async def independent_flow_watchlist(request: IndependentFlowWatchlistRequest, x
         raise HTTPException(status_code=422, detail=str(exc))
     except BinanceDemoError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/independent-flow/strategy")
+async def independent_flow_get_strategy(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    engine = app.state.independent_flow_engine
+    return {"selected_strategy_id": engine.selected_strategy_id,
+            "strategy_options": ["INDEPENDENT_FLOW", "FIVE_EQUATION"],
+            "switch_scope": "NEW_ENTRIES_ONLY"}
+
+
+@app.post("/api/independent-flow/strategy")
+async def independent_flow_select_strategy(request: IndependentFlowStrategyRequest,
+                                           x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.independent_flow_engine.select_strategy(request.strategy_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.post("/api/independent-flow/start")
