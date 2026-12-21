@@ -8,14 +8,14 @@ def test_feature_builder_estimates_ofi_price_impact_from_sequential_snapshots():
         result = builder.build({
             "symbol": "BTCUSDT",
             "captured_at_ms": 1000 + index * 1000,
-            "mid_price": 100.0 + index * 0.01,
+            "mid_price": 100.0 + (index ** 2) * 0.001,
             "depth": {"10": {
                 "bid_quantity": 100 + index,
                 "ask_quantity": 80,
                 "imbalance_pct": 10,
             }},
             "trade_flow_15s": {
-                "aggressive_buy_qty": 30 + index,
+                "aggressive_buy_qty": 30 + (index ** 2),
                 "aggressive_sell_qty": 5,
             },
             "recent_trades": [
