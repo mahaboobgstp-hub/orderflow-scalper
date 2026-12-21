@@ -928,6 +928,24 @@ class IndependentFlowExecutionEngine:
             )
             stop_trigger = float(rebased["stop_loss"])
             target_trigger = float(rebased["take_profit"])
+            if isinstance(five_decision, dict):
+                projected_reference = float(five_decision.get("reference_price") or 0)
+                projected_price = float(five_decision.get("take_profit_price") or 0)
+                if projected_reference > 0 and projected_price > 0:
+                    projected_distance_bps = abs(projected_price - projected_reference) / projected_reference * 10000.0
+                    if side == "BUY":
+                        projected_raw = Decimal(str(entry_price)) * (Decimal("1") + Decimal(str(projected_distance_bps)) / Decimal("10000"))
+                        projected_ticks = (projected_raw / tick).to_integral_value(rounding=ROUND_UP)
+                        target_trigger = max(target_trigger, float(projected_ticks * tick))
+                    else:
+                        projected_raw = Decimal(str(entry_price)) * (Decimal("1") - Decimal(str(projected_distance_bps)) / Decimal("10000"))
+                        projected_ticks = (projected_raw / tick).to_integral_value(rounding=ROUND_DOWN)
+                        if projected_raw > 0:
+                            target_trigger = min(target_trigger, float(projected_ticks * tick))
+                five_decision["take_profit_price"] = target_trigger
+                five_decision["stop_loss_price"] = stop_trigger
+                five_decision["post_fill_entry_price"] = entry_price
+                data["_five_equation_decision"] = five_decision
             client.validate_protective_order_params(
                 symbol=symbol, side=close_side, position_side=position_side,
                 order_type="STOP_MARKET", entry_price=entry_price,
@@ -946,8 +964,9 @@ class IndependentFlowExecutionEngine:
                 entry_price * executed_quantity * rebased["estimated_funding_cost_pct"] / 100.0
             )
             self.symbol_state[symbol].update({
-                "calculated_tp_distance_pct": rebased["tp_distance_pct"],
+                "calculated_tp_distance_pct": round(abs(target_trigger - entry_price) / entry_price * 100.0, 6),
                 "calculated_sl_distance_pct": rebased["sl_distance_pct"],
+                "strategy_decision": five_decision,
                 "price_awareness_rebased_after_fill": True,
                 "price_awareness_entry_fill_price": entry_price,
                 "price_awareness_taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
