@@ -2,6 +2,7 @@ name: Five-Equation Engine Safety Tests
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - "backend/app/execution/five_equation_engine.py"
