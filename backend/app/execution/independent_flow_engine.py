@@ -760,9 +760,13 @@ class IndependentFlowExecutionEngine:
             # it must remain on the profitable side and clear the existing
             # account-specific fee/slippage/funding floor from the base bracket.
             if side == "BUY" and projected_target > price:
-                target_trigger = max(target_trigger, projected_target)
+                projected_decimal = Decimal(str(projected_target))
+                projected_ticks = (projected_decimal / tick).to_integral_value(rounding=ROUND_UP)
+                target_trigger = max(target_trigger, float(projected_ticks * tick))
             elif side == "SELL" and 0 < projected_target < price:
-                target_trigger = min(target_trigger, projected_target)
+                projected_decimal = Decimal(str(projected_target))
+                projected_ticks = (projected_decimal / tick).to_integral_value(rounding=ROUND_DOWN)
+                target_trigger = min(target_trigger, float(projected_ticks * tick))
             # Stop loss remains the existing adaptive, bounded momentum bracket.
             # It is not replaced by an uncalibrated reversal-time guess.
         close_side = "SELL" if side == "BUY" else "BUY"
