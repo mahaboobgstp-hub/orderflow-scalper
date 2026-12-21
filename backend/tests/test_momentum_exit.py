@@ -114,7 +114,7 @@ def test_fee_aware_pnl_matches_verified_binance_round_trip_baseline():
     )
     assert result["entry_fee_estimate_usdt"] == pytest.approx(0.1)
     assert result["expected_exit_fee_usdt"] == pytest.approx(0.1)
-    assert result["estimated_net_unrealized_pnl_usdt"] == pytest.approx(-0.2)
+    assert result["estimated_net_unrealized_pnl_usdt"] == pytest.approx(-0.28)
 
 
 def test_gross_profit_below_round_trip_fees_is_not_marked_net_profitable():
@@ -151,3 +151,46 @@ def test_momentum_bracket_rejects_unaligned_or_weak_flow():
             aggressive_buy_usdt=500, aggressive_sell_usdt=500,
             top10_imbalance_pct=0, spread_bps=2, price_tick=0.01,
         )
+
+
+def test_fee_aware_pnl_includes_two_sided_slippage_and_funding():
+    result = calculate_fee_aware_pnl(
+        side="BUY", entry_price=100.0, current_price=100.0,
+        quantity=1.0, taker_fee_rate=0.0005,
+        slippage_bps_per_side=3.0, funding_cost_usdt=0.025,
+    )
+    assert result["estimated_round_trip_fees_usdt"] == pytest.approx(0.1)
+    assert result["estimated_round_trip_slippage_usdt"] == pytest.approx(0.06)
+    assert result["estimated_funding_cost_usdt"] == pytest.approx(0.025)
+    assert result["estimated_net_unrealized_pnl_usdt"] == pytest.approx(-0.185)
+
+
+def test_momentum_bracket_covers_round_trip_fee_spread_slippage_and_adverse_funding():
+    result = calculate_momentum_bracket(
+        side="BUY", entry_price=100.0, quantity=1.0,
+        aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        top10_imbalance_pct=12, spread_bps=4, price_tick=0.01,
+        taker_fee_rate=0.0005, slippage_bps_per_side=3.0,
+        funding_rate=0.0002, funding_events=1,
+    )
+    expected_floor = 0.10 + 0.04 + 0.06 + 0.02 + 0.02
+    assert result["estimated_total_cost_floor_pct"] == pytest.approx(expected_floor)
+    assert result["tp_distance_pct"] > expected_floor
+    assert result["estimated_funding_cost_pct"] == pytest.approx(0.02)
+
+
+def test_funding_cost_is_directional_and_only_charges_adverse_funding():
+    long = calculate_momentum_bracket(
+        side="BUY", entry_price=100, quantity=1,
+        aggressive_buy_usdt=900, aggressive_sell_usdt=100,
+        top10_imbalance_pct=12, spread_bps=2, price_tick=0.01,
+        funding_rate=-0.0002, funding_events=1,
+    )
+    short = calculate_momentum_bracket(
+        side="SELL", entry_price=100, quantity=1,
+        aggressive_buy_usdt=100, aggressive_sell_usdt=900,
+        top10_imbalance_pct=-12, spread_bps=2, price_tick=0.01,
+        funding_rate=-0.0002, funding_events=1,
+    )
+    assert long["estimated_funding_cost_pct"] == 0
+    assert short["estimated_funding_cost_pct"] == pytest.approx(0.02)
