@@ -27,8 +27,9 @@ switch until that adapter is connected.
 5. **Hawkes event intensity:** computes exponentially decaying BUY/SELL event
    intensity from timestamped aggressor-side trades.
 
-The feature builder consumes synchronized Flow snapshots and maintains
-process-local rolling observations. Overlapping trade windows are deduplicated.
+The feature builder consumes the existing OrderFlowMonitor snapshot contract: depth.10 bid_quantity/ask_quantity, trade_flow_15s aggressive_buy_qty/aggressive_sell_qty, recent_trades (including quantity/aggressor/timestamp_ms), mid_price and captured_at_ms. The 15-second aggregate is used for OFI context only; queue consumption is calculated from newly observed tape trades between adjacent snapshots so overlapping rolling windows are not repeatedly counted. BUY queue depletion is measured against ask depth; SELL queue depletion against bid depth. Out-of-order snapshots are rejected before rolling state is mutated.
+
+The upstream Independent Flow signal engine remains the sole BUY/SELL direction authority. FiveEquationEngine.evaluate requires proposed_side (or snapshot.proposed_side), validates only that direction, and returns WAIT when model evidence conflicts. It never originates or flips direction.
 
 ## Missing data and conservative behaviour
 
@@ -38,8 +39,9 @@ process-local rolling observations. Overlapping trade windows are deduplicated.
 - Entry is emitted only when all five model checks agree and the estimated
   price movement and confidence exceed configured thresholds.
 - TP distance includes the configured round-trip fee estimate, two-sided
-  slippage reserve, and a buffer. SL distance is a conservative fixed input at
-  this research stage.
+  slippage reserve, and a buffer. SL distance remains a fixed research default
+  in this isolated module and is not yet a calibrated adverse-excursion estimate.
+  Therefore this engine is not certified for automatic execution integration.
 - Coefficients, priors, thresholds and forecast horizons are initial research
   defaults. They must be calibrated from timestamped Demo data and validated
   out-of-sample; they are not mathematical proof of profitability.
