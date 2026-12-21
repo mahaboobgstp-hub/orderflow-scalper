@@ -38,6 +38,7 @@ class MomentumExitState:
     created_at_ms: int = 0
     slippage_bps_per_side: float = 2.0
     expected_funding_cost_usdt: float = 0.0
+    strategy_id: str = "INDEPENDENT_FLOW"
 
 
 def _finite_positive(value: Any, label: str) -> float:
