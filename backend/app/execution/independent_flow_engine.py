@@ -769,6 +769,12 @@ class IndependentFlowExecutionEngine:
                 raise BinanceDemoError("Five-Equation returned an incomplete TP/SL plan; entry refused.")
             tp_bps = abs(projected_target - reference) / reference * 10000.0
             sl_bps = abs(reference - projected_stop) / reference * 10000.0
+            # Shared account-cost inputs are a safety floor, not a Flow signal
+            # or Flow bracket. Five-Equation still selects the TP/SL distances.
+            adverse_funding_bps = max(0.0, float(cost_inputs["funding_rate"]) if side == "BUY" else -float(cost_inputs["funding_rate"])) * funding_events * 10000.0
+            account_cost_floor_bps = (2.0 * float(cost_inputs["taker_fee_rate"]) * 10000.0
+                                      + 2.0 * slippage_bps_per_side + adverse_funding_bps + 2.0)
+            tp_bps = max(tp_bps, account_cost_floor_bps)
             if tp_bps <= 0 or sl_bps <= 0 or not math.isfinite(tp_bps + sl_bps):
                 raise BinanceDemoError("Five-Equation returned invalid TP/SL distances; entry refused.")
             tp_raw = Decimal(str(price)) * (Decimal("1") + Decimal(str(tp_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") - Decimal(str(tp_bps)) / Decimal("10000"))
