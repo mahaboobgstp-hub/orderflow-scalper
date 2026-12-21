@@ -19,6 +19,7 @@ from typing import Any
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.market_data.order_flow_monitor import OrderFlowMonitor
 from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, calculate_momentum_bracket, DEFAULT_TAKER_FEE_RATE
+from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
 
@@ -30,6 +31,9 @@ class IndependentFlowExecutionEngine:
         self.client = client
         self.order_service = order_service
         self.persistence = persistence
+        self.five_equation_engine = FiveEquationEngine()
+        self.five_equation_features = FiveEquationFeatureBuilder()
+        self.selected_strategy_id = "INDEPENDENT_FLOW"
         self.owned_positions: dict[str, dict[str, Any]] = {}
         self.metrics_24h = {"identified": 0, "taken": 0, "closed": 0, "active": 0, "window": "24h"}
         self._last_identified_bucket: dict[str, int] = {}
@@ -59,6 +63,15 @@ class IndependentFlowExecutionEngine:
         self.positions_closed_today = 0
         # Deliberate research switch. Default preserves normal protective-stop behaviour.
         self.no_protective_stops_test = os.getenv("INDEPENDENT_FLOW_NO_PROTECTIVE_STOPS", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+    def select_strategy(self, strategy_id: str) -> dict[str, Any]:
+        normalized = str(strategy_id or "").strip().upper()
+        if normalized not in {"INDEPENDENT_FLOW", "FIVE_EQUATION"}:
+            raise ValueError("Strategy must be INDEPENDENT_FLOW or FIVE_EQUATION.")
+        # Selection applies only to future entries. Existing positions keep their
+        # already-submitted exchange-side protection and current exit lifecycle.
+        self.selected_strategy_id = normalized
+        return self.status()
 
     async def initialize_persistence(self):
         try:
@@ -511,6 +524,7 @@ class IndependentFlowExecutionEngine:
                 return
         try:
             data = await monitor.snapshot("demo", symbol)
+            data["_strategy_id"] = self.selected_strategy_id
         except Exception as exc:
             state.update({"feed_status": "ERROR", "signal": "WAITING", "reason": str(exc)[:140]})
             return
@@ -548,8 +562,28 @@ class IndependentFlowExecutionEngine:
             side, reason = "BUY", "Aggressive BUY flow and bid-side depth aligned"
         elif trade_count >= 8 and gross > 0 and delta_share <= -0.30 and imbalance <= -0.08 and spread_bps <= 12:
             side, reason = "SELL", "Aggressive SELL flow and ask-side depth aligned"
+        strategy_decision = None
+        if self.selected_strategy_id == "FIVE_EQUATION":
+            try:
+                equation_snapshot = self.five_equation_features.build(data, proposed_side=side)
+                if side:
+                    strategy_decision = self.five_equation_engine.evaluate(equation_snapshot, proposed_side=side)
+                    if strategy_decision.action != "ENTER":
+                        reason = "FIVE_EQUATION_WAIT: " + strategy_decision.reason
+                        state.update({"feed_status": "CONNECTED", "signal": side,
+                                      "reason": reason, "strategy_id": self.selected_strategy_id,
+                                      "strategy_decision": strategy_decision.to_dict(),
+                                      "execution": "FIVE_EQUATION_WAIT"})
+                        return
+                    data["_five_equation_decision"] = strategy_decision.to_dict()
+            except (ValueError, TypeError, KeyError) as exc:
+                state.update({"signal": side or "WAITING", "reason": "FIVE_EQUATION_FEATURE_ERROR: " + str(exc)[:120],
+                              "strategy_id": self.selected_strategy_id, "execution": "FIVE_EQUATION_WAIT"})
+                return
         state.update({
             "feed_status": "CONNECTED", "signal": side or "WAITING", "reason": reason,
+            "strategy_id": self.selected_strategy_id,
+            "strategy_decision": strategy_decision.to_dict() if strategy_decision else None,
             "price": data.get("price"), "delta_usdt": flow.get("delta_usdt"),
             "delta_share_pct": round(delta_share * 100, 2),
             "top10_imbalance_pct": depth.get("imbalance_pct"),
@@ -568,7 +602,9 @@ class IndependentFlowExecutionEngine:
                     event_id=f"IDENTIFIED:{opportunity_id}", event_type="IDENTIFIED",
                     symbol=symbol, side=side,
                     metadata={"opportunity_id": opportunity_id, "spread_bps": spread_bps,
-                              "delta_share_pct": round(delta_share * 100, 2)})
+                              "delta_share_pct": round(delta_share * 100, 2),
+                              "strategy_id": self.selected_strategy_id,
+                              "strategy_decision": strategy_decision.to_dict() if strategy_decision else None})
                 self._last_identified_bucket[opportunity_key] = bucket
         if position_row is not None:
             await self._manage_open_position(symbol, position_row, data, state)
@@ -654,6 +690,7 @@ class IndependentFlowExecutionEngine:
         position exists; if it triggers before the entry, it is re-armed after fill.
         """
         client = self.client
+        entry_strategy_id = str(data.get("_strategy_id") or self.selected_strategy_id)
         self.symbol_state.setdefault(symbol, {}).update({
             "execution": "PAIR_PREPARING",
             "pair_status": "PREPARING_PROTECTIVE_LEG",
@@ -720,6 +757,26 @@ class IndependentFlowExecutionEngine:
         )
         stop_trigger = float(bracket["stop_loss"])
         target_trigger = float(bracket["take_profit"])
+        five_decision = data.get("_five_equation_decision")
+        if isinstance(five_decision, dict):
+            projected_target = float(five_decision.get("take_profit_price") or 0)
+            # The five-equation projection may extend or tighten the target, but
+            # it must remain on the profitable side and clear the existing
+            # account-specific fee/slippage/funding floor from the base bracket.
+            if side == "BUY" and projected_target > price:
+                projected_decimal = Decimal(str(projected_target))
+                projected_ticks = (projected_decimal / tick).to_integral_value(rounding=ROUND_UP)
+                target_trigger = max(target_trigger, float(projected_ticks * tick))
+            elif side == "SELL" and 0 < projected_target < price:
+                projected_decimal = Decimal(str(projected_target))
+                projected_ticks = (projected_decimal / tick).to_integral_value(rounding=ROUND_DOWN)
+                target_trigger = min(target_trigger, float(projected_ticks * tick))
+            # Stop loss remains the existing adaptive, bounded momentum bracket.
+            # It is not replaced by an uncalibrated reversal-time guess.
+            five_decision["take_profit_price"] = target_trigger
+            five_decision["stop_loss_price"] = stop_trigger
+            five_decision["execution_stop_loss_source"] = "FLOW_ADAPTIVE_MOMENTUM_BRACKET"
+            data["_five_equation_decision"] = five_decision
         close_side = "SELL" if side == "BUY" else "BUY"
         position_side = "LONG" if side == "BUY" else "SHORT"
         stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}"
@@ -742,9 +799,14 @@ class IndependentFlowExecutionEngine:
             "pair_status": "SL_TP_PREFLIGHT_VERIFIED",
             "protective_stop_preflight_verified": True,
             "take_profit_preflight_verified": True,
-            "calculated_tp_distance_pct": bracket["tp_distance_pct"],
+            "calculated_tp_distance_pct": round(abs(target_trigger - price) / price * 100.0, 6),
             "calculated_sl_distance_pct": bracket["sl_distance_pct"],
+            "strategy_decision": five_decision,
             "entry_momentum_strength": bracket["momentum_strength"],
+            "strategy_id": entry_strategy_id,
+            "take_profit_source": "FIVE_EQUATION_PROJECTED_TARGET" if isinstance(five_decision, dict) else "FLOW_COST_AWARE_MOMENTUM_BRACKET",
+            "stop_loss_source": "FLOW_ADAPTIVE_MOMENTUM_BRACKET",
+            "five_equation_evidence": five_decision.get("model_evidence") if isinstance(five_decision, dict) else None,
             "price_awareness_cost_inputs": {
                 "taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
                 "funding_rate": cost_inputs["funding_rate"],
@@ -868,6 +930,24 @@ class IndependentFlowExecutionEngine:
             )
             stop_trigger = float(rebased["stop_loss"])
             target_trigger = float(rebased["take_profit"])
+            if isinstance(five_decision, dict):
+                projected_reference = float(five_decision.get("reference_price") or 0)
+                projected_price = float(five_decision.get("take_profit_price") or 0)
+                if projected_reference > 0 and projected_price > 0:
+                    projected_distance_bps = abs(projected_price - projected_reference) / projected_reference * 10000.0
+                    if side == "BUY":
+                        projected_raw = Decimal(str(entry_price)) * (Decimal("1") + Decimal(str(projected_distance_bps)) / Decimal("10000"))
+                        projected_ticks = (projected_raw / tick).to_integral_value(rounding=ROUND_UP)
+                        target_trigger = max(target_trigger, float(projected_ticks * tick))
+                    else:
+                        projected_raw = Decimal(str(entry_price)) * (Decimal("1") - Decimal(str(projected_distance_bps)) / Decimal("10000"))
+                        projected_ticks = (projected_raw / tick).to_integral_value(rounding=ROUND_DOWN)
+                        if projected_raw > 0:
+                            target_trigger = min(target_trigger, float(projected_ticks * tick))
+                five_decision["take_profit_price"] = target_trigger
+                five_decision["stop_loss_price"] = stop_trigger
+                five_decision["post_fill_entry_price"] = entry_price
+                data["_five_equation_decision"] = five_decision
             client.validate_protective_order_params(
                 symbol=symbol, side=close_side, position_side=position_side,
                 order_type="STOP_MARKET", entry_price=entry_price,
@@ -886,8 +966,9 @@ class IndependentFlowExecutionEngine:
                 entry_price * executed_quantity * rebased["estimated_funding_cost_pct"] / 100.0
             )
             self.symbol_state[symbol].update({
-                "calculated_tp_distance_pct": rebased["tp_distance_pct"],
+                "calculated_tp_distance_pct": round(abs(target_trigger - entry_price) / entry_price * 100.0, 6),
                 "calculated_sl_distance_pct": rebased["sl_distance_pct"],
+                "strategy_decision": five_decision,
                 "price_awareness_rebased_after_fill": True,
                 "price_awareness_entry_fill_price": entry_price,
                 "price_awareness_taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
@@ -939,6 +1020,8 @@ class IndependentFlowExecutionEngine:
                         "opportunity_id": opportunity_id, "quantity": executed_quantity,
                         "entry_price": entry_price, "client_order_id": entry_client_id,
                         "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
+                        "strategy_id": entry_strategy_id,
+                        "strategy_decision": five_decision,
                         "pair_status": ("ENTRY_AND_PROTECTION_VERIFIED" if staged_state.protection_status == "PROTECTED" else "POST_FILL_PAIR_RECONCILIATION_REQUIRED"),
                         "protective_order_id": staged_state.protective_order_id,
                         "protective_trigger": staged_state.protective_trigger,
@@ -1761,6 +1844,9 @@ class IndependentFlowExecutionEngine:
             "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
             "no_protective_stops_test": self.no_protective_stops_test,
             "existing_nine_layer_engine_connected": False,
+            "selected_strategy_id": self.selected_strategy_id,
+            "strategy_options": ["INDEPENDENT_FLOW", "FIVE_EQUATION"],
+            "strategy_switch_scope": "NEW_ENTRIES_ONLY",
         }
 
     async def close(self):

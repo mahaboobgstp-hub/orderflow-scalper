@@ -16,6 +16,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [selected,setSelected] = useState("BTCUSDT");
   const [margin,setMargin] = useState("10");
   const [leverage,setLeverage] = useState("5");
+  const [strategyId,setStrategyId] = useState("INDEPENDENT_FLOW");
   const [status,setStatus] = useState(null);
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
@@ -48,7 +49,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   },[base,controlToken,request]);
   const refresh=useCallback(async()=>{
     if(!base||!controlToken) return;
-    try { const s=await request("/api/independent-flow/status"); setStatus(s); if(Array.isArray(s.watchlist)){const restored=s.watchlist.map(x=>String(x||"").trim().toUpperCase()).filter(Boolean);setSymbols(current=>current.length===restored.length&&current.every((symbol,index)=>symbol===restored[index])?current:restored);setSelected(current=>restored.includes(current)?current:(restored[0]||""));} }
+    try { const s=await request("/api/independent-flow/status"); setStatus(s); if(s.selected_strategy_id) setStrategyId(s.selected_strategy_id); if(Array.isArray(s.watchlist)){const restored=s.watchlist.map(x=>String(x||"").trim().toUpperCase()).filter(Boolean);setSymbols(current=>current.length===restored.length&&current.every((symbol,index)=>symbol===restored[index])?current:restored);setSelected(current=>restored.includes(current)?current:(restored[0]||""));} }
     catch(e){setError(e.message);}
   },[base,controlToken,request]);
   useEffect(()=>{void refresh();const t=setInterval(refresh,status?.running?1000:5000);return()=>clearInterval(t);},[refresh,status?.running]);
@@ -140,6 +141,14 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       await refresh();
     }catch(e){setError(e.message);}finally{setBusy(false);}
   };
+  const changeStrategy=async(next)=>{
+    const previous=status?.selected_strategy_id||strategyId;
+    setStrategyId(next);setError("");
+    try{
+      const updated=await request("/api/independent-flow/strategy",{method:"POST",body:JSON.stringify({strategy_id:next})});
+      setStatus(updated);
+    }catch(e){setStrategyId(previous);setError(e.message||"Could not change strategy.");}
+  };
   const symbolStates=status?.symbols||[];
   const activePositions=status?.open_positions||[];
   const selectedState=symbolStates.find(x=>x.symbol===selected);
@@ -178,6 +187,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           {!status?.running&&<button aria-label={"Remove "+s} onClick={()=>removeSymbol(s)} style={{background:"transparent",border:0,color:"#f87171",fontWeight:900}}>×</button>}
         </div>)}
       </div>
+      <label style={{...muted,display:"grid",gap:5}}>Entry validation strategy
+        <select value={strategyId} onChange={e=>void changeStrategy(e.target.value)} style={field} disabled={busy||!base||!controlToken}>
+          <option value="INDEPENDENT_FLOW">Independent Flow (existing)</option>
+          <option value="FIVE_EQUATION">Five-Equation validation</option>
+        </select>
+      </label>
+      <div style={muted}>{strategyId==="FIVE_EQUATION"?"Flow remains responsible for BUY/SELL direction. Five-Equation validates that signal and supplies a projected TP; the existing adaptive, cost-aware SL and verified Binance Demo protection lifecycle remain in force.":"Existing Independent Flow signal and execution behaviour."} Strategy changes apply to new entries only; existing positions retain their current protection.</div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
         <label style={{...muted,display:"grid",gap:5}}>Margin per trade (USDT)
           <input type="number" min="1" step="1" value={margin} onChange={e=>setMargin(e.target.value)} style={field} disabled={status?.running}/>
