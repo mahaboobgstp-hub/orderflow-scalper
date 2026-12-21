@@ -167,6 +167,8 @@ class IndependentFlowExecutionEngine:
             "protection_error": state.protection_error,
             "pending_close_client_order_id": state.pending_close_client_order_id,
             "created_at_ms": state.created_at_ms,
+            "slippage_bps_per_side": state.slippage_bps_per_side,
+            "expected_funding_cost_usdt": state.expected_funding_cost_usdt,
         }
         saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
         if not saved:
