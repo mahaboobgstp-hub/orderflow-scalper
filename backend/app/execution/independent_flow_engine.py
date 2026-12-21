@@ -114,6 +114,7 @@ class IndependentFlowExecutionEngine:
                         created_at_ms=int(saved.get("created_at_ms") or 0),
                         slippage_bps_per_side=float(saved.get("slippage_bps_per_side") or 2.0),
                         expected_funding_cost_usdt=float(saved.get("expected_funding_cost_usdt") or 0.0),
+                        strategy_id=str(saved.get("strategy_id") or metadata.get("strategy_id") or "INDEPENDENT_FLOW"),
                     )
                     restored.samples = deque([(int(item[0]), float(item[1])) for item in (saved.get("samples") or [])[-40:]], maxlen=40)
                     if restored.side in {"BUY", "SELL"} and restored.entry_price > 0 and restored.quantity > 0:
@@ -182,6 +183,7 @@ class IndependentFlowExecutionEngine:
             "created_at_ms": state.created_at_ms,
             "slippage_bps_per_side": state.slippage_bps_per_side,
             "expected_funding_cost_usdt": state.expected_funding_cost_usdt,
+            "strategy_id": getattr(state, "strategy_id", "INDEPENDENT_FLOW"),
         }
         saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
         if not saved:
@@ -736,6 +738,7 @@ class IndependentFlowExecutionEngine:
         staged_state = MomentumExitState(
             symbol=symbol, side=side, entry_price=price, quantity=float(quantity),
             peak_price=price, trough_price=price, created_at_ms=now_ms,
+            strategy_id=entry_strategy_id,
         )
         staged_state.samples.append((now_ms, price))
         # Pre-flight both conditional payloads locally immediately before entry.
