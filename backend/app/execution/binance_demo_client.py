@@ -305,7 +305,7 @@ class BinanceDemoClient:
         try:
             client = await self._get_http_client()
             response = await asyncio.wait_for(
-                client.get("https://fapi.binance.com/fapi/v1/ticker/24hr"),
+                client.get(f"{self.base_url}/fapi/v1/ticker/24hr"),
                 timeout=8.0,
             )
             response.raise_for_status()
