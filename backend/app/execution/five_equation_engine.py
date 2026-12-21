@@ -373,7 +373,8 @@ class FiveEquationFeatureBuilder:
         return {
             "symbol": symbol, "observed_at_ms": now, "now_ms": now,
             "mid_price": price,
-            "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),\n            "ofi_beta_price_per_unit": beta,
+            "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),
+            "ofi_beta_price_per_unit": beta,
             "queue_ahead": queue_ahead,
             "queue_consumption_rate": consumption_rate,
             "queue_replenishment_rate": replenishment,
