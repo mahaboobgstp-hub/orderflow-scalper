@@ -274,6 +274,7 @@ class FiveEquationFeatureBuilder:
         self._directions: dict[str, list[tuple[int, int]]] = {}
         self._episodes: dict[str, list[int]] = {}
         self._signed_events: dict[str, list[dict[str, Any]]] = {}
+        self._impact_history: dict[str, list[tuple[float, float]]] = {}
 
     def build(self, snapshot: dict[str, Any]) -> dict[str, Any]:
         from collections import deque
