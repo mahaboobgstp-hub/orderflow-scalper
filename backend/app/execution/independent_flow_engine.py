@@ -690,7 +690,7 @@ class IndependentFlowExecutionEngine:
         position exists; if it triggers before the entry, it is re-armed after fill.
         """
         client = self.client
-        entry_strategy_id = str(data.get("_strategy_id") or entry_strategy_id)
+        entry_strategy_id = str(data.get("_strategy_id") or self.selected_strategy_id)
         self.symbol_state.setdefault(symbol, {}).update({
             "execution": "PAIR_PREPARING",
             "pair_status": "PREPARING_PROTECTIVE_LEG",
