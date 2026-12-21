@@ -753,40 +753,47 @@ class IndependentFlowExecutionEngine:
         expected_hold_minutes = max(0.0, float(os.getenv("INDEPENDENT_FLOW_EXPECTED_HOLD_MINUTES", "15")))
         funding_events = 1.0 if int(cost_inputs["next_funding_time_ms"]) <= now_ms + int(expected_hold_minutes * 60000) else 0.0
         slippage_bps_per_side = max(2.0, float(os.getenv("INDEPENDENT_FLOW_SLIPPAGE_BPS_PER_SIDE", "2")))
-        bracket = calculate_momentum_bracket(
-            side=side, entry_price=price, quantity=float(quantity),
-            aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
-            aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
-            top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
-            spread_bps=float(data.get("spread_bps") or 0),
-            price_tick=float(tick),
-            taker_fee_rate=float(cost_inputs["taker_fee_rate"]),
-            slippage_bps_per_side=slippage_bps_per_side,
-            funding_rate=float(cost_inputs["funding_rate"]),
-            funding_events=funding_events,
-        )
-        stop_trigger = float(bracket["stop_loss"])
-        target_trigger = float(bracket["take_profit"])
         five_decision = data.get("_five_equation_decision")
+        bracket = None
         if isinstance(five_decision, dict):
+            # Five-Equation owns BOTH protective distances. Rebase its own
+            # equation-derived distances to the indicative entry, then round
+            # conservatively to the symbol tick. No Flow bracket is consulted.
+            reference = float(five_decision.get("reference_price") or 0)
             projected_target = float(five_decision.get("take_profit_price") or 0)
-            # The five-equation projection may extend or tighten the target, but
-            # it must remain on the profitable side and clear the existing
-            # account-specific fee/slippage/funding floor from the base bracket.
-            if side == "BUY" and projected_target > price:
-                projected_decimal = Decimal(str(projected_target))
-                projected_ticks = (projected_decimal / tick).to_integral_value(rounding=ROUND_UP)
-                target_trigger = max(target_trigger, float(projected_ticks * tick))
-            elif side == "SELL" and 0 < projected_target < price:
-                projected_decimal = Decimal(str(projected_target))
-                projected_ticks = (projected_decimal / tick).to_integral_value(rounding=ROUND_DOWN)
-                target_trigger = min(target_trigger, float(projected_ticks * tick))
-            # Stop loss remains the existing adaptive, bounded momentum bracket.
-            # It is not replaced by an uncalibrated reversal-time guess.
+            projected_stop = float(five_decision.get("stop_loss_price") or 0)
+            if reference <= 0 or projected_target <= 0 or projected_stop <= 0:
+                raise BinanceDemoError("Five-Equation returned an incomplete TP/SL plan; entry refused.")
+            tp_bps = abs(projected_target - reference) / reference * 10000.0
+            sl_bps = abs(reference - projected_stop) / reference * 10000.0
+            if tp_bps <= 0 or sl_bps <= 0 or not math.isfinite(tp_bps + sl_bps):
+                raise BinanceDemoError("Five-Equation returned invalid TP/SL distances; entry refused.")
+            tp_raw = Decimal(str(price)) * (Decimal("1") + Decimal(str(tp_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") - Decimal(str(tp_bps)) / Decimal("10000"))
+            sl_raw = Decimal(str(price)) * (Decimal("1") - Decimal(str(sl_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") + Decimal(str(sl_bps)) / Decimal("10000"))
+            tp_rounding = ROUND_UP if side == "BUY" else ROUND_DOWN
+            sl_rounding = ROUND_DOWN if side == "BUY" else ROUND_UP
+            target_trigger = float((tp_raw / tick).to_integral_value(rounding=tp_rounding) * tick)
+            stop_trigger = float((sl_raw / tick).to_integral_value(rounding=sl_rounding) * tick)
             five_decision["take_profit_price"] = target_trigger
             five_decision["stop_loss_price"] = stop_trigger
-            five_decision["execution_stop_loss_source"] = "FLOW_ADAPTIVE_MOMENTUM_BRACKET"
+            five_decision["execution_tp_source"] = "FIVE_EQUATION_MODEL"
+            five_decision["execution_sl_source"] = "FIVE_EQUATION_MODEL"
             data["_five_equation_decision"] = five_decision
+        else:
+            bracket = calculate_momentum_bracket(
+                side=side, entry_price=price, quantity=float(quantity),
+                aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
+                aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
+                top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
+                spread_bps=float(data.get("spread_bps") or 0),
+                price_tick=float(tick),
+                taker_fee_rate=float(cost_inputs["taker_fee_rate"]),
+                slippage_bps_per_side=slippage_bps_per_side,
+                funding_rate=float(cost_inputs["funding_rate"]),
+                funding_events=funding_events,
+            )
+            stop_trigger = float(bracket["stop_loss"])
+            target_trigger = float(bracket["take_profit"])
         close_side = "SELL" if side == "BUY" else "BUY"
         position_side = "LONG" if side == "BUY" else "SHORT"
         stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}"
@@ -810,12 +817,12 @@ class IndependentFlowExecutionEngine:
             "protective_stop_preflight_verified": True,
             "take_profit_preflight_verified": True,
             "calculated_tp_distance_pct": round(abs(target_trigger - price) / price * 100.0, 6),
-            "calculated_sl_distance_pct": bracket["sl_distance_pct"],
+            "calculated_sl_distance_pct": (abs(stop_trigger - price) / price * 100.0 if isinstance(five_decision, dict) else bracket["sl_distance_pct"]),
             "strategy_decision": five_decision,
-            "entry_momentum_strength": bracket["momentum_strength"],
+            "entry_momentum_strength": (None if isinstance(five_decision, dict) else bracket["momentum_strength"]),
             "strategy_id": entry_strategy_id,
-            "take_profit_source": "FIVE_EQUATION_PROJECTED_TARGET" if isinstance(five_decision, dict) else "FLOW_COST_AWARE_MOMENTUM_BRACKET",
-            "stop_loss_source": "FLOW_ADAPTIVE_MOMENTUM_BRACKET",
+            "take_profit_source": "FIVE_EQUATION_MODEL" if isinstance(five_decision, dict) else "FLOW_COST_AWARE_MOMENTUM_BRACKET",
+            "stop_loss_source": "FIVE_EQUATION_MODEL" if isinstance(five_decision, dict) else "FLOW_ADAPTIVE_MOMENTUM_BRACKET",
             "five_equation_evidence": five_decision.get("model_evidence") if isinstance(five_decision, dict) else None,
             "price_awareness_cost_inputs": {
                 "taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
