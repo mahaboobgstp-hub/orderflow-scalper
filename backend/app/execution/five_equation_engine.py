@@ -274,7 +274,7 @@ class FiveEquationFeatureBuilder:
         self._signed_events: dict[str, list[dict[str, Any]]] = {}
         self._impact_history: dict[str, list[tuple[float, float]]] = {}
 
-    def build(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+    def build(self, snapshot: dict[str, Any], proposed_side: str | None = None) -> dict[str, Any]:
         from collections import deque
         symbol = str(snapshot.get("symbol") or "").upper()
         now = int(_number(snapshot.get("captured_at_ms")))
@@ -334,7 +334,9 @@ class FiveEquationFeatureBuilder:
         # SELL consumes bids. Use only newly observed tape trades since the
         # previous snapshot; the 15-second rolling aggregate overlaps snapshots
         # and must never be repeatedly counted as fresh consumption.
-        queue_ahead = ask_qty if direction >= 0 else bid_qty
+        upstream_side = str(proposed_side or snapshot.get("proposed_side") or "").strip().upper()
+        queue_direction = 1 if upstream_side == "BUY" else -1 if upstream_side == "SELL" else direction
+        queue_ahead = ask_qty if queue_direction >= 0 else bid_qty
         trades = snapshot.get("recent_trades")
         interval_consumed = 0.0
         if isinstance(trades, list) and prior:
@@ -343,7 +345,7 @@ class FiveEquationFeatureBuilder:
                     continue
                 trade_side = str(trade.get("aggressor") or "").upper()
                 trade_ts = int(_number(trade.get("timestamp_ms")))
-                if trade_side == ("BUY" if direction >= 0 else "SELL") and prior["timestamp_ms"] < trade_ts <= now:
+                if trade_side == ("BUY" if queue_direction >= 0 else "SELL") and prior["timestamp_ms"] < trade_ts <= now:
                     interval_consumed += max(0.0, _number(trade.get("quantity")))
         consumption_rate = interval_consumed / dt_seconds if prior and dt_seconds > 0 else 0.0
         replenishment = 0.0
