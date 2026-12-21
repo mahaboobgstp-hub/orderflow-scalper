@@ -62,7 +62,7 @@ def test_trailing_profit_exit_fires_on_retrace_after_arming():
         top10_imbalance_pct=10, captured_at_ms=1000,
     )
     result = update_exit_decision(
-        s, price=100.12, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
+        s, price=100.22, aggressive_buy_usdt=500, aggressive_sell_usdt=500,
         top10_imbalance_pct=0, captured_at_ms=2000,
     )
     assert result["trailing_armed"] is True
