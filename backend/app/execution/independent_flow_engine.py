@@ -524,6 +524,7 @@ class IndependentFlowExecutionEngine:
                 return
         try:
             data = await monitor.snapshot("demo", symbol)
+            data["_strategy_id"] = self.selected_strategy_id
         except Exception as exc:
             state.update({"feed_status": "ERROR", "signal": "WAITING", "reason": str(exc)[:140]})
             return
@@ -689,6 +690,7 @@ class IndependentFlowExecutionEngine:
         position exists; if it triggers before the entry, it is re-armed after fill.
         """
         client = self.client
+        entry_strategy_id = str(data.get("_strategy_id") or entry_strategy_id)
         self.symbol_state.setdefault(symbol, {}).update({
             "execution": "PAIR_PREPARING",
             "pair_status": "PREPARING_PROTECTIVE_LEG",
@@ -801,7 +803,7 @@ class IndependentFlowExecutionEngine:
             "calculated_sl_distance_pct": bracket["sl_distance_pct"],
             "strategy_decision": five_decision,
             "entry_momentum_strength": bracket["momentum_strength"],
-            "strategy_id": self.selected_strategy_id,
+            "strategy_id": entry_strategy_id,
             "take_profit_source": "FIVE_EQUATION_PROJECTED_TARGET" if isinstance(five_decision, dict) else "FLOW_COST_AWARE_MOMENTUM_BRACKET",
             "stop_loss_source": "FLOW_ADAPTIVE_MOMENTUM_BRACKET",
             "five_equation_evidence": five_decision.get("model_evidence") if isinstance(five_decision, dict) else None,
@@ -1018,7 +1020,7 @@ class IndependentFlowExecutionEngine:
                         "opportunity_id": opportunity_id, "quantity": executed_quantity,
                         "entry_price": entry_price, "client_order_id": entry_client_id,
                         "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
-                        "strategy_id": self.selected_strategy_id,
+                        "strategy_id": entry_strategy_id,
                         "strategy_decision": five_decision,
                         "pair_status": ("ENTRY_AND_PROTECTION_VERIFIED" if staged_state.protection_status == "PROTECTED" else "POST_FILL_PAIR_RECONCILIATION_REQUIRED"),
                         "protective_order_id": staged_state.protective_order_id,
