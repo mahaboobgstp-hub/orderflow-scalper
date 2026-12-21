@@ -128,11 +128,18 @@ class SupabaseDatabase:
         if self.client is None or self.client.is_closed:
             self.client = self._new_client()
         headers = {"Prefer": prefer} if prefer else None
-        response = await self.client.request(method, table, params=params, json=payload, headers=headers)
-        response.raise_for_status()
-        if not response.content:
-            return None
-        return response.json()
+        try:
+            response = await self.client.request(method, table, params=params, json=payload, headers=headers)
+            response.raise_for_status()
+            self.connected = True
+            self.last_error = None
+            if not response.content:
+                return None
+            return response.json()
+        except Exception as exc:
+            self.connected = False
+            self.last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+            raise
 
     async def reserve_demo_risk_entry(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Call the server-only atomic Stage 6.1 reservation RPC.
