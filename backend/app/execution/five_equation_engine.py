@@ -292,8 +292,10 @@ class FiveEquationFeatureBuilder:
         raw_ofi = delta + imbalance * max(total_flow, 1e-9)
 
         price = _number(snapshot.get("mid_price"))
-        history = self._impact_history.setdefault(symbol, [])
         prior = self._previous.get(symbol)
+        if prior and now <= prior["timestamp_ms"]:
+            raise ValueError("Snapshots must be strictly increasing in time")
+        history = self._impact_history.setdefault(symbol, [])
         if prior and price > 0:
             history.append((raw_ofi - prior["ofi"], price - prior["mid_price"]))
             history[:] = history[-self.max_history:]
@@ -308,8 +310,6 @@ class FiveEquationFeatureBuilder:
                 beta = sum((x - x_bar) * (y - y_bar) for x, y in zip(xs, ys)) / variance
         expected_move_bps = abs(beta * raw_ofi / price * 10000.0) if price > 0 else 0.0
         dt_seconds = max(0.001, (now - prior["timestamp_ms"]) / 1000.0) if prior else 0.0
-        if prior and now <= prior["timestamp_ms"]:
-            raise ValueError("Snapshots must be strictly increasing in time")
         if prior:
             direction = 1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0
             old_direction = int(prior["direction"])
@@ -330,19 +330,27 @@ class FiveEquationFeatureBuilder:
         else:
             direction_started_ms = int(prior["direction_started_ms"]) if prior and prior["direction"] == direction else now
 
-        # Approximate queue consumption with executed aggressive volume; visible
-        # depth replenishment is only inferred from adjacent snapshots and never
-        # described as executed volume.
-        queue_ahead = bid_qty if direction >= 0 else ask_qty
-        consumed = buy_qty if direction >= 0 else sell_qty
-        consumption_rate = consumed / 15.0
+        # Queue ahead is the opposing best-side depth: BUY consumes asks,
+        # SELL consumes bids. Use only newly observed tape trades since the
+        # previous snapshot; the 15-second rolling aggregate overlaps snapshots
+        # and must never be repeatedly counted as fresh consumption.
+        queue_ahead = ask_qty if direction >= 0 else bid_qty
+        trades = snapshot.get("recent_trades")
+        interval_consumed = 0.0
+        if isinstance(trades, list) and prior:
+            for trade in trades:
+                if not isinstance(trade, dict):
+                    continue
+                trade_side = str(trade.get("aggressor") or "").upper()
+                trade_ts = int(_number(trade.get("timestamp_ms")))
+                if trade_side == ("BUY" if direction >= 0 else "SELL") and prior["timestamp_ms"] < trade_ts <= now:
+                    interval_consumed += max(0.0, _number(trade.get("quantity")))
+        consumption_rate = interval_consumed / dt_seconds if prior and dt_seconds > 0 else 0.0
         replenishment = 0.0
         if prior and dt_seconds > 0:
             previous_queue = prior["queue_ahead"]
             replenishment = max(0.0, queue_ahead - previous_queue) / dt_seconds
-        # If no meaningful tape consumption exists, queue equation is explicitly
-        # unable to confirm rather than manufacturing a positive depletion rate.
-        trades = snapshot.get("recent_trades")
+        # No newly observed tape volume means queue depletion cannot confirm.
         events = self._signed_events.setdefault(symbol, [])
         if isinstance(trades, list):
             known = {(event["side"], event["timestamp_ms"]) for event in events}
