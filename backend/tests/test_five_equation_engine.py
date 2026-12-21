@@ -83,7 +83,7 @@ def test_engine_does_not_invent_direction_without_ofi_or_hawkes_consensus():
 
 def test_strategy_selector_only_accepts_selected_strategy_entries():
     selector = StrategySelector()
-    flow_decision = FiveEquationEngine().evaluate(snapshot())
+    flow_decision = FiveEquationEngine().evaluate(snapshot(), proposed_side="BUY")
     assert selector.selected == "INDEPENDENT_FLOW"
     assert selector.accepts(flow_decision) is False
     assert selector.select("FIVE_EQUATION") == "FIVE_EQUATION"
