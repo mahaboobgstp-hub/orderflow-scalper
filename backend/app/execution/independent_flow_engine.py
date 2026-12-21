@@ -825,6 +825,20 @@ class IndependentFlowExecutionEngine:
         entry_price = float(response.get("avgPrice") or price)
         if not math.isfinite(entry_price) or entry_price <= 0:
             entry_price = price
+        # Track the confirmed exchange position immediately, even if subsequent
+        # cost-aware bracket construction needs reconciliation.
+        staged_state.entry_price = entry_price
+        staged_state.quantity = executed_quantity
+        provisional_id = str(response.get("orderId") or entry_client_id)
+        self.owned_positions[symbol] = {
+            "order_id": provisional_id, "symbol": symbol, "side": side,
+            "quantity": executed_quantity, "entry_price": entry_price,
+        }
+        self.open_positions[symbol] = {
+            "symbol": symbol, "side": side, "quantity": executed_quantity,
+            "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
+        }
+        self.exit_states[symbol] = staged_state
 
         # Rebase both exchange triggers on the actual confirmed average fill.
         # Never submit the pre-fill indicative-price bracket as final protection.
