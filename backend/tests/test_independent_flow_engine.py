@@ -90,6 +90,17 @@ def test_watchlist_rejects_non_usdt_symbols():
         engine.normalize_symbols(["BTCUSDC"])
 
 
+def test_strategy_selector_defaults_to_independent_flow_and_switches_only_selected_strategy():
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
+    assert engine.status()["selected_strategy_id"] == "INDEPENDENT_FLOW"
+    status = engine.select_strategy("FIVE_EQUATION")
+    assert status["selected_strategy_id"] == "FIVE_EQUATION"
+    assert status["strategy_switch_scope"] == "NEW_ENTRIES_ONLY"
+    assert engine.select_strategy("INDEPENDENT_FLOW")["selected_strategy_id"] == "INDEPENDENT_FLOW"
+    with pytest.raises(ValueError, match="INDEPENDENT_FLOW or FIVE_EQUATION"):
+        engine.select_strategy("UNKNOWN")
+
+
 def test_initial_status_is_stopped_and_demo_only():
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
     status = engine.status()
