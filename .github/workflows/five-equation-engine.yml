@@ -20,7 +20,7 @@ on:
       - ".github/workflows/five-equation-engine.yml"
 
 concurrency:
-  group: five-equation-\${{ github.event.pull_request.number || github.ref }}
+  group: five-equation-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
