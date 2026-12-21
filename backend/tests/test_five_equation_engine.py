@@ -107,14 +107,19 @@ def test_sell_decision_places_tp_below_and_sl_above_reference():
     assert decision.stop_loss_price > decision.reference_price
 
 
-def test_engine_never_originates_or_reverses_flow_direction():
+def test_engine_originates_direction_from_its_own_ofi_and_ignores_flow_hint():
     engine = FiveEquationEngine()
-    assert engine.evaluate(snapshot()).reason == "UPSTREAM_FLOW_DIRECTION_UNAVAILABLE"
-    # A BUY signal facing SELL-dominant OFI/Hawkes is rejected, never changed to SELL.
-    rejected = engine.evaluate(snapshot(
+    # The same Five-Equation snapshot must produce the same decision even if a
+    # caller supplies a conflicting Flow direction.
+    decision = engine.evaluate(snapshot(), proposed_side="SELL")
+    assert decision.action == "ENTER"
+    assert decision.side == "BUY"
+
+    # With negative OFI and aligned sell-event intensity, Five-Equation itself
+    # originates SELL even if a caller supplies a conflicting BUY hint.
+    sell = engine.evaluate(snapshot(
         ofi=-80,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     ), proposed_side="BUY")
-    assert rejected.action == "WAIT"
-    assert rejected.side is None
-    assert rejected.reason == "FIVE_EQUATION_CONFIRMATION_INCOMPLETE"
+    assert sell.action == "ENTER"
+    assert sell.side == "SELL"
