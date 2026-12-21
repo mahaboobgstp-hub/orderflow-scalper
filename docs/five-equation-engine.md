@@ -29,7 +29,7 @@ switch until that adapter is connected.
 
 The feature builder consumes the existing OrderFlowMonitor snapshot contract: depth.10 bid_quantity/ask_quantity, trade_flow_15s aggressive_buy_qty/aggressive_sell_qty, recent_trades (including quantity/aggressor/timestamp_ms), mid_price and captured_at_ms. The 15-second aggregate is used for OFI context only; queue consumption is calculated from newly observed tape trades between adjacent snapshots so overlapping rolling windows are not repeatedly counted. BUY queue depletion is measured against ask depth; SELL queue depletion against bid depth. Out-of-order snapshots are rejected before rolling state is mutated.
 
-The upstream Independent Flow signal engine remains the sole BUY/SELL direction authority. FiveEquationEngine.evaluate requires proposed_side (or snapshot.proposed_side), validates only that direction, and returns WAIT when model evidence conflicts. It never originates or flips direction.
+The upstream Independent Flow signal engine remains the sole BUY/SELL direction authority. FiveEquationEngine.evaluate requires proposed_side (or snapshot.proposed_side), validates only that direction, and returns WAIT when model evidence conflicts. It never originates or flips direction. The Flow API exposes an authenticated strategy selector; switching affects new entries only. Existing positions retain their exchange-side protection and lifecycle. The selector defaults to INDEPENDENT_FLOW for backward compatibility.
 
 ## Missing data and conservative behaviour
 
@@ -38,10 +38,17 @@ The upstream Independent Flow signal engine remains the sole BUY/SELL direction 
   confirmations.
 - Entry is emitted only when all five model checks agree and the estimated
   price movement and confidence exceed configured thresholds.
-- TP distance includes the configured round-trip fee estimate, two-sided
-  slippage reserve, and a buffer. SL distance remains a fixed research default
-  in this isolated module and is not yet a calibrated adverse-excursion estimate.
-  Therefore this engine is not certified for automatic execution integration.
+- The Five-Equation projected TP is rounded to the symbol tick and cannot be
+  closer than the existing account-specific cost-aware momentum bracket. The
+  exchange-side SL continues to use the existing adaptive, bounded Flow bracket;
+  it is not replaced by a raw reversal-time guess. The shared paired-order path
+  still performs preflight, submission, verification and reconciliation.
+- These adaptive levels are not statistically calibrated to an out-of-sample
+  trade dataset yet. The current feature history estimates OFI impact and
+  directional survival from live snapshots, but it does not contain enough
+  completed trade outcomes to claim calibrated TP/SL probabilities. Keep the
+  strategy in Binance Demo and record forecast-versus-realized outcomes before
+  considering live execution.
 - Coefficients, priors, thresholds and forecast horizons are initial research
   defaults. They must be calibrated from timestamped Demo data and validated
   out-of-sample; they are not mathematical proof of profitability.
@@ -65,3 +72,16 @@ must reconcile exchange state before new entries are enabled.
   missed opportunities, and protection verification.
 - Keep Demo-only until the shared execution adapter and restart reconciliation
   are certified.
+
+
+## Flow integration
+
+The strategy selector is exposed at `GET/POST /api/independent-flow/strategy`
+and in the Flow Trading Workspace. `INDEPENDENT_FLOW` remains the default.
+When `FIVE_EQUATION` is selected, the existing Flow signal first proposes BUY
+or SELL. The five-equation model can accept or reject that exact direction;
+it cannot reverse it. Accepted decisions pass through the existing paired
+entry lifecycle. The projected TP may replace the baseline target only when
+it is on the correct side of entry and is rounded to Binance tick size. The
+existing cost-aware adaptive SL is retained. Strategy changes apply to new
+entries; open positions are not reconfigured.
