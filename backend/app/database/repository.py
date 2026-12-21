@@ -515,8 +515,8 @@ class ResilientIndependentFlowRepository:
     def __init__(self, primary: OrderFlowRepository):
         self.primary = primary
         self.memory = InMemoryStrategyStore()
-        self._memory_mode = not bool(getattr(primary.db, "connected", False))
-        self.fallback_reason = "SUPABASE_UNAVAILABLE_AT_STARTUP" if self._memory_mode else None
+        self._memory_mode = False
+        self.fallback_reason = None
 
     @property
     def persistence_status(self) -> str:
