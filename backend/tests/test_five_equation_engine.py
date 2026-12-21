@@ -19,7 +19,7 @@ def snapshot(**overrides):
         "markov_prior": 1,
         "directional_episode_durations_ms": [1000, 1200, 900, 1100],
         "reversal_count": 4,
-        "directional_exposure_ms": 4200,
+        "directional_exposure_ms": 9000,
         "current_direction_age_ms": 100,
         "forecast_horizon_ms": 500,
         "hawkes_baseline": 0.1,
