@@ -9,6 +9,7 @@ from typing import Any
 from datetime import datetime, timezone
 
 from app.database.supabase_client import database
+from app.database.in_memory_strategy_store import InMemoryStrategyStore
 
 
 class OrderFlowRepository:
@@ -492,4 +493,68 @@ class OrderFlowRepository:
             return None
 
 
-repository = OrderFlowRepository()
+
+class ResilientIndependentFlowRepository:
+    """Use Supabase when healthy; fall back to process memory for Flow telemetry/state.
+
+    This adapter deliberately covers only Independent Flow operational persistence.
+    It does not replace the durable Stage 6.1 PostgreSQL risk ledger or relax its
+    fail-closed execution requirements. Memory mode is sticky until process restart
+    so a recovering database cannot silently split one running session across stores.
+    """
+
+    _FLOW_METHODS = {
+        "save_independent_flow_config", "load_independent_flow_config",
+        "record_independent_flow_event", "save_independent_flow_position",
+        "persist_independent_flow_fill", "save_independent_flow_exit_state",
+        "close_independent_flow_position", "load_independent_flow_active_positions",
+        "independent_flow_metrics_24h", "independent_flow_metrics",
+        "independent_flow_exit_reason_breakdown", "independent_flow_opportunity_outcomes",
+    }
+
+    def __init__(self, primary: OrderFlowRepository):
+        self.primary = primary
+        self.memory = InMemoryStrategyStore()
+        self._memory_mode = not bool(getattr(primary.db, "connected", False))
+        self.fallback_reason = "SUPABASE_UNAVAILABLE_AT_STARTUP" if self._memory_mode else None
+
+    @property
+    def persistence_status(self) -> str:
+        return "VOLATILE_MEMORY" if self._memory_mode else "SUPABASE"
+
+    def _activate_memory(self, exc: Exception | None = None) -> None:
+        if not self._memory_mode:
+            self._memory_mode = True
+            self.fallback_reason = (
+                f"{type(exc).__name__}: {str(exc)[:160]}" if exc
+                else str(getattr(self.primary.db, "last_error", None) or "SUPABASE_UNAVAILABLE")
+            )
+            import logging
+            logging.getLogger(__name__).warning(
+                "Independent Flow switched to process-memory persistence: %s",
+                self.fallback_reason,
+            )
+
+    def __getattr__(self, name: str):
+        if name not in self._FLOW_METHODS:
+            return getattr(self.primary, name)
+
+        async def resilient_call(*args, **kwargs):
+            if self._memory_mode:
+                return await getattr(self.memory, name)(*args, **kwargs)
+            try:
+                result = await getattr(self.primary, name)(*args, **kwargs)
+                # Some repository methods intentionally return False rather than
+                # propagating storage errors. The client records connection health.
+                if not bool(getattr(self.primary.db, "connected", True)):
+                    self._activate_memory()
+                    return await getattr(self.memory, name)(*args, **kwargs)
+                return result
+            except Exception as exc:
+                self._activate_memory(exc)
+                return await getattr(self.memory, name)(*args, **kwargs)
+
+        return resilient_call
+
+
+repository = ResilientIndependentFlowRepository(OrderFlowRepository())

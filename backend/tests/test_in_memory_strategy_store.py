@@ -64,3 +64,50 @@ async def test_memory_store_marks_itself_volatile_and_clears_process_state():
     await store.clear()
     assert await store.load_independent_flow_config() is None
     assert await store.load_independent_flow_active_positions() == []
+
+
+@pytest.mark.asyncio
+async def test_resilient_repository_switches_to_memory_on_supabase_outage():
+    from app.database.repository import ResilientIndependentFlowRepository
+
+    class BrokenDatabase:
+        connected = True
+        last_error = None
+
+    class BrokenRepository:
+        db = BrokenDatabase()
+
+        async def load_independent_flow_config(self):
+            self.db.connected = False
+            raise RuntimeError("Supabase 503")
+
+    adapter = ResilientIndependentFlowRepository(BrokenRepository())
+    config = await adapter.load_independent_flow_config()
+    assert config is None
+    assert adapter.persistence_status == "VOLATILE_MEMORY"
+    await adapter.save_independent_flow_config(
+        watchlist=["BTCUSDT"], margin_usdt=10, leverage=5
+    )
+    assert (await adapter.load_independent_flow_config())["watchlist"] == ["BTCUSDT"]
+
+
+@pytest.mark.asyncio
+async def test_resilient_repository_keeps_flow_metrics_available_in_memory():
+    from app.database.repository import ResilientIndependentFlowRepository
+
+    class BrokenDatabase:
+        connected = True
+        last_error = None
+
+    class BrokenRepository:
+        db = BrokenDatabase()
+
+        async def independent_flow_metrics_24h(self):
+            self.db.connected = False
+            raise RuntimeError("Supabase 503")
+
+    adapter = ResilientIndependentFlowRepository(BrokenRepository())
+    metrics = await adapter.independent_flow_metrics_24h()
+    assert metrics["identified"] == 0
+    assert metrics["storage"] == "VOLATILE_PROCESS_MEMORY"
+    assert adapter.persistence_status == "VOLATILE_MEMORY"
