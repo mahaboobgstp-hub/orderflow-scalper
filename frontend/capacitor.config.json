@@ -4,10 +4,10 @@
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {
-    "url": "https://orderflow-scalper-ivory.vercel.app/?shell_refresh=pr171",
+    "url": "https://orderflow-scalper-ui.onrender.com/?shell_refresh=pr256",
     "cleartext": false,
     "allowNavigation": [
-      "orderflow-scalper-ivory.vercel.app"
+      "orderflow-scalper-ui.onrender.com"
     ]
   }
 }
