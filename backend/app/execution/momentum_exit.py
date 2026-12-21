@@ -2,7 +2,7 @@
 
 The fee model mirrors the verified Binance Demo taker fills: 0.05% per side.
 It estimates round-trip commission from each position's entry and current
-exit notionals. Funding and slippage are intentionally excluded.
+exit notionals. Funding and slippage are included in estimated net P&L.
 """
 from __future__ import annotations
 
@@ -36,6 +36,8 @@ class MomentumExitState:
     protection_error: str | None = None
     pending_close_client_order_id: str | None = None
     created_at_ms: int = 0
+    slippage_bps_per_side: float = 2.0
+    expected_funding_cost_usdt: float = 0.0
 
 
 def _finite_positive(value: Any, label: str) -> float:
@@ -49,7 +51,9 @@ def _finite_positive(value: Any, label: str) -> float:
 
 
 def calculate_fee_aware_pnl(*, side: str, entry_price: float, current_price: float,
-                            quantity: float, taker_fee_rate: float = DEFAULT_TAKER_FEE_RATE) -> dict:
+                            quantity: float, taker_fee_rate: float = DEFAULT_TAKER_FEE_RATE,
+                            slippage_bps_per_side: float = 2.0,
+                            funding_cost_usdt: float = 0.0) -> dict:
     """Estimate unrealized net P&L after entry fee and expected taker exit fee."""
     entry = _finite_positive(entry_price, "entry_price")
     current = _finite_positive(current_price, "current_price")
@@ -66,12 +70,23 @@ def calculate_fee_aware_pnl(*, side: str, entry_price: float, current_price: flo
     entry_fee = entry_notional * rate
     expected_exit_fee = exit_notional * rate
     total_fees = entry_fee + expected_exit_fee
+    slippage_bps = float(slippage_bps_per_side)
+    funding_cost = float(funding_cost_usdt)
+    if not math.isfinite(slippage_bps) or slippage_bps < 0:
+        raise ValueError("slippage_bps_per_side must be finite and non-negative")
+    if not math.isfinite(funding_cost) or funding_cost < 0:
+        raise ValueError("funding_cost_usdt must be finite and non-negative")
+    estimated_slippage = (entry_notional + exit_notional) * slippage_bps / 10000.0
+    estimated_total_costs = total_fees + estimated_slippage + funding_cost
     return {
         "gross_unrealized_pnl_usdt": gross,
         "entry_fee_estimate_usdt": entry_fee,
         "expected_exit_fee_usdt": expected_exit_fee,
         "estimated_round_trip_fees_usdt": total_fees,
-        "estimated_net_unrealized_pnl_usdt": gross - total_fees,
+        "estimated_round_trip_slippage_usdt": estimated_slippage,
+        "estimated_funding_cost_usdt": funding_cost,
+        "estimated_total_round_trip_costs_usdt": estimated_total_costs,
+        "estimated_net_unrealized_pnl_usdt": gross - estimated_total_costs,
         "entry_notional_usdt": entry_notional,
         "estimated_exit_notional_usdt": exit_notional,
         "taker_fee_rate_per_side": rate,
@@ -107,6 +122,8 @@ def update_exit_decision(state: MomentumExitState, *, price: float,
     fee_pnl = calculate_fee_aware_pnl(
         side=state.side, entry_price=state.entry_price, current_price=price,
         quantity=state.quantity, taker_fee_rate=taker_fee_rate,
+        slippage_bps_per_side=state.slippage_bps_per_side,
+        funding_cost_usdt=state.expected_funding_cost_usdt,
     )
     net_profit = fee_pnl["estimated_net_unrealized_pnl_usdt"]
     net_profitable = net_profit > 0
@@ -181,7 +198,10 @@ def update_exit_decision(state: MomentumExitState, *, price: float,
 def calculate_momentum_bracket(*, side: str, entry_price: float, quantity: float,
                                aggressive_buy_usdt: float, aggressive_sell_usdt: float,
                                top10_imbalance_pct: float, spread_bps: float,
-                               price_tick: float, taker_fee_rate: float = DEFAULT_TAKER_FEE_RATE) -> dict:
+                               price_tick: float, taker_fee_rate: float = DEFAULT_TAKER_FEE_RATE,
+                               slippage_bps_per_side: float = 2.0,
+                               funding_rate: float = 0.0,
+                               funding_events: float = 0.0) -> dict:
     """Calculate a fixed, entry-specific TP/SL from live flow and execution costs."""
     entry = _finite_positive(entry_price, "entry_price")
     qty = _finite_positive(quantity, "quantity")
@@ -199,9 +219,28 @@ def calculate_momentum_bracket(*, side: str, entry_price: float, quantity: float
     aligned = (delta > 0 and imbalance > 0) if side == "BUY" else (delta < 0 and imbalance < 0)
     if not aligned or strength < 0.25:
         raise ValueError("Momentum is not sufficiently aligned to calculate a bracket")
-    # TP must clear estimated round-trip commission, spread and a slippage reserve.
-    fee_round_trip_pct = 2.0 * float(taker_fee_rate) * 100.0
-    tp_pct = max(0.15, fee_round_trip_pct + spread / 100.0 + 0.04 + strength * 0.10)
+    # TP must clear both taker commissions, the full quoted spread, a
+    # two-sided slippage reserve, and adverse funding expected before exit.
+    fee_rate = float(taker_fee_rate)
+    slippage_side_bps = float(slippage_bps_per_side)
+    funding = float(funding_rate)
+    funding_count = float(funding_events)
+    if not math.isfinite(fee_rate) or fee_rate < 0 or fee_rate >= 1:
+        raise ValueError("taker_fee_rate must be finite and between 0 and 1")
+    if not math.isfinite(slippage_side_bps) or slippage_side_bps < 0:
+        raise ValueError("slippage_bps_per_side must be finite and non-negative")
+    if not math.isfinite(funding) or not math.isfinite(funding_count) or funding_count < 0:
+        raise ValueError("funding rate/events must be finite and funding_events non-negative")
+    fee_round_trip_pct = 2.0 * fee_rate * 100.0
+    spread_cost_pct = spread / 100.0
+    slippage_round_trip_pct = 2.0 * slippage_side_bps / 100.0
+    adverse_funding_rate = max(0.0, funding if side == "BUY" else -funding)
+    funding_cost_pct = adverse_funding_rate * funding_count * 100.0
+    safety_buffer_pct = 0.02
+    tp_cost_floor_pct = (fee_round_trip_pct + spread_cost_pct
+                         + slippage_round_trip_pct + funding_cost_pct
+                         + safety_buffer_pct)
+    tp_pct = max(0.15, tp_cost_floor_pct + strength * 0.10)
     # Keep the hard stop independent and bounded; stronger confirmed flow permits
     # a slightly tighter stop, while weaker qualified flow receives more room.
     sl_pct = max(0.25, min(0.40, 0.40 - strength * 0.15))
@@ -216,7 +255,14 @@ def calculate_momentum_bracket(*, side: str, entry_price: float, quantity: float
     return {"take_profit": tp, "stop_loss": sl, "tp_distance_pct": tp_pct,
             "sl_distance_pct": sl_pct, "momentum_strength": strength,
             "delta_share_pct": delta * 100.0, "top10_imbalance_pct": imbalance * 100.0,
-            "spread_bps": spread, "estimated_round_trip_fee_pct": fee_round_trip_pct}
+            "spread_bps": spread, "estimated_round_trip_fee_pct": fee_round_trip_pct,
+            "estimated_spread_cost_pct": spread_cost_pct,
+            "estimated_round_trip_slippage_pct": slippage_round_trip_pct,
+            "estimated_funding_cost_pct": funding_cost_pct,
+            "estimated_total_cost_floor_pct": tp_cost_floor_pct,
+            "taker_fee_rate_per_side": fee_rate,
+            "slippage_bps_per_side": slippage_side_bps,
+            "funding_rate": funding, "funding_events": funding_count}
 
 
 def calculate_emergency_stop(*, side: str, entry_price: float,
