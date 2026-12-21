@@ -829,11 +829,16 @@ class IndependentFlowExecutionEngine:
         # Rebase both exchange triggers on the actual confirmed average fill.
         # Never submit the pre-fill indicative-price bracket as final protection.
         try:
-            fresh_book = await client.get_book_ticker(symbol)
-            fresh_bid = float(fresh_book.get("bidPrice") or 0)
-            fresh_ask = float(fresh_book.get("askPrice") or 0)
-            fresh_spread_bps = ((fresh_ask - fresh_bid) / ((fresh_ask + fresh_bid) / 2) * 10000
-                                if fresh_bid > 0 and fresh_ask >= fresh_bid else float(data.get("spread_bps") or 0))
+            try:
+                fresh_book = await client.get_book_ticker(symbol)
+                fresh_bid = float(fresh_book.get("bidPrice") or 0)
+                fresh_ask = float(fresh_book.get("askPrice") or 0)
+                fresh_spread_bps = ((fresh_ask - fresh_bid) / ((fresh_ask + fresh_bid) / 2) * 10000
+                                    if fresh_bid > 0 and fresh_ask >= fresh_bid else float(data.get("spread_bps") or 0))
+            except Exception:
+                # The synchronized entry snapshot remains a bounded fallback;
+                # never reuse the indicative entry price after a confirmed fill.
+                fresh_spread_bps = float(data.get("spread_bps") or 0)
             rebased = calculate_momentum_bracket(
                 side=side, entry_price=entry_price, quantity=executed_quantity,
                 aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
@@ -1024,11 +1029,9 @@ class IndependentFlowExecutionEngine:
             side=side, entry_price=entry, recent_prices=[entry], price_tick=tick)
         tp_trigger = state.take_profit_trigger
         if tp_trigger is None or (side == "BUY" and tp_trigger <= entry) or (side == "SELL" and tp_trigger >= entry):
-            distance = 0.15
-            raw = entry * (1 + distance / 100 if side == "BUY" else 1 - distance / 100)
-            units = Decimal(str(raw)) / Decimal(str(tick))
-            rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP)
-            tp_trigger = float(rounded * Decimal(str(tick)))
+            raise BinanceDemoError(
+                "Cost-aware TP trigger is missing or on the wrong side of the confirmed entry; refusing a fee-blind fallback."
+            )
         # Store and verify the exact tick-aligned prices that Binance will receive.
         stop_trigger = self._round_flow_trigger_to_tick(
             stop_trigger, tick, side=close_side, order_type="STOP_MARKET")
