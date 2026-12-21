@@ -19,7 +19,7 @@ def test_feature_builder_estimates_ofi_price_impact_from_sequential_snapshots():
                 "aggressive_sell_qty": 5,
             },
             "recent_trades": [
-                {"aggressor": "BUY", "timestamp_ms": 1000 + index * 1000}
+                {"aggressor": "BUY", "timestamp_ms": 1000 + index * 1000, "quantity": 10}
             ],
         })
     assert result is not None
@@ -35,7 +35,7 @@ def test_feature_builder_deduplicates_overlapping_recent_trade_windows():
         "mid_price": 3000,
         "depth": {"10": {"bid_quantity": 100, "ask_quantity": 90, "imbalance_pct": 5}},
         "trade_flow_15s": {"aggressive_buy_qty": 20, "aggressive_sell_qty": 2},
-        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1000}],
+        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1000, "quantity": 10}],
     }
     first = builder.build({**base, "captured_at_ms": 1000})
     second = builder.build({**base, "captured_at_ms": 2000})
