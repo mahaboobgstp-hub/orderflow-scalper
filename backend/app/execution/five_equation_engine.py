@@ -293,7 +293,22 @@ class FiveEquationFeatureBuilder:
         total_flow = buy_qty + sell_qty
         raw_ofi = delta + imbalance * max(total_flow, 1e-9)
 
+        price = _number(snapshot.get("mid_price"))
+        history = self._impact_history.setdefault(symbol, [])
         prior = self._previous.get(symbol)
+        if prior and price > 0:
+            history.append((raw_ofi - prior["ofi"], price - prior["mid_price"]))
+            history[:] = history[-self.max_history:]
+        beta = 0.0
+        if len(history) >= 5:
+            xs = [item[0] for item in history]
+            ys = [item[1] for item in history]
+            x_bar = sum(xs) / len(xs)
+            y_bar = sum(ys) / len(ys)
+            variance = sum((x - x_bar) ** 2 for x in xs)
+            if variance > 1e-12:
+                beta = sum((x - x_bar) * (y - y_bar) for x, y in zip(xs, ys)) / variance
+        expected_move_bps = abs(beta * raw_ofi / price * 10000.0) if price > 0 else 0.0
         dt_seconds = max(0.001, (now - prior["timestamp_ms"]) / 1000.0) if prior else 0.0
         if prior and now <= prior["timestamp_ms"]:
             raise ValueError("Snapshots must be strictly increasing in time")
