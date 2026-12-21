@@ -187,13 +187,19 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           {!status?.running&&<button aria-label={"Remove "+s} onClick={()=>removeSymbol(s)} style={{background:"transparent",border:0,color:"#f87171",fontWeight:900}}>×</button>}
         </div>)}
       </div>
-      <label style={{...muted,display:"grid",gap:5}}>Entry validation strategy
-        <select value={strategyId} onChange={e=>void changeStrategy(e.target.value)} style={field} disabled={busy||!base||!controlToken}>
-          <option value="INDEPENDENT_FLOW">Independent Flow (existing)</option>
-          <option value="FIVE_EQUATION">Five-Equation validation</option>
-        </select>
-      </label>
-      <div style={muted}>{strategyId==="FIVE_EQUATION"?"Flow remains responsible for BUY/SELL direction. Five-Equation validates that signal and supplies a projected TP; the existing adaptive, cost-aware SL and verified Binance Demo protection lifecycle remain in force.":"Existing Independent Flow signal and execution behaviour."} Strategy changes apply to new entries only; existing positions retain their current protection.</div>
+      <div style={{display:"grid",gap:8,border:"1px solid #374151",borderRadius:10,padding:11,background:"#0b1220"}}>
+        <b>Execution engine selector</b>
+        <span style={muted}>Select one engine. The selection controls new entries; open positions keep their existing exchange-side protection and exit management.</span>
+        <label style={{display:"flex",alignItems:"center",gap:9,padding:9,borderRadius:8,border:"1px solid "+(strategyId==="FIVE_EQUATION"?"#2563eb":"#374151"),background:strategyId==="FIVE_EQUATION"?"#172c49":"transparent",cursor:"pointer"}}>
+          <input type="checkbox" checked={strategyId==="FIVE_EQUATION"} disabled={busy||!base||!controlToken} onChange={()=>void changeStrategy("FIVE_EQUATION")} />
+          <span><b>PyTorch Engine (Five-Equation)</b><small style={{display:"block",...muted}}>Five-Equation directional decision engine</small></span>
+        </label>
+        <label style={{display:"flex",alignItems:"center",gap:9,padding:9,borderRadius:8,border:"1px solid "+(strategyId==="INDEPENDENT_FLOW"?"#2563eb":"#374151"),background:strategyId==="INDEPENDENT_FLOW"?"#172c49":"transparent",cursor:"pointer"}}>
+          <input type="checkbox" checked={strategyId==="INDEPENDENT_FLOW"} disabled={busy||!base||!controlToken} onChange={()=>void changeStrategy("INDEPENDENT_FLOW")} />
+          <span><b>Independent Flow Engine</b><small style={{display:"block",...muted}}>Order-flow direction and execution strategy</small></span>
+        </label>
+        <div style={{fontSize:12,color:"#93c5fd"}}>Selected: {strategyId==="FIVE_EQUATION"?"PyTorch Engine (Five-Equation)":"Independent Flow Engine"} · Changes apply to new entries only.</div>
+      </div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
         <label style={{...muted,display:"grid",gap:5}}>Margin per trade (USDT)
           <input type="number" min="1" step="1" value={margin} onChange={e=>setMargin(e.target.value)} style={field} disabled={status?.running}/>
