@@ -802,6 +802,38 @@ class BinanceDemoClient:
         return result
 
 
+    async def get_flow_cost_inputs(self, symbol: str) -> dict:
+        """Return account taker commission and current funding inputs for Flow pricing."""
+        sym = self._validate_symbol(symbol)
+        commission = await self._signed_request(
+            "GET", "/fapi/v1/commissionRate", {"symbol": sym},
+            request_timeout_seconds=3.0, retry_read_errors=False,
+        )
+        try:
+            taker_rate = float(commission.get("takerCommissionRate"))
+        except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Binance account taker commission response is invalid.") from exc
+        if not math.isfinite(taker_rate) or taker_rate < 0 or taker_rate >= 1:
+            raise BinanceDemoError("Binance account taker commission rate is invalid.")
+        funding = await self._public_get(
+            "/fapi/v1/premiumIndex", {"symbol": sym}, timeout_seconds=3.0,
+        )
+        try:
+            funding_rate = float(funding.get("lastFundingRate"))
+            next_funding_time = int(funding.get("nextFundingTime"))
+            mark_price = float(funding.get("markPrice"))
+        except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError("Binance funding/mark-price response is invalid.") from exc
+        if not math.isfinite(funding_rate) or not math.isfinite(mark_price) or mark_price <= 0 or next_funding_time <= 0:
+            raise BinanceDemoError("Binance funding/mark-price inputs are invalid.")
+        return {
+            "taker_fee_rate": taker_rate,
+            "funding_rate": funding_rate,
+            "next_funding_time_ms": next_funding_time,
+            "mark_price": mark_price,
+            "source": "BINANCE_DEMO_ACCOUNT_COMMISSION_AND_PREMIUM_INDEX",
+        }
+
     async def get_mark_price(self, symbol: str) -> Decimal:
         """Return Binance MARK_PRICE as Decimal for conditional-trigger validation."""
         sym = self._validate_symbol(symbol)

@@ -13,6 +13,10 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
         async def get_account(self):
             return {"availableBalance": "1000"}
 
+        async def get_flow_cost_inputs(self, symbol):
+            return {"taker_fee_rate": 0.0005, "funding_rate": 0.0,
+                    "next_funding_time_ms": 4102444800000, "mark_price": 100.0}
+
         async def get_leverage_bracket_for_notional(self, **kwargs):
             return {"max_leverage": 20}
 

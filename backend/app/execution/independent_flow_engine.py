@@ -18,7 +18,7 @@ from typing import Any
 
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.market_data.order_flow_monitor import OrderFlowMonitor
-from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, calculate_momentum_bracket
+from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, calculate_momentum_bracket, DEFAULT_TAKER_FEE_RATE
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
 
@@ -99,6 +99,8 @@ class IndependentFlowExecutionEngine:
                         protection_error=str(saved["protection_error"]) if saved.get("protection_error") else None,
                         pending_close_client_order_id=str(saved["pending_close_client_order_id"]) if saved.get("pending_close_client_order_id") else None,
                         created_at_ms=int(saved.get("created_at_ms") or 0),
+                        slippage_bps_per_side=float(saved.get("slippage_bps_per_side") or 2.0),
+                        expected_funding_cost_usdt=float(saved.get("expected_funding_cost_usdt") or 0.0),
                     )
                     restored.samples = deque([(int(item[0]), float(item[1])) for item in (saved.get("samples") or [])[-40:]], maxlen=40)
                     if restored.side in {"BUY", "SELL"} and restored.entry_price > 0 and restored.quantity > 0:
@@ -165,6 +167,8 @@ class IndependentFlowExecutionEngine:
             "protection_error": state.protection_error,
             "pending_close_client_order_id": state.pending_close_client_order_id,
             "created_at_ms": state.created_at_ms,
+            "slippage_bps_per_side": state.slippage_bps_per_side,
+            "expected_funding_cost_usdt": state.expected_funding_cost_usdt,
         }
         saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
         if not saved:
@@ -695,6 +699,13 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("Valid Binance price tick is unavailable for paired protection.")
         flow = data.get("trade_flow_15s", {})
         depth = data.get("depth", {}).get("10", {})
+        # Read the account-specific taker rate and current funding settlement.
+        # A funding event is charged only when the configured holding horizon
+        # reaches the next settlement; default horizon is 15 minutes for scalps.
+        cost_inputs = await client.get_flow_cost_inputs(symbol)
+        expected_hold_minutes = max(0.0, float(os.getenv("INDEPENDENT_FLOW_EXPECTED_HOLD_MINUTES", "15")))
+        funding_events = 1.0 if int(cost_inputs["next_funding_time_ms"]) <= now_ms + int(expected_hold_minutes * 60000) else 0.0
+        slippage_bps_per_side = max(2.0, float(os.getenv("INDEPENDENT_FLOW_SLIPPAGE_BPS_PER_SIDE", "2")))
         bracket = calculate_momentum_bracket(
             side=side, entry_price=price, quantity=float(quantity),
             aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
@@ -702,6 +713,10 @@ class IndependentFlowExecutionEngine:
             top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
             spread_bps=float(data.get("spread_bps") or 0),
             price_tick=float(tick),
+            taker_fee_rate=float(cost_inputs["taker_fee_rate"]),
+            slippage_bps_per_side=slippage_bps_per_side,
+            funding_rate=float(cost_inputs["funding_rate"]),
+            funding_events=funding_events,
         )
         stop_trigger = float(bracket["stop_loss"])
         target_trigger = float(bracket["take_profit"])
@@ -730,6 +745,13 @@ class IndependentFlowExecutionEngine:
             "calculated_tp_distance_pct": bracket["tp_distance_pct"],
             "calculated_sl_distance_pct": bracket["sl_distance_pct"],
             "entry_momentum_strength": bracket["momentum_strength"],
+            "price_awareness_cost_inputs": {
+                "taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
+                "funding_rate": cost_inputs["funding_rate"],
+                "funding_events": funding_events,
+                "slippage_bps_per_side": slippage_bps_per_side,
+                "estimated_total_cost_floor_pct": bracket["estimated_total_cost_floor_pct"],
+            },
         })
 
         try:
@@ -805,6 +827,87 @@ class IndependentFlowExecutionEngine:
         entry_price = float(response.get("avgPrice") or price)
         if not math.isfinite(entry_price) or entry_price <= 0:
             entry_price = price
+        # Track the confirmed exchange position immediately, even if subsequent
+        # cost-aware bracket construction needs reconciliation.
+        staged_state.entry_price = entry_price
+        staged_state.quantity = executed_quantity
+        provisional_id = str(response.get("orderId") or entry_client_id)
+        self.owned_positions[symbol] = {
+            "order_id": provisional_id, "symbol": symbol, "side": side,
+            "quantity": executed_quantity, "entry_price": entry_price,
+        }
+        self.open_positions[symbol] = {
+            "symbol": symbol, "side": side, "quantity": executed_quantity,
+            "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
+        }
+        self.exit_states[symbol] = staged_state
+
+        # Rebase both exchange triggers on the actual confirmed average fill.
+        # Never submit the pre-fill indicative-price bracket as final protection.
+        try:
+            try:
+                fresh_book = await client.get_book_ticker(symbol)
+                fresh_bid = float(fresh_book.get("bidPrice") or 0)
+                fresh_ask = float(fresh_book.get("askPrice") or 0)
+                fresh_spread_bps = ((fresh_ask - fresh_bid) / ((fresh_ask + fresh_bid) / 2) * 10000
+                                    if fresh_bid > 0 and fresh_ask >= fresh_bid else float(data.get("spread_bps") or 0))
+            except Exception:
+                # The synchronized entry snapshot remains a bounded fallback;
+                # never reuse the indicative entry price after a confirmed fill.
+                fresh_spread_bps = float(data.get("spread_bps") or 0)
+            rebased = calculate_momentum_bracket(
+                side=side, entry_price=entry_price, quantity=executed_quantity,
+                aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
+                aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
+                top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
+                spread_bps=fresh_spread_bps, price_tick=float(tick),
+                taker_fee_rate=float(cost_inputs["taker_fee_rate"]),
+                slippage_bps_per_side=slippage_bps_per_side,
+                funding_rate=float(cost_inputs["funding_rate"]),
+                funding_events=funding_events,
+            )
+            stop_trigger = float(rebased["stop_loss"])
+            target_trigger = float(rebased["take_profit"])
+            client.validate_protective_order_params(
+                symbol=symbol, side=close_side, position_side=position_side,
+                order_type="STOP_MARKET", entry_price=entry_price,
+                stop_price=stop_trigger, client_order_id=stop_client_id,
+            )
+            client.validate_protective_order_params(
+                symbol=symbol, side=close_side, position_side=position_side,
+                order_type="TAKE_PROFIT_MARKET", entry_price=entry_price,
+                stop_price=target_trigger, client_order_id=take_profit_client_id,
+            )
+            staged_state.protective_trigger = stop_trigger
+            staged_state.take_profit_trigger = target_trigger
+            staged_state.target_price = target_trigger
+            staged_state.slippage_bps_per_side = slippage_bps_per_side
+            staged_state.expected_funding_cost_usdt = (
+                entry_price * executed_quantity * rebased["estimated_funding_cost_pct"] / 100.0
+            )
+            self.symbol_state[symbol].update({
+                "calculated_tp_distance_pct": rebased["tp_distance_pct"],
+                "calculated_sl_distance_pct": rebased["sl_distance_pct"],
+                "price_awareness_rebased_after_fill": True,
+                "price_awareness_entry_fill_price": entry_price,
+                "price_awareness_taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
+                "price_awareness_slippage_bps_per_side": slippage_bps_per_side,
+                "price_awareness_funding_rate": cost_inputs["funding_rate"],
+                "price_awareness_funding_events": funding_events,
+                "price_awareness_estimated_cost_floor_pct": rebased["estimated_total_cost_floor_pct"],
+            })
+        except Exception as rebase_error:
+            # A filled position must retain the staged emergency stop; do not
+            # submit a stale TP or replace either leg with an unverified price.
+            self.exit_states[symbol] = staged_state
+            staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+            staged_state.protection_error = f"Post-fill cost-aware bracket rebase failed: {type(rebase_error).__name__}: {str(rebase_error)[:180]}"
+            self.symbol_state[symbol].update({
+                "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
+                "protection_status": staged_state.protection_status,
+                "entry_blocked": True,
+            })
+            raise BinanceDemoError("Entry filled but post-fill cost-aware SL/TP rebase failed; protection requires reconciliation.") from rebase_error
 
         staged_state.entry_price = entry_price
         staged_state.quantity = executed_quantity
@@ -854,6 +957,8 @@ class IndependentFlowExecutionEngine:
                             "protection_status": staged_state.protection_status,
                             "protection_error": staged_state.protection_error,
                             "created_at_ms": staged_state.created_at_ms,
+                            "slippage_bps_per_side": staged_state.slippage_bps_per_side,
+                            "expected_funding_cost_usdt": staged_state.expected_funding_cost_usdt,
                         },
                     },
                 )
@@ -940,11 +1045,9 @@ class IndependentFlowExecutionEngine:
             side=side, entry_price=entry, recent_prices=[entry], price_tick=tick)
         tp_trigger = state.take_profit_trigger
         if tp_trigger is None or (side == "BUY" and tp_trigger <= entry) or (side == "SELL" and tp_trigger >= entry):
-            distance = 0.15
-            raw = entry * (1 + distance / 100 if side == "BUY" else 1 - distance / 100)
-            units = Decimal(str(raw)) / Decimal(str(tick))
-            rounded = units.to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP)
-            tp_trigger = float(rounded * Decimal(str(tick)))
+            raise BinanceDemoError(
+                "Cost-aware TP trigger is missing or on the wrong side of the confirmed entry; refusing a fee-blind fallback."
+            )
         # Store and verify the exact tick-aligned prices that Binance will receive.
         stop_trigger = self._round_flow_trigger_to_tick(
             stop_trigger, tick, side=close_side, order_type="STOP_MARKET")
