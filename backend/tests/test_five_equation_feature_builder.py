@@ -53,3 +53,20 @@ def test_feature_builder_rejects_out_of_order_snapshots():
     builder.build(base)
     with __import__("pytest").raises(ValueError, match="strictly increasing"):
         builder.build({**base, "captured_at_ms": 1500})
+
+
+def test_feature_builder_measures_queue_against_upstream_sell_direction():
+    builder = FiveEquationFeatureBuilder()
+    base = {
+        "symbol": "SOLUSDT",
+        "mid_price": 150.0,
+        "depth": {"10": {"bid_quantity": 120, "ask_quantity": 80, "imbalance_pct": 2}},
+        "trade_flow_15s": {"aggressive_buy_qty": 8, "aggressive_sell_qty": 12},
+    }
+    builder.build({**base, "captured_at_ms": 1000}, proposed_side="SELL")
+    result = builder.build({
+        **base, "captured_at_ms": 2000,
+        "recent_trades": [{"aggressor": "SELL", "timestamp_ms": 1500, "quantity": 30}],
+    }, proposed_side="SELL")
+    assert result["queue_ahead"] == 120
+    assert result["queue_consumption_rate"] == 30
