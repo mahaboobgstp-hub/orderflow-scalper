@@ -179,13 +179,17 @@ def control_events(limit: int = 100):
 async def engine_command(request: EngineCommandRequest, x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
     command = request.command.upper().strip()
-    if command not in {"START", "PAUSE", "RESUME", "STOP", "EMERGENCY_HALT"}:
+    if command not in {"START", "START_SHADOW_ONLY", "PAUSE", "RESUME", "STOP", "EMERGENCY_HALT"}:
         raise HTTPException(status_code=400, detail="Unsupported engine command.")
     if runtime is None:
         raise HTTPException(status_code=503, detail="Runtime service is not connected.")
     try:
         if command == "START":
             await runtime.start()
+            state["engine_state"] = "RUNNING"
+        elif command == "START_SHADOW_ONLY":
+            # Explicit authenticated operator action; never auto-authorized on restart.
+            await runtime.start(shadow_only=True)
             state["engine_state"] = "RUNNING"
         elif command == "PAUSE":
             runtime.pause()
@@ -212,7 +216,11 @@ async def engine_command(request: EngineCommandRequest, x_control_token: str | N
         # restore only a still-valid RUNNING session. PAUSE and STOP are not
         # eligible for automatic restart.
         repository = getattr(runtime, "repository", None)
-        if repository is None or not hasattr(repository, "save_runtime_session"):
+        if command == "START_SHADOW_ONLY":
+            # Do not persist this authorization. A process restart must leave the
+            # observation runtime stopped until an operator explicitly starts it again.
+            persisted = None
+        elif repository is None or not hasattr(repository, "save_runtime_session"):
             if command == "START":
                 await runtime.stop()
                 raise HTTPException(status_code=503, detail="Durable runtime-session storage is unavailable; session was stopped.")
