@@ -35,7 +35,11 @@ async def test_private_stream_dispatches_conditional_algo_updates():
     received = []
     async def on_event(event):
         received.append(event["e"])
-    monitor = BinanceDemoUserDataMonitor(client=object(), on_event=on_event)
+    algo_events = []
+    async def on_algo_event(event):
+        algo_events.append(event["e"])
+    monitor = BinanceDemoUserDataMonitor(client=object(), on_event=on_event, on_algo_event=on_algo_event)
     await monitor._handle_event({"e": "ALGO_UPDATE", "E": 123, "o": {"s": "BTCUSDT", "X": "NEW"}})
     await monitor._handle_event({"e": "ORDER_TRADE_UPDATE", "E": 124, "o": {"s": "BTCUSDT", "X": "FILLED"}})
-    assert received == ["ALGO_UPDATE", "ORDER_TRADE_UPDATE"]
+    assert received == ["ORDER_TRADE_UPDATE"]
+    assert algo_events == ["ALGO_UPDATE"]
