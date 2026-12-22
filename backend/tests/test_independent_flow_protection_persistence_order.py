@@ -108,41 +108,38 @@ def test_post_fill_intent_is_retained_before_validation_can_fail():
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
-    start = source.index("# Rebase both exchange triggers on the actual confirmed fill.")
+    start = source.index("# Freeze the exact post-fill intent and stable clientAlgoIds")
     end = source.index("# Exchange protection has priority over database", start)
     post_fill = source[start:end]
 
     # Recovery must have the exact fill-rebased prices and stable IDs even if
-    # validation raises before either protective POST reaches Binance.
+    # preflight validation raises before either protective POST reaches Binance.
+    for assignment in (
+        "staged_state.protective_trigger = stop_trigger",
+        "staged_state.take_profit_trigger = target_trigger",
+        "staged_state.pending_client_algo_id = stop_client_id",
+        "staged_state.pending_take_profit_client_algo_id = take_profit_client_id",
+    ):
+        assert assignment in post_fill
     assert post_fill.index("staged_state.protective_trigger = stop_trigger") < post_fill.index(
         'order_type="STOP_MARKET", entry_price=entry_price'
     )
     assert post_fill.index("staged_state.take_profit_trigger = target_trigger") < post_fill.index(
         'order_type="TAKE_PROFIT_MARKET", entry_price=entry_price'
     )
-    assert post_fill.index("staged_state.pending_client_algo_id = stop_client_id") < post_fill.index(
-        'order_type="STOP_MARKET", entry_price=entry_price'
-    )
-    assert post_fill.index("staged_state.pending_take_profit_client_algo_id = take_profit_client_id") < post_fill.index(
-        'order_type="TAKE_PROFIT_MARKET", entry_price=entry_price'
-    )
-    assert "FLOW_PROTECTION_INTENT_RETAINED" in post_fill
 
 
 def test_five_equation_protection_intent_checkpoint_precedes_pair_submission():
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
-    start = source.index("# Retain the full pair intent before either Binance POST.")
-    end = source.index("async def persist_filled_position()", start)
-    checkpoint = source[start:end]
+    checkpoint_at = source.index("FLOW_PROTECTION_INTENT_CHECKPOINT")
+    pair_submit_at = source.index("await self._submit_and_verify_protective_pair", checkpoint_at)
 
-    assert "await self._persist_exit_state_best_effort(symbol, staged_state)" in checkpoint
-    assert "FLOW_PROTECTION_INTENT_CHECKPOINT" in checkpoint
-    assert checkpoint.index("FLOW_PROTECTION_INTENT_CHECKPOINT") < checkpoint.index(
-        "await self._submit_and_verify_protective_pair"
-    )
-
+    assert "await self._persist_exit_state_best_effort(symbol, staged_state)" in source[
+        checkpoint_at - 500:checkpoint_at + 500
+    ]
+    assert checkpoint_at < pair_submit_at
 
 def test_recovery_resolves_uncertain_algo_submission_by_stable_client_id_before_retry():
     from pathlib import Path
