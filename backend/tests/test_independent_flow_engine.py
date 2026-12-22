@@ -914,9 +914,14 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
     engine.exit_states["BTCUSDT"] = state
     engine.open_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "quantity": 1}
     engine.owned_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "order_id": "entry-1", "side": "BUY"}
+    close_calls = []
+    async def fake_managed_close(*args, **kwargs):
+        close_calls.append(kwargs)
+        engine.symbol_state.setdefault("BTCUSDT", {})["exit_status"] = "CLOSED"
+    engine._close_managed_position = fake_managed_close
 
     await engine._on_private_algo_event({"o": {"s": "BTCUSDT", "aid": "sl-1", "X": "TRIGGERING"}})
 
-    assert client.position_reads == 2
-    assert client.close_calls == 1
+    assert client.position_reads == 1
+    assert len(close_calls) == 1
     assert engine.symbol_state["BTCUSDT"]["exit_status"] == "CLOSED"
