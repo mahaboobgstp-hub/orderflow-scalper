@@ -129,12 +129,16 @@ def test_post_fill_intent_is_retained_before_validation_can_fail():
     assert "FLOW_PROTECTION_INTENT_RETAINED" in post_fill
 
 
-def test_five_equation_persists_protection_intent_before_first_algo_submission():
+def test_five_equation_protection_intent_checkpoint_precedes_pair_submission():
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
-    start = source.index("async def _submit_and_verify_protective_pair")
-    end = source.index("async def _ensure_exchange_paired_protection", start)
-    pair = source[start:end]
+    start = source.index("# Retain the full pair intent before either Binance POST.")
+    end = source.index("async def persist_filled_position()", start)
+    checkpoint = source[start:end]
 
-    assert pair.index("FLOW_PROTECTION_INTENT_CHECKPOINT") < pair.index("await self._submit_and_verify_protective_pair") if "await self._submit_and_verify_protective_pair" in pair else True
+    assert "await self._persist_exit_state_best_effort(symbol, staged_state)" in checkpoint
+    assert "FLOW_PROTECTION_INTENT_CHECKPOINT" in checkpoint
+    assert checkpoint.index("FLOW_PROTECTION_INTENT_CHECKPOINT") < checkpoint.index(
+        "await self._submit_and_verify_protective_pair"
+    )
