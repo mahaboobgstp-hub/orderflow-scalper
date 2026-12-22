@@ -517,6 +517,19 @@ class IndependentFlowExecutionEngine:
                                 symbol=symbol, side=str(owned.get("side") or "BUY"), order_id=order_id,
                                 metadata={"exit_reason": reason, "exit_reason_source": "BINANCE_RECONCILIATION",
                                           "exit_evidence": evidence})
+                    research_trade_id = self.research_trade_ids.pop(symbol, None)
+                    if research_trade_id:
+                        try:
+                            snapshot = self.research_ledger.snapshot(research_trade_id) or {}
+                            ticks = snapshot.get("ticks") or []
+                            last_price = float(ticks[-1]["price"]) if ticks else float(owned.get("entry_price") or 0)
+                            if last_price > 0:
+                                self.research_ledger.close_prediction(
+                                    research_trade_id, exit_time_ms=int(time.time()*1000),
+                                    exit_price=last_price, exit_reason=reason,
+                                )
+                        except Exception:
+                            logger.exception("Five-Equation research ledger close failed symbol=%s", symbol)
                     self.exit_states.pop(symbol, None)
                     if symbol in self.symbol_state:
                         self.symbol_state[symbol].update({
