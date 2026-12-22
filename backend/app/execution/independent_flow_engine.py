@@ -472,6 +472,9 @@ class IndependentFlowExecutionEngine:
             # missing protective leg. Reconcile the actual position first; never
             # recreate/replace an order while Binance is processing its trigger.
             if event_status == "TRIGGERING":
+                # The exact Algo event is now available, so bypass the generic
+                # flat-position grace and classify this close immediately.
+                self._flat_since_monotonic[symbol] = time.monotonic() - 1.5
                 await self.reconcile_exchange_positions()
                 if symbol not in self.open_positions:
                     logger.info(
