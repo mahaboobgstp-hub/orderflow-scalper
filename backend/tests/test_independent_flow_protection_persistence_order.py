@@ -22,6 +22,15 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
             return {"taker_fee_rate": 0.0005, "funding_rate": 0.0,
                     "next_funding_time_ms": 4102444800000, "mark_price": 100.0}
 
+        async def get_position_mode(self):
+            return {"dualSidePosition": False}
+
+        async def get_mark_price(self, symbol):
+            return 100.0
+
+        async def normalize_protective_trigger(self, *, symbol, side, order_type, stop_price):
+            return str(stop_price)
+
         async def get_leverage_bracket_for_notional(self, **kwargs):
             return {"max_leverage": 20}
 
