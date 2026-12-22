@@ -706,6 +706,24 @@ class IndependentFlowExecutionEngine:
             "execution": "FIVE_EQUATION_" + status,
         })
         logger.info("FIVE_EQUATION_DECISION %s", telemetry)
+        # Five-Equation decisions are journaled locally even when Supabase is
+        # unavailable. This is an audit trail, not a requirement for entry logic.
+        try:
+            self.execution_ledger.record_event(
+                symbol=symbol,
+                event_type="FIVE_EQUATION_DECISION",
+                payload=telemetry,
+            )
+            logger.info(
+                "FIVE_EQUATION_SQLITE_DECISION_CHECKPOINT symbol=%s timestamp_ms=%s path=%s",
+                symbol, timestamp_ms, self.execution_ledger.path,
+            )
+        except Exception as sqlite_exc:
+            self.symbol_state[symbol]["five_equation_telemetry_sqlite_error"] = type(sqlite_exc).__name__
+            logger.exception(
+                "FIVE_EQUATION_SQLITE_DECISION_CHECKPOINT_FAILED symbol=%s error=%s",
+                symbol, type(sqlite_exc).__name__,
+            )
         try:
             await self.persistence.record_independent_flow_event(
                 event_id=f"FIVE_EQUATION_DECISION:{symbol}:{timestamp_ms}",
