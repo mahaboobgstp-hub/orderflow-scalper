@@ -834,3 +834,74 @@ async def test_five_equation_generates_own_direction_and_reuses_shared_entry_pat
     assert submitted["side"] == "BUY"
     assert submitted["decision"]["take_profit_price"] == 100.5
 
+
+@pytest.mark.asyncio
+async def test_triggering_algo_event_reconciles_position_without_recreating_protection():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class TriggerClient(DummyClient):
+        def __init__(self):
+            self.position_reads = 0
+            self.algo_lookups = 0
+        async def get_position_risk(self):
+            self.position_reads += 1
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
+        async def get_algo_order(self, **kwargs):
+            self.algo_lookups += 1
+            return {"orderId": "sl-1", "symbol": "BTCUSDT", "type": "STOP_MARKET",
+                    "status": "TRIGGERING", "stopPrice": "99"}
+
+    class Persistence:
+        async def close_independent_flow_position(self, **kwargs):
+            return True
+        async def record_independent_flow_event(self, **kwargs):
+            return None
+
+    client = TriggerClient()
+    engine = IndependentFlowExecutionEngine(client, DummyOrderService(), persistence=Persistence())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+        protective_order_id="sl-1", protective_trigger=99,
+        take_profit_order_id="tp-1", take_profit_trigger=101,
+        protection_status="PROTECTED",
+    )
+    engine.exit_states["BTCUSDT"] = state
+    engine.open_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "quantity": 1}
+    engine.owned_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "order_id": "entry-1", "side": "BUY"}
+
+    await engine._on_private_algo_event({"o": {"s": "BTCUSDT", "aid": "sl-1", "X": "TRIGGERING"}})
+
+    assert client.position_reads == 1
+    assert client.algo_lookups == 0
+    assert "BTCUSDT" not in engine.open_positions
+    assert "BTCUSDT" not in engine.owned_positions
+
+
+@pytest.mark.asyncio
+async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position_is_open():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class TriggerClient(DummyClient):
+        def __init__(self):
+            self.position_reads = 0
+        async def get_position_risk(self):
+            self.position_reads += 1
+            return [{"symbol": "BTCUSDT", "positionAmt": "1"}]
+
+    client = TriggerClient()
+    engine = IndependentFlowExecutionEngine(client, DummyOrderService())
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+        protective_order_id="sl-1", protective_trigger=99,
+        take_profit_order_id="tp-1", take_profit_trigger=101,
+        protection_status="PROTECTED",
+    )
+    engine.exit_states["BTCUSDT"] = state
+    engine.open_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "quantity": 1}
+
+    await engine._on_private_algo_event({"o": {"s": "BTCUSDT", "aid": "sl-1", "X": "TRIGGERING"}})
+
+    assert client.position_reads == 1
+    assert state.protection_status == "PROTECTED"
