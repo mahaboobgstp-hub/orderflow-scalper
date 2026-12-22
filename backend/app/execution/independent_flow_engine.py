@@ -1017,6 +1017,7 @@ class IndependentFlowExecutionEngine:
             ),
         })
 
+        entry_submission_started_ns = time.perf_counter_ns()
         try:
             response = await client.place_market_order(
                 symbol=symbol, side=side, quantity=float(quantity),
@@ -1195,8 +1196,15 @@ class IndependentFlowExecutionEngine:
             staged_state.take_profit_trigger = target_trigger
             staged_state.target_price = target_trigger
             staged_state.slippage_bps_per_side = slippage_bps_per_side
+            # Five-Equation uses its own frozen TP/SL plan and does not
+            # produce the momentum-bracket "rebased" object.
+            estimated_funding_cost_pct = (
+                float(rebased.get("estimated_funding_cost_pct", 0.0))
+                if not isinstance(five_decision, dict) else
+                float(cost_inputs.get("funding_rate", 0.0) or 0.0) * float(funding_events or 0)
+            )
             staged_state.expected_funding_cost_usdt = (
-                entry_price * executed_quantity * rebased["estimated_funding_cost_pct"] / 100.0
+                entry_price * executed_quantity * estimated_funding_cost_pct / 100.0
             )
             self.symbol_state[symbol].update({
                 "calculated_tp_distance_pct": round(abs(target_trigger - entry_price) / entry_price * 100.0, 6),
@@ -1291,6 +1299,13 @@ class IndependentFlowExecutionEngine:
         # Submit SL and TP separately, then independently verify both.
         try:
             await self._submit_and_verify_protective_pair(staged_state)
+            entry_to_pair_ms = (time.perf_counter_ns() - entry_submission_started_ns) / 1_000_000
+            logger.info(
+                "FLOW_ENTRY_TO_BOTH_PROTECTION_VERIFIED symbol=%s entry_to_pair_ms=%.3f "
+                "sl_id=%s tp_id=%s",
+                symbol, entry_to_pair_ms, staged_state.protective_order_id,
+                staged_state.take_profit_order_id,
+            )
         except Exception as protection_error:
             staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
             staged_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:220]}"
@@ -1474,13 +1489,28 @@ class IndependentFlowExecutionEngine:
             state.protection_error = last_error[:400]
             await self._persist_exit_state_best_effort(symbol, state)
             raise BinanceDemoError(state.protection_error)
-        state.protection_status = "PROTECTED"
-        state.protection_error = None
+        if not state.protective_order_id or not state.take_profit_order_id:
+            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+            state.protection_error = "Both exchange-side protective legs are not verified."
+            await self._persist_exit_state_best_effort(symbol, state)
+            raise BinanceDemoError(state.protection_error)
         pair_total_ms = (time.perf_counter_ns() - pair_started_ns) / 1_000_000
         logger.info(
             "FLOW_PROTECTION_PAIR_LATENCY symbol=%s total_ms=%.3f sl_verified=%s tp_verified=%s",
-            symbol, pair_total_ms, bool(state.protective_order_id), bool(state.take_profit_order_id),
+            symbol, pair_total_ms, True, True,
         )
+        state.protection_status = "PROTECTED"
+        state.protection_error = None
+        try:
+            await self._persist_exit_state(symbol, state)
+        except Exception as persist_error:
+            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+            state.protection_error = (
+                f"Both exchange legs verified but durable state save failed: "
+                f"{type(persist_error).__name__}: {str(persist_error)[:240]}"
+            )
+            await self._persist_exit_state_best_effort(symbol, state)
+            raise BinanceDemoError(state.protection_error) from persist_error
         logger.info("FLOW_PAIRED_PROTECTION_VERIFIED symbol=%s sl=%s tp=%s", symbol,
                     state.protective_order_id, state.take_profit_order_id)
 

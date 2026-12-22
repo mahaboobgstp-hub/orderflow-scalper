@@ -2,6 +2,7 @@ import asyncio
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 import hashlib
 import hmac
+import json
 import logging
 import math
 import re
@@ -212,7 +213,15 @@ class BinanceDemoClient:
                 try:
                     detail = response.json()
                 except ValueError:
-                    detail = response.text[:500]
+                    detail = response.text[:2000]
+                # Preserve the exact exchange rejection payload in structured
+                # logs so filter/trigger/latency failures can be diagnosed.
+                logger.error(
+                    "BINANCE_DEMO_REJECTION method=%s path=%s status=%s duration_ms=%.2f response_body=%s",
+                    verb, path, response.status_code,
+                    (time.perf_counter() - request_started) * 1000,
+                    json.dumps(detail, sort_keys=True, default=str)[:2000],
+                )
                 self._schedule_exchange_rules_refresh_after_rejection(detail)
                 raise BinanceDemoError(
                     f"Binance Demo API error for {path} ({response.status_code}): {detail}"
