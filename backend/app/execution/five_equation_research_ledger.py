@@ -90,4 +90,34 @@ class FiveEquationResearchLedger:
             result["tick_count"] = len(ticks)
             result["max_favourable_price"] = (max(favourable) if row["side"]=="BUY" else min(favourable)) if favourable else row["entry_price"]
             result["max_adverse_price"] = (min(adverse) if row["side"]=="BUY" else max(adverse)) if adverse else row["entry_price"]
+            direction = 1 if row["side"] == "BUY" else -1
+            best = float(row["entry_price"])
+            first_favourable = None
+            first_reversal = None
+            target_tick = None
+            target = row["predicted_target"]
+            for tick in ticks:
+                price = float(tick["price"])
+                favourable_move = (price - float(row["entry_price"])) * direction
+                if favourable_move > 0 and first_favourable is None:
+                    first_favourable = tick
+                if target is not None and ((price >= float(target)) if direction == 1 else (price <= float(target))):
+                    target_tick = tick
+                    break
+                improved = price > best if direction == 1 else price < best
+                if improved:
+                    best = price
+                elif first_favourable is not None and first_reversal is None and ((price < best) if direction == 1 else (price > best)):
+                    first_reversal = tick
+            result["first_favourable_tick"] = first_favourable
+            result["first_reversal_tick"] = first_reversal
+            result["target_reached_tick"] = target_tick
+            result["ticks_until_first_favourable"] = first_favourable["tick_no"] if first_favourable else None
+            result["ticks_survived_before_first_reversal"] = first_reversal["tick_no"] - 1 if first_reversal else None
+            result["milliseconds_until_first_reversal"] = (
+                first_reversal["exchange_time_ms"] - row["entry_time_ms"]
+                if first_reversal else None
+            )
+            result["target_reached"] = target_tick is not None
+            result["ticks_until_target"] = target_tick["tick_no"] if target_tick else None
             return result
