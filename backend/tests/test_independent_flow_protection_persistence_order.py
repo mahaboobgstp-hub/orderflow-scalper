@@ -142,3 +142,18 @@ def test_five_equation_protection_intent_checkpoint_precedes_pair_submission():
     assert checkpoint.index("FLOW_PROTECTION_INTENT_CHECKPOINT") < checkpoint.index(
         "await self._submit_and_verify_protective_pair"
     )
+
+
+def test_recovery_resolves_uncertain_algo_submission_by_stable_client_id_before_retry():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index("async def _ensure_exchange_paired_protection")
+    end = source.index("async def _manage_open_position", start)
+    recovery = source[start:end]
+
+    assert "await self.client.get_algo_order(" in recovery
+    assert "client_algo_id=client_id" in recovery
+    assert "Stable ID retained; no replacement ID was generated." in recovery
+    assert "await self.client.place_stop_loss(" in recovery
+    assert "await self.client.place_take_profit(" in recovery
