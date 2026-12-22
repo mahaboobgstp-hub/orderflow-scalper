@@ -35,12 +35,20 @@ class ExchangeRulesManager:
 
     async def start(self) -> dict:
         """Restore durable rules first; fetch from Binance only when none exist."""
-        saved = await self.persistence.load_exchange_rule_snapshot()
+        try:
+            saved = await self.persistence.load_exchange_rule_snapshot()
+        except Exception as exc:
+            saved = None
+            self.last_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+            logger.warning(
+                "EXCHANGE_RULES_PERSISTENCE_UNAVAILABLE using Binance live snapshot fallback error=%s",
+                type(exc).__name__,
+            )
         if saved and isinstance(saved.get("payload"), dict):
             payload = saved["payload"]
             self.snapshot_version = str(saved.get("snapshot_version") or self._version(payload))
             self.last_success_at = str(saved.get("fetched_at") or "")
-            self.source = "SUPABASE_RESTORED"
+            self.source = "PERSISTED_SNAPSHOT_RESTORED"
             try:
                 fetched = datetime.fromisoformat(self.last_success_at.replace("Z", "+00:00"))
                 age = max(0.0, (datetime.now(timezone.utc) - fetched).total_seconds())
@@ -63,19 +71,32 @@ class ExchangeRulesManager:
                 raise RuntimeError("Binance exchangeInfo returned an empty or invalid rules snapshot.")
             version = self._version(payload)
             fetched_at = datetime.now(timezone.utc).isoformat()
-            saved = await self.persistence.save_exchange_rule_snapshot(
-                exchange="BINANCE", market_type="USD_M_FUTURES",
-                snapshot_version=version, fetched_at=fetched_at, payload=payload,
-                symbol_count=len(payload["symbols"]),
-            )
-            if not saved:
-                raise RuntimeError("Exchange rules snapshot could not be persisted to Supabase.")
+            # Binance exchangeInfo is the authoritative source. Install the
+            # validated snapshot in memory first; persistence is a durability
+            # enhancement, never a startup prerequisite for market-data or
+            # Five-Equation operation while Supabase is unavailable.
             self.client.install_exchange_info_snapshot(payload)
             self.snapshot_version = version
             self.last_success_at = fetched_at
             self.last_error = None
-            self.source = "BINANCE_REFRESHED_AND_PERSISTED"
-            logger.info("EXCHANGE_RULES_REFRESHED version=%s symbols=%d", version[:12], len(payload["symbols"]))
+            self.source = "BINANCE_REFRESHED_MEMORY_ONLY"
+            try:
+                saved = await self.persistence.save_exchange_rule_snapshot(
+                    exchange="BINANCE", market_type="USD_M_FUTURES",
+                    snapshot_version=version, fetched_at=fetched_at, payload=payload,
+                    symbol_count=len(payload["symbols"]),
+                )
+                if saved:
+                    self.source = "BINANCE_REFRESHED_AND_PERSISTED"
+                else:
+                    self.last_error = "Persistence returned no saved snapshot"
+            except Exception as exc:
+                self.last_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+                logger.warning(
+                    "EXCHANGE_RULES_MEMORY_ONLY version=%s symbols=%d persistence_error=%s",
+                    version[:12], len(payload["symbols"]), type(exc).__name__,
+                )
+            logger.info("EXCHANGE_RULES_REFRESHED version=%s symbols=%d source=%s", version[:12], len(payload["symbols"]), self.source)
             return self.status()
 
     async def refresh_after_rejection(self) -> dict:
