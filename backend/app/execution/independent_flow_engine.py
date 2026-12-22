@@ -1192,10 +1192,12 @@ class IndependentFlowExecutionEngine:
             staged_state.slippage_bps_per_side = slippage_bps_per_side
             # Five-Equation uses its own frozen TP/SL plan and does not
             # produce the momentum-bracket "rebased" object.
+            # Five-Equation deliberately does not request account commission/funding
+            # inputs: its frozen model bracket is independent of the Flow cost-aware
+            # bracket. Do not dereference cost_inputs (None on this strategy path).
             estimated_funding_cost_pct = (
                 float(rebased.get("estimated_funding_cost_pct", 0.0))
-                if not isinstance(five_decision, dict) else
-                float(cost_inputs.get("funding_rate", 0.0) or 0.0) * float(funding_events or 0)
+                if not isinstance(five_decision, dict) else 0.0
             )
             staged_state.expected_funding_cost_usdt = (
                 entry_price * executed_quantity * estimated_funding_cost_pct / 100.0
