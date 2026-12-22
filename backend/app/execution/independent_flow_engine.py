@@ -1176,6 +1176,22 @@ class IndependentFlowExecutionEngine:
                 target_trigger = float(rebased["take_profit"])
                 sl_distance_pct = rebased["sl_distance_pct"]
                 estimated_cost_floor_pct = rebased["estimated_total_cost_floor_pct"]
+            # Freeze the exact post-fill intent and stable clientAlgoIds in the
+            # in-memory position state BEFORE validation or any exchange POST.
+            # If preflight fails, the position manager can still recover the same
+            # intended pair instead of rebuilding a blank state and losing TP.
+            staged_state.protective_trigger = stop_trigger
+            staged_state.take_profit_trigger = target_trigger
+            staged_state.target_price = target_trigger
+            staged_state.pending_client_algo_id = stop_client_id
+            staged_state.pending_take_profit_client_algo_id = take_profit_client_id
+            staged_state.protection_status = "PAIR_INTENT_RETAINED"
+            staged_state.protection_error = None
+            logger.info(
+                "FLOW_PROTECTION_INTENT_RETAINED symbol=%s entry=%s sl=%s tp=%s sl_client_id=%s tp_client_id=%s",
+                symbol, entry_price, stop_trigger, target_trigger,
+                stop_client_id, take_profit_client_id,
+            )
             client.validate_protective_order_params(
                 symbol=symbol, side=close_side, position_side=position_side,
                 order_type="STOP_MARKET", entry_price=entry_price,
@@ -1186,9 +1202,6 @@ class IndependentFlowExecutionEngine:
                 order_type="TAKE_PROFIT_MARKET", entry_price=entry_price,
                 stop_price=target_trigger, client_order_id=take_profit_client_id,
             )
-            staged_state.protective_trigger = stop_trigger
-            staged_state.take_profit_trigger = target_trigger
-            staged_state.target_price = target_trigger
             staged_state.slippage_bps_per_side = slippage_bps_per_side
             # Five-Equation uses its own frozen TP/SL plan and does not
             # produce the momentum-bracket "rebased" object.
@@ -1243,6 +1256,16 @@ class IndependentFlowExecutionEngine:
             "execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_PENDING",
             "protection_status": "PENDING",
         })
+        # Retain the full pair intent before either Binance POST. Supabase is
+        # best-effort for Five-Equation; the live process state and stable client
+        # Algo IDs remain available to the 500 ms exchange reconciliation loop.
+        await self._persist_exit_state_best_effort(symbol, staged_state)
+        logger.info(
+            "FLOW_PROTECTION_INTENT_CHECKPOINT symbol=%s sl_client_id=%s tp_client_id=%s sl=%s tp=%s",
+            symbol, staged_state.pending_client_algo_id,
+            staged_state.pending_take_profit_client_algo_id,
+            staged_state.protective_trigger, staged_state.take_profit_trigger,
+        )
         # Exchange protection has priority over database and optional quote
         # refresh latency. Submit both legs concurrently immediately after the
         # confirmed fill and local post-fill tick-aligned bracket calculation.
@@ -1630,14 +1653,30 @@ class IndependentFlowExecutionEngine:
                     symbol=symbol, side=close_side, position_side=position_side,
                     order_type=kind, entry_price=entry, stop_price=trigger,
                     client_order_id=client_id)
-                if is_stop:
-                    candidate = await self.client.place_stop_loss(
-                        symbol=symbol, side=close_side, position_side=position_side,
-                        entry_price=entry, stop_price=trigger, client_order_id=client_id)
-                else:
-                    candidate = await self.client.place_take_profit(
-                        symbol=symbol, side=close_side, position_side=position_side,
-                        entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                try:
+                    if is_stop:
+                        candidate = await self.client.place_stop_loss(
+                            symbol=symbol, side=close_side, position_side=position_side,
+                            entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                    else:
+                        candidate = await self.client.place_take_profit(
+                            symbol=symbol, side=close_side, position_side=position_side,
+                            entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                except Exception as submit_error:
+                    # A lost ACK or Binance -4116 duplicate clientAlgoId is not
+                    # permission to rotate the ID or submit a sibling duplicate.
+                    # Resolve the exact stable clientAlgoId (single lookup itself
+                    # falls back to bounded Binance Algo history) before retrying.
+                    try:
+                        candidate = await self.client.get_algo_order(
+                            symbol=symbol, client_algo_id=client_id)
+                    except Exception as lookup_error:
+                        raise BinanceDemoError(
+                            f"{kind} submit outcome is uncertain for clientAlgoId={client_id}; "
+                            f"submit={type(submit_error).__name__}: {str(submit_error)[:180]}; "
+                            f"lookup={type(lookup_error).__name__}: {str(lookup_error)[:180]}. "
+                            "Stable ID retained; no replacement ID was generated."
+                        ) from submit_error
             if trigger is None:
                 try:
                     trigger = float(candidate.get("stopPrice"))

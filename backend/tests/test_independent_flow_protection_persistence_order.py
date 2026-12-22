@@ -101,3 +101,56 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
     assert filters.calls == 1
     assert quote_refresh_calls == []
     assert engine.symbol_state["BTCUSDT"]["execution_persistence_error"].startswith("RuntimeError:")
+
+
+
+def test_post_fill_intent_is_retained_before_validation_can_fail():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index("# Freeze the exact post-fill intent and stable clientAlgoIds")
+    end = source.index("# Exchange protection has priority over database", start)
+    post_fill = source[start:end]
+
+    # Recovery must have the exact fill-rebased prices and stable IDs even if
+    # preflight validation raises before either protective POST reaches Binance.
+    for assignment in (
+        "staged_state.protective_trigger = stop_trigger",
+        "staged_state.take_profit_trigger = target_trigger",
+        "staged_state.pending_client_algo_id = stop_client_id",
+        "staged_state.pending_take_profit_client_algo_id = take_profit_client_id",
+    ):
+        assert assignment in post_fill
+    assert post_fill.index("staged_state.protective_trigger = stop_trigger") < post_fill.index(
+        'order_type="STOP_MARKET", entry_price=entry_price'
+    )
+    assert post_fill.index("staged_state.take_profit_trigger = target_trigger") < post_fill.index(
+        'order_type="TAKE_PROFIT_MARKET", entry_price=entry_price'
+    )
+
+
+def test_five_equation_protection_intent_checkpoint_precedes_pair_submission():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    checkpoint_at = source.index("FLOW_PROTECTION_INTENT_CHECKPOINT")
+    pair_submit_at = source.index("await self._submit_and_verify_protective_pair", checkpoint_at)
+
+    assert "await self._persist_exit_state_best_effort(symbol, staged_state)" in source[
+        checkpoint_at - 500:checkpoint_at + 500
+    ]
+    assert checkpoint_at < pair_submit_at
+
+def test_recovery_resolves_uncertain_algo_submission_by_stable_client_id_before_retry():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index("async def _ensure_exchange_paired_protection")
+    end = source.index("async def _manage_open_position", start)
+    recovery = source[start:end]
+
+    assert "await self.client.get_algo_order(" in recovery
+    assert "client_algo_id=client_id" in recovery
+    assert "Stable ID retained; no replacement ID was generated." in recovery
+    assert "await self.client.place_stop_loss(" in recovery
+    assert "await self.client.place_take_profit(" in recovery
