@@ -899,8 +899,11 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
             self.close_calls += 1
             return {"orderId": "close-1", "status": "FILLED"}
 
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
     client = TriggerClient()
-    engine = IndependentFlowExecutionEngine(client, DummyOrderService())
+    engine = IndependentFlowExecutionEngine(client, DummyOrderService(), persistence=Persistence())
     state = MomentumExitState(
         symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
         peak_price=100, trough_price=100, created_at_ms=1,
@@ -914,6 +917,6 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
 
     await engine._on_private_algo_event({"o": {"s": "BTCUSDT", "aid": "sl-1", "X": "TRIGGERING"}})
 
-    assert client.position_reads == 3
+    assert client.position_reads == 2
     assert client.close_calls == 1
     assert engine.symbol_state["BTCUSDT"]["exit_status"] == "CLOSED"
