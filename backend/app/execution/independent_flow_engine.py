@@ -904,6 +904,7 @@ class IndependentFlowExecutionEngine:
             },
         })
 
+        entry_submission_started_ns = time.perf_counter_ns()
         try:
             response = await client.place_market_order(
                 symbol=symbol, side=side, quantity=float(quantity),
@@ -1162,6 +1163,13 @@ class IndependentFlowExecutionEngine:
         # Submit SL and TP separately, then independently verify both.
         try:
             await self._submit_and_verify_protective_pair(staged_state)
+            entry_to_pair_ms = (time.perf_counter_ns() - entry_submission_started_ns) / 1_000_000
+            logger.info(
+                "FLOW_ENTRY_TO_BOTH_PROTECTION_VERIFIED symbol=%s entry_to_pair_ms=%.3f "
+                "sl_id=%s tp_id=%s",
+                symbol, entry_to_pair_ms, staged_state.protective_order_id,
+                staged_state.take_profit_order_id,
+            )
         except Exception as protection_error:
             staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
             staged_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:220]}"
