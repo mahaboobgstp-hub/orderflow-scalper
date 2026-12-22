@@ -186,12 +186,25 @@ class IndependentFlowExecutionEngine:
             "expected_funding_cost_usdt": state.expected_funding_cost_usdt,
             "strategy_id": getattr(state, "strategy_id", "INDEPENDENT_FLOW"),
         }
-        saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
-        if not saved:
+        try:
+            saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
+            if not saved:
+                raise RuntimeError("persistence returned no saved state")
+        except Exception as exc:
+            # Five-Equation's exchange-side paired orders are independently
+            # authoritative. Keep the full exit/protection state in this
+            # process and recover order IDs/triggers from Binance Algo orders.
+            # Supabase outage must not downgrade verified exchange protection.
+            if getattr(state, "strategy_id", "INDEPENDENT_FLOW") == "FIVE_EQUATION":
+                logger.warning(
+                    "FIVE_EQUATION_EXIT_STATE_MEMORY_ONLY symbol=%s order_id=%s error=%s",
+                    symbol, order_id, f"{type(exc).__name__}: {str(exc)[:180]}",
+                )
+                return
             raise BinanceDemoError(
                 f"Flow protection state could not be durably saved for {symbol}; "
                 "exchange protection must remain unresolved until persistence succeeds."
-            )
+            ) from exc
 
     @staticmethod
     def normalize_symbols(symbols: list[str]) -> list[str]:
@@ -1094,12 +1107,12 @@ class IndependentFlowExecutionEngine:
                 "calculated_tp_distance_pct": round(abs(target_trigger - entry_price) / entry_price * 100.0, 6),
                 "calculated_sl_distance_pct": sl_distance_pct,
                 "strategy_decision": five_decision,
-                "price_awareness_rebased_after_fill": True,
+                "price_awareness_rebased_after_fill": not isinstance(five_decision, dict),
                 "price_awareness_entry_fill_price": entry_price,
-                "price_awareness_taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
-                "price_awareness_slippage_bps_per_side": slippage_bps_per_side,
-                "price_awareness_funding_rate": cost_inputs["funding_rate"],
-                "price_awareness_funding_events": funding_events,
+                "price_awareness_taker_fee_rate_per_side": (cost_inputs["taker_fee_rate"] if cost_inputs is not None else None),
+                "price_awareness_slippage_bps_per_side": (slippage_bps_per_side if cost_inputs is not None else None),
+                "price_awareness_funding_rate": (cost_inputs["funding_rate"] if cost_inputs is not None else None),
+                "price_awareness_funding_events": (funding_events if cost_inputs is not None else None),
                 "price_awareness_estimated_cost_floor_pct": estimated_cost_floor_pct,
             })
         except Exception as rebase_error:
