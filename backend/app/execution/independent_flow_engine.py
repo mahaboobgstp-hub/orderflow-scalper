@@ -464,6 +464,22 @@ class IndependentFlowExecutionEngine:
                 symbol, client_algo_id, algo_id, event_status,
                 payload.get("o") or payload.get("orderType"), payload.get("sp") or payload.get("triggerPrice"),
             )
+            # TRIGGERING is an in-flight exchange execution state, not a
+            # missing protective leg. Reconcile the actual position first; never
+            # recreate/replace an order while Binance is processing its trigger.
+            if event_status == "TRIGGERING":
+                await self.reconcile_exchange_positions()
+                if symbol not in self.open_positions:
+                    logger.info(
+                        "FLOW_PROTECTION_TRIGGER_CONFIRMED_FLAT symbol=%s algo_id=%s status=%s",
+                        symbol, algo_id, event_status,
+                    )
+                else:
+                    logger.warning(
+                        "FLOW_PROTECTION_TRIGGER_IN_FLIGHT symbol=%s algo_id=%s status=%s position_still_open=True",
+                        symbol, algo_id, event_status,
+                    )
+                return
             # Re-query both independently from Binance's Algo Service. The event
             # is a prompt, not sole proof that an order remains open.
             await self._ensure_exchange_paired_protection(state)
@@ -497,7 +513,7 @@ class IndependentFlowExecutionEngine:
             try:
                 order = await self.client.get_algo_order(symbol=symbol, algo_id=candidate_id)
                 status = str(order.get("status") or "").upper()
-                if str(order.get("type") or "").upper() == expected_type and status in {"TRIGGERED", "FINISHED", "EXECUTED"}:
+                if str(order.get("type") or "").upper() == expected_type and status in {"TRIGGERING", "TRIGGERED", "FINISHED", "EXECUTED"}:
                     return reason, {"algo_order_id": candidate_id, "algo_status": status,
                                     "algo_type": expected_type, "trigger_price": order.get("stopPrice")}
             except Exception as exc:
@@ -509,7 +525,7 @@ class IndependentFlowExecutionEngine:
                 status = str(order.get("status") or "").upper()
                 evidence = {"algo_order_id": algo_id, "algo_status": status,
                             "algo_type": order.get("type"), "trigger_price": order.get("stopPrice")}
-                if str(order.get("type") or "").upper() == "STOP_MARKET" and status in {"TRIGGERED", "FINISHED", "EXECUTED"}:
+                if str(order.get("type") or "").upper() == "STOP_MARKET" and status in {"TRIGGERING", "TRIGGERED", "FINISHED", "EXECUTED"}:
                     return "STOP_LOSS", evidence
             except Exception as exc:
                 return "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN", {"algo_order_id": algo_id,
