@@ -44,6 +44,7 @@ class IndependentFlowExecutionEngine:
         self.margin_usdt = 10.0
         self.leverage = 5
         self.running = False
+        self.shadow_only = False
         self.task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.symbol_state: dict[str, dict[str, Any]] = {}
@@ -245,6 +246,24 @@ class IndependentFlowExecutionEngine:
             self.symbol_state.setdefault(symbol, {})["feed_status"] = "ERROR"
             self.symbol_state.setdefault(symbol, {})["reason"] = str(exc)[:180]
 
+    async def start_shadow_only(self) -> dict[str, Any]:
+        """Start Five-Equation observation without private account reads or order submission."""
+        if self.client.base_url != "https://demo-fapi.binance.com":
+            raise BinanceDemoError("Observation mode is restricted to Binance Futures Demo public market data.")
+        if not self.watchlist:
+            await self.configure_watchlist(["BTCUSDT"], persist=False)
+        if self.running:
+            if not self.shadow_only:
+                raise RuntimeError("Stop the execution engine before switching to observation-only mode.")
+            return self.status()
+        self.selected_strategy_id = "FIVE_EQUATION"
+        self.shadow_only = True
+        self.last_error = None
+        self.running = True
+        self.task = asyncio.create_task(self._run_loop(), name="independent-flow-five-equation-shadow")
+        logger.warning("FIVE_EQUATION_SHADOW_STARTED symbols=%s order_submission_enabled=False supabase_required=False", self.watchlist)
+        return self.status()
+
     async def start(self, *, margin_usdt: float, leverage: int) -> dict[str, Any]:
         margin = float(margin_usdt)
         if not math.isfinite(margin) or margin <= 0:
@@ -266,6 +285,7 @@ class IndependentFlowExecutionEngine:
         self.last_error = None
         if self.running:
             return self.status()
+        self.shadow_only = False
         self.running = True
         self.user_stream = BinanceDemoUserDataMonitor(
             client=self.client, on_event=self._on_private_order_event,
@@ -278,6 +298,7 @@ class IndependentFlowExecutionEngine:
 
     async def stop(self) -> dict[str, Any]:
         self.running = False
+        self.shadow_only = False
         task, self.task = self.task, None
         if task:
             task.cancel()
@@ -293,7 +314,7 @@ class IndependentFlowExecutionEngine:
             try:
                 # One account-position read reconciles all symbols, including manual
                 # closes made directly on Binance Demo.
-                exchange_positions = await self.reconcile_exchange_positions()
+                exchange_positions = {} if self.shadow_only else await self.reconcile_exchange_positions()
                 for symbol in list(self.watchlist):
                     if not self.running:
                         break
@@ -554,7 +575,7 @@ class IndependentFlowExecutionEngine:
         if not monitor:
             return
         state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
-        if state.get("entry_blocked"):
+        if state.get("entry_blocked") and not self.shadow_only:
             try:
                 remaining = await self.client.get_open_algo_orders(symbol=symbol)
                 owned_ids = {str(value) for value in state.get("stale_protective_algo_ids", []) if value}
@@ -666,6 +687,10 @@ class IndependentFlowExecutionEngine:
             "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
             "last_update_ms": data.get("captured_at_ms"),
         })
+        if self.shadow_only:
+            state.update({"execution": "SHADOW_ONLY_NOT_SUBMITTED", "order_submission_enabled": False,
+                          "shadow_observed_at_ms": int(time.time() * 1000)})
+            return
         opportunity_id = None
         if side:
             bucket = int(time.time())
@@ -1935,6 +1960,10 @@ class IndependentFlowExecutionEngine:
     def status(self) -> dict[str, Any]:
         return {
             "running": self.running, "environment": "BINANCE_FUTURES_DEMO",
+            "runtime_mode": "SHADOW_ONLY" if self.shadow_only else "DEMO_EXECUTION" if self.running else "STOPPED",
+            "shadow_only": self.shadow_only,
+            "order_submission_enabled": self.running and not self.shadow_only,
+            "stage4_worker_count": 0,
             "position_mode": "ONE_WAY", "watchlist": list(self.watchlist),
             "margin_usdt": self.margin_usdt, "leverage": self.leverage,
             "notional_per_trade_usdt": self.margin_usdt * self.leverage,
