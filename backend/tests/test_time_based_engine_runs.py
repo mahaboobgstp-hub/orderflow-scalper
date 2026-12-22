@@ -265,3 +265,42 @@ def test_feed_subscription_membership_changes_are_applied_immediately():
     runtime._last_feed_subscription_refresh_monotonic = 100.0
     assert not runtime._feed_subscription_refresh_due(["BTCUSDT", "ETHUSDT"], 101.0)
     assert runtime._feed_subscription_refresh_due(["BTCUSDT", "SOLUSDT"], 101.0)
+
+
+def test_shadow_restore_runs_scanner_without_stage4_order_workers():
+    from datetime import datetime, timedelta, timezone
+
+    runtime = AutonomousPaperRuntime(
+        scanner=EmptyScanner(),
+        paper_engine=EmptyPaperEngine(),
+        config={"run_duration_seconds": 3600},
+        watchlist=[],
+    )
+    now = datetime.now(timezone.utc)
+    session = {
+        "active": True, "state": "RUNNING", "mode": "BINANCE_FUTURES_DEMO_ONLY",
+        "duration_seconds": 3600,
+        "started_at": (now - timedelta(minutes=1)).isoformat(),
+        "expires_at": (now + timedelta(minutes=59)).isoformat(),
+    }
+
+    async def run():
+        restored = await runtime.restore_session(session, shadow_only=True)
+        assert restored is True
+        status = runtime.status()
+        assert status["state"] == "RUNNING"
+        assert status["runtime_mode"] == "SHADOW_ONLY"
+        assert status["order_submission_enabled"] is False
+        assert "SHADOW_ONLY_RUNTIME_NO_ORDER_SUBMISSION" in status["automatic_demo_execution_blockers"]
+        assert runtime._execution_worker_tasks == []
+        result = {}
+        queued = runtime._enqueue_stage4_execution(
+            {"symbol": "BTCUSDT", "candidate_id": "shadow-test"},
+            result,
+        )
+        assert queued is False
+        assert result["demo_execution"]["status"] == "SHADOW_ONLY_NOT_SUBMITTED"
+        assert runtime._execution_queue.qsize() == 0
+        await runtime.stop()
+
+    asyncio.run(run())

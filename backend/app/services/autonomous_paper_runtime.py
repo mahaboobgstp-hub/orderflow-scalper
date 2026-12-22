@@ -36,6 +36,7 @@ class AutonomousPaperRuntime:
         self.demo_execution_server_enabled=False
         self.demo_risk_storage_ready=False
         self._task=None; self._stage_task=None; self._running=False; self._paused=False
+        self._shadow_only = False
         self._runtime_task_restart_count=0
         self._supervisor_restart_delay_seconds=1.0
         self._run_duration_seconds=int(self.config.get("run_duration_seconds",604800))
@@ -148,6 +149,8 @@ class AutonomousPaperRuntime:
             blockers.append("PERSISTENT_RISK_LEDGER_UNAVAILABLE")
         if ledger.get("active") is not False:
             blockers.append("PERSISTENT_RISK_KILL_SWITCH_ACTIVE")
+        if self._shadow_only:
+            blockers.append("SHADOW_ONLY_RUNTIME_NO_ORDER_SUBMISSION")
         stream_monitor=getattr(self,"demo_user_stream_monitor",None)
         if stream_monitor is not None and getattr(stream_monitor,"connected",False) is not True:
             blockers.append("BINANCE_DEMO_PRIVATE_STREAM_DISCONNECTED")
@@ -237,7 +240,9 @@ class AutonomousPaperRuntime:
             "last_24h_period": "ROLLING_24_HOURS",
         }
         return {"connected":True,"state":"RUNNING" if self._running and not self._paused else "PAUSED" if self._running else "STOPPED",
-            "mode":"BINANCE_FUTURES_DEMO_ONLY","automatic_exchange_order_execution":execution_readiness["enabled"],
+            "mode":"BINANCE_FUTURES_DEMO_ONLY","runtime_mode":"SHADOW_ONLY" if self._shadow_only else "DEMO_EXECUTION_CAPABLE",
+            "order_submission_enabled": not self._shadow_only and execution_readiness["enabled"],
+            "automatic_exchange_order_execution":execution_readiness["enabled"],
             "automatic_demo_execution_blockers":execution_readiness["blockers"],
             "demo_auto_execution_requested":bool(self.config.get("demo_auto_execution_enabled",False) and self.config.get("entry_mode")=="AUTONOMOUS_DEMO"),"demo_execution_callback_configured":self.demo_execution_callback is not None,"scan_count":self._scan_count,
             "last_scan_time":self._last_scan_time,
@@ -346,7 +351,7 @@ class AutonomousPaperRuntime:
             else:
                 self._momentum_queue.task_done()
 
-    async def start(self):
+    async def start(self, *, shadow_only: bool | None = None):
         if self._running:
             if self._paused: self.resume()
             return
@@ -356,6 +361,7 @@ class AutonomousPaperRuntime:
             raise RuntimeError("Run duration must be 1 hour, 2 hours, 24 hours, or 7 days.")
         self._run_duration_seconds=duration
         self._run_remaining_seconds=float(duration)
+        self._shadow_only = (self.demo_risk_storage_ready is not True) if shadow_only is None else bool(shadow_only)
         self._run_deadline_monotonic=time.monotonic()+duration
         self._run_expires_at=datetime.fromtimestamp(time.time()+duration,timezone.utc).isoformat()
         self._stop_reason=None
@@ -364,7 +370,10 @@ class AutonomousPaperRuntime:
         self._stage_task=asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task=asyncio.create_task(self._stage3_event_loop())
         self._momentum_worker_task=asyncio.create_task(self._momentum_worker(),name="momentum-survival-worker")
-        self._start_stage4_workers()
+        if not self._shadow_only:
+            self._start_stage4_workers()
+        else:
+            logger.warning("SHADOW_ONLY_RUNTIME_STARTED order_submission_enabled=False durable_risk_ledger_unavailable=True")
         self._task=asyncio.create_task(self._supervise_loop())
     def session_snapshot(self):
         """Return durable operator session intent; never persist monotonic clock values."""
@@ -377,9 +386,10 @@ class AutonomousPaperRuntime:
             "expires_at": self._run_expires_at,
             "duration_seconds": int(self._run_duration_seconds),
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "runtime_mode": "SHADOW_ONLY" if self._shadow_only else "DEMO_EXECUTION_CAPABLE",
         }
 
-    async def restore_session(self, session: dict[str, Any]) -> bool:
+    async def restore_session(self, session: dict[str, Any], *, shadow_only: bool = False) -> bool:
         """Restore an unexpired operator-started session after durable-ledger recovery."""
         if not isinstance(session, dict) or session.get("active") is not True or session.get("state") != "RUNNING":
             return False
@@ -407,12 +417,16 @@ class AutonomousPaperRuntime:
         self._run_deadline_monotonic = time.monotonic() + remaining
         self._run_expires_at = expires_at.astimezone(timezone.utc).isoformat()
         self._stop_reason = None
+        self._shadow_only = bool(shadow_only or session.get("runtime_mode") == "SHADOW_ONLY")
         self._discard_pending_stage4("Runtime restored; pre-restart in-memory signals are not replayed")
         self._discard_pending_momentum()
         self._stage_task = asyncio.create_task(self._stage_refresh_loop())
         self._stage3_event_task = asyncio.create_task(self._stage3_event_loop())
         self._momentum_worker_task = asyncio.create_task(self._momentum_worker(), name="momentum-survival-worker")
-        self._start_stage4_workers()
+        if not self._shadow_only:
+            self._start_stage4_workers()
+        else:
+            logger.warning("SHADOW_ONLY_SESSION_RESTORED order_submission_enabled=False")
         self._task = asyncio.create_task(self._supervise_loop())
         logger.info("Restored operator-authorized Demo scan session with %.0f seconds remaining", remaining)
         return True
@@ -616,6 +630,12 @@ class AutonomousPaperRuntime:
     def _enqueue_stage4_execution(self, candidate, result):
         """Bounded, idempotent per-symbol handoff; never blocks Stage 3."""
         symbol = str(candidate.get("symbol", "")).upper()
+        if self._shadow_only:
+            result["demo_execution"] = {
+                "status": "SHADOW_ONLY_NOT_SUBMITTED",
+                "reason": "Runtime is in read-only shadow mode; no Stage 4 order handoff is permitted",
+            }
+            return False
         if not symbol:
             result["demo_execution"] = {"status": "BLOCKED", "reason": "Missing candidate symbol"}
             return False
