@@ -1360,9 +1360,18 @@ class IndependentFlowExecutionEngine:
             "FLOW_PROTECTION_PAIR_LATENCY symbol=%s total_ms=%.3f sl_verified=%s tp_verified=%s",
             symbol, pair_total_ms, True, True,
         )
-        await self._persist_exit_state(symbol, state)
         state.protection_status = "PROTECTED"
         state.protection_error = None
+        try:
+            await self._persist_exit_state(symbol, state)
+        except Exception as persist_error:
+            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+            state.protection_error = (
+                f"Both exchange legs verified but durable state save failed: "
+                f"{type(persist_error).__name__}: {str(persist_error)[:240]}"
+            )
+            await self._persist_exit_state_best_effort(symbol, state)
+            raise BinanceDemoError(state.protection_error) from persist_error
         logger.info("FLOW_PAIRED_PROTECTION_VERIFIED symbol=%s sl=%s tp=%s", symbol,
                     state.protective_order_id, state.take_profit_order_id)
 
