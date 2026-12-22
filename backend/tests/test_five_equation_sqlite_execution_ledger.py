@@ -33,3 +33,16 @@ def test_five_equation_sqlite_journal_deletes_closed_position(tmp_path):
     ledger.save_position(symbol="ETHUSDT", order_id="entry-2", state={"strategy_id": "FIVE_EQUATION"})
     ledger.delete_position("ETHUSDT")
     assert ledger.load_positions() == []
+
+
+def test_five_equation_decisions_are_journaled_to_sqlite_without_supabase():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index('logger.info("FIVE_EQUATION_DECISION %s", telemetry)')
+    end = source.index("async def _evaluate_symbol", start)
+    decision_writer = source[start:end]
+
+    assert 'event_type="FIVE_EQUATION_DECISION"' in decision_writer
+    assert "self.execution_ledger.record_event(" in decision_writer
+    assert "FIVE_EQUATION_SQLITE_DECISION_CHECKPOINT" in decision_writer
