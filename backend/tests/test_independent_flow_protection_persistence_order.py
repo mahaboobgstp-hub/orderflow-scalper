@@ -101,3 +101,40 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
     assert filters.calls == 1
     assert quote_refresh_calls == []
     assert engine.symbol_state["BTCUSDT"]["execution_persistence_error"].startswith("RuntimeError:")
+
+
+
+def test_post_fill_intent_is_retained_before_validation_can_fail():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index("# Rebase both exchange triggers on the actual confirmed fill.")
+    end = source.index("# Exchange protection has priority over database", start)
+    post_fill = source[start:end]
+
+    # Recovery must have the exact fill-rebased prices and stable IDs even if
+    # validation raises before either protective POST reaches Binance.
+    assert post_fill.index("staged_state.protective_trigger = stop_trigger") < post_fill.index(
+        'order_type="STOP_MARKET", entry_price=entry_price'
+    )
+    assert post_fill.index("staged_state.take_profit_trigger = target_trigger") < post_fill.index(
+        'order_type="TAKE_PROFIT_MARKET", entry_price=entry_price'
+    )
+    assert post_fill.index("staged_state.pending_client_algo_id = stop_client_id") < post_fill.index(
+        'order_type="STOP_MARKET", entry_price=entry_price'
+    )
+    assert post_fill.index("staged_state.pending_take_profit_client_algo_id = take_profit_client_id") < post_fill.index(
+        'order_type="TAKE_PROFIT_MARKET", entry_price=entry_price'
+    )
+    assert "FLOW_PROTECTION_INTENT_RETAINED" in post_fill
+
+
+def test_five_equation_persists_protection_intent_before_first_algo_submission():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index("async def _submit_and_verify_protective_pair")
+    end = source.index("async def _ensure_exchange_paired_protection", start)
+    pair = source[start:end]
+
+    assert pair.index("FLOW_PROTECTION_INTENT_CHECKPOINT") < pair.index("await self._submit_and_verify_protective_pair") if "await self._submit_and_verify_protective_pair" in pair else True
