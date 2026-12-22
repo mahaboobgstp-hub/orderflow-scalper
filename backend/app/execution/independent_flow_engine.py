@@ -504,6 +504,51 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("Flow protective trigger rounds to zero.")
         return float(rounded)
 
+    async def _record_five_equation_decision(self, symbol: str, decision: dict[str, Any], *, side: str | None, timestamp_ms: int, status: str) -> None:
+        """Persist every Five-Equation decision, including WAIT, without affecting execution."""
+        evidence = decision.get("model_evidence") if isinstance(decision.get("model_evidence"), dict) else {}
+        diagnostics = evidence.get("diagnostics") if isinstance(evidence.get("diagnostics"), dict) else {}
+        queue_evidence = evidence.get("queue_depletion")
+        if not isinstance(queue_evidence, dict):
+            queue_evidence = {}
+        telemetry = {
+            "strategy_id": "FIVE_EQUATION",
+            "decision_status": status,
+            "decision_action": decision.get("action"),
+            "decision_reason": decision.get("reason"),
+            "derived_side": side,
+            "direction_source": diagnostics.get("direction_source", "FIVE_EQUATION_OFI"),
+            "queue_direction_source": diagnostics.get("queue_direction_source", queue_evidence.get("queue_direction_source")),
+            "upstream_proposed_side_ignored": diagnostics.get("upstream_proposed_side_ignored"),
+            "equation_votes": evidence.get("equation_votes"),
+            "failed_equations": diagnostics.get("failed_equations", []),
+            "failed_gates": diagnostics.get("failed_gates", []),
+            "thresholds": evidence.get("thresholds"),
+            "model_evidence": evidence,
+            "timestamp_ms": timestamp_ms,
+        }
+        # In-memory status is updated synchronously so the API can expose the
+        # latest WAIT even when the persistence service is temporarily offline.
+        self.symbol_state.setdefault(symbol, {"symbol": symbol}).update({
+            "strategy_id": "FIVE_EQUATION",
+            "strategy_decision": decision,
+            "five_equation_telemetry": telemetry,
+            "five_equation_decision_at_ms": timestamp_ms,
+            "execution": "FIVE_EQUATION_" + status,
+        })
+        logger.info("FIVE_EQUATION_DECISION %s", telemetry)
+        try:
+            await self.persistence.record_independent_flow_event(
+                event_id=f"FIVE_EQUATION_DECISION:{symbol}:{timestamp_ms}",
+                event_type="FIVE_EQUATION_DECISION",
+                symbol=symbol,
+                side=side or "NONE",
+                metadata=telemetry,
+            )
+        except Exception as exc:
+            self.symbol_state[symbol]["five_equation_telemetry_persistence_error"] = type(exc).__name__
+            logger.warning("FIVE_EQUATION_DECISION_PERSISTENCE_FAILED symbol=%s error=%s", symbol, type(exc).__name__)
+
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
         if not monitor:
@@ -573,24 +618,41 @@ class IndependentFlowExecutionEngine:
                 equation_ofi = float(equation_snapshot.get("ofi") or 0.0)
                 side = "BUY" if equation_ofi > 0 else "SELL" if equation_ofi < 0 else None
                 if not side:
+                    decision_payload = {
+                        "action": "WAIT", "reason": "NO_DIRECTIONAL_OFI",
+                        "symbol": symbol, "model_evidence": {
+                            "ofi_price_impact": equation_snapshot,
+                            "diagnostics": {"direction_source": "FIVE_EQUATION_OFI",
+                                            "failed_equations": ["ofi_price_impact"],
+                                            "queue_direction_source": equation_snapshot.get("queue_direction_source"),
+                                            "upstream_proposed_side_ignored": True}}}
+                    await self._record_five_equation_decision(
+                        symbol, decision_payload, side=None,
+                        timestamp_ms=int(data.get("captured_at_ms") or time.time() * 1000), status="WAIT")
                     state.update({"feed_status": "CONNECTED", "signal": "WAITING",
-                                  "reason": "FIVE_EQUATION_WAIT: NO_DIRECTIONAL_OFI",
-                                  "strategy_id": self.selected_strategy_id,
-                                  "strategy_decision": None, "execution": "FIVE_EQUATION_WAIT"})
+                                  "reason": "FIVE_EQUATION_WAIT: NO_DIRECTIONAL_OFI"})
                     return
-                strategy_decision = self.five_equation_engine.evaluate(equation_snapshot, proposed_side=side)
+                strategy_decision = self.five_equation_engine.evaluate(equation_snapshot)
+                decision_payload = strategy_decision.to_dict()
+                await self._record_five_equation_decision(
+                    symbol, decision_payload, side=side,
+                    timestamp_ms=int(data.get("captured_at_ms") or time.time() * 1000),
+                    status="ENTER" if strategy_decision.action == "ENTER" else "WAIT")
                 if strategy_decision.action != "ENTER":
                     reason = "FIVE_EQUATION_WAIT: " + strategy_decision.reason
-                    state.update({"feed_status": "CONNECTED", "signal": side,
-                                  "reason": reason, "strategy_id": self.selected_strategy_id,
-                                  "strategy_decision": strategy_decision.to_dict(),
-                                  "execution": "FIVE_EQUATION_WAIT"})
+                    state.update({"feed_status": "CONNECTED", "signal": side, "reason": reason})
                     return
-                data["_five_equation_decision"] = strategy_decision.to_dict()
+                data["_five_equation_decision"] = decision_payload
                 reason = "Five-Equation independently generated and confirmed " + side
             except (ValueError, TypeError, KeyError) as exc:
-                state.update({"signal": "WAITING", "reason": "FIVE_EQUATION_FEATURE_ERROR: " + str(exc)[:120],
-                              "strategy_id": self.selected_strategy_id, "execution": "FIVE_EQUATION_WAIT"})
+                error_payload = {"action": "WAIT", "reason": "FEATURE_ERROR: " + str(exc)[:120],
+                                 "symbol": symbol, "model_evidence": {"diagnostics": {
+                                     "direction_source": "FIVE_EQUATION_OFI",
+                                     "failed_equations": ["feature_builder"]}}}
+                await self._record_five_equation_decision(
+                    symbol, error_payload, side=None,
+                    timestamp_ms=int(data.get("captured_at_ms") or time.time() * 1000), status="WAIT")
+                state.update({"signal": "WAITING", "reason": "FIVE_EQUATION_FEATURE_ERROR: " + str(exc)[:120]})
                 return
         state.update({
             "feed_status": "CONNECTED", "signal": side or "WAITING", "reason": reason,

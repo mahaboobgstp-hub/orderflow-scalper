@@ -808,7 +808,7 @@ async def test_five_equation_generates_own_direction_and_reuses_shared_entry_pat
 
     class Validator:
         def evaluate(self, snapshot, proposed_side=None):
-            assert proposed_side == "BUY"
+            assert proposed_side is None
             return StrategyDecision(
                 strategy_id="FIVE_EQUATION", symbol="BTCUSDT", action="ENTER",
                 side="BUY", reference_price=100.0, take_profit_price=100.5,
