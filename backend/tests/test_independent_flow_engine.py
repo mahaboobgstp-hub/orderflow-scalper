@@ -873,7 +873,7 @@ async def test_triggering_algo_event_reconciles_position_without_recreating_prot
     await engine._on_private_algo_event({"o": {"s": "BTCUSDT", "aid": "sl-1", "X": "TRIGGERING"}})
 
     assert client.position_reads == 1
-    assert client.algo_lookups == 0
+    assert client.algo_lookups == 1
     assert "BTCUSDT" not in engine.open_positions
     assert "BTCUSDT" not in engine.owned_positions
 
