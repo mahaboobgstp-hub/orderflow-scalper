@@ -72,6 +72,10 @@ async def test_restart_restores_fresh_snapshot_without_binance_fetch():
 @pytest.mark.asyncio
 async def test_failed_persistence_does_not_replace_cache():
     client, persistence = FakeClient(), FakePersistence(save_ok=False)
-    with pytest.raises(RuntimeError, match="could not be persisted"):
-        await ExchangeRulesManager(client=client, persistence=persistence).refresh(force=True)
-    assert client._exchange_info_cache is None
+    manager = ExchangeRulesManager(client=client, persistence=persistence)
+    status = await manager.refresh(force=True)
+    assert status["status"] == "READY"
+    assert status["source"] == "BINANCE_REFRESHED_MEMORY_ONLY"
+    assert client._exchange_info_cache is not None
+    assert client._exchange_symbols_by_name["BTCUSDT"]["status"] == "TRADING"
+    assert "Persistence returned no saved snapshot" in status["last_error"]
