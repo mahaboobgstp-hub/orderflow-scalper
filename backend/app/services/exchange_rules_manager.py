@@ -48,7 +48,7 @@ class ExchangeRulesManager:
             payload = saved["payload"]
             self.snapshot_version = str(saved.get("snapshot_version") or self._version(payload))
             self.last_success_at = str(saved.get("fetched_at") or "")
-            self.source = "PERSISTED_SNAPSHOT_RESTORED"
+            self.source = "SUPABASE_RESTORED"
             try:
                 fetched = datetime.fromisoformat(self.last_success_at.replace("Z", "+00:00"))
                 age = max(0.0, (datetime.now(timezone.utc) - fetched).total_seconds())
