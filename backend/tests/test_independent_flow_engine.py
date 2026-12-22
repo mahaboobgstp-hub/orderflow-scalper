@@ -885,12 +885,25 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
     class TriggerClient(DummyClient):
         def __init__(self):
             self.position_reads = 0
-        async def get_position_risk(self):
+            self.close_calls = 0
+        async def get_position_risk(self, **kwargs):
             self.position_reads += 1
-            return [{"symbol": "BTCUSDT", "positionAmt": "1"}]
+            if self.position_reads <= 2:
+                return [{"symbol": "BTCUSDT", "positionAmt": "1"}]
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
+        async def cancel_algo_order(self, **kwargs):
+            return {"status": "CANCELED"}
+        async def get_open_algo_orders(self, **kwargs):
+            return []
+        async def close_position_market_order(self, **kwargs):
+            self.close_calls += 1
+            return {"orderId": "close-1", "status": "FILLED"}
 
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
     client = TriggerClient()
-    engine = IndependentFlowExecutionEngine(client, DummyOrderService())
+    engine = IndependentFlowExecutionEngine(client, DummyOrderService(), persistence=Persistence())
     state = MomentumExitState(
         symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
         peak_price=100, trough_price=100, created_at_ms=1,
@@ -900,8 +913,15 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
     )
     engine.exit_states["BTCUSDT"] = state
     engine.open_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "quantity": 1}
+    engine.owned_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "order_id": "entry-1", "side": "BUY"}
+    close_calls = []
+    async def fake_managed_close(*args, **kwargs):
+        close_calls.append(kwargs)
+        engine.symbol_state.setdefault("BTCUSDT", {})["exit_status"] = "CLOSED"
+    engine._close_managed_position = fake_managed_close
 
     await engine._on_private_algo_event({"o": {"s": "BTCUSDT", "aid": "sl-1", "X": "TRIGGERING"}})
 
     assert client.position_reads == 1
-    assert state.protection_status == "PROTECTED"
+    assert len(close_calls) == 1
+    assert engine.symbol_state["BTCUSDT"]["exit_status"] == "CLOSED"
