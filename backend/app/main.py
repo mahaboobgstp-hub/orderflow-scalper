@@ -744,17 +744,22 @@ async def lifespan(app: FastAPI):
             saved_session = await repository.load_runtime_session()
             if isinstance(saved_session, dict) and saved_session.get("active") is True:
                 app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "DURABLE_LEDGER_AND_SESSION_VALIDATION"}
-                if not app.state.demo_risk_storage_ready or app.state.demo_risk_storage_provider != "supabase_postgres":
-                    raise RuntimeError("VERIFIED_POSTGRES_RISK_LEDGER_REQUIRED")
-                # Restore the market/decision runtime independently. Each entry
-                # still passes order-scoped reservation, duplicate, account-risk,
-                # exchange-position and SL/TP protection checks.
-                restored = await runtime.restore_session(saved_session)
+                durable_risk_ready = (
+                    app.state.demo_risk_storage_ready is True
+                    and app.state.demo_risk_storage_provider == "supabase_postgres"
+                )
+                # Without a verified durable risk ledger, restore only the
+                # read-only scanner/decision path. Shadow mode never starts
+                # Stage 4 workers and cannot enqueue exchange orders.
+                restored = await runtime.restore_session(saved_session, shadow_only=not durable_risk_ready)
                 if restored:
-                    app.state.runtime_recovery = {"attempted": True, "restored": True, "reason": None,
+                    runtime_mode = "DEMO_EXECUTION_CAPABLE" if durable_risk_ready else "SHADOW_ONLY"
+                    app.state.runtime_recovery = {"attempted": True, "restored": True,
+                        "reason": None if durable_risk_ready else "DURABLE_RISK_LEDGER_UNAVAILABLE_SHADOW_ONLY",
+                        "runtime_mode": runtime_mode,
                         "expires_at": runtime.status().get("run_expires_at")}
                     await repository.save_runtime_session(runtime.session_snapshot(), status="running")
-                    logger.info("Automatically restored the operator-authorized runtime session after backend restart")
+                    logger.info("Restored operator-authorized runtime session runtime_mode=%s", runtime_mode)
                 else:
                     app.state.runtime_recovery = {"attempted": True, "restored": False, "reason": "SESSION_EXPIRED_OR_INVALID"}
                     await repository.save_runtime_session({"active": False, "state": "STOPPED",
