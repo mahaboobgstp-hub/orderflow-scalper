@@ -361,6 +361,12 @@ async def test_paired_entry_verifies_close_position_stop_before_market_entry():
     class PairClient(DummyClient):
         async def get_account(self):
             return {"availableBalance": "1000"}
+        async def get_position_mode(self):
+            return {"dualSidePosition": False}
+        async def get_mark_price(self, symbol):
+            return 100.0
+        async def normalize_protective_trigger(self, **kwargs):
+            return str(kwargs["stop_price"])
         async def get_leverage_bracket_for_notional(self, **kwargs):
             return {"max_leverage": 20}
         async def set_leverage(self, **kwargs):

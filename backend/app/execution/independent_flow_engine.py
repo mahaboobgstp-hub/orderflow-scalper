@@ -1523,11 +1523,35 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError(
                 "Cost-aware TP trigger is missing or on the wrong side of the confirmed entry; refusing a fee-blind fallback."
             )
-        # Store and verify the exact tick-aligned prices that Binance will receive.
-        stop_trigger = self._round_flow_trigger_to_tick(
-            stop_trigger, tick, side=close_side, order_type="STOP_MARKET")
-        tp_trigger = self._round_flow_trigger_to_tick(
-            tp_trigger, tick, side=close_side, order_type="TAKE_PROFIT_MARKET")
+        # One shared pair preflight: fetch mode and mark price once, and
+        # normalize both triggers concurrently against Binance's live tick.
+        # The two Algo POSTs and their independent verification remain concurrent.
+        preflight_started_ns = time.perf_counter_ns()
+        mode, mark_price, stop_text, tp_text = await asyncio.gather(
+            self.client.get_position_mode(),
+            self.client.get_mark_price(symbol),
+            self.client.normalize_protective_trigger(
+                symbol=symbol, side=close_side, order_type="STOP_MARKET", stop_price=stop_trigger),
+            self.client.normalize_protective_trigger(
+                symbol=symbol, side=close_side, order_type="TAKE_PROFIT_MARKET", stop_price=tp_trigger),
+        )
+        if bool(mode.get("dualSidePosition")):
+            raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
+        stop_trigger = float(stop_text)
+        tp_trigger = float(tp_text)
+        # Binance Algo conditional orders are triggered from MARK_PRICE here.
+        # Reject only if the trigger is already crossed at shared preflight time.
+        stop_market_valid = stop_trigger < mark_price if close_side == "SELL" else stop_trigger > mark_price
+        tp_market_valid = tp_trigger > mark_price if close_side == "SELL" else tp_trigger < mark_price
+        if not stop_market_valid or not tp_market_valid:
+            raise BinanceDemoError(
+                f"Protective pair already crossed at shared MARK_PRICE preflight: "
+                f"SL_valid={stop_market_valid}, TP_valid={tp_market_valid}, mark={mark_price}."
+            )
+        logger.info(
+            "FLOW_PROTECTION_SHARED_PREFLIGHT symbol=%s elapsed_ms=%.3f mark_price=%s",
+            symbol, (time.perf_counter_ns()-preflight_started_ns)/1_000_000, mark_price,
+        )
         self.client.validate_protective_order_params(
             symbol=symbol, side=close_side, position_side=position_side,
             order_type="STOP_MARKET", entry_price=entry, stop_price=stop_trigger,
@@ -1545,11 +1569,13 @@ class IndependentFlowExecutionEngine:
         async def submit_stop():
             return await self.client.place_stop_loss(
                 symbol=symbol, side=close_side, position_side=position_side,
-                entry_price=entry, stop_price=stop_trigger, client_order_id=stop_id)
+                entry_price=entry, stop_price=stop_trigger, client_order_id=stop_id,
+                prevalidated_trigger_text=stop_text)
         async def submit_target():
             return await self.client.place_take_profit(
                 symbol=symbol, side=close_side, position_side=position_side,
-                entry_price=entry, stop_price=tp_trigger, client_order_id=tp_id)
+                entry_price=entry, stop_price=tp_trigger, client_order_id=tp_id,
+                prevalidated_trigger_text=tp_text)
         async def submit_resolve_verify(submitter, client_id, kind, trigger):
             leg_started_ns = time.perf_counter_ns()
             submit_error = None
