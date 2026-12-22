@@ -1303,7 +1303,10 @@ class IndependentFlowExecutionEngine:
             try:
                 acknowledged = await submitter()
                 submit_ms = (time.perf_counter_ns() - leg_started_ns) / 1_000_000
-                algo_id = acknowledged.get("orderId")
+                # Binance Algo Service returns algoId (not orderId).
+                # Accept normalized orderId too, but never treat a missing ID as
+                # a confirmed leg; resolve by the stable clientAlgoId below.
+                algo_id = acknowledged.get("algoId") or acknowledged.get("orderId")
             except Exception as exc:
                 submit_error = exc
                 algo_id = None
