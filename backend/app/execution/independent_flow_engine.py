@@ -508,6 +508,9 @@ class IndependentFlowExecutionEngine:
         """Persist every Five-Equation decision, including WAIT, without affecting execution."""
         evidence = decision.get("model_evidence") if isinstance(decision.get("model_evidence"), dict) else {}
         diagnostics = evidence.get("diagnostics") if isinstance(evidence.get("diagnostics"), dict) else {}
+        queue_evidence = evidence.get("queue_depletion")
+        if not isinstance(queue_evidence, dict):
+            queue_evidence = {}
         telemetry = {
             "strategy_id": "FIVE_EQUATION",
             "decision_status": status,
@@ -515,7 +518,7 @@ class IndependentFlowExecutionEngine:
             "decision_reason": decision.get("reason"),
             "derived_side": side,
             "direction_source": diagnostics.get("direction_source", "FIVE_EQUATION_OFI"),
-            "queue_direction_source": diagnostics.get("queue_direction_source", evidence.get("queue_depletion", {}).get("queue_direction_source")),
+            "queue_direction_source": diagnostics.get("queue_direction_source", queue_evidence.get("queue_direction_source")),
             "upstream_proposed_side_ignored": diagnostics.get("upstream_proposed_side_ignored"),
             "equation_votes": evidence.get("equation_votes"),
             "failed_equations": diagnostics.get("failed_equations", []),
