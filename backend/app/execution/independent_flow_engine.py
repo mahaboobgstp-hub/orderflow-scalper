@@ -1132,16 +1132,10 @@ class IndependentFlowExecutionEngine:
         # Rebase both exchange triggers on the actual confirmed average fill.
         # Never submit the pre-fill indicative-price bracket as final protection.
         try:
-            try:
-                fresh_book = await client.get_book_ticker(symbol)
-                fresh_bid = float(fresh_book.get("bidPrice") or 0)
-                fresh_ask = float(fresh_book.get("askPrice") or 0)
-                fresh_spread_bps = ((fresh_ask - fresh_bid) / ((fresh_ask + fresh_bid) / 2) * 10000
-                                    if fresh_bid > 0 and fresh_ask >= fresh_bid else float(data.get("spread_bps") or 0))
-            except Exception:
-                # The synchronized entry snapshot remains a bounded fallback;
-                # never reuse the indicative entry price after a confirmed fill.
-                fresh_spread_bps = float(data.get("spread_bps") or 0)
+            # Do not insert another REST round trip between the confirmed fill
+            # and exchange protection. The entry snapshot already supplied a
+            # synchronized spread; the bracket is rebased to the actual fill.
+            fresh_spread_bps = float(data.get("spread_bps") or 0)
             if isinstance(five_decision, dict):
                 # Rebase Five-Equation's own TP and SL distances to the actual
                 # exchange fill. Do not call or inherit the Flow bracket here.
@@ -1247,9 +1241,9 @@ class IndependentFlowExecutionEngine:
             "execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_PENDING",
             "protection_status": "PENDING",
         })
-        # Exchange protection has priority over database latency. The confirmed
-        # fill is already represented in memory; persist the durable ledger row
-        # immediately after both protective legs have been submitted/verified.
+        # Exchange protection has priority over database and optional quote
+        # refresh latency. Submit both legs concurrently immediately after the
+        # confirmed fill and local post-fill tick-aligned bracket calculation.
         async def persist_filled_position():
             try:
                 await self.persistence.persist_independent_flow_fill(
@@ -1298,7 +1292,7 @@ class IndependentFlowExecutionEngine:
         # Binance requires a live position for closePosition conditional orders.
         # Submit SL and TP separately, then independently verify both.
         try:
-            await self._submit_and_verify_protective_pair(staged_state)
+            await self._submit_and_verify_protective_pair(staged_state, price_tick=float(tick))
             entry_to_pair_ms = (time.perf_counter_ns() - entry_submission_started_ns) / 1_000_000
             logger.info(
                 "FLOW_ENTRY_TO_BOTH_PROTECTION_VERIFIED symbol=%s entry_to_pair_ms=%.3f "
@@ -1361,7 +1355,7 @@ class IndependentFlowExecutionEngine:
                     symbol, side, executed_quantity, staged_state.protective_trigger,
                     staged_state.take_profit_trigger, order_id)
 
-    async def _submit_and_verify_protective_pair(self, state: MomentumExitState):
+    async def _submit_and_verify_protective_pair(self, state: MomentumExitState, *, price_tick: float | None = None):
         """Submit distinct Binance SL/TP algos after fill and verify both legs."""
         pair_started_ns = time.perf_counter_ns()
         symbol, side, entry = state.symbol, state.side, state.entry_price
@@ -1369,10 +1363,9 @@ class IndependentFlowExecutionEngine:
         position_side = "LONG" if side == "BUY" else "SHORT"
         stop_id = state.pending_client_algo_id or f"flowxsl{symbol[:8]}{int(time.time()*1000)%1000000000}"
         tp_id = state.pending_take_profit_client_algo_id or f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}"
-        filters = await self.order_service.get_symbol_filters(symbol)
-        tick = float(filters.get("price_tick", 0))
+        tick = float(price_tick or 0)
         if tick <= 0:
-            raise BinanceDemoError("Cannot submit paired protection without a valid price tick.")
+            raise BinanceDemoError("Cannot submit paired protection without the already-validated Binance price tick.")
         stop_trigger = state.protective_trigger or calculate_emergency_stop(
             side=side, entry_price=entry, recent_prices=[entry], price_tick=tick)
         tp_trigger = state.take_profit_trigger

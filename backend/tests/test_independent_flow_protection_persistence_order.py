@@ -6,12 +6,17 @@ from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 @pytest.mark.asyncio
 async def test_confirmed_fill_persists_active_row_before_submitting_both_protection_legs_even_if_ledger_write_fails():
     calls = []
+    quote_refresh_calls = []
 
     class Client:
         base_url = "https://demo-fapi.binance.com"
 
         async def get_account(self):
             return {"availableBalance": "1000"}
+
+        async def get_book_ticker(self, symbol):
+            quote_refresh_calls.append(symbol)
+            raise AssertionError("post-fill protection must not wait for an extra quote request")
 
         async def get_flow_cost_inputs(self, symbol):
             return {"taker_fee_rate": 0.0005, "funding_rate": 0.0,
@@ -44,7 +49,11 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
             return {"orderId": kwargs["algo_id"], "status": "NEW", "verified": True}
 
     class Filters:
+        def __init__(self):
+            self.calls = 0
+
         async def get_symbol_filters(self, symbol):
+            self.calls += 1
             return {"quantity_step": 0.001, "min_quantity": 0.001, "min_notional": 5, "price_tick": 0.01}
 
     class Persistence:
@@ -62,7 +71,8 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
         async def independent_flow_metrics_24h(self):
             return {"identified": 1, "taken": 1, "closed": 0, "window": "24h"}
 
-    engine = IndependentFlowExecutionEngine(Client(), Filters(), persistence=Persistence())
+    filters = Filters()
+    engine = IndependentFlowExecutionEngine(Client(), filters, persistence=Persistence())
     engine.margin_usdt = 10
     engine.leverage = 5
     engine.symbol_state["BTCUSDT"] = {}
@@ -86,4 +96,8 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
     assert calls.index("verify_STOP_MARKET") < calls.index("ledger_active_row")
     assert calls.index("verify_TAKE_PROFIT_MARKET") < calls.index("ledger_active_row")
     assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
+    # Symbol filters were loaded once before entry and reused for the immediate
+    # post-fill pair; no extra quote REST call is allowed in the critical window.
+    assert filters.calls == 1
+    assert quote_refresh_calls == []
     assert engine.symbol_state["BTCUSDT"]["execution_persistence_error"].startswith("RuntimeError:")

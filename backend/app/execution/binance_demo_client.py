@@ -954,17 +954,19 @@ class BinanceDemoClient:
                 raise BinanceDemoError("Short stop-loss trigger must be above entry.")
             if kind == "TAKE_PROFIT_MARKET" and trigger >= entry:
                 raise BinanceDemoError("Short take-profit trigger must be below entry.")
-        mode = await self.get_position_mode()
+        # These independent preflight reads used to run serially for each leg.
+        # Fetch them concurrently so the SL and TP can reach Binance sooner while
+        # retaining the same one-way, symbol-tick and MARK_PRICE safety checks.
+        mode, trigger_text, mark_price = await asyncio.gather(
+            self.get_position_mode(),
+            self.normalize_protective_trigger(
+                symbol=sym, side=direction, order_type=kind, stop_price=trigger,
+            ),
+            self.get_mark_price(sym),
+        )
         if bool(mode["dualSidePosition"]):
             raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
-        # Normalize with the live symbol PRICE_FILTER and compare against the same
-        # MARK_PRICE basis used by the exchange Algo order. This prevents -1111
-        # precision rejections and -2021 immediately-triggering submissions.
-        trigger_text = await self.normalize_protective_trigger(
-            symbol=sym, side=direction, order_type=kind, stop_price=trigger,
-        )
         normalized_trigger = Decimal(trigger_text)
-        mark_price = await self.get_mark_price(sym)
         if kind == "STOP_MARKET":
             market_valid = normalized_trigger < mark_price if direction == "SELL" else normalized_trigger > mark_price
         else:
