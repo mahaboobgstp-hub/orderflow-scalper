@@ -166,12 +166,19 @@ class FiveEquationEngine:
         current = int(_number(snapshot.get("now_ms"), now))
         price = _number(snapshot.get("mid_price"))
         if now <= 0 or current < now or current - now > self.max_snapshot_age_ms:
-            return self._wait(symbol, now, "MARKET_DATA_STALE_OR_INVALID")
+            return self._wait(symbol, now, "MARKET_DATA_STALE_OR_INVALID", {
+                "diagnostics": {"snapshot_age_ms": current - now if now > 0 else None,
+                                "max_snapshot_age_ms": self.max_snapshot_age_ms,
+                                "reference_price": price}})
         if price <= 0:
-            return self._wait(symbol, now, "REFERENCE_PRICE_UNAVAILABLE")
+            return self._wait(symbol, now, "REFERENCE_PRICE_UNAVAILABLE", {
+                "diagnostics": {"reference_price": price}})
         ofi = self._ofi(snapshot)
         if ofi["normalized"] == 0:
-            return self._wait(symbol, now, "FIVE_EQUATION_OFI_HAS_NO_DIRECTION")
+            return self._wait(symbol, now, "FIVE_EQUATION_OFI_HAS_NO_DIRECTION", {
+                "ofi_price_impact": ofi,
+                "diagnostics": {"failed_equations": ["ofi_price_impact"],
+                                "direction_source": "FIVE_EQUATION_OFI"}})
         side = "BUY" if ofi["normalized"] > 0 else "SELL"
         queue = self._queue(snapshot)
         markov = self._markov(snapshot)
@@ -190,18 +197,40 @@ class FiveEquationEngine:
         directional_score = directional_score if side == "BUY" else -directional_score
         model_votes = [ofi_aligned, queue_confirmed, markov_survival >= self.min_survival_probability,
                        reversal_probability <= self.max_reversal_probability, hawkes_aligned]
+        vote_names = ["ofi_price_impact", "queue_depletion", "markov_survival",
+                      "reversal_hazard", "hawkes_event_intensity"]
+        failed_equations = [name for name, passed in zip(vote_names, model_votes) if not passed]
         confidence = (sum(1.0 for vote in model_votes if vote) / 5.0) * (
             0.5 + 0.5 * abs(directional_score)
         )
         expected_move_bps = max(0.0, _number(snapshot.get("expected_move_bps")))
+        edge_passed = expected_move_bps >= self.min_expected_move_bps
+        confidence_passed = confidence >= self.min_confidence
         evidence = {"ofi_price_impact": ofi, "queue_depletion": queue,
                     "markov_survival": markov, "reversal_hazard": hazard,
                     "hawkes_event_intensity": hawkes, "model_votes": model_votes,
-                    "directional_score": directional_score, "expected_move_bps": expected_move_bps}
+                    "equation_votes": {name: {"passed": passed}
+                                       for name, passed in zip(vote_names, model_votes)},
+                    "directional_score": directional_score, "expected_move_bps": expected_move_bps,
+                    "thresholds": {"min_confidence": self.min_confidence,
+                                   "min_survival_probability": self.min_survival_probability,
+                                   "max_reversal_probability": self.max_reversal_probability,
+                                   "min_expected_move_bps": self.min_expected_move_bps,
+                                   "queue_min_score": 0.005},
+                    "diagnostics": {"direction_source": "FIVE_EQUATION_OFI",
+                                    "derived_side": side,
+                                    "failed_equations": failed_equations,
+                                    "confidence_passed": confidence_passed,
+                                    "expected_move_passed": edge_passed,
+                                    "queue_direction_source": "FIVE_EQUATION_OFI",
+                                    "upstream_proposed_side_ignored": True}}
 
         if not all(model_votes):
             return self._wait(symbol, now, "FIVE_EQUATION_CONFIRMATION_INCOMPLETE", evidence)
-        if confidence < self.min_confidence or expected_move_bps < self.min_expected_move_bps:
+        if not confidence_passed or not edge_passed:
+            evidence["diagnostics"]["failed_gates"] = [
+                gate for gate, passed in (("confidence", confidence_passed),
+                                          ("expected_move", edge_passed)) if not passed]
             return self._wait(symbol, now, "EDGE_OR_CONFIDENCE_BELOW_THRESHOLD", evidence)
 
         survival_ms = max(0.0, _number(queue["depletion_time_ms"], 0.0))
@@ -337,8 +366,10 @@ class FiveEquationFeatureBuilder:
         # SELL consumes bids. Use only newly observed tape trades since the
         # previous snapshot; the 15-second rolling aggregate overlaps snapshots
         # and must never be repeatedly counted as fresh consumption.
-        upstream_side = str(proposed_side or snapshot.get("proposed_side") or "").strip().upper()
-        queue_direction = 1 if upstream_side == "BUY" else -1 if upstream_side == "SELL" else direction
+        # Queue direction belongs to Five-Equation: derive it only from this
+        # builder's raw OFI. The legacy proposed_side argument is intentionally
+        # ignored so Flow cannot select the queue being measured.
+        queue_direction = direction
         queue_ahead = ask_qty if queue_direction >= 0 else bid_qty
         trades = snapshot.get("recent_trades")
         interval_consumed = 0.0
@@ -381,6 +412,11 @@ class FiveEquationFeatureBuilder:
             "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),
             "ofi_beta_price_per_unit": beta,
             "queue_ahead": queue_ahead,
+            "queue_direction": "BUY" if queue_direction > 0 else "SELL" if queue_direction < 0 else "NONE",
+            "queue_direction_source": "FIVE_EQUATION_OFI",
+            "upstream_proposed_side_ignored": True,
+            "queue_interval_consumed_quantity": interval_consumed,
+            "queue_interval_seconds": dt_seconds,
             "queue_consumption_rate": consumption_rate,
             "queue_replenishment_rate": replenishment,
             "markov_stay_count": stay, "markov_flip_count": flip,

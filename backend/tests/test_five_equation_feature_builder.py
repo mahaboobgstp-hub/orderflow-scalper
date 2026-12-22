@@ -55,18 +55,23 @@ def test_feature_builder_rejects_out_of_order_snapshots():
         builder.build({**base, "captured_at_ms": 1500})
 
 
-def test_feature_builder_measures_queue_against_upstream_sell_direction():
+def test_feature_builder_ignores_upstream_side_and_uses_its_own_ofi_for_queue():
     builder = FiveEquationFeatureBuilder()
     base = {
         "symbol": "SOLUSDT",
         "mid_price": 150.0,
         "depth": {"10": {"bid_quantity": 120, "ask_quantity": 80, "imbalance_pct": 2}},
-        "trade_flow_15s": {"aggressive_buy_qty": 8, "aggressive_sell_qty": 12},
+        "trade_flow_15s": {"aggressive_buy_qty": 18, "aggressive_sell_qty": 2},
     }
+    # Positive raw OFI means Five-Equation BUY: consume asks, regardless of
+    # a conflicting upstream SELL hint.
     builder.build({**base, "captured_at_ms": 1000}, proposed_side="SELL")
     result = builder.build({
         **base, "captured_at_ms": 2000,
-        "recent_trades": [{"aggressor": "SELL", "timestamp_ms": 1500, "quantity": 30}],
+        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1500, "quantity": 30}],
     }, proposed_side="SELL")
-    assert result["queue_ahead"] == 120
+    assert result["queue_ahead"] == 80
+    assert result["queue_direction"] == "BUY"
+    assert result["queue_direction_source"] == "FIVE_EQUATION_OFI"
+    assert result["upstream_proposed_side_ignored"] is True
     assert result["queue_consumption_rate"] == 30
