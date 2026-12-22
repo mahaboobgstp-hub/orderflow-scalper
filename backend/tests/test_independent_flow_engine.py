@@ -910,6 +910,7 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
     )
     engine.exit_states["BTCUSDT"] = state
     engine.open_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "quantity": 1}
+    engine.owned_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "order_id": "entry-1", "side": "BUY"}
 
     await engine._on_private_algo_event({"o": {"s": "BTCUSDT", "aid": "sl-1", "X": "TRIGGERING"}})
 
