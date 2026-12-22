@@ -305,6 +305,7 @@ class IndependentFlowExecutionEngine:
         self.running = True
         self.user_stream = BinanceDemoUserDataMonitor(
             client=self.client, on_event=self._on_private_order_event,
+            on_algo_event=self._on_private_algo_event,
             on_disconnect=self._on_private_stream_disconnect,
         )
         await self.user_stream.start()
@@ -383,6 +384,29 @@ class IndependentFlowExecutionEngine:
             await self.reconcile_exchange_positions()
         except Exception:
             logger.exception("Flow private-stream position reconciliation failed")
+
+    async def _on_private_algo_event(self, event: dict):
+        """Reconcile only the symbol and exact Algo leg named by Binance."""
+        try:
+            payload = event.get("o") if isinstance(event.get("o"), dict) else {}
+            symbol = str(payload.get("s") or "").upper()
+            state = self.exit_states.get(symbol)
+            if not symbol or state is None:
+                return
+            client_algo_id = str(payload.get("caid") or payload.get("c") or "")
+            algo_id = str(payload.get("aid") or payload.get("i") or "")
+            event_status = str(payload.get("X") or payload.get("algoStatus") or "").upper()
+            logger.info(
+                "FLOW_ALGO_UPDATE symbol=%s client_algo_id=%s algo_id=%s status=%s type=%s trigger=%s",
+                symbol, client_algo_id, algo_id, event_status,
+                payload.get("o") or payload.get("orderType"), payload.get("sp") or payload.get("triggerPrice"),
+            )
+            # Re-query both independently from Binance's Algo Service. The event
+            # is a prompt, not sole proof that an order remains open.
+            await self._ensure_exchange_paired_protection(state)
+            await self._persist_exit_state(symbol, state)
+        except Exception:
+            logger.exception("Flow symbol-scoped Algo protection reconciliation failed")
 
     async def _on_private_stream_disconnect(self):
         # The 500 ms REST reconciliation loop remains the fallback while the
