@@ -22,6 +22,7 @@ from app.execution.momentum_exit import MomentumExitState, calculate_emergency_s
 from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
+from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,8 @@ class IndependentFlowExecutionEngine:
         self.client = client
         self.order_service = order_service
         self.persistence = persistence
+        self.research_ledger = FiveEquationResearchLedger()
+        self.research_trade_ids: dict[str, str] = {}
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
         self.selected_strategy_id = "INDEPENDENT_FLOW"
@@ -342,8 +345,40 @@ class IndependentFlowExecutionEngine:
             elapsed = time.perf_counter() - started
             await asyncio.sleep(max(0.15, 0.5 - elapsed))
 
+    def record_market_tick(self, event: dict):
+        """Record actual aggTrade ticks only for currently open Five-Equation predictions."""
+        try:
+            symbol = str(event.get("s") or "").upper()
+            price = float(event.get("p") or 0)
+            if not symbol or price <= 0:
+                return
+            self.research_ledger.record_tick(
+                symbol=symbol, price=price,
+                exchange_time_ms=int(event.get("T") or event.get("E") or time.time()*1000),
+                received_time_ms=int(time.time()*1000),
+                quantity=float(event.get("q") or 0),
+                aggressor="SELL" if event.get("m") is True else "BUY",
+                exchange_trade_id=str(event.get("a") or "") or None,
+            )
+        except Exception:
+            logger.exception("Five-Equation research tick capture failed")
+
     async def _on_private_order_event(self, event: dict):
-        """React to Binance ORDER_TRADE_UPDATE events with an authoritative position read."""
+        """Process exact private order event, then reconcile exchange position state."""
+        event_type = str(event.get("e") or "")
+        if event_type == "ALGO_UPDATE":
+            algo = event.get("o") if isinstance(event.get("o"), dict) else {}
+            logger.info(
+                "FLOW_ALGO_UPDATE symbol=%s client_algo_id=%s algo_id=%s status=%s type=%s trigger=%s",
+                algo.get("s"), algo.get("caid") or algo.get("c"), algo.get("aid"),
+                algo.get("X"), algo.get("o"), algo.get("sp"),
+            )
+        elif event_type == "ORDER_TRADE_UPDATE":
+            order = event.get("o") if isinstance(event.get("o"), dict) else {}
+            logger.info(
+                "FLOW_ORDER_TRADE_UPDATE symbol=%s client_order_id=%s order_id=%s status=%s execution=%s",
+                order.get("s"), order.get("c"), order.get("i"), order.get("X"), order.get("x"),
+            )
         try:
             await self.reconcile_exchange_positions()
         except Exception:
@@ -1032,6 +1067,29 @@ class IndependentFlowExecutionEngine:
             "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
         }
         self.exit_states[symbol] = staged_state
+
+        # Freeze the model's single entry-time prediction. Subsequent market
+        # observations are actual aggTrade ticks only; the prediction is never
+        # recalculated tick-by-tick.
+        if entry_strategy_id == "FIVE_EQUATION" and isinstance(five_decision, dict):
+            research_trade_id = str(response.get("orderId") or entry_client_id)
+            self.research_trade_ids[symbol] = research_trade_id
+            predicted_duration_ms = five_decision.get("predicted_duration_ms") or five_decision.get("target_horizon_ms")
+            predicted_reversal_ms = five_decision.get("predicted_reversal_ms") or five_decision.get("reversal_horizon_ms")
+            try:
+                self.research_ledger.open_prediction(
+                    trade_id=research_trade_id, symbol=symbol, side=side,
+                    entry_time_ms=now_ms, entry_price=entry_price,
+                    predicted_target=float(five_decision.get("take_profit_price") or 0) or None,
+                    predicted_duration_ms=int(predicted_duration_ms) if predicted_duration_ms is not None else None,
+                    predicted_reversal_ms=int(predicted_reversal_ms) if predicted_reversal_ms is not None else None,
+                    stop_loss=float(five_decision.get("stop_loss_price") or 0) or None,
+                    take_profit=float(five_decision.get("take_profit_price") or 0) or None,
+                    metadata={"strategy_id": entry_strategy_id, "entry_client_order_id": entry_client_id,
+                              "prediction_frozen": True},
+                )
+            except Exception:
+                logger.exception("Five-Equation prediction ledger open failed symbol=%s", symbol)
 
         # Rebase both exchange triggers on the actual confirmed average fill.
         # Never submit the pre-fill indicative-price bracket as final protection.
