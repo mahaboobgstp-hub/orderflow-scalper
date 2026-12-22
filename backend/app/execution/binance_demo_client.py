@@ -923,7 +923,7 @@ class BinanceDemoClient:
                 "client_order_id": client_id, "close_position": True,
                 "working_type": "MARK_PRICE"}
 
-    async def place_protective_order(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
+    async def place_protective_order(self, *, symbol: str, side: str, position_side: str, order_type: str, entry_price: float, stop_price: float, client_order_id: str, prevalidated_trigger_text: str | None = None) -> dict:
         sym = self._validate_symbol(symbol)
         direction = str(side or "").strip().upper()
         pos_side = str(position_side or "").strip().upper()
@@ -957,25 +957,37 @@ class BinanceDemoClient:
         # These independent preflight reads used to run serially for each leg.
         # Fetch them concurrently so the SL and TP can reach Binance sooner while
         # retaining the same one-way, symbol-tick and MARK_PRICE safety checks.
-        mode, trigger_text, mark_price = await asyncio.gather(
-            self.get_position_mode(),
-            self.normalize_protective_trigger(
-                symbol=sym, side=direction, order_type=kind, stop_price=trigger,
-            ),
-            self.get_mark_price(sym),
-        )
-        if bool(mode["dualSidePosition"]):
+        if prevalidated_trigger_text is None:
+            mode, trigger_text, mark_price = await asyncio.gather(
+                self.get_position_mode(),
+                self.normalize_protective_trigger(
+                    symbol=sym, side=direction, order_type=kind, stop_price=trigger,
+                ),
+                self.get_mark_price(sym),
+            )
+            if bool(mode["dualSidePosition"]):
+                raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
+        else:
+            # Caller has performed one shared pair preflight and normalized this
+            # leg against the current exchange tick. Avoid repeating identical
+            # mode, exchangeInfo and mark-price requests for the sibling leg.
+            trigger_text = str(prevalidated_trigger_text)
+            if not trigger_text or not math.isfinite(float(trigger_text)) or float(trigger_text) <= 0:
+                raise BinanceDemoError("Prevalidated protective trigger is invalid.")
+            mark_price = None
+        if mark_price is not None and bool(mode["dualSidePosition"]):
             raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
         normalized_trigger = Decimal(trigger_text)
-        if kind == "STOP_MARKET":
-            market_valid = normalized_trigger < mark_price if direction == "SELL" else normalized_trigger > mark_price
-        else:
-            market_valid = normalized_trigger > mark_price if direction == "SELL" else normalized_trigger < mark_price
-        if not market_valid:
-            raise BinanceDemoError(
-                f"Protective {kind} trigger {trigger_text} is already crossed or immediately executable "
-                f"against MARK_PRICE {format(mark_price, 'f')} for {sym}; protection remains unresolved."
-            )
+        if mark_price is not None:
+            if kind == "STOP_MARKET":
+                market_valid = normalized_trigger < mark_price if direction == "SELL" else normalized_trigger > mark_price
+            else:
+                market_valid = normalized_trigger > mark_price if direction == "SELL" else normalized_trigger < mark_price
+            if not market_valid:
+                raise BinanceDemoError(
+                    f"Protective {kind} trigger {trigger_text} is already crossed or immediately executable "
+                    f"against MARK_PRICE {format(mark_price, 'f')} for {sym}; protection remains unresolved."
+                )
         client_id = self._validate_client_order_id(client_order_id)
         params = {
             "algoType": "CONDITIONAL",
@@ -992,11 +1004,11 @@ class BinanceDemoClient:
             raise BinanceDemoError("Binance Demo did not acknowledge the protective Algo order ID.")
         return self._normalize_algo_order(result)
 
-    async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
-        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
+    async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str, prevalidated_trigger_text: str | None = None) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id, prevalidated_trigger_text=prevalidated_trigger_text)
 
-    async def place_take_profit(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str) -> dict:
-        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id)
+    async def place_take_profit(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str, prevalidated_trigger_text: str | None = None) -> dict:
+        return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id, prevalidated_trigger_text=prevalidated_trigger_text)
 
     async def place_trailing_stop_algo(
         self, *, symbol: str, side: str, quantity: float,
