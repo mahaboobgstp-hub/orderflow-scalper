@@ -49,9 +49,10 @@ class BinanceDemoUserDataMonitor:
             event_type or "UNKNOWN",
             event.get("E"),
         )
-        if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
-            # Resolve this exact order/reservation from authoritative Binance
-            # order/trade history. Never launch an account-wide reconciliation.
+        if event_type in {"ORDER_TRADE_UPDATE", "ALGO_UPDATE"} and self.on_event is not None:
+            # Both normal fills and conditional Algo-order lifecycle events are
+            # required to reconcile entry fills, SL and TP independently.
+            # The callback must scope processing to the exact symbol/client ID.
             await self.on_event(event)
 
     async def _notify_disconnect(self):
