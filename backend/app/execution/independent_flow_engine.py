@@ -354,7 +354,11 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("V1 requires Binance One-way Mode. The engine will not change your account position mode.")
         self.margin_usdt = margin
         self.leverage = int(leverage)
-        await self.persistence.save_independent_flow_config(watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
+        if self.selected_strategy_id == "FIVE_EQUATION":
+            # Five-Equation Demo configuration must not require Supabase.
+            logger.info("FIVE_EQUATION_CONFIG_MEMORY_ONLY watchlist=%s margin=%s leverage=%s", self.watchlist, self.margin_usdt, self.leverage)
+        else:
+            await self.persistence.save_independent_flow_config(watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
         self.last_error = None
         if self.running:
             return self.status()
