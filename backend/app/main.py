@@ -1278,6 +1278,17 @@ async def independent_flow_select_strategy(request: IndependentFlowStrategyReque
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+@app.post("/api/independent-flow/start-shadow")
+async def independent_flow_start_shadow(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return await app.state.independent_flow_engine.start_shadow_only()
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
 @app.post("/api/independent-flow/start")
 async def independent_flow_start(request: IndependentFlowStartRequest, x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
