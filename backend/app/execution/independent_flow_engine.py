@@ -23,6 +23,7 @@ from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationF
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
 from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
+from app.execution.five_equation_execution_ledger import FiveEquationExecutionLedger
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,7 @@ class IndependentFlowExecutionEngine:
         self.order_service = order_service
         self.persistence = persistence
         self.research_ledger = FiveEquationResearchLedger()
+        self.execution_ledger = FiveEquationExecutionLedger()
         self.research_trade_ids: dict[str, str] = {}
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
@@ -134,7 +136,52 @@ class IndependentFlowExecutionEngine:
             logger.exception("Independent Flow persistence initialization failed")
             if not self.watchlist:
                 await self.configure_watchlist(["BTCUSDT"], persist=False)
+        await self._restore_local_five_equation_positions()
 
+    async def _restore_local_five_equation_positions(self):
+        # Restore Five-Equation-owned state from the local SQLite journal
+        # even when Supabase is unavailable. Exchange reconciliation remains
+        # authoritative for whether an order is currently open/protected.
+        from collections import deque
+        for row in self.execution_ledger.load_positions():
+            symbol = str(row.get("symbol") or "").upper()
+            saved = row.get("state") if isinstance(row.get("state"), dict) else {}
+            if not symbol or symbol in self.exit_states or saved.get("strategy_id") != "FIVE_EQUATION":
+                continue
+            try:
+                restored = MomentumExitState(
+                    symbol=symbol, side=str(saved.get("side") or "").upper(),
+                    entry_price=float(saved.get("entry_price") or 0),
+                    quantity=float(saved.get("quantity") or 0),
+                    peak_price=float(saved.get("peak_price") or saved.get("entry_price") or 0),
+                    trough_price=float(saved.get("trough_price") or saved.get("entry_price") or 0),
+                    target_price=float(saved["target_price"]) if saved.get("target_price") is not None else None,
+                    trailing_armed=bool(saved.get("trailing_armed")),
+                    protective_order_id=saved.get("protective_order_id"),
+                    protective_trigger=float(saved["protective_trigger"]) if saved.get("protective_trigger") is not None else None,
+                    pending_client_algo_id=saved.get("pending_client_algo_id"),
+                    take_profit_order_id=saved.get("take_profit_order_id"),
+                    take_profit_trigger=float(saved["take_profit_trigger"]) if saved.get("take_profit_trigger") is not None else None,
+                    pending_take_profit_client_algo_id=saved.get("pending_take_profit_client_algo_id"),
+                    protection_status=str(saved.get("protection_status") or "UNVERIFIED_AFTER_RESTART"),
+                    protection_error=saved.get("protection_error"),
+                    pending_close_client_order_id=saved.get("pending_close_client_order_id"),
+                    created_at_ms=int(saved.get("created_at_ms") or 0),
+                    slippage_bps_per_side=float(saved.get("slippage_bps_per_side") or 2.0),
+                    expected_funding_cost_usdt=float(saved.get("expected_funding_cost_usdt") or 0.0),
+                    strategy_id="FIVE_EQUATION",
+                )
+                restored.samples = deque(saved.get("samples") or [], maxlen=40)
+                if restored.side in {"BUY", "SELL"} and restored.entry_price > 0 and restored.quantity > 0:
+                    self.exit_states[symbol] = restored
+                    self.owned_positions.setdefault(symbol, {
+                        "symbol": symbol, "order_id": str(row.get("order_id") or ""),
+                        "side": restored.side, "quantity": restored.quantity,
+                        "entry_price": restored.entry_price,
+                    })
+                    logger.warning("FIVE_EQUATION_SQLITE_STATE_RESTORED symbol=%s order_id=%s protection_status=UNVERIFIED_REQUIRES_BINANCE_RECONCILIATION", symbol, row.get("order_id"))
+            except (TypeError, ValueError, KeyError):
+                logger.exception("Ignoring invalid local Five-Equation ledger row symbol=%s", symbol)
 
 
     async def refresh_persisted_metrics(self, *, force: bool = False):
@@ -189,6 +236,18 @@ class IndependentFlowExecutionEngine:
             "expected_funding_cost_usdt": state.expected_funding_cost_usdt,
             "strategy_id": getattr(state, "strategy_id", "INDEPENDENT_FLOW"),
         }
+        if getattr(state, "strategy_id", "INDEPENDENT_FLOW") == "FIVE_EQUATION":
+            # Local SQLite is the execution ledger of record for Five-Equation.
+            # Checkpoint before any remote best-effort synchronization.
+            self.execution_ledger.save_position(symbol=symbol, order_id=order_id, state=payload)
+            self.execution_ledger.record_event(
+                symbol=symbol, event_type=str(state.protection_status or "STATE_UPDATED"),
+                payload={"order_id": order_id, "sl_client_algo_id": state.pending_client_algo_id,
+                         "tp_client_algo_id": state.pending_take_profit_client_algo_id,
+                         "sl_trigger": state.protective_trigger, "tp_trigger": state.take_profit_trigger},
+            )
+            logger.info("FIVE_EQUATION_SQLITE_CHECKPOINT symbol=%s order_id=%s path=%s", symbol, order_id, self.execution_ledger.path)
+            return
         try:
             saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
             if not saved:
@@ -297,7 +356,11 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("V1 requires Binance One-way Mode. The engine will not change your account position mode.")
         self.margin_usdt = margin
         self.leverage = int(leverage)
-        await self.persistence.save_independent_flow_config(watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
+        if self.selected_strategy_id == "FIVE_EQUATION":
+            # Five-Equation Demo configuration must not require Supabase.
+            logger.info("FIVE_EQUATION_CONFIG_MEMORY_ONLY watchlist=%s margin=%s leverage=%s", self.watchlist, self.margin_usdt, self.leverage)
+        else:
+            await self.persistence.save_independent_flow_config(watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
         self.last_error = None
         if self.running:
             return self.status()
