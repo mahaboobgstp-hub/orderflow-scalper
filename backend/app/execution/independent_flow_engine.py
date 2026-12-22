@@ -925,7 +925,7 @@ class IndependentFlowExecutionEngine:
                 "funding_rate": cost_inputs["funding_rate"],
                 "funding_events": funding_events,
                 "slippage_bps_per_side": slippage_bps_per_side,
-                "estimated_total_cost_floor_pct": bracket["estimated_total_cost_floor_pct"],
+                "estimated_total_cost_floor_pct": (account_cost_floor_bps / 100.0 if isinstance(five_decision, dict) else bracket["estimated_total_cost_floor_pct"]),
             },
         })
 
