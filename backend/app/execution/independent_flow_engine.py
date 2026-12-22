@@ -1653,14 +1653,30 @@ class IndependentFlowExecutionEngine:
                     symbol=symbol, side=close_side, position_side=position_side,
                     order_type=kind, entry_price=entry, stop_price=trigger,
                     client_order_id=client_id)
-                if is_stop:
-                    candidate = await self.client.place_stop_loss(
-                        symbol=symbol, side=close_side, position_side=position_side,
-                        entry_price=entry, stop_price=trigger, client_order_id=client_id)
-                else:
-                    candidate = await self.client.place_take_profit(
-                        symbol=symbol, side=close_side, position_side=position_side,
-                        entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                try:
+                    if is_stop:
+                        candidate = await self.client.place_stop_loss(
+                            symbol=symbol, side=close_side, position_side=position_side,
+                            entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                    else:
+                        candidate = await self.client.place_take_profit(
+                            symbol=symbol, side=close_side, position_side=position_side,
+                            entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                except Exception as submit_error:
+                    # A lost ACK or Binance -4116 duplicate clientAlgoId is not
+                    # permission to rotate the ID or submit a sibling duplicate.
+                    # Resolve the exact stable clientAlgoId (single lookup itself
+                    # falls back to bounded Binance Algo history) before retrying.
+                    try:
+                        candidate = await self.client.get_algo_order(
+                            symbol=symbol, client_algo_id=client_id)
+                    except Exception as lookup_error:
+                        raise BinanceDemoError(
+                            f"{kind} submit outcome is uncertain for clientAlgoId={client_id}; "
+                            f"submit={type(submit_error).__name__}: {str(submit_error)[:180]}; "
+                            f"lookup={type(lookup_error).__name__}: {str(lookup_error)[:180]}. "
+                            "Stable ID retained; no replacement ID was generated."
+                        ) from submit_error
             if trigger is None:
                 try:
                     trigger = float(candidate.get("stopPrice"))
