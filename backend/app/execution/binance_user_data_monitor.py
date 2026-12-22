@@ -11,9 +11,10 @@ logger = logging.getLogger("orderflow-scalper.binance-user-stream")
 class BinanceDemoUserDataMonitor:
     """Demo private stream; dispatches reservation-scoped events without global REST reconciliation."""
 
-    def __init__(self, *, client, on_event=None, on_disconnect=None, reconnect_delay: float = 3.0):
+    def __init__(self, *, client, on_event=None, on_algo_event=None, on_disconnect=None, reconnect_delay: float = 3.0):
         self.client = client
         self.on_event = on_event
+        self.on_algo_event = on_algo_event
         self.on_disconnect = on_disconnect
         self.reconnect_delay = max(1.0, min(30.0, float(reconnect_delay)))
         self._stop = asyncio.Event()
@@ -50,9 +51,11 @@ class BinanceDemoUserDataMonitor:
             event.get("E"),
         )
         if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
-            # Resolve this exact order/reservation from authoritative Binance
-            # order/trade history. Never launch an account-wide reconciliation.
             await self.on_event(event)
+        elif event_type == "ALGO_UPDATE" and self.on_algo_event is not None:
+            # Keep conditional Algo events on a dedicated, symbol-scoped path.
+            # Do not route them through the account-wide reservation processor.
+            await self.on_algo_event(event)
 
     async def _notify_disconnect(self):
         if self.on_disconnect is not None:
@@ -117,4 +120,5 @@ class BinanceDemoUserDataMonitor:
             "reconciliation_on_connect_and_events": False,
             "reservation_event_processing": self.on_event is not None,
             "entry_fill_event_processor": self.on_event is not None,
+            "algo_order_event_processor": self.on_algo_event is not None,
         }

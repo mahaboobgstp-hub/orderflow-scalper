@@ -22,6 +22,7 @@ from app.execution.momentum_exit import MomentumExitState, calculate_emergency_s
 from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
+from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,8 @@ class IndependentFlowExecutionEngine:
         self.client = client
         self.order_service = order_service
         self.persistence = persistence
+        self.research_ledger = FiveEquationResearchLedger()
+        self.research_trade_ids: dict[str, str] = {}
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
         self.selected_strategy_id = "INDEPENDENT_FLOW"
@@ -302,6 +305,7 @@ class IndependentFlowExecutionEngine:
         self.running = True
         self.user_stream = BinanceDemoUserDataMonitor(
             client=self.client, on_event=self._on_private_order_event,
+            on_algo_event=self._on_private_algo_event,
             on_disconnect=self._on_private_stream_disconnect,
         )
         await self.user_stream.start()
@@ -342,12 +346,67 @@ class IndependentFlowExecutionEngine:
             elapsed = time.perf_counter() - started
             await asyncio.sleep(max(0.15, 0.5 - elapsed))
 
+    def record_market_tick(self, event: dict):
+        """Record actual aggTrade ticks only for currently open Five-Equation predictions."""
+        try:
+            symbol = str(event.get("s") or "").upper()
+            price = float(event.get("p") or 0)
+            if not symbol or price <= 0:
+                return
+            self.research_ledger.record_tick(
+                symbol=symbol, price=price,
+                exchange_time_ms=int(event.get("T") or event.get("E") or time.time()*1000),
+                received_time_ms=int(time.time()*1000),
+                quantity=float(event.get("q") or 0),
+                aggressor="SELL" if event.get("m") is True else "BUY",
+                exchange_trade_id=str(event.get("a") or "") or None,
+            )
+        except Exception:
+            logger.exception("Five-Equation research tick capture failed")
+
     async def _on_private_order_event(self, event: dict):
-        """React to Binance ORDER_TRADE_UPDATE events with an authoritative position read."""
+        """Process exact private order event, then reconcile exchange position state."""
+        event_type = str(event.get("e") or "")
+        if event_type == "ALGO_UPDATE":
+            algo = event.get("o") if isinstance(event.get("o"), dict) else {}
+            logger.info(
+                "FLOW_ALGO_UPDATE symbol=%s client_algo_id=%s algo_id=%s status=%s type=%s trigger=%s",
+                algo.get("s"), algo.get("caid") or algo.get("c"), algo.get("aid"),
+                algo.get("X"), algo.get("o"), algo.get("sp"),
+            )
+        elif event_type == "ORDER_TRADE_UPDATE":
+            order = event.get("o") if isinstance(event.get("o"), dict) else {}
+            logger.info(
+                "FLOW_ORDER_TRADE_UPDATE symbol=%s client_order_id=%s order_id=%s status=%s execution=%s",
+                order.get("s"), order.get("c"), order.get("i"), order.get("X"), order.get("x"),
+            )
         try:
             await self.reconcile_exchange_positions()
         except Exception:
             logger.exception("Flow private-stream position reconciliation failed")
+
+    async def _on_private_algo_event(self, event: dict):
+        """Reconcile only the symbol and exact Algo leg named by Binance."""
+        try:
+            payload = event.get("o") if isinstance(event.get("o"), dict) else {}
+            symbol = str(payload.get("s") or "").upper()
+            state = self.exit_states.get(symbol)
+            if not symbol or state is None:
+                return
+            client_algo_id = str(payload.get("caid") or payload.get("c") or "")
+            algo_id = str(payload.get("aid") or payload.get("i") or "")
+            event_status = str(payload.get("X") or payload.get("algoStatus") or "").upper()
+            logger.info(
+                "FLOW_ALGO_UPDATE symbol=%s client_algo_id=%s algo_id=%s status=%s type=%s trigger=%s",
+                symbol, client_algo_id, algo_id, event_status,
+                payload.get("o") or payload.get("orderType"), payload.get("sp") or payload.get("triggerPrice"),
+            )
+            # Re-query both independently from Binance's Algo Service. The event
+            # is a prompt, not sole proof that an order remains open.
+            await self._ensure_exchange_paired_protection(state)
+            await self._persist_exit_state(symbol, state)
+        except Exception:
+            logger.exception("Flow symbol-scoped Algo protection reconciliation failed")
 
     async def _on_private_stream_disconnect(self):
         # The 500 ms REST reconciliation loop remains the fallback while the
@@ -482,6 +541,19 @@ class IndependentFlowExecutionEngine:
                                 symbol=symbol, side=str(owned.get("side") or "BUY"), order_id=order_id,
                                 metadata={"exit_reason": reason, "exit_reason_source": "BINANCE_RECONCILIATION",
                                           "exit_evidence": evidence})
+                    research_trade_id = self.research_trade_ids.pop(symbol, None)
+                    if research_trade_id:
+                        try:
+                            snapshot = self.research_ledger.snapshot(research_trade_id) or {}
+                            ticks = snapshot.get("ticks") or []
+                            last_price = float(ticks[-1]["price"]) if ticks else float(owned.get("entry_price") or 0)
+                            if last_price > 0:
+                                self.research_ledger.close_prediction(
+                                    research_trade_id, exit_time_ms=int(time.time()*1000),
+                                    exit_price=last_price, exit_reason=reason,
+                                )
+                        except Exception:
+                            logger.exception("Five-Equation research ledger close failed symbol=%s", symbol)
                     self.exit_states.pop(symbol, None)
                     if symbol in self.symbol_state:
                         self.symbol_state[symbol].update({
@@ -1033,6 +1105,29 @@ class IndependentFlowExecutionEngine:
         }
         self.exit_states[symbol] = staged_state
 
+        # Freeze the model's single entry-time prediction. Subsequent market
+        # observations are actual aggTrade ticks only; the prediction is never
+        # recalculated tick-by-tick.
+        if entry_strategy_id == "FIVE_EQUATION" and isinstance(five_decision, dict):
+            research_trade_id = str(response.get("orderId") or entry_client_id)
+            self.research_trade_ids[symbol] = research_trade_id
+            predicted_duration_ms = five_decision.get("predicted_duration_ms") or five_decision.get("target_horizon_ms")
+            predicted_reversal_ms = five_decision.get("predicted_reversal_ms") or five_decision.get("reversal_horizon_ms")
+            try:
+                self.research_ledger.open_prediction(
+                    trade_id=research_trade_id, symbol=symbol, side=side,
+                    entry_time_ms=now_ms, entry_price=entry_price,
+                    predicted_target=float(five_decision.get("take_profit_price") or 0) or None,
+                    predicted_duration_ms=int(predicted_duration_ms) if predicted_duration_ms is not None else None,
+                    predicted_reversal_ms=int(predicted_reversal_ms) if predicted_reversal_ms is not None else None,
+                    stop_loss=float(five_decision.get("stop_loss_price") or 0) or None,
+                    take_profit=float(five_decision.get("take_profit_price") or 0) or None,
+                    metadata={"strategy_id": entry_strategy_id, "entry_client_order_id": entry_client_id,
+                              "prediction_frozen": True},
+                )
+            except Exception:
+                logger.exception("Five-Equation prediction ledger open failed symbol=%s", symbol)
+
         # Rebase both exchange triggers on the actual confirmed average fill.
         # Never submit the pre-fill indicative-price bracket as final protection.
         try:
@@ -1303,7 +1398,10 @@ class IndependentFlowExecutionEngine:
             try:
                 acknowledged = await submitter()
                 submit_ms = (time.perf_counter_ns() - leg_started_ns) / 1_000_000
-                algo_id = acknowledged.get("orderId")
+                # Binance Algo Service returns algoId (not orderId).
+                # Accept normalized orderId too, but never treat a missing ID as
+                # a confirmed leg; resolve by the stable clientAlgoId below.
+                algo_id = acknowledged.get("algoId") or acknowledged.get("orderId")
             except Exception as exc:
                 submit_error = exc
                 algo_id = None

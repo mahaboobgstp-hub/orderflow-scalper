@@ -447,6 +447,9 @@ async def lifespan(app: FastAPI):
             "s":symbol,"b":book.get("bids",[]),"a":book.get("asks",[]),"u":book.get("last_update_id")}})
     def publish_demo_trade(trade):
         engine.process('binance',trade)
+        flow_engine = getattr(app.state, "independent_flow_engine", None)
+        if flow_engine is not None:
+            flow_engine.record_market_tick(trade)
     feeder=MultiSymbolOrderBookFeeder(on_book=publish_synced_demo_book,on_trade=publish_demo_trade,max_symbols=None); app.state.multi_symbol_feeder=feeder
     app.state.coin_scanner=CoinMarketScanner()
     app.state.opportunity_ranker=OpportunityRanker()
