@@ -127,49 +127,6 @@ class IndependentFlowExecutionEngine:
                         self.exit_states[restored.symbol] = restored
                 except (TypeError, ValueError, KeyError):
                     logger.exception("Ignoring invalid persisted Flow exit state symbol=%s", row.get("symbol"))
-            # Restore Five-Equation-owned state from the local SQLite journal
-            # even when Supabase is unavailable. Exchange reconciliation remains
-            # authoritative for whether an order is currently open/protected.
-            from collections import deque
-            for row in self.execution_ledger.load_positions():
-                symbol = str(row.get("symbol") or "").upper()
-                saved = row.get("state") if isinstance(row.get("state"), dict) else {}
-                if not symbol or symbol in self.exit_states or saved.get("strategy_id") != "FIVE_EQUATION":
-                    continue
-                try:
-                    restored = MomentumExitState(
-                        symbol=symbol, side=str(saved.get("side") or "").upper(),
-                        entry_price=float(saved.get("entry_price") or 0),
-                        quantity=float(saved.get("quantity") or 0),
-                        peak_price=float(saved.get("peak_price") or saved.get("entry_price") or 0),
-                        trough_price=float(saved.get("trough_price") or saved.get("entry_price") or 0),
-                        target_price=float(saved["target_price"]) if saved.get("target_price") is not None else None,
-                        trailing_armed=bool(saved.get("trailing_armed")),
-                        protective_order_id=saved.get("protective_order_id"),
-                        protective_trigger=float(saved["protective_trigger"]) if saved.get("protective_trigger") is not None else None,
-                        pending_client_algo_id=saved.get("pending_client_algo_id"),
-                        take_profit_order_id=saved.get("take_profit_order_id"),
-                        take_profit_trigger=float(saved["take_profit_trigger"]) if saved.get("take_profit_trigger") is not None else None,
-                        pending_take_profit_client_algo_id=saved.get("pending_take_profit_client_algo_id"),
-                        protection_status=str(saved.get("protection_status") or "UNVERIFIED_AFTER_RESTART"),
-                        protection_error=saved.get("protection_error"),
-                        pending_close_client_order_id=saved.get("pending_close_client_order_id"),
-                        created_at_ms=int(saved.get("created_at_ms") or 0),
-                        slippage_bps_per_side=float(saved.get("slippage_bps_per_side") or 2.0),
-                        expected_funding_cost_usdt=float(saved.get("expected_funding_cost_usdt") or 0.0),
-                        strategy_id="FIVE_EQUATION",
-                    )
-                    restored.samples = deque(saved.get("samples") or [], maxlen=40)
-                    if restored.side in {"BUY", "SELL"} and restored.entry_price > 0 and restored.quantity > 0:
-                        self.exit_states[symbol] = restored
-                        self.owned_positions.setdefault(symbol, {
-                            "symbol": symbol, "order_id": str(row.get("order_id") or ""),
-                            "side": restored.side, "quantity": restored.quantity,
-                            "entry_price": restored.entry_price,
-                        })
-                        logger.warning("FIVE_EQUATION_SQLITE_STATE_RESTORED symbol=%s order_id=%s protection_status=UNVERIFIED_REQUIRES_BINANCE_RECONCILIATION", symbol, row.get("order_id"))
-                except (TypeError, ValueError, KeyError):
-                    logger.exception("Ignoring invalid local Five-Equation ledger row symbol=%s", symbol)
             await self.refresh_persisted_metrics(force=True)
             self.persistence_error = None
         except Exception as exc:
@@ -179,7 +136,52 @@ class IndependentFlowExecutionEngine:
             logger.exception("Independent Flow persistence initialization failed")
             if not self.watchlist:
                 await self.configure_watchlist(["BTCUSDT"], persist=False)
+        await self._restore_local_five_equation_positions()
 
+    async def _restore_local_five_equation_positions(self):
+        # Restore Five-Equation-owned state from the local SQLite journal
+        # even when Supabase is unavailable. Exchange reconciliation remains
+        # authoritative for whether an order is currently open/protected.
+        from collections import deque
+        for row in self.execution_ledger.load_positions():
+            symbol = str(row.get("symbol") or "").upper()
+            saved = row.get("state") if isinstance(row.get("state"), dict) else {}
+            if not symbol or symbol in self.exit_states or saved.get("strategy_id") != "FIVE_EQUATION":
+                continue
+            try:
+                restored = MomentumExitState(
+                    symbol=symbol, side=str(saved.get("side") or "").upper(),
+                    entry_price=float(saved.get("entry_price") or 0),
+                    quantity=float(saved.get("quantity") or 0),
+                    peak_price=float(saved.get("peak_price") or saved.get("entry_price") or 0),
+                    trough_price=float(saved.get("trough_price") or saved.get("entry_price") or 0),
+                    target_price=float(saved["target_price"]) if saved.get("target_price") is not None else None,
+                    trailing_armed=bool(saved.get("trailing_armed")),
+                    protective_order_id=saved.get("protective_order_id"),
+                    protective_trigger=float(saved["protective_trigger"]) if saved.get("protective_trigger") is not None else None,
+                    pending_client_algo_id=saved.get("pending_client_algo_id"),
+                    take_profit_order_id=saved.get("take_profit_order_id"),
+                    take_profit_trigger=float(saved["take_profit_trigger"]) if saved.get("take_profit_trigger") is not None else None,
+                    pending_take_profit_client_algo_id=saved.get("pending_take_profit_client_algo_id"),
+                    protection_status=str(saved.get("protection_status") or "UNVERIFIED_AFTER_RESTART"),
+                    protection_error=saved.get("protection_error"),
+                    pending_close_client_order_id=saved.get("pending_close_client_order_id"),
+                    created_at_ms=int(saved.get("created_at_ms") or 0),
+                    slippage_bps_per_side=float(saved.get("slippage_bps_per_side") or 2.0),
+                    expected_funding_cost_usdt=float(saved.get("expected_funding_cost_usdt") or 0.0),
+                    strategy_id="FIVE_EQUATION",
+                )
+                restored.samples = deque(saved.get("samples") or [], maxlen=40)
+                if restored.side in {"BUY", "SELL"} and restored.entry_price > 0 and restored.quantity > 0:
+                    self.exit_states[symbol] = restored
+                    self.owned_positions.setdefault(symbol, {
+                        "symbol": symbol, "order_id": str(row.get("order_id") or ""),
+                        "side": restored.side, "quantity": restored.quantity,
+                        "entry_price": restored.entry_price,
+                    })
+                    logger.warning("FIVE_EQUATION_SQLITE_STATE_RESTORED symbol=%s order_id=%s protection_status=UNVERIFIED_REQUIRES_BINANCE_RECONCILIATION", symbol, row.get("order_id"))
+            except (TypeError, ValueError, KeyError):
+                logger.exception("Ignoring invalid local Five-Equation ledger row symbol=%s", symbol)
 
 
     async def refresh_persisted_metrics(self, *, force: bool = False):
