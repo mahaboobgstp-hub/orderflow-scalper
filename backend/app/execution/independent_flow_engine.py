@@ -836,15 +836,19 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("Valid Binance price tick is unavailable for paired protection.")
         flow = data.get("trade_flow_15s", {})
         depth = data.get("depth", {}).get("10", {})
-        # Read the account-specific taker rate and current funding settlement.
-        # A funding event is charged only when the configured holding horizon
-        # reaches the next settlement; default horizon is 15 minutes for scalps.
-        cost_inputs = await client.get_flow_cost_inputs(symbol)
-        expected_hold_minutes = max(0.0, float(os.getenv("INDEPENDENT_FLOW_EXPECTED_HOLD_MINUTES", "15")))
-        funding_events = 1.0 if int(cost_inputs["next_funding_time_ms"]) <= now_ms + int(expected_hold_minutes * 60000) else 0.0
-        slippage_bps_per_side = max(2.0, float(os.getenv("INDEPENDENT_FLOW_SLIPPAGE_BPS_PER_SIDE", "2")))
         five_decision = data.get("_five_equation_decision")
         bracket = None
+        cost_inputs = None
+        funding_events = 0.0
+        slippage_bps_per_side = 0.0
+        if not isinstance(five_decision, dict):
+            # Independent Flow retains its fee/funding-aware momentum bracket.
+            # Five-Equation deliberately does not use price-awareness costs to
+            # widen targets, reject signals, or shape its protective distances.
+            cost_inputs = await client.get_flow_cost_inputs(symbol)
+            expected_hold_minutes = max(0.0, float(os.getenv("INDEPENDENT_FLOW_EXPECTED_HOLD_MINUTES", "15")))
+            funding_events = 1.0 if int(cost_inputs["next_funding_time_ms"]) <= now_ms + int(expected_hold_minutes * 60000) else 0.0
+            slippage_bps_per_side = max(2.0, float(os.getenv("INDEPENDENT_FLOW_SLIPPAGE_BPS_PER_SIDE", "2")))
         if isinstance(five_decision, dict):
             # Five-Equation owns BOTH protective distances. Rebase its own
             # equation-derived distances to the indicative entry, then round
@@ -856,12 +860,9 @@ class IndependentFlowExecutionEngine:
                 raise BinanceDemoError("Five-Equation returned an incomplete TP/SL plan; entry refused.")
             tp_bps = abs(projected_target - reference) / reference * 10000.0
             sl_bps = abs(reference - projected_stop) / reference * 10000.0
-            # Shared account-cost inputs are a safety floor, not a Flow signal
-            # or Flow bracket. Five-Equation still selects the TP/SL distances.
-            adverse_funding_bps = max(0.0, float(cost_inputs["funding_rate"]) if side == "BUY" else -float(cost_inputs["funding_rate"])) * funding_events * 10000.0
-            account_cost_floor_bps = (2.0 * float(cost_inputs["taker_fee_rate"]) * 10000.0
-                                      + 2.0 * slippage_bps_per_side + adverse_funding_bps + 2.0)
-            tp_bps = max(tp_bps, account_cost_floor_bps)
+            # Use the model's own TP/SL distances without a commission,
+            # funding, slippage, or round-trip-cost floor. The market may offer
+            # less than estimated costs; that is recorded in realized P&L.
             if tp_bps <= 0 or sl_bps <= 0 or not math.isfinite(tp_bps + sl_bps):
                 raise BinanceDemoError("Five-Equation returned invalid TP/SL distances; entry refused.")
             tp_raw = Decimal(str(price)) * (Decimal("1") + Decimal(str(tp_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") - Decimal(str(tp_bps)) / Decimal("10000"))
@@ -920,13 +921,15 @@ class IndependentFlowExecutionEngine:
             "take_profit_source": "FIVE_EQUATION_MODEL" if isinstance(five_decision, dict) else "FLOW_COST_AWARE_MOMENTUM_BRACKET",
             "stop_loss_source": "FIVE_EQUATION_MODEL" if isinstance(five_decision, dict) else "FLOW_ADAPTIVE_MOMENTUM_BRACKET",
             "five_equation_evidence": five_decision.get("model_evidence") if isinstance(five_decision, dict) else None,
-            "price_awareness_cost_inputs": {
-                "taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
-                "funding_rate": cost_inputs["funding_rate"],
-                "funding_events": funding_events,
-                "slippage_bps_per_side": slippage_bps_per_side,
-                "estimated_total_cost_floor_pct": (account_cost_floor_bps / 100.0 if isinstance(five_decision, dict) else bracket["estimated_total_cost_floor_pct"]),
-            },
+            "price_awareness_cost_inputs": (
+                None if isinstance(five_decision, dict) else {
+                    "taker_fee_rate_per_side": cost_inputs["taker_fee_rate"],
+                    "funding_rate": cost_inputs["funding_rate"],
+                    "funding_events": funding_events,
+                    "slippage_bps_per_side": slippage_bps_per_side,
+                    "estimated_total_cost_floor_pct": bracket["estimated_total_cost_floor_pct"],
+                }
+            ),
         })
 
         try:
