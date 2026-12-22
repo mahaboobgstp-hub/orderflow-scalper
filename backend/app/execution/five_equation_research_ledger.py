@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import threading
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ from typing import Any
 
 class FiveEquationResearchLedger:
     def __init__(self, path: str | None = None):
-        self.path = path or os.getenv("FLOW_RESEARCH_LEDGER_PATH", "/tmp/orderflow_five_equation_research.sqlite3")
+        self.path = path or os.getenv("FLOW_RESEARCH_LEDGER_PATH", os.path.join(tempfile.gettempdir(), "orderflow_five_equation_research.sqlite3"))
         self._lock = threading.RLock()
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
