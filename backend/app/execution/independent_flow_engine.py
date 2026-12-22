@@ -475,10 +475,38 @@ class IndependentFlowExecutionEngine:
                         symbol, algo_id, event_status,
                     )
                 else:
-                    logger.warning(
-                        "FLOW_PROTECTION_TRIGGER_IN_FLIGHT symbol=%s algo_id=%s status=%s position_still_open=True",
+                    logger.critical(
+                        "FLOW_PROTECTION_TRIGGER_POSITION_STILL_OPEN symbol=%s algo_id=%s status=%s; "
+                        "initiating reduce-only emergency close",
                         symbol, algo_id, event_status,
                     )
+                    # A trigger event is not proof that Binance flattened the
+                    # position. If authoritative position reconciliation still
+                    # shows exposure, cancel/verify both sibling conditionals
+                    # and submit one idempotent reduce-only market close.
+                    try:
+                        await self._close_managed_position(
+                            state,
+                            reason="PROTECTIVE_TRIGGER_POSITION_REMAINS_OPEN",
+                            price=float(state.entry_price),
+                            ui_state=self.symbol_state.setdefault(symbol, {}),
+                        )
+                        logger.critical(
+                            "FLOW_PROTECTION_TRIGGER_EMERGENCY_CLOSE_RESULT symbol=%s status=%s",
+                            symbol,
+                            self.symbol_state.get(symbol, {}).get("exit_status", "UNKNOWN"),
+                        )
+                    except Exception as close_error:
+                        self.symbol_state.setdefault(symbol, {}).update({
+                            "entry_blocked": True,
+                            "pair_status": "EMERGENCY_CLOSE_REQUIRED",
+                            "exit_status": "EMERGENCY_CLOSE_FAILED",
+                            "exit_error": f"{type(close_error).__name__}: {str(close_error)[:300]}",
+                        })
+                        logger.critical(
+                            "FLOW_PROTECTION_TRIGGER_EMERGENCY_CLOSE_FAILED symbol=%s error=%s",
+                            symbol, type(close_error).__name__, exc_info=True,
+                        )
                 return
             # Re-query both independently from Binance's Algo Service. The event
             # is a prompt, not sole proof that an order remains open.
