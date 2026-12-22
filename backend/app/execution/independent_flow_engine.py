@@ -64,6 +64,10 @@ class IndependentFlowExecutionEngine:
         self.user_stream: BinanceDemoUserDataMonitor | None = None
         self._positions_initialized = False
         self.reconciliation_lock = asyncio.Lock()
+        # Keep the ownership/exit state briefly after Binance first reports flat.
+        # Binance emits the closing ORDER_TRADE_UPDATE/ACCOUNT_UPDATE before the
+        # corresponding ALGO_UPDATE, so immediate cleanup loses TP/SL attribution.
+        self._flat_since_monotonic: dict[str, float] = {}
         self._metrics_day = time.strftime('%Y-%m-%d', time.gmtime(time.time() + 19800))
         self.positions_taken_today = 0
         self.positions_closed_today = 0
@@ -468,6 +472,9 @@ class IndependentFlowExecutionEngine:
             # missing protective leg. Reconcile the actual position first; never
             # recreate/replace an order while Binance is processing its trigger.
             if event_status == "TRIGGERING":
+                # The exact Algo event is now available, so bypass the generic
+                # flat-position grace and classify this close immediately.
+                self._flat_since_monotonic[symbol] = time.monotonic() - 1.5
                 await self.reconcile_exchange_positions()
                 if symbol not in self.open_positions:
                     logger.info(
@@ -604,12 +611,23 @@ class IndependentFlowExecutionEngine:
 
             previous = set(self.open_positions)
             current = set(exchange_positions)
+            for symbol in current:
+                self._flat_since_monotonic.pop(symbol, None)
             # Retain the legacy in-process reconciliation counter for compatibility;
             # only the durable Flow-owned events feed the new 24h performance cards.
             self.positions_closed_today += len(previous - current)
             for symbol in list(self.owned_positions):
                 if symbol not in current:
+                    flat_since = self._flat_since_monotonic.setdefault(symbol, time.monotonic())
+                    if time.monotonic() - flat_since < 1.5:
+                        logger.debug(
+                            "FLOW_FLAT_RECONCILIATION_GRACE symbol=%s elapsed_ms=%.1f; "
+                            "retaining protective state for Binance Algo event",
+                            symbol, (time.monotonic() - flat_since) * 1000,
+                        )
+                        continue
                     owned = self.owned_positions.pop(symbol)
+                    self._flat_since_monotonic.pop(symbol, None)
                     order_id = str(owned.get("order_id") or "")
                     reason, evidence = await self._classify_exchange_flattened_position(symbol, owned)
                     state = self.exit_states.get(symbol)

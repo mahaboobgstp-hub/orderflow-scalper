@@ -931,3 +931,58 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
     assert client.position_reads == 1
     assert len(close_calls) == 1
     assert engine.symbol_state["BTCUSDT"]["exit_status"] == "CLOSED"
+
+
+@pytest.mark.asyncio
+async def test_flat_position_retains_exit_state_until_late_binance_algo_update():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class TriggerClient(DummyClient):
+        async def get_position_risk(self):
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
+        async def get_algo_order(self, **kwargs):
+            return {"orderId": "tp-1", "symbol": "BTCUSDT",
+                    "type": "TAKE_PROFIT_MARKET", "status": "TRIGGERING",
+                    "stopPrice": "101"}
+        async def cancel_algo_order(self, **kwargs):
+            return {"status": "CANCELED"}
+        async def get_open_algo_orders(self, **kwargs):
+            return []
+
+    class Persistence:
+        def __init__(self):
+            self.closed = []
+        async def close_independent_flow_position(self, **kwargs):
+            self.closed.append(kwargs)
+            return True
+        async def record_independent_flow_event(self, **kwargs):
+            return None
+
+    client = TriggerClient()
+    persistence = Persistence()
+    engine = IndependentFlowExecutionEngine(client, DummyOrderService(), persistence=persistence)
+    engine.exit_states["BTCUSDT"] = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1,
+        protective_order_id="sl-1", protective_trigger=99,
+        take_profit_order_id="tp-1", take_profit_trigger=101,
+        protection_status="PROTECTED",
+    )
+    engine.open_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "quantity": 1}
+    engine.owned_positions["BTCUSDT"] = {
+        "symbol": "BTCUSDT", "order_id": "entry-1", "side": "BUY"
+    }
+
+    await engine.reconcile_exchange_positions()
+    assert "BTCUSDT" in engine.owned_positions
+    assert "BTCUSDT" in engine.exit_states
+    assert persistence.closed == []
+
+    await engine._on_private_algo_event({
+        "e": "ALGO_UPDATE",
+        "o": {"s": "BTCUSDT", "aid": "tp-1", "X": "TRIGGERING"},
+    })
+
+    assert "BTCUSDT" not in engine.owned_positions
+    assert "BTCUSDT" not in engine.exit_states
+    assert persistence.closed[0]["reason"] == "TAKE_PROFIT"
