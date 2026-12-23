@@ -24,6 +24,7 @@ from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
 from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
 from app.execution.five_equation_execution_ledger import FiveEquationExecutionLedger
+from app.execution.exchange_timer_executor import ExchangeTimerExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ class IndependentFlowExecutionEngine:
     def __init__(self, client: BinanceDemoClient, order_service: Any, persistence: Any = repository):
         self.client = client
         self.order_service = order_service
+        self.exchange_timer_executor = ExchangeTimerExecutor(client)
         self.persistence = persistence
         self.research_ledger = FiveEquationResearchLedger()
         self.execution_ledger = FiveEquationExecutionLedger()
@@ -54,6 +56,7 @@ class IndependentFlowExecutionEngine:
         self.leverage = 5
         self.running = False
         self.shadow_only = False
+        await self.exchange_timer_executor.stop()
         self.task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.symbol_state: dict[str, dict[str, Any]] = {}
@@ -374,6 +377,7 @@ class IndependentFlowExecutionEngine:
             return self.status()
         self.shadow_only = False
         self.running = True
+        self.exchange_timer_executor.start()
         self.user_stream = BinanceDemoUserDataMonitor(
             client=self.client, on_event=self._on_private_order_event,
             on_algo_event=self._on_private_algo_event,
@@ -1252,6 +1256,17 @@ class IndependentFlowExecutionEngine:
             "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
         }
         self.exit_states[symbol] = staged_state
+        # Timer registration is anchored to the confirmed Binance fill, not the
+        # signal timestamp. The executor is independent and remains opt-in.
+        try:
+            self.exchange_timer_executor.register_fill(
+                trade_id=provisional_id, symbol=symbol, side=side,
+                quantity=executed_quantity, entry_price=entry_price,
+                filled_at_ms=int(time.time() * 1000),
+            )
+        except Exception:
+            logger.exception("EXCHANGE_TIMER_REGISTRATION_FAILED symbol=%s order_id=%s",
+                             symbol, provisional_id)
 
         # Freeze the model's single entry-time prediction. Subsequent market
         # observations are actual aggTrade ticks only; the prediction is never
