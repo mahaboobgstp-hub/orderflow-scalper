@@ -10,13 +10,12 @@ import asyncio
 import logging
 import math
 import os
-import secrets
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, HTTPException
 
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.execution.momentum_survival_execution import (
@@ -27,7 +26,6 @@ from app.execution.momentum_survival_execution import (
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 
 logger = logging.getLogger("momentum-survival-executor")
-TOKEN = os.getenv("MOMENTUM_SURVIVAL_EXECUTOR_TOKEN", "")
 ENABLED = os.getenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
 SCAN_SECONDS = max(0.5, min(5.0, float(os.getenv("MOMENTUM_SURVIVAL_SCAN_SECONDS", "1"))))
 MAX_SYMBOLS = max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "800"))))
@@ -103,7 +101,6 @@ class IndependentMomentumSurvivalExecutor:
         long_position = side == "BUY"
         support = book["bids"] if long_position else book["asks"]
         opposing_market = self._safe_rate(events, now, buyer_maker=long_position)
-        supportive_market = self._safe_rate(events, now, buyer_maker=not long_position)
         support_qty = sum(q for _, q in support[:5])
         previous = getattr(self, "_last_support", {}).get(symbol) if hasattr(self, "_last_support") else None
         if not hasattr(self, "_last_support"):
@@ -114,10 +111,7 @@ class IndependentMomentumSurvivalExecutor:
         imbalance = (sum(q for _, q in book["bids"][:5]) - sum(q for _, q in book["asks"][:5])) / max(total_depth, 1e-12)
         aggressive_buy = self._safe_rate(events, now, buyer_maker=False)
         aggressive_sell = self._safe_rate(events, now, buyer_maker=True)
-        # Keep OFI in exchange BUY-positive convention. Position-side alignment
-        # is applied only to survival states, not to the regression coefficient.
         raw_pressure = aggressive_buy - aggressive_sell + imbalance * max(total_depth, 1e-9)
-        aligned_pressure = raw_pressure if long_position else -raw_pressure
         history = self.pressure_history[symbol]
         history.append((now, raw_pressure, book["mid"]))
         if len(history) < 8:
@@ -129,8 +123,7 @@ class IndependentMomentumSurvivalExecutor:
         span_s = max(1.0, (history[-1][0] - history[0][0]) / 1000)
         flip_rate = flips / span_s
         stay_rate = stays / span_s
-        adverse_samples = sum(1 for x in aligned[-8:] if x < 0)
-        hazard_pressure = adverse_samples / 8
+        hazard_pressure = sum(1 for x in aligned[-8:] if x < 0) / 8
         adverse_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is long_position]
         own_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is not long_position]
         ofi = raw_pressure / max(total_depth, 1e-9)
@@ -144,7 +137,6 @@ class IndependentMomentumSurvivalExecutor:
             denom = sum((x-xbar)**2 for x in ofi_changes)
             if denom > 1e-12:
                 beta = sum((x-xbar)*(y-ybar) for x,y in zip(ofi_changes,impacts))/denom
-        # Signed beta and OFI are both oriented to the position direction.
         return {
             "captured_at_ms": now, "ofi": ofi, "ofi_beta": beta,
             "opposing_queue_qty": support_qty,
@@ -197,8 +189,6 @@ class IndependentMomentumSurvivalExecutor:
                     side=close_side, quantity=abs(amount), client_order_id=client_id,
                 )
             except Exception as submit_error:
-                # A timed-out POST may have reached Binance. Never blindly retry;
-                # reconcile the authoritative position before deciding the result.
                 after_ambiguous = await self.client.get_position_risk(symbol=symbol)
                 ambiguous_rows = [r for r in after_ambiguous if str(r.get("symbol", "")).upper() == symbol]
                 ambiguous_amount = float(ambiguous_rows[0].get("positionAmt", 0)) if len(ambiguous_rows) == 1 else float("nan")
@@ -209,7 +199,6 @@ class IndependentMomentumSurvivalExecutor:
             remaining = float(remain[0].get("positionAmt", 0)) if len(remain) == 1 else 0.0
             if abs(remaining) > 1e-12:
                 raise BinanceDemoError(f"Close not verified; remaining positionAmt={remaining}")
-            # Cancel sibling protective orders only after Binance confirms flat.
             cleanup = {"standard_cancelled": 0, "algo_cancelled": 0, "errors": []}
             try:
                 orders = await self.client.get_open_orders(symbol=symbol)
@@ -305,8 +294,6 @@ class IndependentMomentumSurvivalExecutor:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if len(TOKEN) < 32:
-        raise RuntimeError("MOMENTUM_SURVIVAL_EXECUTOR_TOKEN_MUST_BE_AT_LEAST_32_CHARACTERS")
     client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
     executor = IndependentMomentumSurvivalExecutor(client)
     feeder = MultiSymbolOrderBookFeeder(on_book=executor.ingest_book, on_trade=executor.ingest_trade, max_symbols=MAX_SYMBOLS)
@@ -331,11 +318,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Independent Momentum Survival Executor", lifespan=lifespan)
 
 
-def _auth(token: str | None) -> None:
-    if not TOKEN or not token or not secrets.compare_digest(TOKEN, token):
-        raise HTTPException(status_code=401, detail="Invalid or missing executor token")
-
-
 @app.get("/health")
 async def health():
     executor = getattr(app.state, "executor", None)
@@ -351,19 +333,16 @@ async def health():
 
 
 @app.get("/api/momentum-survival-executor/status")
-async def get_status(x_momentum_executor_token: str | None = Header(default=None)):
-    _auth(x_momentum_executor_token)
+async def get_status():
     return app.state.executor.status()
 
 
 @app.post("/api/momentum-survival-executor/configure")
-async def configure(payload: dict[str, Any], x_momentum_executor_token: str | None = Header(default=None)):
-    _auth(x_momentum_executor_token)
+async def configure(payload: dict[str, Any]):
     enabled = payload.get("enabled")
     if enabled is not None and not isinstance(enabled, bool):
         raise HTTPException(status_code=422, detail="enabled must be boolean")
-    # Explicitly keep execution disabled unless the server deployment has opted in.
-    if enabled is True and not ENABLED:
-        raise HTTPException(status_code=403, detail="Server-side MOMENTUM_SURVIVAL_EXECUTION_ENABLED is false")
-    app.state.executor.enabled = bool(enabled) if enabled is not None else app.state.executor.enabled
+    if enabled is True:
+        raise HTTPException(status_code=403, detail="Automatic exits can only be enabled by the server-side environment setting")
+    app.state.executor.enabled = False
     return app.state.executor.status()
