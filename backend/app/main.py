@@ -502,6 +502,9 @@ async def lifespan(app: FastAPI):
     # Independent Flow execution runtime: separate streams and strategy, never wired to the nine-layer engine.
     app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
     await app.state.independent_flow_engine.initialize_persistence()
+    # The timer worker is process-scoped, not strategy-scoped: stopping Flow/Five-Equation
+    # must not stop countdowns for positions already registered from confirmed fills.
+    app.state.independent_flow_engine.exchange_timer_executor.start()
     # Read-only operator preview has a dedicated Binance REST pool. Scanner,
     # market-data and order-lifecycle traffic must not consume its connections.
     # It shares credentials/host configuration, but never submits orders.
@@ -815,6 +818,8 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        try: await app.state.independent_flow_engine.exchange_timer_executor.stop()
+        except Exception: logger.exception("Independent exchange timer shutdown error")
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
         if unknown_protection_task is not None:
@@ -1114,6 +1119,25 @@ class IndependentFlowStartRequest(BaseModel):
 
 class IndependentFlowStrategyRequest(BaseModel):
     strategy_id: str = Field(pattern="^(INDEPENDENT_FLOW|FIVE_EQUATION)$")
+
+
+@app.get("/api/independent-flow/timer/status")
+async def independent_flow_timer_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.independent_flow_engine.exchange_timer_executor.status()
+
+
+@app.post("/api/independent-flow/timer/config")
+async def independent_flow_timer_config(request: dict[str, Any],
+                                        x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.independent_flow_engine.exchange_timer_executor.configure(
+            enabled=request.get("enabled"),
+            duration_seconds=request.get("duration_seconds"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.get("/api/independent-flow/report")
