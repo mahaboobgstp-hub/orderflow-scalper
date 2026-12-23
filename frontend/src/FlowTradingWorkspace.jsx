@@ -25,6 +25,26 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     ledger:{enabled:false}
   });
   const [pluginMessage,setPluginMessage] = useState("");
+  const [ledgerDownloadMessage,setLedgerDownloadMessage] = useState("");
+  const downloadIndependentLedger=useCallback(async(format)=>{
+    if(!base||!controlToken)return;
+    setLedgerDownloadMessage("Preparing "+format.toUpperCase()+" ledger…");
+    try{
+      const response=await fetch(base+"/api/independent-exits/ledger/export?output="+format,{headers:{"X-Control-Token":controlToken}});
+      if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||"Ledger export failed ("+response.status+")");}
+      const blob=await response.blob();
+      if(!blob.size)throw new Error("The ledger export is empty.");
+      const filename="independent_trade_ledger."+format;
+      if(Capacitor.isNativePlatform()){
+        const base64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>{const value=String(reader.result||"");resolve(value.slice(value.indexOf(",")+1));};reader.onerror=()=>reject(new Error("Could not prepare ledger file."));reader.readAsDataURL(blob);});
+        const saved=await Filesystem.writeFile({path:filename,data:base64,directory:Directory.Documents,recursive:true});
+        await Share.share({title:"Independent trade ledger",text:"Trade research ledger",files:[saved.uri],dialogTitle:"Save or share ledger"});
+      }else{
+        const url=URL.createObjectURL(blob);const link=document.createElement("a");link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+      }
+      setLedgerDownloadMessage("Ledger export prepared: "+filename);
+    }catch(e){setLedgerDownloadMessage(e.message||"Ledger export failed.");}
+  },[base,controlToken]);
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const [marketSelection,setMarketSelection] = useState(null);
@@ -231,12 +251,17 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           <input type="checkbox" checked={!!independentPlugins.momentum?.enabled} onChange={e=>void configureIndependentPlugin("momentum",{enabled:e.target.checked})}/>
           <b>Mathematical momentum survival / invalidation</b>
         </label>
-        <label style={{display:"grid",gridTemplateColumns:"auto 1fr",gap:8,alignItems:"center"}}>
-          <input type="checkbox" checked={!!independentPlugins.ledger?.enabled} onChange={e=>void configureIndependentPlugin("ledger",{enabled:e.target.checked})}/>
-          <b>Tick-by-tick trade research ledger</b>
-        </label>
         {pluginMessage&&<span style={{fontSize:12,color:"#93c5fd"}}>{pluginMessage}</span>}
-        <span style={{fontSize:11,color:"#fbbf24"}}>Execution adapter and live market-data subscription are not yet connected; enabling a module configures it but does not itself close Binance positions.</span>
+        <span style={{fontSize:11,color:"#fbbf24"}}>The three exit modules are independently configurable. Live exchange execution and market-data integration must pass separate validation before enabling them.</span>
+        <div style={{display:"grid",gap:7,borderTop:"1px solid #374151",paddingTop:10}}>
+          <b>Trade research ledger</b>
+          <span style={muted}>Download captured tick-by-tick observations and trade-close records. The ledger is observational only and never closes a position.</span>
+          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+            <button style={{...btn,background:"#166534",border:"1px solid #15803d"}} onClick={()=>void downloadIndependentLedger("csv")}>DOWNLOAD CSV</button>
+            <button style={{...btn,background:"#1d4ed8",border:"1px solid #2563eb"}} onClick={()=>void downloadIndependentLedger("xlsx")}>DOWNLOAD EXCEL</button>
+          </div>
+          {ledgerDownloadMessage&&<span style={{fontSize:12,color:"#86efac"}}>{ledgerDownloadMessage}</span>}
+        </div>
       </div>
       <div style={{display:"grid",gap:8,border:"1px solid #374151",borderRadius:10,padding:11,background:"#0b1220"}}>
         <b>Execution engine selector</b>
