@@ -56,7 +56,6 @@ class IndependentFlowExecutionEngine:
         self.leverage = 5
         self.running = False
         self.shadow_only = False
-        await self.exchange_timer_executor.stop()
         self.task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.symbol_state: dict[str, dict[str, Any]] = {}
@@ -377,7 +376,6 @@ class IndependentFlowExecutionEngine:
             return self.status()
         self.shadow_only = False
         self.running = True
-        self.exchange_timer_executor.start()
         self.user_stream = BinanceDemoUserDataMonitor(
             client=self.client, on_event=self._on_private_order_event,
             on_algo_event=self._on_private_algo_event,
@@ -635,6 +633,7 @@ class IndependentFlowExecutionEngine:
                         )
                         continue
                     owned = self.owned_positions.pop(symbol)
+                    self.exchange_timer_executor.disarm(str(owned.get("order_id") or ""))
                     self._flat_since_monotonic.pop(symbol, None)
                     order_id = str(owned.get("order_id") or "")
                     reason, evidence = await self._classify_exchange_flattened_position(symbol, owned)
