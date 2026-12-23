@@ -12,6 +12,7 @@ from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.services.exchange_rules_manager import ExchangeRulesManager
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
+from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
 from app.services.flow_trade_reporting import collect_demo_report, build_trade_workbook
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
@@ -505,6 +506,27 @@ async def lifespan(app: FastAPI):
     # The timer worker is process-scoped, not strategy-scoped: stopping Flow/Five-Equation
     # must not stop countdowns for positions already registered from confirmed fills.
     app.state.independent_flow_engine.exchange_timer_executor.start()
+    # Momentum Survival runs in this same API process, alongside the timer
+    # executor. This avoids a separate idle-prone Free web-service lifecycle.
+    # It owns a separate Binance client, private user stream and position-scoped
+    # market-data feeder; it never shares or mutates the scanner's subscriptions.
+    momentum_client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
+    momentum_executor = IndependentMomentumSurvivalExecutor(momentum_client)
+    momentum_feeder = MultiSymbolOrderBookFeeder(
+        on_book=momentum_executor.ingest_book,
+        on_trade=momentum_executor.ingest_trade,
+        max_symbols=max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "800")))),
+    )
+    momentum_executor.feeder = momentum_feeder
+    app.state.momentum_survival_executor = momentum_executor
+    app.state.momentum_survival_executor_feeder = momentum_feeder
+    app.state.momentum_survival_executor_client = momentum_client
+    await momentum_feeder.set_symbols([])
+    momentum_executor.start()
+    logger.info(
+        "MOMENTUM_SURVIVAL_MAIN_API_RUNTIME_STARTED enabled=%s",
+        momentum_executor.enabled,
+    )
     # Read-only operator preview has a dedicated Binance REST pool. Scanner,
     # market-data and order-lifecycle traffic must not consume its connections.
     # It shares credentials/host configuration, but never submits orders.
@@ -818,6 +840,18 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        try:
+            await app.state.momentum_survival_executor.stop()
+        except Exception:
+            logger.exception("Momentum Survival Executor shutdown error")
+        try:
+            await app.state.momentum_survival_executor_feeder.stop()
+        except Exception:
+            logger.exception("Momentum Survival market-data feeder shutdown error")
+        try:
+            await app.state.momentum_survival_executor_client.aclose()
+        except Exception:
+            logger.exception("Momentum Survival Binance client shutdown error")
         try: await app.state.independent_flow_engine.exchange_timer_executor.stop()
         except Exception: logger.exception("Independent exchange timer shutdown error")
         try: await app.state.binance_user_data_monitor.stop()
@@ -2582,6 +2616,15 @@ async def _momentum_worker_request(method: str, path: str, payload: dict[str, An
             "execution_authorized": False,
             "reason": type(exc).__name__,
         }
+
+
+@app.get("/api/momentum-survival-executor/status")
+async def momentum_survival_executor_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    executor = getattr(app.state, "momentum_survival_executor", None)
+    if executor is None:
+        raise HTTPException(status_code=503, detail="Momentum Survival Executor is not initialized.")
+    return executor.status()
 
 
 @app.get("/api/momentum-survival/status")
