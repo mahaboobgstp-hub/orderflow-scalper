@@ -72,6 +72,16 @@ class ExchangeTimerExecutor:
                     key, sym, row["deadline_ms"], self.enabled)
         return dict(row)
 
+    def disarm(self, trade_id: str, *, reason: str = "POSITION_CLOSED_BY_OTHER_EXIT") -> bool:
+        row = self.positions.get(str(trade_id))
+        if row is None:
+            return False
+        if row["status"] in {"REGISTERED", "RETRY_REQUIRED"}:
+            row["status"] = "DISARMED"
+            row["disarm_reason"] = reason
+            logger.info("EXCHANGE_TIMER_DISARMED trade_id=%s reason=%s", trade_id, reason)
+        return True
+
     async def _position_amount(self, symbol: str) -> float:
         rows = await self.client.get_position_risk(symbol=symbol)
         matches = [r for r in rows if str(r.get("symbol", "")).upper() == symbol]
