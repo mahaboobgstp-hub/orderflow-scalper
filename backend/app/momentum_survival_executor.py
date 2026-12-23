@@ -202,7 +202,7 @@ class IndependentMomentumSurvivalExecutor:
             "neutral_to_favourable_transitions": transition_counts["NEUTRAL"]["FAVOURABLE"],
             "neutral_to_adverse_transitions": transition_counts["NEUTRAL"]["ADVERSE"],
             "adverse_to_neutral_transitions": transition_counts["ADVERSE"]["NEUTRAL"],
-            "hazard_base_rate": max(0.001, favourable_to_adverse_rate),
+            "hazard_base_rate": max(0.001, transition_rates["FAVOURABLE"]["ADVERSE"]),
             "hazard_pressure": hazard_pressure,
             "opposing_event_alpha": 0.25,
             "own_event_alpha": 0.25,
