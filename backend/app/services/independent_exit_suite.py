@@ -65,6 +65,8 @@ class IndependentExitSuite:
         self._ticks: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self._decisions: list[dict[str, Any]] = []
         self._closed_intents: set[str] = set()
+        self._active_ledger_run: dict[str, Any] | None = None
+        self._ledger_runs: list[dict[str, Any]] = []
 
     def configure(self, mechanism: str, values: dict[str, Any]) -> dict[str, Any]:
         if mechanism not in MECHANISMS:
@@ -130,6 +132,8 @@ class IndependentExitSuite:
         with self._lock:
             if trade_id in self._positions:
                 raise ValueError("trade_id already registered")
+            if self._active_ledger_run:
+                pos.metadata["ledger_run_id"] = self._active_ledger_run["run_id"]
             self._positions[trade_id] = pos
             self._ticks[trade_id] = []
         return {"trade_id": trade_id, "status": "REGISTERED", "symbol": symbol}
@@ -176,7 +180,8 @@ class IndependentExitSuite:
             tick = {"timestamp_ms": captured, "price": price,
                     "quantity": observation.get("quantity"),
                     "exchange_trade_id": observation.get("exchange_trade_id")}
-            if self._config["ledger"]["enabled"] and self._config["ledger"]["capture_ticks"]:
+            run_id = pos.metadata.get("ledger_run_id")
+            if self._active_ledger_run and run_id == self._active_ledger_run["run_id"]:
                 self._ticks[trade_id].append(tick)
             intents = []
             elapsed = max(0.0, (captured - pos.entered_at_ms) / 1000.0)
@@ -225,6 +230,7 @@ class IndependentExitSuite:
                       "entry_price": pos.entry_price, "exit_price": _positive(exit_price, "exit_price"),
                       "entry_time_ms": pos.entered_at_ms, "exit_time_ms": int(exit_time_ms),
                       "quantity": pos.quantity, "exchange_order_id": exchange_order_id,
+                      "ledger_run_id": pos.metadata.get("ledger_run_id"),
                       "ticks": list(self._ticks.get(trade_id, [])),
                       "tick_count": len(self._ticks.get(trade_id, []))}
             self._ticks.pop(trade_id, None)
@@ -232,15 +238,42 @@ class IndependentExitSuite:
             self._decisions.append({"event": "TRADE_CLOSED", **record})
             return record
 
-    def ledger(self, trade_id: str | None = None) -> dict[str, Any]:
+    def start_ledger_run(self) -> dict[str, Any]:
+        with self._lock:
+            if self._active_ledger_run:
+                raise ValueError("A ledger recording run is already active")
+            run = {"run_id": uuid.uuid4().hex, "started_at_ms": int(time() * 1000), "stopped_at_ms": None, "status": "RECORDING"}
+            self._active_ledger_run = run
+            self._ledger_runs.append(run)
+            return dict(run)
+
+    def stop_ledger_run(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._active_ledger_run:
+                return {"status": "NOT_RECORDING", "run": None}
+            self._active_ledger_run["stopped_at_ms"] = int(time() * 1000)
+            self._active_ledger_run["status"] = "FINALIZED"
+            result = dict(self._active_ledger_run)
+            self._active_ledger_run = None
+            return {"status": "FINALIZED", "run": result}
+
+    def ledger_runs(self) -> dict[str, Any]:
+        with self._lock:
+            return {"active_run": dict(self._active_ledger_run) if self._active_ledger_run else None, "runs": [dict(run) for run in self._ledger_runs]}
+
+    def ledger(self, trade_id: str | None = None, run_id: str | None = None) -> dict[str, Any]:
         with self._lock:
             if trade_id:
                 pos = self._positions.get(trade_id)
                 return {"trade_id": trade_id, "position": vars(pos) if pos else None,
                         "ticks": list(self._ticks.get(trade_id, []))}
-            return {"open_trade_ids": list(self._positions),
-                    "events": list(self._decisions[-500:]),
-                    "tick_counts": {key: len(value) for key, value in self._ticks.items()}}
+            events = list(self._decisions)
+            if run_id:
+                events = [event for event in events if event.get("ledger_run_id") == run_id]
+            open_ids = [key for key, pos in self._positions.items() if not run_id or pos.metadata.get("ledger_run_id") == run_id]
+            return {"open_trade_ids": open_ids, "events": events[-5000:],
+                    "tick_counts": {key: len(value) for key, value in self._ticks.items() if not run_id or key in open_ids},
+                    "runs": [dict(run) for run in self._ledger_runs] if not run_id else []}
 
 
 suite = IndependentExitSuite()
