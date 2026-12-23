@@ -108,7 +108,7 @@ def test_repeated_adverse_pressure_is_not_markov_recovery():
         "symbol": "BTCUSDT", "received_at_ms": now,
         "bids": [["99", "5"]], "asks": [["101", "5"]],
     })
-    executor.ingest_trade({"s": "BTCUSDT", "q": "1.0", "T": now, "m": True})
+    executor.ingest_trade({"s": "BTCUSDT", "q": "5.0", "T": now, "m": True})
 
     evidence = executor._evidence("BTCUSDT", "BUY", now)
 
