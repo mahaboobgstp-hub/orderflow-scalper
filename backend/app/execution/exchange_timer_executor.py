@@ -76,7 +76,7 @@ class ExchangeTimerExecutor:
         row = self.positions.get(str(trade_id))
         if row is None:
             return False
-        if row["status"] in {"REGISTERED", "RETRY_REQUIRED"}:
+        if row["status"] == "REGISTERED":
             row["status"] = "DISARMED"
             row["disarm_reason"] = reason
             logger.info("EXCHANGE_TIMER_DISARMED trade_id=%s reason=%s", trade_id, reason)
@@ -101,7 +101,7 @@ class ExchangeTimerExecutor:
             raise ValueError("Unknown timer trade_id")
         async with self._locks[trade_id]:
             row = self.positions[trade_id]
-            if not self.enabled or row["status"] not in {"REGISTERED", "RETRY_REQUIRED"}:
+            if not self.enabled or row["status"] != "REGISTERED":
                 return dict(row)
             now = int(now_ms or time.time() * 1000)
             if now < row["deadline_ms"]:
@@ -141,7 +141,7 @@ class ExchangeTimerExecutor:
                         raise submit_error
                 remaining = await self._position_amount(row["symbol"])
                 if abs(remaining) > 1e-12:
-                    row["status"] = "RETRY_REQUIRED"
+                    row["status"] = "CLOSE_FAILED"
                     row["last_error"] = f"Binance position remains open: {remaining}"
                     logger.error("EXCHANGE_TIMER_CLOSE_UNVERIFIED trade_id=%s symbol=%s amount=%s",
                                  trade_id, row["symbol"], remaining)
@@ -153,7 +153,7 @@ class ExchangeTimerExecutor:
                 logger.info("EXCHANGE_TIMER_CLOSE_VERIFIED trade_id=%s symbol=%s order_id=%s",
                             trade_id, row["symbol"], row["exchange_order_id"])
             except Exception as exc:
-                row["status"] = "RETRY_REQUIRED"
+                row["status"] = "CLOSE_FAILED"
                 row["last_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
                 logger.exception("EXCHANGE_TIMER_CLOSE_FAILED trade_id=%s symbol=%s",
                                  trade_id, row["symbol"])
@@ -164,7 +164,7 @@ class ExchangeTimerExecutor:
             if self.enabled:
                 now = int(time.time() * 1000)
                 due = [key for key, row in self.positions.items()
-                       if row["status"] in {"REGISTERED", "RETRY_REQUIRED"}
+                       if row["status"] == "REGISTERED"
                        and now >= row["deadline_ms"]]
                 for key in due:
                     await self.execute_due(key, now_ms=now)
