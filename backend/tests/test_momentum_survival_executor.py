@@ -1,3 +1,5 @@
+import asyncio
+
 from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
 
 
@@ -55,12 +57,12 @@ class RecordingFeeder:
         self.symbol_sets.append(list(symbols))
 
 
-async def test_market_feed_is_scoped_to_open_positions_only():
+def test_market_feed_is_scoped_to_open_positions_only():
     executor = IndependentMomentumSurvivalExecutor(PositionClient())
     feeder = RecordingFeeder()
     executor.feeder = feeder
 
-    await executor.scan_once()
+    asyncio.run(executor.scan_once())
 
     assert feeder.symbol_sets == [["BTCUSDT"]]
     assert set(executor.positions) == {"BTCUSDT"}
