@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Any
 from app.config import settings
+from app.api.independent_exits import router as independent_exits_router
 from app.database.supabase_client import database
 from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
@@ -1308,7 +1309,12 @@ async def independent_flow_start(request: IndependentFlowStartRequest, x_control
 @app.post("/api/independent-flow/stop")
 async def independent_flow_stop(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
-    return await app.state.independent_flow_engine.stop()
+    result = await app.state.independent_flow_engine.stop()
+    # Finalize an explicitly opted-in research run on every API-driven engine stop,
+    # including stops initiated outside the Flow workspace UI.
+    from app.services.independent_exit_suite import suite as independent_exit_suite
+    ledger_result = independent_exit_suite.stop_ledger_run()
+    return {**result, "research_ledger": ledger_result}
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()
@@ -2585,6 +2591,7 @@ async def momentum_survival_assess(payload: dict[str, Any], x_control_token: str
 # Operator controls (API-only state; autonomous engine integration is not yet enabled)
 app.include_router(operator_control_router)
 app.include_router(pressure_scalper_router)
+app.include_router(independent_exits_router)
 
 # Infrastructure readiness summary. This endpoint is diagnostic and never enables execution.
 @app.get("/api/infrastructure/status")
