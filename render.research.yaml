@@ -1,0 +1,19 @@
+services:
+  - type: worker
+    name: orderflow-research-lab
+    runtime: python
+    plan: starter
+    region: singapore
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m app.research_lab.collector
+    autoDeploy: true
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: RESEARCH_SYMBOLS
+        value: BTCUSDT,ETHUSDT,SOLUSDT
+      - key: LOG_LEVEL
+        value: INFO
