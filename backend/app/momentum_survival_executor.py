@@ -195,10 +195,34 @@ class IndependentMomentumSurvivalExecutor:
             remaining = float(remain[0].get("positionAmt", 0)) if len(remain) == 1 else 0.0
             if abs(remaining) > 1e-12:
                 raise BinanceDemoError(f"Close not verified; remaining positionAmt={remaining}")
+            # Cancel sibling protective orders only after Binance confirms flat.
+            cleanup = {"standard_cancelled": 0, "algo_cancelled": 0, "errors": []}
+            try:
+                orders = await self.client.get_open_orders(symbol=symbol)
+                close_side = "SELL" if side == "BUY" else "BUY"
+                for order in orders:
+                    order_side = str(order.get("side") or "").upper()
+                    order_type = str(order.get("type") or order.get("origType") or "").upper()
+                    reduce_only = str(order.get("reduceOnly", "")).lower() == "true"
+                    protective = reduce_only or order_type in {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}
+                    if order_side != close_side or not protective:
+                        continue
+                    try:
+                        if order.get("algoId") is not None:
+                            await self.client.cancel_algo_order(symbol=symbol, algo_id=order["algoId"])
+                            cleanup["algo_cancelled"] += 1
+                        elif order.get("orderId") is not None:
+                            await self.client.cancel_order(symbol=symbol, order_id=order["orderId"])
+                            cleanup["standard_cancelled"] += 1
+                    except Exception as cancel_error:
+                        cleanup["errors"].append(f"{type(cancel_error).__name__}:{str(cancel_error)[:100]}")
+            except Exception as cleanup_error:
+                cleanup["errors"].append(f"{type(cleanup_error).__name__}:{str(cleanup_error)[:100]}")
             self._close_count += 1
-            logger.warning("MOMENTUM_SURVIVAL_CLOSE_VERIFIED symbol=%s side=%s reason=%s score=%s",
-                           symbol, side, decision.get("reason"), decision.get("score"))
-            return {"status": "CLOSED_VERIFIED", "verified_flat": True, "client_order_id": client_id}
+            logger.warning("MOMENTUM_SURVIVAL_CLOSE_VERIFIED symbol=%s side=%s reason=%s score=%s cleanup=%s",
+                           symbol, side, decision.get("reason"), decision.get("composite_deterioration_score"), cleanup)
+            return {"status": "CLOSED_VERIFIED", "verified_flat": True, "client_order_id": client_id,
+                    "sibling_order_cleanup": cleanup}
 
     async def scan_once(self) -> None:
         positions = await self._positions_snapshot()
@@ -219,9 +243,13 @@ class IndependentMomentumSurvivalExecutor:
             if evidence is None:
                 self._last_decisions[symbol] = {"action": "HOLD", "reason": "MARKET_DATA_NOT_READY"}
                 continue
+            state.opposing_event_times_ms.clear()
+            state.opposing_event_times_ms.extend(evidence.get("opposing_event_times_ms", [])[-128:])
+            state.own_event_times_ms.clear()
+            state.own_event_times_ms.extend(evidence.get("own_event_times_ms", [])[-128:])
             decision = self.engine.evaluate(state, evidence, now_ms=now)
             self._last_decisions[symbol] = decision
-            if decision.get("action") == "EXIT_RECOMMENDED" and self.enabled:
+            if decision.get("status") == "EXIT_RECOMMENDED" and self.enabled:
                 await self._close(p, decision)
 
     async def _run(self) -> None:
