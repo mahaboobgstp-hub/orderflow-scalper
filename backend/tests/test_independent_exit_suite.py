@@ -39,12 +39,19 @@ def test_momentum_requires_survival_and_hazard_and_persistence():
     assert suite.observe("t1", data)["close_intents"][0]["reason"] == "MOMENTUM_INVALIDATION"
 
 
-def test_ledger_captures_ticks_only_when_enabled():
+def test_ledger_captures_ticks_only_during_explicit_run():
     suite = IndependentExitSuite()
     position(suite)
-    suite.configure("ledger", {"enabled": True})
     suite.observe("t1", {"price": 101, "timestamp_ms": 2000})
-    assert suite.ledger("t1")["ticks"][0]["price"] == 101
+    assert suite.ledger("t1")["ticks"] == []
+    run = suite.start_ledger_run()
+    suite.observe("t1", {"price": 102, "timestamp_ms": 3000})
+    assert suite.ledger("t1")["ticks"][0]["price"] == 102
+    stopped = suite.stop_ledger_run()
+    assert stopped["status"] == "FINALIZED"
+    suite.observe("t1", {"price": 103, "timestamp_ms": 4000})
+    assert len(suite.ledger("t1")["ticks"]) == 1
+    assert suite.ledger_runs()["runs"][0]["run_id"] == run["run_id"]
 
 
 def test_disabled_mechanisms_do_not_emit_intents():
