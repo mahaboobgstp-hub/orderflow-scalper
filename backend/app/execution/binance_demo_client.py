@@ -1075,6 +1075,33 @@ class BinanceDemoClient:
         }
         return await self._signed_request("POST","/fapi/v1/order",params)
 
+    async def start_user_data_stream(self) -> str:
+        """Create or renew a Binance Futures Demo listenKey (API-key header only)."""
+        self._require_credentials()
+        client = await self._get_http_client()
+        response = await client.post(
+            f"{self.base_url}/fapi/v1/listenKey",
+            headers={"X-MBX-APIKEY": self.api_key},
+        )
+        if response.is_error:
+            raise BinanceDemoError(f"Binance Demo listenKey creation failed ({response.status_code}): {response.text[:300]}")
+        payload = response.json()
+        key = payload.get("listenKey") if isinstance(payload, dict) else None
+        if not isinstance(key, str) or not key.strip():
+            raise BinanceDemoError("Binance Demo returned an invalid listenKey.")
+        return key
+
+    async def keepalive_user_data_stream(self) -> None:
+        """Extend the Futures Demo listenKey lifetime using the API-key header."""
+        self._require_credentials()
+        client = await self._get_http_client()
+        response = await client.put(
+            f"{self.base_url}/fapi/v1/listenKey",
+            headers={"X-MBX-APIKEY": self.api_key},
+        )
+        if response.is_error:
+            raise BinanceDemoError(f"Binance Demo listenKey keepalive failed ({response.status_code}): {response.text[:300]}")
+
     async def get_position_risk(self, *, symbol: str | None = None) -> list:
         params = {"symbol": self._validate_symbol(symbol)} if symbol else {}
         # V3 returns symbols with positions/open orders, enough for exposure reconciliation.
