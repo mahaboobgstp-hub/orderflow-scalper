@@ -499,19 +499,23 @@ class IndependentMomentumSurvivalExecutor:
         decision = self.engine.evaluate(state, evidence, now_ms=now)
         self._last_decisions[symbol] = decision
         cfg = self.engine.config
+        tr = decision.get("markov_transition_rates_per_second", {})
         logger.info(
             "MOMENTUM_SURVIVAL_MARKOV_DECISION symbol=%s side=%s status=%s reason=%s "
-            "adverse_strength=%.2f%% adverse_probability=%.4f survival_probability=%.4f "
-            "pressure_favourable=%s favourable_to_adverse_rate=%.6f adverse_to_favourable_rate=%.6f "
+            "current_state=%s adverse_probability=%.4f adverse_strength=%.2f%% "
+            "F_N=%.6f F_A=%.6f N_F=%.6f N_A=%.6f A_F=%.6f A_N=%.6f "
             "horizon_seconds=%.2f exit_threshold=%.2f critical_threshold=%.2f "
             "persistence=%d/%d samples=%d",
             symbol, side, decision.get("status"), decision.get("reason"),
-            float(decision.get("markov_adverse_strength", 0.0)),
+            decision.get("markov_current_state"),
             float(decision.get("markov_adverse_state_probability", 0.0)),
-            float(decision.get("markov_direction_survival_probability", 0.0)),
-            decision.get("markov_current_pressure_favourable"),
-            float(decision.get("markov_favourable_to_adverse_rate", 0.0)),
-            float(decision.get("markov_adverse_to_favourable_rate", 0.0)),
+            float(decision.get("markov_adverse_strength", 0.0)),
+            float(tr.get("FAVOURABLE", {}).get("NEUTRAL", 0.0)),
+            float(tr.get("FAVOURABLE", {}).get("ADVERSE", 0.0)),
+            float(tr.get("NEUTRAL", {}).get("FAVOURABLE", 0.0)),
+            float(tr.get("NEUTRAL", {}).get("ADVERSE", 0.0)),
+            float(tr.get("ADVERSE", {}).get("FAVOURABLE", 0.0)),
+            float(tr.get("ADVERSE", {}).get("NEUTRAL", 0.0)),
             float(decision.get("horizon_seconds", cfg.horizon_seconds)),
             cfg.markov_exit_probability, cfg.markov_critical_exit_probability,
             int(decision.get("deteriorating_observations", 0)),
