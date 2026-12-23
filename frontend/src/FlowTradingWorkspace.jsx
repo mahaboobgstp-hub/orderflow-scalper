@@ -171,8 +171,20 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const toggle=async()=>{
     setBusy(true);setError("");
     try{
-      if(status?.running) await request("/api/independent-flow/stop",{method:"POST"});
-      else await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage)})});
+      if(status?.running) {
+        await request("/api/independent-flow/stop",{method:"POST"});
+        await request("/api/independent-exits/ledger/run/stop",{method:"POST"}).catch(()=>{});
+        setRecordLedgerThisRun(false);
+        await refreshLedgerRuns();
+      } else {
+        if(recordLedgerThisRun) await request("/api/independent-exits/ledger/run/start",{method:"POST"});
+        try {
+          await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage)})});
+        } catch(startError) {
+          if(recordLedgerThisRun) await request("/api/independent-exits/ledger/run/stop",{method:"POST"}).catch(()=>{});
+          throw startError;
+        }
+      }
       await refresh();
     }catch(e){setError(e.message);}finally{setBusy(false);}
   };
