@@ -2627,6 +2627,40 @@ async def momentum_survival_executor_status(x_control_token: str | None = Header
     return executor.status()
 
 
+@app.post("/api/momentum-survival-executor/configure")
+async def configure_momentum_survival_executor(
+    payload: dict[str, Any],
+    x_control_token: str | None = Header(default=None),
+):
+    control_auth(x_control_token)
+    executor = getattr(app.state, "momentum_survival_executor", None)
+    if executor is None:
+        raise HTTPException(status_code=503, detail="Momentum Survival Executor is not initialized.")
+
+    horizon = payload.get("prediction_horizon_seconds")
+    threshold = payload.get("markov_exit_threshold_pct")
+    if horizon is None and threshold is None:
+        raise HTTPException(status_code=422, detail="Provide prediction_horizon_seconds or markov_exit_threshold_pct.")
+
+    if horizon is not None:
+        if isinstance(horizon, bool) or not isinstance(horizon, (int, float)) or not math.isfinite(float(horizon)) or not 1 <= float(horizon) <= 60:
+            raise HTTPException(status_code=422, detail="Prediction horizon must be between 1 and 60 seconds.")
+        executor.engine.config.horizon_seconds = float(horizon)
+
+    if threshold is not None:
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(float(threshold)) or not 1 <= float(threshold) <= 90:
+            raise HTTPException(status_code=422, detail="Markov threshold must be between 1 and 90 percent.")
+        executor.engine.config.markov_exit_probability = float(threshold) / 100.0
+
+    logger.info(
+        "MOMENTUM_SURVIVAL_MARKOV_CONFIG_UPDATED horizon_seconds=%.2f exit_threshold_pct=%.2f critical_threshold_pct=%.2f",
+        executor.engine.config.horizon_seconds,
+        executor.engine.config.markov_exit_probability * 100.0,
+        executor.engine.config.markov_critical_exit_probability * 100.0,
+    )
+    return executor.status()
+
+
 @app.get("/api/momentum-survival/status")
 async def momentum_survival_status(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
