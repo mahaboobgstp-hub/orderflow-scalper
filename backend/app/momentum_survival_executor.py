@@ -239,8 +239,9 @@ class IndependentMomentumSurvivalExecutor:
             except Exception as cleanup_error:
                 cleanup["errors"].append(f"{type(cleanup_error).__name__}:{str(cleanup_error)[:100]}")
             self._close_count += 1
-            logger.warning("MOMENTUM_SURVIVAL_CLOSE_VERIFIED symbol=%s side=%s reason=%s score=%s cleanup=%s",
-                           symbol, side, decision.get("reason"), decision.get("composite_deterioration_score"), cleanup)
+            logger.warning("MOMENTUM_SURVIVAL_CLOSE_VERIFIED symbol=%s side=%s reason=%s markov_adverse_strength=%.2f%% cleanup=%s",
+                           symbol, side, decision.get("reason"),
+                           float(decision.get("markov_adverse_strength", 0.0)), cleanup)
             return {"status": "CLOSED_VERIFIED", "verified_flat": True, "client_order_id": client_id,
                     "sibling_order_cleanup": cleanup}
 
@@ -407,32 +408,24 @@ class IndependentMomentumSurvivalExecutor:
         state.own_event_times_ms.extend(evidence.get("own_event_times_ms", [])[-128:])
         decision = self.engine.evaluate(state, evidence, now_ms=now)
         self._last_decisions[symbol] = decision
-        components = decision.get("components") or {}
         cfg = self.engine.config
         logger.info(
-            "MOMENTUM_SURVIVAL_DECISION symbol=%s side=%s status=%s reason=%s "
-            "ofi_score=%.4f queue_score=%.4f markov_score=%.4f hazard_score=%.4f hawkes_score=%.4f "
-            "composite=%.4f composite_threshold=%.4f markov_survival=%.4f markov_min=%.4f "
+            "MOMENTUM_SURVIVAL_MARKOV_DECISION symbol=%s side=%s status=%s reason=%s "
+            "adverse_strength=%.2f%% adverse_probability=%.4f survival_probability=%.4f "
             "pressure_favourable=%s favourable_to_adverse_rate=%.6f adverse_to_favourable_rate=%.6f "
-            "reversal_probability=%.4f queue_depletion_seconds=%s persistence=%d/%d samples=%d",
+            "horizon_seconds=%.2f exit_threshold=%.2f critical_threshold=%.2f "
+            "persistence=%d/%d samples=%d",
             symbol, side, decision.get("status"), decision.get("reason"),
-            float(components.get("ofi_adverse_impact", 0.0)),
-            float(components.get("opposing_queue_depletion", 0.0)),
-            float(components.get("markov_direction_failure", 0.0)),
-            float(components.get("reversal_hazard", 0.0)),
-            float(components.get("opposing_hawkes_clustering", 0.0)),
-            float(decision.get("composite_deterioration_score", 0.0)),
-            cfg.exit_score_threshold,
+            float(decision.get("markov_adverse_strength", 0.0)),
+            float(decision.get("markov_adverse_state_probability", 0.0)),
             float(decision.get("markov_direction_survival_probability", 0.0)),
-            cfg.min_markov_survival,
-            evidence.get("current_pressure_favourable"),
-            float(evidence.get("current_to_opposite_rate", 0.0)),
-            float(evidence.get("opposite_to_current_rate", 0.0)),
-            float(decision.get("reversal_hazard_probability", 0.0)),
-            decision.get("opposing_queue_depletion_seconds"),
+            decision.get("markov_current_pressure_favourable"),
+            float(decision.get("markov_favourable_to_adverse_rate", 0.0)),
+            float(decision.get("markov_adverse_to_favourable_rate", 0.0)),
+            float(decision.get("horizon_seconds", cfg.horizon_seconds)),
+            cfg.markov_exit_probability, cfg.markov_critical_exit_probability,
             int(decision.get("deteriorating_observations", 0)),
-            cfg.persistence_observations,
-            int(evidence.get("consecutive_sample_count", 0)),
+            cfg.persistence_observations, int(decision.get("markov_sample_count", 0)),
         )
         if decision.get("status") == "EXIT_RECOMMENDED" and self.enabled:
             result = await self._close(position, decision)
