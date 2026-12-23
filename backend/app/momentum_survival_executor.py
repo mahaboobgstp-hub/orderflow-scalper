@@ -25,6 +25,7 @@ from app.execution.momentum_survival_execution import (
     MomentumSurvivalExecutionEngine,
     MomentumSurvivalExecutionState,
 )
+from app.execution.hazardous_entry_detector import HazardousEntryDetector
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 
 logger = logging.getLogger("momentum-survival-executor")
@@ -44,7 +45,13 @@ class IndependentMomentumSurvivalExecutor:
         self.states: dict[str, MomentumSurvivalExecutionState] = {}
         self.books: dict[str, dict[str, Any]] = {}
         self.trades: dict[str, deque] = defaultdict(lambda: deque(maxlen=512))
+        # Compact per-second volume buckets preserve hazard baselines even
+        # when a high-frequency symbol rolls raw trades out of the 512-event ring.
+        self.hazard_trade_buckets: dict[str, deque] = defaultdict(lambda: deque(maxlen=60))
         self.pressure_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=80))
+        self.book_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=128))
+        self.hazard_detector = HazardousEntryDetector()
+        self._hazard_confirmed_count = 0
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._task: asyncio.Task | None = None
         self._stopping = False
@@ -73,11 +80,17 @@ class IndependentMomentumSurvivalExecutor:
                 return
         except (TypeError, ValueError, IndexError, OverflowError):
             return
+        captured_at = int(book.get("received_at_ms") or time.time() * 1000)
+        mid = (bid_rows[0][0] + ask_rows[0][0]) / 2
         self.books[symbol] = {
             "bids": bid_rows, "asks": ask_rows,
-            "ts": int(book.get("received_at_ms") or time.time() * 1000),
-            "mid": (bid_rows[0][0] + ask_rows[0][0]) / 2,
+            "ts": captured_at, "mid": mid,
         }
+        spread_bps = ((ask_rows[0][0] - bid_rows[0][0]) / mid) * 10000
+        self.book_history[symbol].append({
+            "ts": captured_at, "mid": mid, "spread_bps": spread_bps,
+            "bids": bid_rows, "asks": ask_rows,
+        })
 
     def ingest_trade(self, trade: dict[str, Any]) -> None:
         symbol = str(trade.get("s") or trade.get("symbol") or "").upper()
@@ -92,6 +105,12 @@ class IndependentMomentumSurvivalExecutor:
         except (TypeError, ValueError, OverflowError):
             return
         self.trades[symbol].append((ts, qty, buyer_maker))
+        bucket_ms = (ts // 1000) * 1000
+        buckets = self.hazard_trade_buckets[symbol]
+        if not buckets or buckets[-1][0] != bucket_ms:
+            buckets.append([bucket_ms, 0.0, 0.0])
+        # Index 1 = aggressive buy volume; index 2 = aggressive sell volume.
+        buckets[-1][2 if buyer_maker else 1] += qty
 
     @staticmethod
     def _safe_rate(events: list[tuple[int, float, bool]], now: int, *, buyer_maker: bool, window_ms: int = 5000) -> float:
@@ -239,8 +258,9 @@ class IndependentMomentumSurvivalExecutor:
             except Exception as cleanup_error:
                 cleanup["errors"].append(f"{type(cleanup_error).__name__}:{str(cleanup_error)[:100]}")
             self._close_count += 1
-            logger.warning("MOMENTUM_SURVIVAL_CLOSE_VERIFIED symbol=%s side=%s reason=%s markov_adverse_strength=%.2f%% cleanup=%s",
-                           symbol, side, decision.get("reason"),
+            logger.warning("MOMENTUM_SURVIVAL_CLOSE_VERIFIED symbol=%s side=%s trigger_source=%s reason=%s markov_adverse_strength=%.2f%% cleanup=%s",
+                           symbol, side, decision.get("trigger_source", "MARKOV"),
+                           decision.get("reason"),
                            float(decision.get("markov_adverse_strength", 0.0)), cleanup)
             return {"status": "CLOSED_VERIFIED", "verified_flat": True, "client_order_id": client_id,
                     "sibling_order_cleanup": cleanup}
@@ -261,7 +281,9 @@ class IndependentMomentumSurvivalExecutor:
                 self.states.pop(symbol, None)
                 self._last_decisions.pop(symbol, None)
                 self.pressure_history.pop(symbol, None)
+                self.book_history.pop(symbol, None)
                 self.trades.pop(symbol, None)
+                self.hazard_trade_buckets.pop(symbol, None)
                 logger.info("MOMENTUM_SURVIVAL_POSITION_FLAT symbol=%s source=%s", symbol, source)
                 await self._sync_market_symbols()
             return
@@ -398,9 +420,57 @@ class IndependentMomentumSurvivalExecutor:
                 symbol=symbol, side=side, entry_price=position["entry_price"]
             )
             self.states[symbol] = state
+        # Emergency hazard detection is a separate, continuously evaluated
+        # decision path. It runs before Markov evidence readiness and never
+        # imports or calls another trading engine.
+        hazard_trades = []
+        for bucket_ms, aggressive_buy_qty, aggressive_sell_qty in self.hazard_trade_buckets.get(symbol, ()):
+            if aggressive_buy_qty > 0:
+                hazard_trades.append((bucket_ms, aggressive_buy_qty, False))
+            if aggressive_sell_qty > 0:
+                hazard_trades.append((bucket_ms, aggressive_sell_qty, True))
+        hazard = self.hazard_detector.evaluate(
+            side=side,
+            book_history=list(self.book_history.get(symbol, ())),
+            trades=hazard_trades,
+            now_ms=now,
+        )
+        if hazard.get("confirmed"):
+            self._hazard_confirmed_count += 1
+            hazard_decision = {
+                "status": "EXIT_RECOMMENDED",
+                "reason": "HAZARDOUS_ENTRY_CONFIRMED",
+                "trigger_source": "HAZARDOUS_ENTRY",
+                "symbol": symbol, "side": side,
+                "markov_adverse_strength": 0.0,
+                "hazard_metrics": hazard,
+                "execution_authorized": True,
+                "mode": "INDEPENDENT_HAZARDOUS_EMERGENCY_EXIT",
+            }
+            self._last_decisions[symbol] = hazard_decision
+            logger.warning(
+                "HAZARDOUS_ENTRY_CONFIRMED symbol=%s side=%s price_adverse_bps=%.2f "
+                "opposing_burst_ratio=%.2f support_depth_ratio=%.3f spread_ratio=%.2f "
+                "priority=OVERRIDES_MARKOV",
+                symbol, side, float(hazard.get("price_adverse_bps", 0.0)),
+                float(hazard.get("opposing_burst_ratio", 0.0)),
+                float(hazard.get("support_depth_ratio", 1.0)),
+                float(hazard.get("spread_ratio", 1.0)),
+            )
+            if self.enabled:
+                result = await self._close(position, hazard_decision)
+                if result.get("verified_flat"):
+                    await self._apply_position_update(
+                        symbol, 0.0, 0.0, source="HAZARDOUS_EMERGENCY_CLOSE"
+                    )
+            return
+
         evidence = self._evidence(symbol, side, now)
         if evidence is None:
-            self._last_decisions[symbol] = {"action": "HOLD", "reason": "MARKET_DATA_NOT_READY"}
+            self._last_decisions[symbol] = {
+                "action": "HOLD", "reason": "MARKET_DATA_NOT_READY",
+                "hazard_status": hazard.get("reason", "NOT_CONFIRMED"),
+            }
             return
         state.opposing_event_times_ms.clear()
         state.opposing_event_times_ms.extend(evidence.get("opposing_event_times_ms", [])[-128:])
@@ -485,7 +555,11 @@ class IndependentMomentumSurvivalExecutor:
             "position_discovery_source": "BINANCE_USER_DATA_STREAM_WITH_STARTUP_RECONCILIATION",
             "open_positions": list(self.positions.values()),
             "last_scan_ms": self._last_scan_ms, "scan_errors": self._scan_errors,
-            "verified_closes": self._close_count, "last_error": self._last_error,
+            "verified_closes": self._close_count,
+            "hazardous_entry_confirmed_events": self._hazard_confirmed_count,
+            "hazardous_entry_independent": True,
+            "hazardous_entry_priority": "EMERGENCY_OVERRIDE_MARKOV",
+            "last_error": self._last_error,
             "decisions": self._last_decisions,
         }
 

@@ -73,12 +73,15 @@ def test_duplicate_timestamp_does_not_reset_confirmation():
     position = state()
     first = engine.evaluate(position, evidence(10_000), now_ms=10_000)
     duplicate = engine.evaluate(position, evidence(10_000), now_ms=10_000)
-    second = engine.evaluate(position, evidence(10_250), now_ms=10_250)
 
     assert first["deteriorating_observations"] == 1
     assert duplicate["reason"] == "DUPLICATE_EVIDENCE_IGNORED"
+    # Duplicate evidence must leave the live persistence counter unchanged.
     assert position.deteriorating_observations == 1
+
+    second = engine.evaluate(position, evidence(10_250), now_ms=10_250)
     assert second["status"] == "EXIT_RECOMMENDED"
+    assert position.deteriorating_observations == 2
 
 
 def test_out_of_order_evidence_is_ignored_without_resetting_confirmation():
