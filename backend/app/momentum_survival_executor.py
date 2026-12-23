@@ -139,7 +139,7 @@ class IndependentMomentumSurvivalExecutor:
         aggressive_sell = self._safe_rate(events, now, buyer_maker=True)
         raw_pressure = aggressive_buy - aggressive_sell + imbalance * max(total_depth, 1e-9)
         history = self.pressure_history[symbol]
-        history.append((now, raw_pressure, book["mid"]))
+        history.append((now, raw_pressure / max(total_depth, 1e-9), book["mid"]))
         if len(history) < self.engine.config.min_samples_for_exit:
             return None
         aligned = [p if long_position else -p for _, p, _ in history]
@@ -147,7 +147,7 @@ class IndependentMomentumSurvivalExecutor:
         # neutral deadband prevents tiny sign noise from creating false flips.
         state_labels = []
         for pressure in aligned:
-            normalized_pressure = pressure / max(total_depth, 1e-9)
+            normalized_pressure = pressure
             band = self.engine.config.neutral_band
             state_labels.append(
                 "FAVOURABLE" if normalized_pressure > band else
