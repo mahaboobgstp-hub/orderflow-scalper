@@ -112,10 +112,14 @@ class IndependentMomentumSurvivalExecutor:
         self._last_support[symbol] = (support_qty, now)
         total_depth = sum(q for _, q in book["bids"][:5]) + sum(q for _, q in book["asks"][:5])
         imbalance = (sum(q for _, q in book["bids"][:5]) - sum(q for _, q in book["asks"][:5])) / max(total_depth, 1e-12)
-        signed_flow = supportive_market - opposing_market
-        directional_pressure = signed_flow + imbalance * max(total_depth, 1e-9)
+        aggressive_buy = self._safe_rate(events, now, buyer_maker=False)
+        aggressive_sell = self._safe_rate(events, now, buyer_maker=True)
+        # Keep OFI in exchange BUY-positive convention. Position-side alignment
+        # is applied only to survival states, not to the regression coefficient.
+        raw_pressure = aggressive_buy - aggressive_sell + imbalance * max(total_depth, 1e-9)
+        aligned_pressure = raw_pressure if long_position else -raw_pressure
         history = self.pressure_history[symbol]
-        history.append((now, directional_pressure, book["mid"]))
+        history.append((now, aligned_pressure, book["mid"]))
         if len(history) < 8:
             return None
         aligned = [p if long_position else -p for _, p, _ in history]
@@ -129,10 +133,11 @@ class IndependentMomentumSurvivalExecutor:
         hazard_pressure = adverse_samples / 8
         adverse_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is long_position]
         own_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is not long_position]
-        ofi = directional_pressure / max(total_depth, 1e-9)
+        ofi = raw_pressure / max(total_depth, 1e-9)
         prices = [p for _, _, p in history]
         impacts = [((prices[i] - prices[i-1]) / prices[i-1]) * 10000 for i in range(1, len(prices))]
-        ofi_changes = [aligned[i] - aligned[i-1] for i in range(1, len(aligned))]
+        raw_ofi_history = [(-x if not long_position else x) for x in aligned]
+        ofi_changes = [raw_ofi_history[i] - raw_ofi_history[i-1] for i in range(1, len(raw_ofi_history))]
         beta = 0.0
         if len(impacts) >= 3 and len(ofi_changes) == len(impacts):
             xbar, ybar = sum(ofi_changes)/len(ofi_changes), sum(impacts)/len(impacts)
