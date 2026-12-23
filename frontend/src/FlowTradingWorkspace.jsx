@@ -29,11 +29,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [recordLedgerThisRun,setRecordLedgerThisRun] = useState(false);
   const [ledgerRuns,setLedgerRuns] = useState([]);
   const [selectedLedgerRun,setSelectedLedgerRun] = useState("");
-  const refreshLedgerRuns=useCallback(async()=>{
-    if(!base||!controlToken)return;
-    try{const data=await request("/api/independent-exits/ledger/runs");setLedgerRuns(data.runs||[]);}
-    catch(e){setLedgerDownloadMessage(e.message||"Could not load recorded runs.");}
-  },[base,controlToken,request]);
+
   const downloadIndependentLedger=useCallback(async(format)=>{
     if(!base||!controlToken)return;
     setLedgerDownloadMessage("Preparing "+format.toUpperCase()+" ledger…");
@@ -75,6 +71,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     if(!response.ok) throw new Error(body.detail||"Flow engine request failed ("+response.status+")");
     return body;
   },[base,headers]);
+
   const refreshMarketSelection=useCallback(async()=>{
     if(!base||!controlToken)return;
     setMarketLoading(true);setMarketError("");
