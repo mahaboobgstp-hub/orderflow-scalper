@@ -302,7 +302,7 @@ async def lifespan(app: FastAPI):
         info = await client.get_exchange_info()
         # Verify Demo credentials with a signed, read-only account request before monitoring.
         account_positions = await client.get_position_risk()
-        logger.info("MOMENTUM_SURVIVAL_BINANCE_AUTH_VERIFIED signed_endpoint=/fapi/v2/positionRisk position_rows=%d", len(account_positions))
+        logger.info("MOMENTUM_SURVIVAL_BINANCE_AUTH_VERIFIED signed_endpoint=/fapi/v3/positionRisk position_rows=%d", len(account_positions))
         symbols = sorted({str(x.get("symbol") or "").upper() for x in info.get("symbols", [])
                           if isinstance(x, dict) and x.get("status") == "TRADING"
                           and x.get("contractType") == "PERPETUAL" and x.get("quoteAsset") == "USDT"})
