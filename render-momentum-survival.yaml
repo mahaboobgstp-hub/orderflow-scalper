@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: momentum-survival-executor
+    name: momentum-survival-executor-sg
     runtime: docker
     plan: free
     region: singapore
