@@ -52,7 +52,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       }
       setLedgerDownloadMessage("Ledger export prepared: "+filename);
     }catch(e){setLedgerDownloadMessage(e.message||"Ledger export failed.");}
-  },[base,controlToken]);
+  },[base,controlToken,selectedLedgerRun]);
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const [marketSelection,setMarketSelection] = useState(null);
