@@ -3,6 +3,7 @@ services:
     name: momentum-survival-executor
     runtime: docker
     plan: free
+    region: singapore
     healthCheckPath: /health
     dockerCommand: uvicorn app.momentum_survival_executor:app --host 0.0.0.0 --port ${PORT} --proxy-headers
     envVars:
