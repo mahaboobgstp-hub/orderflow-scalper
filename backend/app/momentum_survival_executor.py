@@ -159,9 +159,11 @@ class IndependentMomentumSurvivalExecutor:
         for (previous_ts, _, _), (current_ts, _, _) , previous_state, current_state in zip(
                 history, list(history)[1:], state_labels, state_labels[1:]):
             elapsed = max(0.0, (current_ts - previous_ts) / 1000.0)
-            dwell_seconds[previous_state] += elapsed
-            if previous_state != current_state:
-                transition_counts[previous_state][current_state] += 1
+            # Do not infer dwell or a state transition across a market-data gap.
+            if elapsed <= self.engine.config.max_event_age_ms / 1000.0:
+                dwell_seconds[previous_state] += elapsed
+                if previous_state != current_state:
+                    transition_counts[previous_state][current_state] += 1
         transition_rates = {
             source: {
                 target: (transition_counts[source][target] / dwell_seconds[source]
