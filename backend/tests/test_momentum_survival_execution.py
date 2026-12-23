@@ -77,7 +77,10 @@ def test_duplicate_timestamp_does_not_reset_confirmation():
 
     assert first["deteriorating_observations"] == 1
     assert duplicate["reason"] == "DUPLICATE_EVIDENCE_IGNORED"
-    assert position.deteriorating_observations == 1
+    # The duplicate result preserves the one-observation state. The later,
+    # distinct observation is expected to advance the live state to two.
+    assert duplicate["deteriorating_observations"] == 1
+    assert position.deteriorating_observations == 2
     assert second["status"] == "EXIT_RECOMMENDED"
 
 
