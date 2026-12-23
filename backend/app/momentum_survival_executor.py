@@ -125,11 +125,18 @@ class IndependentMomentumSurvivalExecutor:
             return None
         aligned = [p if long_position else -p for _, p, _ in history]
         signs = [1 if x > 0 else -1 if x < 0 else 0 for x in aligned]
-        flips = sum(1 for a, b in zip(signs, signs[1:]) if a and b and a != b)
-        stays = sum(1 for a, b in zip(signs, signs[1:]) if a and b and a == b)
+        # Count directional state transitions, not repeated observations.
+        # +1 is favourable to this position; -1 is adverse. Repeated adverse
+        # samples must never be counted as adverse->favourable recovery.
+        favourable_to_adverse = sum(
+            1 for a, b in zip(signs, signs[1:]) if a == 1 and b == -1
+        )
+        adverse_to_favourable = sum(
+            1 for a, b in zip(signs, signs[1:]) if a == -1 and b == 1
+        )
         span_s = max(1.0, (history[-1][0] - history[0][0]) / 1000)
-        flip_rate = flips / span_s
-        stay_rate = stays / span_s
+        favourable_to_adverse_rate = favourable_to_adverse / span_s
+        adverse_to_favourable_rate = adverse_to_favourable / span_s
         hazard_pressure = sum(1 for x in aligned[-8:] if x < 0) / 8
         adverse_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is long_position]
         own_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is not long_position]
@@ -149,9 +156,12 @@ class IndependentMomentumSurvivalExecutor:
             "opposing_queue_qty": support_qty,
             "opposing_market_rate": opposing_market,
             "opposing_limit_add_rate": add_rate,
-            "current_to_opposite_rate": flip_rate,
-            "opposite_to_current_rate": stay_rate,
-            "hazard_base_rate": max(0.001, flip_rate),
+            "current_to_opposite_rate": favourable_to_adverse_rate,
+            "opposite_to_current_rate": adverse_to_favourable_rate,
+            "current_pressure_favourable": bool(signs[-1] >= 0),
+            "favourable_to_adverse_transitions": favourable_to_adverse,
+            "adverse_to_favourable_transitions": adverse_to_favourable,
+            "hazard_base_rate": max(0.001, favourable_to_adverse_rate),
             "hazard_pressure": hazard_pressure,
             "opposing_event_alpha": 0.25,
             "own_event_alpha": 0.25,
@@ -397,8 +407,33 @@ class IndependentMomentumSurvivalExecutor:
         state.own_event_times_ms.extend(evidence.get("own_event_times_ms", [])[-128:])
         decision = self.engine.evaluate(state, evidence, now_ms=now)
         self._last_decisions[symbol] = decision
-        logger.info("MOMENTUM_SURVIVAL_DECISION symbol=%s status=%s reason=%s",
-                    symbol, decision.get("status"), decision.get("reason"))
+        components = decision.get("components") or {}
+        cfg = self.engine.config
+        logger.info(
+            "MOMENTUM_SURVIVAL_DECISION symbol=%s side=%s status=%s reason=%s "
+            "ofi_score=%.4f queue_score=%.4f markov_score=%.4f hazard_score=%.4f hawkes_score=%.4f "
+            "composite=%.4f composite_threshold=%.4f markov_survival=%.4f markov_min=%.4f "
+            "pressure_favourable=%s favourable_to_adverse_rate=%.6f adverse_to_favourable_rate=%.6f "
+            "reversal_probability=%.4f queue_depletion_seconds=%s persistence=%d/%d samples=%d",
+            symbol, side, decision.get("status"), decision.get("reason"),
+            float(components.get("ofi_adverse_impact", 0.0)),
+            float(components.get("opposing_queue_depletion", 0.0)),
+            float(components.get("markov_direction_failure", 0.0)),
+            float(components.get("reversal_hazard", 0.0)),
+            float(components.get("opposing_hawkes_clustering", 0.0)),
+            float(decision.get("composite_deterioration_score", 0.0)),
+            cfg.exit_score_threshold,
+            float(decision.get("markov_direction_survival_probability", 0.0)),
+            cfg.min_markov_survival,
+            evidence.get("current_pressure_favourable"),
+            float(evidence.get("current_to_opposite_rate", 0.0)),
+            float(evidence.get("opposite_to_current_rate", 0.0)),
+            float(decision.get("reversal_hazard_probability", 0.0)),
+            decision.get("opposing_queue_depletion_seconds"),
+            int(decision.get("deteriorating_observations", 0)),
+            cfg.persistence_observations,
+            int(evidence.get("consecutive_sample_count", 0)),
+        )
         if decision.get("status") == "EXIT_RECOMMENDED" and self.enabled:
             result = await self._close(position, decision)
             if result.get("verified_flat"):

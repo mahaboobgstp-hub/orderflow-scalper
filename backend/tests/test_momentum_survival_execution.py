@@ -22,6 +22,7 @@ def evidence(ts=10_000):
         "opposing_event_alpha": 5.0,
         "own_event_alpha": 0.1,
         "consecutive_sample_count": 3,
+        "current_pressure_favourable": True,
     }
 
 
@@ -86,3 +87,36 @@ def test_markov_survival_is_bounded_and_directional():
     survival = engine._markov_survival(4.0, 1.0, 5.0)
     assert 0.0 <= survival <= 1.0
     assert engine._markov_survival(0.0, 0.0, 5.0) == 1.0
+
+
+
+def test_persistent_adverse_pressure_is_not_counted_as_recovery():
+    engine = MomentumSurvivalExecutionEngine()
+    position = state()
+    adverse = evidence(10_000)
+    adverse["current_pressure_favourable"] = False
+    adverse["current_to_opposite_rate"] = 0.0
+    adverse["opposite_to_current_rate"] = 0.0
+
+    result = engine.evaluate(position, adverse, now_ms=10_000)
+
+    assert result["markov_direction_survival_probability"] == 0.0
+    assert result["components"]["markov_direction_failure"] == 1.0
+    assert result["markov_current_pressure_favourable"] is False
+
+
+def test_markov_recovery_requires_adverse_to_favourable_transitions():
+    engine = MomentumSurvivalExecutionEngine()
+    no_recovery = engine._markov_survival(0.0, 0.0, 5.0, currently_favourable=False)
+    observed_recovery = engine._markov_survival(0.0, 2.0, 5.0, currently_favourable=False)
+
+    assert no_recovery == 0.0
+    assert observed_recovery > no_recovery
+    assert observed_recovery < 1.0
+
+
+def test_markov_favourable_state_can_deteriorate():
+    engine = MomentumSurvivalExecutionEngine()
+    survival = engine._markov_survival(2.0, 0.0, 5.0, currently_favourable=True)
+
+    assert 0.0 <= survival < 0.001
