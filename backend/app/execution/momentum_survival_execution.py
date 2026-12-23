@@ -123,6 +123,27 @@ class MomentumSurvivalExecutionEngine:
             return self._result("MARKOV_EVIDENCE_INSUFFICIENT", state, now_ms, reset_persistence=False)
 
         state.last_observation_ms = observed_at
+        sample_count = int(samples)
+        # The configured minimum is a pure warm-up period. The observation
+        # that completes warm-up is not also eligible as a threshold hit.
+        if sample_count <= self.config.min_samples_for_exit:
+            state.deteriorating_observations = 0
+            result = {
+                "engine": "MOMENTUM_SURVIVAL_EXECUTION",
+                "status": "HOLD",
+                "reason": "MARKOV_WARMUP_COMPLETE" if sample_count == self.config.min_samples_for_exit
+                          else "MARKOV_EVIDENCE_WARMING_UP",
+                "symbol": symbol, "side": side, "captured_at_ms": observed_at,
+                "markov_sample_count": sample_count,
+                "min_observations_required": self.config.min_samples_for_exit,
+                "deteriorating_observations": 0,
+                "persistence_required": self.config.persistence_observations,
+                "execution_authorized": False,
+                "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
+            }
+            state.last_decision = result
+            return result
+
         survival = self._markov_survival(
             alpha, beta, self.config.horizon_seconds,
             currently_favourable=favourable,
@@ -131,9 +152,10 @@ class MomentumSurvivalExecutionEngine:
         adverse_strength = adverse_probability * 100.0
         critical = adverse_probability >= self.config.markov_critical_exit_probability
         breached = adverse_probability >= self.config.markov_exit_probability
-        if critical:
-            state.deteriorating_observations = self.config.persistence_observations
-        elif breached:
+        # Critical Markov readings remain high-priority signals, but they
+        # cannot bypass persistence. Only the independent Hazardous Entry
+        # emergency path may authorize an immediate close.
+        if breached:
             state.deteriorating_observations += 1
         else:
             state.deteriorating_observations = 0
