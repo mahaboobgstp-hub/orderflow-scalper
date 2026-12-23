@@ -139,23 +139,40 @@ class IndependentMomentumSurvivalExecutor:
         aggressive_sell = self._safe_rate(events, now, buyer_maker=True)
         raw_pressure = aggressive_buy - aggressive_sell + imbalance * max(total_depth, 1e-9)
         history = self.pressure_history[symbol]
-        history.append((now, raw_pressure, book["mid"]))
+        history.append((now, raw_pressure / max(total_depth, 1e-9), book["mid"]))
         if len(history) < self.engine.config.min_samples_for_exit:
             return None
         aligned = [p if long_position else -p for _, p, _ in history]
-        signs = [1 if x > 0 else -1 if x < 0 else 0 for x in aligned]
-        # Count directional state transitions, not repeated observations.
-        # +1 is favourable to this position; -1 is adverse. Repeated adverse
-        # samples must never be counted as adverse->favourable recovery.
-        favourable_to_adverse = sum(
-            1 for a, b in zip(signs, signs[1:]) if a == 1 and b == -1
-        )
-        adverse_to_favourable = sum(
-            1 for a, b in zip(signs, signs[1:]) if a == -1 and b == 1
-        )
-        span_s = max(1.0, (history[-1][0] - history[0][0]) / 1000)
-        favourable_to_adverse_rate = favourable_to_adverse / span_s
-        adverse_to_favourable_rate = adverse_to_favourable / span_s
+        # Classify normalized position-aligned OFI into three states. The
+        # neutral deadband prevents tiny sign noise from creating false flips.
+        state_labels = []
+        for pressure in aligned:
+            normalized_pressure = pressure
+            band = self.engine.config.neutral_band
+            state_labels.append(
+                "FAVOURABLE" if normalized_pressure > band else
+                "ADVERSE" if normalized_pressure < -band else "NEUTRAL"
+            )
+        transition_counts = {source: {target: 0 for target in ("FAVOURABLE", "NEUTRAL", "ADVERSE")}
+                             for source in ("FAVOURABLE", "NEUTRAL", "ADVERSE")}
+        dwell_seconds = {label: 0.0 for label in ("FAVOURABLE", "NEUTRAL", "ADVERSE")}
+        for (previous_ts, _, _), (current_ts, _, _) , previous_state, current_state in zip(
+                history, list(history)[1:], state_labels, state_labels[1:]):
+            elapsed = max(0.0, (current_ts - previous_ts) / 1000.0)
+            # Do not infer dwell or a state transition across a market-data gap.
+            if elapsed <= self.engine.config.max_event_age_ms / 1000.0:
+                dwell_seconds[previous_state] += elapsed
+                if previous_state != current_state:
+                    transition_counts[previous_state][current_state] += 1
+        transition_rates = {
+            source: {
+                target: (transition_counts[source][target] / dwell_seconds[source]
+                         if source != target and dwell_seconds[source] > 1e-9 else 0.0)
+                for target in ("FAVOURABLE", "NEUTRAL", "ADVERSE")
+            }
+            for source in ("FAVOURABLE", "NEUTRAL", "ADVERSE")
+        }
+        current_state = state_labels[-1]
         hazard_pressure = sum(1 for x in aligned[-8:] if x < 0) / 8
         adverse_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is long_position]
         own_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is not long_position]
@@ -175,12 +192,17 @@ class IndependentMomentumSurvivalExecutor:
             "opposing_queue_qty": support_qty,
             "opposing_market_rate": opposing_market,
             "opposing_limit_add_rate": add_rate,
-            "current_to_opposite_rate": favourable_to_adverse_rate,
-            "opposite_to_current_rate": adverse_to_favourable_rate,
-            "current_pressure_favourable": bool(signs[-1] >= 0),
-            "favourable_to_adverse_transitions": favourable_to_adverse,
-            "adverse_to_favourable_transitions": adverse_to_favourable,
-            "hazard_base_rate": max(0.001, favourable_to_adverse_rate),
+            "current_state": current_state,
+            "transition_rates": transition_rates,
+            "transition_counts": transition_counts,
+            "state_dwell_seconds": dwell_seconds,
+            "favourable_to_adverse_transitions": transition_counts["FAVOURABLE"]["ADVERSE"],
+            "adverse_to_favourable_transitions": transition_counts["ADVERSE"]["FAVOURABLE"],
+            "favourable_to_neutral_transitions": transition_counts["FAVOURABLE"]["NEUTRAL"],
+            "neutral_to_favourable_transitions": transition_counts["NEUTRAL"]["FAVOURABLE"],
+            "neutral_to_adverse_transitions": transition_counts["NEUTRAL"]["ADVERSE"],
+            "adverse_to_neutral_transitions": transition_counts["ADVERSE"]["NEUTRAL"],
+            "hazard_base_rate": max(0.001, transition_rates["FAVOURABLE"]["ADVERSE"]),
             "hazard_pressure": hazard_pressure,
             "opposing_event_alpha": 0.25,
             "own_event_alpha": 0.25,
@@ -479,19 +501,23 @@ class IndependentMomentumSurvivalExecutor:
         decision = self.engine.evaluate(state, evidence, now_ms=now)
         self._last_decisions[symbol] = decision
         cfg = self.engine.config
+        tr = decision.get("markov_transition_rates_per_second", {})
         logger.info(
             "MOMENTUM_SURVIVAL_MARKOV_DECISION symbol=%s side=%s status=%s reason=%s "
-            "adverse_strength=%.2f%% adverse_probability=%.4f survival_probability=%.4f "
-            "pressure_favourable=%s favourable_to_adverse_rate=%.6f adverse_to_favourable_rate=%.6f "
+            "current_state=%s adverse_probability=%.4f adverse_strength=%.2f%% "
+            "F_N=%.6f F_A=%.6f N_F=%.6f N_A=%.6f A_F=%.6f A_N=%.6f "
             "horizon_seconds=%.2f exit_threshold=%.2f critical_threshold=%.2f "
             "persistence=%d/%d samples=%d",
             symbol, side, decision.get("status"), decision.get("reason"),
-            float(decision.get("markov_adverse_strength", 0.0)),
+            decision.get("markov_current_state"),
             float(decision.get("markov_adverse_state_probability", 0.0)),
-            float(decision.get("markov_direction_survival_probability", 0.0)),
-            decision.get("markov_current_pressure_favourable"),
-            float(decision.get("markov_favourable_to_adverse_rate", 0.0)),
-            float(decision.get("markov_adverse_to_favourable_rate", 0.0)),
+            float(decision.get("markov_adverse_strength", 0.0)),
+            float(tr.get("FAVOURABLE", {}).get("NEUTRAL", 0.0)),
+            float(tr.get("FAVOURABLE", {}).get("ADVERSE", 0.0)),
+            float(tr.get("NEUTRAL", {}).get("FAVOURABLE", 0.0)),
+            float(tr.get("NEUTRAL", {}).get("ADVERSE", 0.0)),
+            float(tr.get("ADVERSE", {}).get("FAVOURABLE", 0.0)),
+            float(tr.get("ADVERSE", {}).get("NEUTRAL", 0.0)),
             float(decision.get("horizon_seconds", cfg.horizon_seconds)),
             cfg.markov_exit_probability, cfg.markov_critical_exit_probability,
             int(decision.get("deteriorating_observations", 0)),
@@ -557,6 +583,7 @@ class IndependentMomentumSurvivalExecutor:
             "last_scan_ms": self._last_scan_ms, "scan_errors": self._scan_errors,
             "verified_closes": self._close_count,
             "prediction_horizon_seconds": self.engine.config.horizon_seconds,
+            "markov_neutral_band_normalized_ofi": self.engine.config.neutral_band,
             "markov_exit_threshold_pct": self.engine.config.markov_exit_probability * 100.0,
             "min_observations": self.engine.config.min_samples_for_exit,
             "consecutive_threshold_hits": self.engine.config.persistence_observations,
