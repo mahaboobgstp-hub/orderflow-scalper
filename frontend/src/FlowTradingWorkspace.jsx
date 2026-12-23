@@ -18,6 +18,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [leverage,setLeverage] = useState("5");
   const [strategyId,setStrategyId] = useState("INDEPENDENT_FLOW");
   const [status,setStatus] = useState(null);
+  const [independentPlugins,setIndependentPlugins] = useState({
+    time:{enabled:false,duration_seconds:10},
+    percentage:{enabled:false,target_progress_pct:70},
+    momentum:{enabled:false},
+    ledger:{enabled:false}
+  });
+  const [pluginMessage,setPluginMessage] = useState("");
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const [marketSelection,setMarketSelection] = useState(null);
@@ -149,6 +156,22 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       setStatus(updated);
     }catch(e){setStrategyId(previous);setError(e.message||"Could not change strategy.");}
   };
+  const configureIndependentPlugin=useCallback(async(name,values)=>{
+    try{
+      const result=await request("/api/independent-exits/config/"+name,{method:"POST",body:JSON.stringify(values)});
+      setIndependentPlugins(current=>({...current,[name]:{...current[name],...result}}));
+      setPluginMessage(name+" configuration saved · independent module");
+    }catch(e){setPluginMessage(e.message||"Could not configure independent module.");}
+  },[request]);
+  useEffect(()=>{
+    if(!base||!controlToken)return;
+    let cancelled=false;
+    request("/api/independent-exits/status").then(data=>{
+      if(cancelled||!data.mechanisms)return;
+      setIndependentPlugins(data.mechanisms);
+    }).catch(()=>{});
+    return()=>{cancelled=true;};
+  },[base,controlToken,request]);
   const symbolStates=status?.symbols||[];
   const activePositions=status?.open_positions||[];
   const selectedState=symbolStates.find(x=>x.symbol===selected);
@@ -186,6 +209,34 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           <button onClick={()=>setSelected(s)} style={{background:"transparent",border:0,color:"#fff",fontWeight:800,padding:2}}>{s}</button>
           {!status?.running&&<button aria-label={"Remove "+s} onClick={()=>removeSymbol(s)} style={{background:"transparent",border:0,color:"#f87171",fontWeight:900}}>×</button>}
         </div>)}
+      </div>
+      <div style={{display:"grid",gap:9,border:"1px solid #374151",borderRadius:10,padding:11,background:"#0b1220"}}>
+        <b>Independent plug-in mechanisms</b>
+        <span style={muted}>These controls configure separate modules. They do not alter Flow or PyTorch decision logic. All are disabled by default.</span>
+        <label style={{display:"grid",gridTemplateColumns:"auto 1fr",gap:8,alignItems:"center"}}>
+          <input type="checkbox" checked={!!independentPlugins.time?.enabled} onChange={e=>void configureIndependentPlugin("time",{enabled:e.target.checked})}/>
+          <b>Time-based closing</b>
+        </label>
+        <label style={{...muted,display:"grid",gridTemplateColumns:"1fr 100px",alignItems:"center"}}>Maximum position duration (seconds)
+          <input type="number" min="0.1" max="86400" step="0.1" value={independentPlugins.time?.duration_seconds??10} onChange={e=>setIndependentPlugins(v=>({...v,time:{...v.time,duration_seconds:Number(e.target.value)}}))} onBlur={()=>void configureIndependentPlugin("time",{duration_seconds:Number(independentPlugins.time?.duration_seconds??10)})} style={field}/>
+        </label>
+        <label style={{display:"grid",gridTemplateColumns:"auto 1fr",gap:8,alignItems:"center"}}>
+          <input type="checkbox" checked={!!independentPlugins.percentage?.enabled} onChange={e=>void configureIndependentPlugin("percentage",{enabled:e.target.checked})}/>
+          <b>Percentage-based closing</b>
+        </label>
+        <label style={{...muted,display:"grid",gridTemplateColumns:"1fr 100px",alignItems:"center"}}>Progress toward original TP (%)
+          <input type="number" min="1" max="100" step="1" value={independentPlugins.percentage?.target_progress_pct??70} onChange={e=>setIndependentPlugins(v=>({...v,percentage:{...v.percentage,target_progress_pct:Number(e.target.value)}}))} onBlur={()=>void configureIndependentPlugin("percentage",{target_progress_pct:Number(independentPlugins.percentage?.target_progress_pct??70)})} style={field}/>
+        </label>
+        <label style={{display:"grid",gridTemplateColumns:"auto 1fr",gap:8,alignItems:"center"}}>
+          <input type="checkbox" checked={!!independentPlugins.momentum?.enabled} onChange={e=>void configureIndependentPlugin("momentum",{enabled:e.target.checked})}/>
+          <b>Mathematical momentum survival / invalidation</b>
+        </label>
+        <label style={{display:"grid",gridTemplateColumns:"auto 1fr",gap:8,alignItems:"center"}}>
+          <input type="checkbox" checked={!!independentPlugins.ledger?.enabled} onChange={e=>void configureIndependentPlugin("ledger",{enabled:e.target.checked})}/>
+          <b>Tick-by-tick trade research ledger</b>
+        </label>
+        {pluginMessage&&<span style={{fontSize:12,color:"#93c5fd"}}>{pluginMessage}</span>}
+        <span style={{fontSize:11,color:"#fbbf24"}}>Execution adapter and live market-data subscription are not yet connected; enabling a module configures it but does not itself close Binance positions.</span>
       </div>
       <div style={{display:"grid",gap:8,border:"1px solid #374151",borderRadius:10,padding:11,background:"#0b1220"}}>
         <b>Execution engine selector</b>
