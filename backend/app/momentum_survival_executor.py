@@ -583,6 +583,7 @@ class IndependentMomentumSurvivalExecutor:
             "last_scan_ms": self._last_scan_ms, "scan_errors": self._scan_errors,
             "verified_closes": self._close_count,
             "prediction_horizon_seconds": self.engine.config.horizon_seconds,
+            "markov_neutral_band_normalized_ofi": self.engine.config.neutral_band,
             "markov_exit_threshold_pct": self.engine.config.markov_exit_probability * 100.0,
             "min_observations": self.engine.config.min_samples_for_exit,
             "consecutive_threshold_hits": self.engine.config.persistence_observations,
