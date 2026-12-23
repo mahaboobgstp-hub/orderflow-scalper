@@ -75,7 +75,8 @@ async def test_timer_rejects_hedge_mode_without_sending_close():
     executor.configure(enabled=True)
     registered(executor)
     result = await executor.execute_due("entry-1", now_ms=12000)
-    assert result["status"] == "RETRY_REQUIRED"
+    assert result["status"] == "CLOSE_FAILED"
+    assert "One-way Mode" in result["last_error"]
     assert client.close_calls == []
 
 
@@ -86,7 +87,8 @@ async def test_timer_does_not_close_opposite_direction_position():
     executor.configure(enabled=True)
     registered(executor)
     result = await executor.execute_due("entry-1", now_ms=12000)
-    assert result["status"] == "RETRY_REQUIRED"
+    assert result["status"] == "CLOSE_FAILED"
+    assert "direction differs" in result["last_error"]
     assert client.close_calls == []
 
 
