@@ -113,7 +113,8 @@ def test_repeated_adverse_pressure_is_not_markov_recovery():
     evidence = executor._evidence("BTCUSDT", "BUY", now)
 
     assert evidence is not None
-    assert evidence["current_pressure_favourable"] is False
-    assert evidence["current_to_opposite_rate"] == 0.0
-    assert evidence["opposite_to_current_rate"] == 0.0
+    assert evidence["current_state"] == "ADVERSE"
+    assert evidence["transition_rates"]["ADVERSE"]["FAVOURABLE"] == 0.0
+    assert evidence["transition_rates"]["ADVERSE"]["NEUTRAL"] == 0.0
     assert evidence["adverse_to_favourable_transitions"] == 0
+    assert "NEUTRAL" in evidence["transition_counts"]
