@@ -104,7 +104,7 @@ class MomentumSurvivalExecutionEngine:
         ts = _finite(evidence.get("captured_at_ms"))
         if ts is None or now_ms - int(ts) < 0 or now_ms - int(ts) > self.config.max_event_age_ms:
             state.deteriorating_observations = 0
-            return self._result("STALE_OR_INVALID_EVIDENCE", state, now_ms, reset_persistence=false)
+            return self._result("STALE_OR_INVALID_EVIDENCE", state, now_ms, reset_persistence=False)
         observed_at = int(ts)
         if observed_at == state.last_observation_ms:
             return self._result("DUPLICATE_EVIDENCE_IGNORED", state, now_ms, reset_persistence=False)
