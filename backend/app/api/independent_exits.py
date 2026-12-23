@@ -1,6 +1,9 @@
 """Authenticated API surface for independent exit plugins; no engine coupling."""
 from fastapi import APIRouter, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from typing import Any
+from io import BytesIO, StringIO
+import csv
 from app.services.independent_exit_suite import suite
 
 router = APIRouter(prefix="/api/independent-exits", tags=["independent-exits"])
@@ -64,3 +67,67 @@ async def ledger(trade_id: str | None = None,
                  x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
     return suite.ledger(trade_id)
+
+
+def _ledger_rows():
+    snapshot = suite.ledger()
+    rows = []
+    for event in snapshot.get("events", []):
+        if event.get("event") == "TRADE_CLOSED":
+            base = {k: v for k, v in event.items() if k != "ticks"}
+            for tick in event.get("ticks", []):
+                rows.append({**base, "record_type": "TICK", **tick})
+            if not event.get("ticks"):
+                rows.append({"record_type": "TRADE_SUMMARY", **base})
+        else:
+            rows.append({"record_type": "EVENT", **event})
+    for trade_id in snapshot.get("open_trade_ids", []):
+        open_data = suite.ledger(trade_id)
+        position = open_data.get("position") or {}
+        for tick in open_data.get("ticks", []):
+            rows.append({"record_type": "OPEN_TRADE_TICK", **position, **tick})
+    return rows
+
+
+@router.get("/ledger/export")
+async def export_ledger(output: str = "csv",
+                        x_control_token: str | None = Header(default=None)):
+    _auth(x_control_token)
+    if output not in {"csv", "xlsx"}:
+        raise HTTPException(status_code=422, detail="output must be csv or xlsx")
+    rows = _ledger_rows()
+    columns = sorted({key for row in rows for key, value in row.items()
+                      if not isinstance(value, (dict, list))})
+    if not columns:
+        columns = ["record_type", "trade_id", "symbol", "timestamp_ms", "price"]
+    if output == "csv":
+        stream = StringIO()
+        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: row.get(k, "") for k in columns})
+        payload = stream.getvalue().encode("utf-8-sig")
+        return StreamingResponse(iter([payload]), media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="independent_trade_ledger.csv"'})
+    try:
+        from openpyxl import Workbook
+        from openpyxl.utils import get_column_letter
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail="Excel export dependency is unavailable") from exc
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Trade Ledger"
+    sheet.append(columns)
+    for row in rows:
+        sheet.append([row.get(k, "") if not isinstance(row.get(k), (dict, list)) else str(row.get(k)) for k in columns])
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for index, column in enumerate(sheet.columns, start=1):
+        width = min(36, max(12, max(len(str(cell.value or "")) for cell in column) + 2))
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    output_buffer = BytesIO()
+    workbook.save(output_buffer)
+    output_buffer.seek(0)
+    return StreamingResponse(iter([output_buffer.getvalue()]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="independent_trade_ledger.xlsx"'})
