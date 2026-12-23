@@ -62,15 +62,36 @@ async def exchange_closed(trade_id: str, payload: dict[str, Any],
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+@router.post("/ledger/run/start")
+async def start_ledger_run(x_control_token: str | None = Header(default=None)):
+    _auth(x_control_token)
+    try:
+        return suite.start_ledger_run()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/ledger/run/stop")
+async def stop_ledger_run(x_control_token: str | None = Header(default=None)):
+    _auth(x_control_token)
+    return suite.stop_ledger_run()
+
+
+@router.get("/ledger/runs")
+async def ledger_runs(x_control_token: str | None = Header(default=None)):
+    _auth(x_control_token)
+    return suite.ledger_runs()
+
+
 @router.get("/ledger")
-async def ledger(trade_id: str | None = None,
+async def ledger(trade_id: str | None = None, run_id: str | None = None,
                  x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
-    return suite.ledger(trade_id)
+    return suite.ledger(trade_id, run_id)
 
 
-def _ledger_rows():
-    snapshot = suite.ledger()
+def _ledger_rows(run_id: str | None = None):
+    snapshot = suite.ledger(run_id=run_id)
     rows = []
     for event in snapshot.get("events", []):
         if event.get("event") == "TRADE_CLOSED":
@@ -82,7 +103,7 @@ def _ledger_rows():
         else:
             rows.append({"record_type": "EVENT", **event})
     for trade_id in snapshot.get("open_trade_ids", []):
-        open_data = suite.ledger(trade_id)
+        open_data = suite.ledger(trade_id, run_id)
         position = open_data.get("position") or {}
         for tick in open_data.get("ticks", []):
             rows.append({"record_type": "OPEN_TRADE_TICK", **position, **tick})
@@ -90,12 +111,12 @@ def _ledger_rows():
 
 
 @router.get("/ledger/export")
-async def export_ledger(output: str = "csv",
+async def export_ledger(output: str = "csv", run_id: str | None = None,
                         x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
     if output not in {"csv", "xlsx"}:
         raise HTTPException(status_code=422, detail="output must be csv or xlsx")
-    rows = _ledger_rows()
+    rows = _ledger_rows(run_id)
     columns = sorted({key for row in rows for key, value in row.items()
                       if not isinstance(value, (dict, list))})
     if not columns:
