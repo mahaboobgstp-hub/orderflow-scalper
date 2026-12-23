@@ -13,19 +13,17 @@ def test_executor_starts_disabled_and_reports_demo_scope():
     assert status["enabled"] is False
     assert status["mode"] == "BINANCE_FUTURES_DEMO_ONLY"
     assert status["independent_position_discovery"] is True
+    assert status["position_discovery_source"] == "BINANCE_USER_DATA_STREAM_WITH_STARTUP_RECONCILIATION"
 
 
 def test_market_callbacks_accept_valid_book_and_trade():
     executor = IndependentMomentumSurvivalExecutor(FakeClient())
     executor.ingest_book({
-        "symbol": "BTCUSDT",
-        "received_at_ms": 1000,
+        "symbol": "BTCUSDT", "received_at_ms": 1000,
         "bids": [["100", "2"], ["99", "3"]],
         "asks": [["101", "2"], ["102", "3"]],
     })
-    executor.ingest_trade({
-        "s": "BTCUSDT", "q": "0.5", "T": 1000, "m": False,
-    })
+    executor.ingest_trade({"s": "BTCUSDT", "q": "0.5", "T": 1000, "m": False})
     assert "BTCUSDT" in executor.books
     assert len(executor.trades["BTCUSDT"]) == 1
 
@@ -33,10 +31,8 @@ def test_market_callbacks_accept_valid_book_and_trade():
 def test_invalid_or_crossed_book_is_ignored():
     executor = IndependentMomentumSurvivalExecutor(FakeClient())
     executor.ingest_book({
-        "symbol": "BTCUSDT",
-        "received_at_ms": 1000,
-        "bids": [["101", "2"]],
-        "asks": [["100", "2"]],
+        "symbol": "BTCUSDT", "received_at_ms": 1000,
+        "bids": [["101", "2"]], "asks": [["100", "2"]],
     })
     assert "BTCUSDT" not in executor.books
 
@@ -57,12 +53,45 @@ class RecordingFeeder:
         self.symbol_sets.append(list(symbols))
 
 
-def test_market_feed_is_scoped_to_open_positions_only():
+def test_startup_reconciliation_registers_only_active_binance_positions():
     executor = IndependentMomentumSurvivalExecutor(PositionClient())
     feeder = RecordingFeeder()
     executor.feeder = feeder
 
-    asyncio.run(executor.scan_once())
+    asyncio.run(executor.reconcile_positions(reason="TEST"))
 
     assert feeder.symbol_sets == [["BTCUSDT"]]
     assert set(executor.positions) == {"BTCUSDT"}
+    assert executor.positions["BTCUSDT"]["quantity"] == 0.01
+    assert executor.positions["BTCUSDT"]["side"] == "BUY"
+    assert executor.status()["last_reconcile_ms"] > 0
+
+
+def test_account_update_registers_new_position_and_removes_flat_position():
+    executor = IndependentMomentumSurvivalExecutor(FakeClient())
+    feeder = RecordingFeeder()
+    executor.feeder = feeder
+
+    async def run():
+        await executor._handle_account_event({
+            "e": "ACCOUNT_UPDATE",
+            "a": {"P": [{"s": "ETHUSDT", "pa": "0.2", "ep": "3000", "ps": "BOTH"}]},
+        })
+        assert set(executor.positions) == {"ETHUSDT"}
+        await executor._handle_account_event({
+            "e": "ACCOUNT_UPDATE",
+            "a": {"P": [{"s": "ETHUSDT", "pa": "0", "ep": "0", "ps": "BOTH"}]},
+        })
+
+    asyncio.run(run())
+    assert executor.positions == {}
+    assert feeder.symbol_sets == [["ETHUSDT"], []]
+
+
+def test_unsupported_hedge_position_update_is_not_registered():
+    executor = IndependentMomentumSurvivalExecutor(FakeClient())
+    asyncio.run(executor._handle_account_event({
+        "e": "ACCOUNT_UPDATE",
+        "a": {"P": [{"s": "ETHUSDT", "pa": "0.2", "ep": "3000", "ps": "LONG"}]},
+    }))
+    assert executor.positions == {}
