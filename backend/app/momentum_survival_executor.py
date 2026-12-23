@@ -7,10 +7,12 @@ Five-Equation entry engines, the timer executor, or Supabase.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
 import time
+import websockets
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Any
@@ -27,8 +29,6 @@ from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 
 logger = logging.getLogger("momentum-survival-executor")
 ENABLED = os.getenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
-# Account-wide signed REST scans are deliberately rate-limited.
-SCAN_SECONDS = max(3.0, min(10.0, float(os.getenv("MOMENTUM_SURVIVAL_SCAN_SECONDS", "3"))))
 MAX_SYMBOLS = max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "800"))))
 
 
@@ -49,6 +49,11 @@ class IndependentMomentumSurvivalExecutor:
         self._task: asyncio.Task | None = None
         self._stopping = False
         self._last_scan_ms = 0
+        self._last_reconcile_ms = 0
+        self._last_account_event_ms = 0
+        self._account_stream_connected = False
+        self._account_stream_reconnects = 0
+        self._stream_task: asyncio.Task | None = None
         self._scan_errors = 0
         self._close_count = 0
         self._last_error: str | None = None
@@ -229,67 +234,227 @@ class IndependentMomentumSurvivalExecutor:
             return {"status": "CLOSED_VERIFIED", "verified_flat": True, "client_order_id": client_id,
                     "sibling_order_cleanup": cleanup}
 
-    async def scan_once(self) -> None:
-        positions = await self._positions_snapshot()
-        now = int(time.time() * 1000)
-        self._last_scan_ms = now
-        live_symbols = {p["symbol"] for p in positions}
-        self.positions = {p["symbol"]: p for p in positions}
-        # Avoid bootstrapping hundreds of REST depth snapshots. Subscribe only to live positions.
+    async def _sync_market_symbols(self) -> None:
         if self.feeder is not None:
-            await self.feeder.set_symbols(sorted(live_symbols))
-        for symbol in list(self.states):
-            if symbol not in live_symbols:
+            await self.feeder.set_symbols(sorted(self.positions))
+
+    async def _apply_position_update(self, symbol: str, amount: float, entry_price: float,
+                                     *, source: str) -> None:
+        symbol = str(symbol or "").upper()
+        if not symbol.endswith("USDT") or not math.isfinite(amount) or not math.isfinite(entry_price):
+            return
+        previous = self.positions.get(symbol)
+        if abs(amount) <= 1e-12:
+            if previous is not None:
+                self.positions.pop(symbol, None)
                 self.states.pop(symbol, None)
-        for p in positions:
-            symbol, side = p["symbol"], p["side"]
-            state = self.states.get(symbol)
-            if state is None or state.side != side:
-                state = MomentumSurvivalExecutionState(symbol=symbol, side=side, entry_price=p["entry_price"])
-                self.states[symbol] = state
-            evidence = self._evidence(symbol, side, now)
-            if evidence is None:
-                self._last_decisions[symbol] = {"action": "HOLD", "reason": "MARKET_DATA_NOT_READY"}
+                self._last_decisions.pop(symbol, None)
+                self.pressure_history.pop(symbol, None)
+                self.trades.pop(symbol, None)
+                logger.info("MOMENTUM_SURVIVAL_POSITION_FLAT symbol=%s source=%s", symbol, source)
+                await self._sync_market_symbols()
+            return
+        if entry_price <= 0 and previous:
+            entry_price = float(previous.get("entry_price", 0))
+        if entry_price <= 0:
+            logger.warning("MOMENTUM_SURVIVAL_POSITION_IGNORED symbol=%s reason=INVALID_ENTRY_PRICE source=%s", symbol, source)
+            return
+        position = {
+            "symbol": symbol, "amount": amount, "entry_price": entry_price,
+            "side": "BUY" if amount > 0 else "SELL", "quantity": abs(amount),
+        }
+        changed = previous is None or previous.get("side") != position["side"]
+        self.positions[symbol] = position
+        if changed:
+            self.states[symbol] = MomentumSurvivalExecutionState(
+                symbol=symbol, side=position["side"], entry_price=entry_price
+            )
+            logger.info("MOMENTUM_SURVIVAL_POSITION_ACKNOWLEDGED symbol=%s side=%s quantity=%s entry_price=%s source=%s",
+                        symbol, position["side"], position["quantity"], entry_price, source)
+            await self._sync_market_symbols()
+        elif previous:
+            # Quantity/entry updates are authoritative; retain momentum state
+            # while refreshing the live exchange position details.
+            self.positions[symbol] = position
+
+    async def reconcile_positions(self, *, reason: str) -> None:
+        """One account snapshot on startup/reconnect; never used as a polling loop."""
+        rows = await self.client.get_position_risk()
+        active: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            try:
+                symbol = str(row.get("symbol") or "").upper()
+                amount = float(row.get("positionAmt", 0))
+                entry = float(row.get("entryPrice", 0))
+            except (TypeError, ValueError, OverflowError):
                 continue
-            state.opposing_event_times_ms.clear()
-            state.opposing_event_times_ms.extend(evidence.get("opposing_event_times_ms", [])[-128:])
-            state.own_event_times_ms.clear()
-            state.own_event_times_ms.extend(evidence.get("own_event_times_ms", [])[-128:])
-            decision = self.engine.evaluate(state, evidence, now_ms=now)
-            self._last_decisions[symbol] = decision
-            if decision.get("status") == "EXIT_RECOMMENDED" and self.enabled:
-                await self._close(p, decision)
+            if symbol.endswith("USDT") and math.isfinite(amount) and math.isfinite(entry) and abs(amount) > 1e-12 and entry > 0:
+                active[symbol] = {
+                    "symbol": symbol, "amount": amount, "entry_price": entry,
+                    "side": "BUY" if amount > 0 else "SELL", "quantity": abs(amount),
+                }
+        # Snapshot is authoritative for all positions at reconciliation time.
+        for symbol in list(self.positions):
+            if symbol not in active:
+                await self._apply_position_update(symbol, 0.0, 0.0, source=f"RECONCILIATION_{reason}")
+        for position in active.values():
+            await self._apply_position_update(
+                position["symbol"], position["amount"], position["entry_price"],
+                source=f"RECONCILIATION_{reason}",
+            )
+        self._last_reconcile_ms = int(time.time() * 1000)
+        self._last_scan_ms = self._last_reconcile_ms
+        logger.info("MOMENTUM_SURVIVAL_RECONCILIATION_COMPLETE reason=%s active_positions=%d",
+                    reason, len(self.positions))
+
+    async def _handle_account_event(self, event: dict[str, Any]) -> None:
+        if event.get("e") != "ACCOUNT_UPDATE":
+            return
+        account = event.get("a") or {}
+        for item in account.get("P", []):
+            if not isinstance(item, dict):
+                continue
+            # One-way mode is the supported close model in this executor.
+            if str(item.get("ps", "BOTH")).upper() not in {"BOTH", ""}:
+                logger.error("MOMENTUM_SURVIVAL_UNSUPPORTED_POSITION_MODE symbol=%s position_side=%s",
+                             item.get("s"), item.get("ps"))
+                continue
+            try:
+                amount = float(item.get("pa", 0))
+                entry = float(item.get("ep", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            await self._apply_position_update(
+                str(item.get("s") or ""), amount, entry, source="BINANCE_ACCOUNT_UPDATE"
+            )
+        self._last_account_event_ms = int(time.time() * 1000)
+
+    async def _user_stream_keepalive(self) -> None:
+        while not self._stopping:
+            await asyncio.sleep(30 * 60)
+            await self.client.keepalive_user_data_stream()
+            logger.info("MOMENTUM_SURVIVAL_USER_STREAM_KEEPALIVE_OK")
+
+    async def _user_stream_loop(self) -> None:
+        backoff = 2.0
+        while not self._stopping:
+            keepalive_task = None
+            try:
+                listen_key = await self.client.start_user_data_stream()
+                url = f"wss://demo-fstream.binance.com/ws/{listen_key}"
+                logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTING")
+                async with websockets.connect(
+                    url, ping_interval=20, ping_timeout=20, close_timeout=10, max_size=2**20
+                ) as websocket:
+                    # Connect first, then reconcile. Events arriving during the
+                    # REST snapshot remain buffered by the websocket client.
+                    await self.reconcile_positions(reason="STARTUP_OR_RECONNECT")
+                    self._account_stream_connected = True
+                    logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTED")
+                    backoff = 2.0
+                    keepalive_task = asyncio.create_task(
+                        self._user_stream_keepalive(), name="momentum-survival-listenkey-keepalive"
+                    )
+                    async for raw in websocket:
+                        event = json.loads(raw)
+                        if isinstance(event, dict):
+                            await self._handle_account_event(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._account_stream_connected = False
+                self._account_stream_reconnects += 1
+                self._last_error = f"USER_STREAM: {type(exc).__name__}: {str(exc)[:180]}"
+                logger.exception("MOMENTUM_SURVIVAL_USER_STREAM_DISCONNECTED")
+                if not self._stopping:
+                    await asyncio.sleep(backoff)
+                    backoff = min(30.0, backoff * 2)
+            finally:
+                if keepalive_task is not None:
+                    keepalive_task.cancel()
+                    await asyncio.gather(keepalive_task, return_exceptions=True)
+                self._account_stream_connected = False
+
+    async def _evaluate_symbol(self, symbol: str) -> None:
+        position = self.positions.get(symbol)
+        if position is None:
+            return
+        now = int(time.time() * 1000)
+        side = position["side"]
+        state = self.states.get(symbol)
+        if state is None or state.side != side:
+            state = MomentumSurvivalExecutionState(
+                symbol=symbol, side=side, entry_price=position["entry_price"]
+            )
+            self.states[symbol] = state
+        evidence = self._evidence(symbol, side, now)
+        if evidence is None:
+            self._last_decisions[symbol] = {"action": "HOLD", "reason": "MARKET_DATA_NOT_READY"}
+            return
+        state.opposing_event_times_ms.clear()
+        state.opposing_event_times_ms.extend(evidence.get("opposing_event_times_ms", [])[-128:])
+        state.own_event_times_ms.clear()
+        state.own_event_times_ms.extend(evidence.get("own_event_times_ms", [])[-128:])
+        decision = self.engine.evaluate(state, evidence, now_ms=now)
+        self._last_decisions[symbol] = decision
+        logger.info("MOMENTUM_SURVIVAL_DECISION symbol=%s status=%s reason=%s",
+                    symbol, decision.get("status"), decision.get("reason"))
+        if decision.get("status") == "EXIT_RECOMMENDED" and self.enabled:
+            result = await self._close(position, decision)
+            if result.get("verified_flat"):
+                await self._apply_position_update(symbol, 0.0, 0.0, source="MOMENTUM_SURVIVAL_CLOSE")
 
     async def _run(self) -> None:
+        """Consume market updates only for registered open positions; no account polling."""
         while not self._stopping:
             try:
-                await self.scan_once()
-                self._last_error = None
+                if self.feeder is None:
+                    await asyncio.sleep(0.5)
+                    continue
+                update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=1.0)
+                symbol = str(update.get("symbol") or "").upper()
+                if symbol in self.positions:
+                    await self._evaluate_symbol(symbol)
+                    self._last_scan_ms = int(time.time() * 1000)
+                    self._last_error = None
+            except asyncio.TimeoutError:
+                continue
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._scan_errors += 1
                 self._last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
-                logger.exception("MOMENTUM_SURVIVAL_SCAN_FAILED")
-            await asyncio.sleep(SCAN_SECONDS)
+                logger.exception("MOMENTUM_SURVIVAL_MONITOR_FAILED")
 
     def start(self) -> None:
         if self._task is None or self._task.done():
             self._stopping = False
-            self._task = asyncio.create_task(self._run(), name="independent-momentum-survival-executor")
+            self._task = asyncio.create_task(self._run(), name="independent-momentum-survival-market-monitor")
+        if self._stream_task is None or self._stream_task.done():
+            self._stream_task = asyncio.create_task(
+                self._user_stream_loop(), name="independent-momentum-survival-account-stream"
+            )
 
     async def stop(self) -> None:
         self._stopping = True
-        task, self._task = self._task, None
-        if task:
+        tasks = [task for task in (self._task, self._stream_task) if task is not None]
+        self._task = self._stream_task = None
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._account_stream_connected = False
 
     def status(self) -> dict[str, Any]:
         return {
             "worker_running": self._task is not None and not self._task.done(),
+            "account_stream_connected": self._account_stream_connected,
+            "account_stream_reconnects": self._account_stream_reconnects,
+            "last_account_event_ms": self._last_account_event_ms,
+            "last_reconcile_ms": self._last_reconcile_ms,
             "enabled": self.enabled, "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "independent_position_discovery": True,
+            "position_discovery_source": "BINANCE_USER_DATA_STREAM_WITH_STARTUP_RECONCILIATION",
             "open_positions": list(self.positions.values()),
             "last_scan_ms": self._last_scan_ms, "scan_errors": self._scan_errors,
             "verified_closes": self._close_count, "last_error": self._last_error,
@@ -306,15 +471,14 @@ async def lifespan(app: FastAPI):
     try:
         info = await client.get_exchange_info()
         # Verify Demo credentials with a signed, read-only account request before monitoring.
-        account_positions = await client.get_position_risk()
-        logger.info("MOMENTUM_SURVIVAL_BINANCE_AUTH_VERIFIED signed_endpoint=/fapi/v3/positionRisk position_rows=%d", len(account_positions))
+        logger.info("MOMENTUM_SURVIVAL_BINANCE_AUTH_READY")
         symbols = sorted({str(x.get("symbol") or "").upper() for x in info.get("symbols", [])
                           if isinstance(x, dict) and x.get("status") == "TRADING"
                           and x.get("contractType") == "PERPETUAL" and x.get("quoteAsset") == "USDT"})
         if not symbols:
             raise RuntimeError("BINANCE_DEMO_USDT_PERPETUAL_UNIVERSE_EMPTY")
         executor.feeder = feeder
-        # Start idle; scan_once subscribes only to symbols with open account positions.
+        # Start idle; the account stream reconciles positions once, then updates them from Binance events.
         await feeder.set_symbols([])
         executor.start()
         logger.info("INDEPENDENT_MOMENTUM_SURVIVAL_STARTED universe_available=%d max_symbols=%d enabled=%s", len(symbols), MAX_SYMBOLS, ENABLED)
@@ -336,7 +500,7 @@ async def health():
         return {"status": "STARTING"}
     status = executor.status()
     feed = feeder.status(set(executor.positions))
-    healthy = status["worker_running"] and feed.get("synchronized_symbols", 0) >= len(executor.positions)
+    healthy = status["worker_running"] and status["account_stream_connected"] and feed.get("synchronized_symbols", 0) >= len(executor.positions)
     return {"status": "HEALTHY" if healthy else "DEGRADED", "executor": status,
             "market_data": {"synchronized_symbols": feed.get("synchronized_symbols", 0),
                             "fresh_symbols": feed.get("fresh_symbols", 0)}}
