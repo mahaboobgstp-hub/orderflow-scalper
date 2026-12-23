@@ -1309,7 +1309,12 @@ async def independent_flow_start(request: IndependentFlowStartRequest, x_control
 @app.post("/api/independent-flow/stop")
 async def independent_flow_stop(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
-    return await app.state.independent_flow_engine.stop()
+    result = await app.state.independent_flow_engine.stop()
+    # Finalize an explicitly opted-in research run on every API-driven engine stop,
+    # including stops initiated outside the Flow workspace UI.
+    from app.services.independent_exit_suite import suite as independent_exit_suite
+    ledger_result = independent_exit_suite.stop_ledger_run()
+    return {**result, "research_ledger": ledger_result}
 
 @app.get("/api/market-data/unified/status")
 async def unified_status(): return app.state.unified_market_data.get_status()
