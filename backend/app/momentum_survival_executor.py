@@ -140,7 +140,7 @@ class IndependentMomentumSurvivalExecutor:
         raw_pressure = aggressive_buy - aggressive_sell + imbalance * max(total_depth, 1e-9)
         history = self.pressure_history[symbol]
         history.append((now, raw_pressure, book["mid"]))
-        if len(history) < 8:
+        if len(history) < self.engine.config.min_samples_for_exit:
             return None
         aligned = [p if long_position else -p for _, p, _ in history]
         signs = [1 if x > 0 else -1 if x < 0 else 0 for x in aligned]
@@ -556,6 +556,11 @@ class IndependentMomentumSurvivalExecutor:
             "open_positions": list(self.positions.values()),
             "last_scan_ms": self._last_scan_ms, "scan_errors": self._scan_errors,
             "verified_closes": self._close_count,
+            "prediction_horizon_seconds": self.engine.config.horizon_seconds,
+            "markov_exit_threshold_pct": self.engine.config.markov_exit_probability * 100.0,
+            "min_observations": self.engine.config.min_samples_for_exit,
+            "consecutive_threshold_hits": self.engine.config.persistence_observations,
+            "markov_critical_threshold_pct": self.engine.config.markov_critical_exit_probability * 100.0,
             "hazardous_entry_confirmed_events": self._hazard_confirmed_count,
             "hazardous_entry_independent": True,
             "hazardous_entry_priority": "EMERGENCY_OVERRIDE_MARKOV",

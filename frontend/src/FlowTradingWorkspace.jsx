@@ -25,6 +25,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     ledger:{enabled:false}
   });
   const [pluginMessage,setPluginMessage] = useState("");
+  const [momentumSurvivalConfig,setMomentumSurvivalConfig] = useState({horizon_seconds:5,exit_threshold_pct:80,min_observations:8,consecutive_threshold_hits:2});
   const [ledgerDownloadMessage,setLedgerDownloadMessage] = useState("");
   const [recordLedgerThisRun,setRecordLedgerThisRun] = useState(false);
   const [ledgerRuns,setLedgerRuns] = useState([]);
@@ -200,12 +201,38 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       setPluginMessage(name+" configuration saved · independent module");
     }catch(e){setPluginMessage(e.message||"Could not configure independent module.");}
   },[request]);
+  const configureMomentumSurvival=useCallback(async(values)=>{
+    try{
+      const result=await request("/api/momentum-survival-executor/configure",{method:"POST",body:JSON.stringify(values)});
+      setMomentumSurvivalConfig({
+        horizon_seconds:Number(result.prediction_horizon_seconds??momentumSurvivalConfig.horizon_seconds),
+        exit_threshold_pct:Number(result.markov_exit_threshold_pct??momentumSurvivalConfig.exit_threshold_pct),
+        min_observations:Number(result.min_observations??momentumSurvivalConfig.min_observations),
+        consecutive_threshold_hits:Number(result.consecutive_threshold_hits??momentumSurvivalConfig.consecutive_threshold_hits)
+      });
+      setPluginMessage("Momentum Survival Markov settings saved.");
+    }catch(e){setPluginMessage(e.message||"Could not save Momentum Survival settings.");}
+  },[request,momentumSurvivalConfig.horizon_seconds,momentumSurvivalConfig.exit_threshold_pct]);
   useEffect(()=>{
     if(!base||!controlToken)return;
     let cancelled=false;
     request("/api/independent-exits/status").then(data=>{
       if(cancelled||!data.mechanisms)return;
       setIndependentPlugins(data.mechanisms);
+    }).catch(()=>{});
+    return()=>{cancelled=true;};
+  },[base,controlToken,request]);
+  useEffect(()=>{
+    if(!base||!controlToken)return;
+    let cancelled=false;
+    request("/api/momentum-survival-executor/status").then(data=>{
+      if(cancelled)return;
+      setMomentumSurvivalConfig({
+        horizon_seconds:Number(data.prediction_horizon_seconds??5),
+        exit_threshold_pct:Number(data.markov_exit_threshold_pct??80),
+        min_observations:Number(data.min_observations??8),
+        consecutive_threshold_hits:Number(data.consecutive_threshold_hits??2)
+      });
     }).catch(()=>{});
     return()=>{cancelled=true;};
   },[base,controlToken,request]);
@@ -268,6 +295,23 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           <input type="checkbox" checked={!!independentPlugins.momentum?.enabled} onChange={e=>void configureIndependentPlugin("momentum",{enabled:e.target.checked})}/>
           <b>Mathematical momentum survival / invalidation</b>
         </label>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,paddingLeft:26}}>
+          <label style={{...muted,display:"grid",gap:5}}>Prediction horizon (seconds)
+            <input type="number" min="1" max="60" step="1" value={momentumSurvivalConfig.horizon_seconds} onChange={e=>setMomentumSurvivalConfig(v=>({...v,horizon_seconds:e.target.value}))} onBlur={()=>void configureMomentumSurvival({prediction_horizon_seconds:Number(momentumSurvivalConfig.horizon_seconds)})} style={field}/>
+          </label>
+          <label style={{...muted,display:"grid",gap:5}}>Markov exit threshold (%)
+            <input type="number" min="1" max="90" step="1" value={momentumSurvivalConfig.exit_threshold_pct} onChange={e=>setMomentumSurvivalConfig(v=>({...v,exit_threshold_pct:e.target.value}))} onBlur={()=>void configureMomentumSurvival({markov_exit_threshold_pct:Number(momentumSurvivalConfig.exit_threshold_pct)})} style={field}/>
+          </label>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8,paddingLeft:26}}>
+          <label style={{...muted,display:"grid",gap:5}}>Number of observations
+            <input type="number" min="1" max="80" step="1" value={momentumSurvivalConfig.min_observations} onChange={e=>setMomentumSurvivalConfig(v=>({...v,min_observations:e.target.value}))} onBlur={()=>void configureMomentumSurvival({min_observations:Number(momentumSurvivalConfig.min_observations)})} style={field}/>
+          </label>
+          <label style={{...muted,display:"grid",gap:5}}>Consecutive threshold hits
+            <input type="number" min="1" max="80" step="1" value={momentumSurvivalConfig.consecutive_threshold_hits} onChange={e=>setMomentumSurvivalConfig(v=>({...v,consecutive_threshold_hits:e.target.value}))} onBlur={()=>void configureMomentumSurvival({consecutive_threshold_hits:Number(momentumSurvivalConfig.consecutive_threshold_hits)})} style={field}/>
+          </label>
+        </div>
+        <span style={{...muted,paddingLeft:26}}>Markov evaluation starts after the selected minimum observations are collected. Normal exit requires the selected number of consecutive fresh observations at or above the threshold. Hazardous Entry remains immediate and unchanged; critical Markov exit remains at 90%.</span>
         {pluginMessage&&<span style={{fontSize:12,color:"#93c5fd"}}>{pluginMessage}</span>}
         <span style={{fontSize:11,color:"#fbbf24"}}>The three exit modules are independently configurable. Live exchange execution and market-data integration must pass separate validation before enabling them.</span>
         <div style={{display:"grid",gap:7,borderTop:"1px solid #374151",paddingTop:10}}>

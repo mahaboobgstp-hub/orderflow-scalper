@@ -106,3 +106,32 @@ def test_insufficient_samples_and_stale_data_do_not_exit():
     stale = engine.evaluate(position, evidence(1_000), now_ms=10_000)
     assert stale["status"] == "HOLD"
     assert stale["reason"] == "STALE_OR_INVALID_EVIDENCE"
+
+
+
+def test_configurable_minimum_observations_gates_markov_evaluation():
+    engine = MomentumSurvivalExecutionEngine(
+        MomentumSurvivalConfig(min_samples_for_exit=30, persistence_observations=2)
+    )
+    position = state()
+    below_minimum = engine.evaluate(position, evidence(samples=29), now_ms=10_000)
+    at_minimum = engine.evaluate(position, evidence(10_250, samples=30), now_ms=10_250)
+
+    assert below_minimum["reason"] == "MARKOV_EVIDENCE_INSUFFICIENT"
+    assert at_minimum["reason"] == "MARKOV_ADVERSE_CONFIRMATION_PENDING"
+    assert at_minimum["markov_sample_count"] == 30
+
+
+def test_configurable_consecutive_threshold_hits_are_enforced():
+    engine = MomentumSurvivalExecutionEngine(
+        MomentumSurvivalConfig(min_samples_for_exit=1, persistence_observations=5)
+    )
+    position = state()
+    results = [
+        engine.evaluate(position, evidence(10_000 + i * 250, samples=10), now_ms=10_000 + i * 250)
+        for i in range(5)
+    ]
+
+    assert [x["status"] for x in results[:4]] == ["HOLD"] * 4
+    assert results[4]["status"] == "EXIT_RECOMMENDED"
+    assert results[4]["deteriorating_observations"] == 5
