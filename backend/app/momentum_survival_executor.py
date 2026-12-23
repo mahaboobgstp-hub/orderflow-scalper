@@ -161,7 +161,7 @@ class IndependentMomentumSurvivalExecutor:
             "current_pressure_favourable": bool(signs[-1] >= 0),
             "favourable_to_adverse_transitions": favourable_to_adverse,
             "adverse_to_favourable_transitions": adverse_to_favourable,
-            "hazard_base_rate": max(0.001, flip_rate),
+            "hazard_base_rate": max(0.001, favourable_to_adverse_rate),
             "hazard_pressure": hazard_pressure,
             "opposing_event_alpha": 0.25,
             "own_event_alpha": 0.25,
