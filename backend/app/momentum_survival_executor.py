@@ -7,6 +7,7 @@ Five-Equation entry engines, the timer executor, or Supabase.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
