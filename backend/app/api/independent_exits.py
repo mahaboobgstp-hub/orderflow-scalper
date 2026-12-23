@@ -1,5 +1,5 @@
 """Authenticated API surface for independent exit plugins; no engine coupling."""
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from typing import Any
 from io import BytesIO, StringIO
@@ -22,11 +22,20 @@ async def status(x_control_token: str | None = Header(default=None)):
 
 
 @router.post("/config/{mechanism}")
-async def configure(mechanism: str, payload: dict[str, Any],
+async def configure(mechanism: str, payload: dict[str, Any], request: Request,
                     x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
     try:
-        return suite.configure(mechanism, payload)
+        result = suite.configure(mechanism, payload)
+        if mechanism == "time":
+            executor = getattr(request.app.state.independent_flow_engine, "exchange_timer_executor", None)
+            if executor is not None:
+                executor.configure(
+                    enabled=payload.get("enabled"),
+                    duration_seconds=payload.get("duration_seconds"),
+                )
+                result["exchange_timer_executor"] = executor.status()
+        return result
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
