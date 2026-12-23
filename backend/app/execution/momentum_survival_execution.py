@@ -62,15 +62,27 @@ class MomentumSurvivalExecutionEngine:
     @staticmethod
     def _markov_survival(current_to_opposite_rate: float,
                          opposite_to_current_rate: float,
-                         horizon_seconds: float) -> float:
+                         horizon_seconds: float,
+                         currently_favourable: bool = True) -> float:
+        """Probability of being in the favourable state at the horizon.
+
+        Rates are directional transitions: favourable -> adverse (a), and
+        adverse -> favourable (b). Respect the observed initial state so an
+        already-adverse position cannot be reported as strongly favourable.
+        """
         a = max(0.0, current_to_opposite_rate)
         b = max(0.0, opposite_to_current_rate)
         total = a + b
         if total <= _EPS:
-            return 1.0
-        stationary_current = b / total
-        return _clamp(stationary_current + (1.0 - stationary_current)
-                      * math.exp(-total * max(0.0, horizon_seconds)))
+            return 1.0 if currently_favourable else 0.0
+        stationary_favourable = b / total
+        decay = math.exp(-total * max(0.0, horizon_seconds))
+        probability = (
+            stationary_favourable + (1.0 - stationary_favourable) * decay
+            if currently_favourable
+            else stationary_favourable * (1.0 - decay)
+        )
+        return _clamp(probability)
 
     @staticmethod
     def _hawkes_intensity(event_times_ms: list[int], now_ms: int,
@@ -130,10 +142,12 @@ class MomentumSurvivalExecutionEngine:
             queue_score = 0.0
 
         # (3) Two-state continuous-time Markov direction-survival probability.
+        currently_favourable = bool(evidence.get("current_pressure_favourable", True))
         survival = self._markov_survival(
             values["current_to_opposite_rate"],
             values["opposite_to_current_rate"],
             self.config.horizon_seconds,
+            currently_favourable=currently_favourable,
         )
         markov_score = _clamp(1.0 - survival)
 
@@ -188,6 +202,9 @@ class MomentumSurvivalExecutionEngine:
             "horizon_seconds": self.config.horizon_seconds,
             "components": components, "composite_deterioration_score": composite,
             "markov_direction_survival_probability": survival,
+            "markov_current_pressure_favourable": currently_favourable,
+            "markov_favourable_to_adverse_rate": values["current_to_opposite_rate"],
+            "markov_adverse_to_favourable_rate": values["opposite_to_current_rate"],
             "reversal_hazard_probability": reversal_probability,
             "opposing_queue_depletion_seconds": depletion_seconds,
             "hawkes_opposing_intensity": opposing_intensity,
