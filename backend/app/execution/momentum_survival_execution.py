@@ -90,6 +90,9 @@ class MomentumSurvivalExecutionState:
 class MomentumSurvivalExecutionEngine:
     """Evaluate adverse-state occupancy from a three-state CTMC."""
 
+    def __init__(self, config: MomentumSurvivalConfig | None = None):
+        self.config = config or MomentumSurvivalConfig()
+
     @staticmethod
     def _three_state_probability(rates: dict[str, dict[str, float]],
                                  current_state: str, horizon_seconds: float) -> dict[str, float]:
