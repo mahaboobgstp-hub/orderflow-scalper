@@ -163,3 +163,83 @@ def test_recovery_resolves_uncertain_algo_submission_by_stable_client_id_before_
     assert "Stable ID retained; no replacement ID was generated." in recovery
     assert "await self.client.place_stop_loss(" in recovery
     assert "await self.client.place_take_profit(" in recovery
+
+
+
+@pytest.mark.asyncio
+async def test_recovery_skips_all_protection_work_when_binance_position_is_flat():
+    from types import SimpleNamespace
+
+    calls = []
+
+    class Client:
+        async def get_position_risk(self, *, symbol):
+            calls.append(("position", symbol))
+            return [{"symbol": symbol, "positionAmt": "0"}]
+
+    class OrderService:
+        async def get_symbol_filters(self, symbol):
+            calls.append(("filters", symbol))
+            raise AssertionError("flat position must short-circuit before filter lookup")
+
+    engine = IndependentFlowExecutionEngine(Client(), OrderService())
+    state = SimpleNamespace(
+        symbol="HOMEUSDT", side="SELL", entry_price=0.007196,
+        samples=[], protective_trigger=0.007209, take_profit_trigger=0.007187,
+        protective_order_id=None, pending_client_algo_id="flowxslHOMEUSDT123",
+        take_profit_order_id=None, pending_take_profit_client_algo_id="flowxtpHOMEUSDT123",
+        protection_status="PAIR_RECONCILIATION_REQUIRED", protection_error="stale",
+    )
+
+    await engine._ensure_exchange_paired_protection(state)
+
+    assert calls == [("position", "HOMEUSDT")]
+    assert state.protection_status == "POSITION_FLAT_NO_PROTECTION_REPAIR"
+    assert state.protection_error is None
+
+
+@pytest.mark.asyncio
+async def test_recovery_fails_closed_when_binance_position_state_is_unavailable():
+    from types import SimpleNamespace
+
+    calls = []
+
+    class Client:
+        async def get_position_risk(self, *, symbol):
+            calls.append(("position", symbol))
+            raise RuntimeError("Binance position endpoint unavailable")
+
+    class OrderService:
+        async def get_symbol_filters(self, symbol):
+            calls.append(("filters", symbol))
+            raise AssertionError("must not continue after uncertain position state")
+
+    engine = IndependentFlowExecutionEngine(Client(), OrderService())
+    state = SimpleNamespace(
+        symbol="HOMEUSDT", side="SELL", entry_price=0.007196,
+        samples=[], protective_trigger=0.007209, take_profit_trigger=0.007187,
+        protective_order_id=None, pending_client_algo_id="flowxslHOMEUSDT123",
+        take_profit_order_id=None, pending_take_profit_client_algo_id="flowxtpHOMEUSDT123",
+        protection_status="PAIR_RECONCILIATION_REQUIRED", protection_error="stale",
+    )
+
+    with pytest.raises(RuntimeError, match="position endpoint unavailable"):
+        await engine._ensure_exchange_paired_protection(state)
+
+    assert calls == [("position", "HOMEUSDT")]
+
+
+def test_recovery_rechecks_position_immediately_before_replacement_submission():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index("async def _ensure_exchange_paired_protection")
+    end = source.index("async def _manage_open_position", start)
+    recovery = source[start:end]
+
+    preflight = recovery.index("# Recheck immediately before the exchange POST.")
+    validation = recovery.index("self.client.validate_protective_order_params(", preflight)
+    submit = recovery.index("await self.client.place_stop_loss(", validation)
+    assert preflight < validation < submit
+    assert "POSITION_FLAT_NO_PROTECTION_REPAIR" in recovery
+    assert "_FlowPositionFlatDuringProtectionRecovery" in recovery

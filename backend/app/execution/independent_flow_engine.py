@@ -28,6 +28,10 @@ from app.execution.five_equation_execution_ledger import FiveEquationExecutionLe
 logger = logging.getLogger(__name__)
 
 
+class _FlowPositionFlatDuringProtectionRecovery(Exception):
+    """Binance reports the managed position is flat; do not retry protection repair."""
+
+
 class IndependentFlowExecutionEngine:
     def __init__(self, client: BinanceDemoClient, order_service: Any, persistence: Any = repository):
         self.client = client
@@ -1706,6 +1710,47 @@ class IndependentFlowExecutionEngine:
         symbol, side, entry = state.symbol, state.side, state.entry_price
         close_side = "SELL" if side == "BUY" else "BUY"
         position_side = "LONG" if side == "BUY" else "SHORT"
+
+        async def position_is_open() -> bool:
+            # Binance positionRisk is authoritative for whether closePosition
+            # protection still has a live position to protect. API uncertainty
+            # must fail closed: never submit a replacement based on stale memory.
+            rows = await self.client.get_position_risk(symbol=symbol)
+            row = next((item for item in rows
+                        if str(item.get("symbol", "")).upper() == symbol.upper()), None)
+            try:
+                amount = float((row or {}).get("positionAmt", 0) or 0)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise BinanceDemoError(
+                    f"Cannot determine Binance position quantity for {symbol}; protection repair withheld."
+                ) from exc
+            if not math.isfinite(amount):
+                raise BinanceDemoError(
+                    f"Binance returned an invalid position quantity for {symbol}; protection repair withheld."
+                )
+            if amount == 0:
+                return False
+            if (amount > 0) != (side == "BUY"):
+                raise BinanceDemoError(
+                    f"Binance position direction changed for {symbol}; refusing stale protection repair."
+                )
+            return True
+
+        # This also covers ALGO_UPDATE arriving after the sibling order has
+        # already closed the position. In that case no replacement leg is valid.
+        if not await position_is_open():
+            state.protection_status = "POSITION_FLAT_NO_PROTECTION_REPAIR"
+            state.protection_error = None
+            self.symbol_state.setdefault(symbol, {}).update({
+                "protection_status": state.protection_status,
+                "protective_stop_verified": False,
+                "take_profit_verified": False,
+                "reason": "Binance position is flat; skipped protection recreation and awaiting exit reconciliation.",
+            })
+            logger.info("FLOW_PROTECTION_REPAIR_SKIPPED_POSITION_FLAT symbol=%s", symbol)
+            await self._persist_exit_state_best_effort(symbol, state)
+            return
+
         filters = await self.order_service.get_symbol_filters(symbol)
         tick = float(filters.get("price_tick", 0) or 0)
         if tick <= 0:
@@ -1818,6 +1863,12 @@ class IndependentFlowExecutionEngine:
                         "Saved TP trigger is unavailable and no existing TP was found; "
                         "refusing to invent a potentially fee-negative recovery target."
                     )
+                # Recheck immediately before the exchange POST. Binance may
+                # have filled the sibling conditional since the initial check.
+                if not await position_is_open():
+                    raise _FlowPositionFlatDuringProtectionRecovery(
+                        f"{symbol} became flat before {kind} recovery submission."
+                    )
                 self.client.validate_protective_order_params(
                     symbol=symbol, side=close_side, position_side=position_side,
                     order_type=kind, entry_price=entry, stop_price=trigger,
@@ -1884,6 +1935,23 @@ class IndependentFlowExecutionEngine:
                 state.take_profit_order_id, state.pending_take_profit_client_algo_id),
             return_exceptions=True,
         )
+        # A flat-position result is not a protection failure and must not
+        # enter the bounded retry loop. Binance position reconciliation owns
+        # exit attribution and sibling-order cleanup from this point.
+        flat_result = next((result for result in (sl_result, tp_result)
+                            if isinstance(result, _FlowPositionFlatDuringProtectionRecovery)), None)
+        if flat_result is not None:
+            state.protection_status = "POSITION_FLAT_NO_PROTECTION_REPAIR"
+            state.protection_error = None
+            self.symbol_state.setdefault(symbol, {}).update({
+                "protection_status": state.protection_status,
+                "reason": "Position became flat during recovery; no further protection legs will be submitted.",
+            })
+            logger.info("FLOW_PROTECTION_REPAIR_ABORTED_POSITION_FLAT symbol=%s detail=%s",
+                        symbol, str(flat_result)[:160])
+            await self._persist_exit_state_best_effort(symbol, state)
+            return
+
         errors = []
         if isinstance(sl_result, Exception):
             errors.append(f"SL: {type(sl_result).__name__}: {str(sl_result)[:160]}")

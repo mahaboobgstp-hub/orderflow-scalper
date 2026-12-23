@@ -10,6 +10,12 @@ class DummyClient:
         return {"taker_fee_rate": 0.0005, "funding_rate": 0.0,
                 "next_funding_time_ms": 4102444800000, "mark_price": 100.0}
 
+    async def get_position_risk(self, *, symbol):
+        # Existing protection-recovery unit tests model an open BUY position.
+        # Flat-position behavior is covered by dedicated tests with explicit
+        # zero-quantity Binance responses.
+        return [{"symbol": symbol, "positionAmt": "1"}]
+
 
 class DummyOrderService:
     pass
