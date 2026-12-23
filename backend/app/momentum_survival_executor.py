@@ -27,7 +27,8 @@ from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 
 logger = logging.getLogger("momentum-survival-executor")
 ENABLED = os.getenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
-SCAN_SECONDS = max(0.5, min(5.0, float(os.getenv("MOMENTUM_SURVIVAL_SCAN_SECONDS", "1"))))
+# Account-wide signed REST scans are deliberately rate-limited.
+SCAN_SECONDS = max(3.0, min(10.0, float(os.getenv("MOMENTUM_SURVIVAL_SCAN_SECONDS", "3"))))
 MAX_SYMBOLS = max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "800"))))
 
 
@@ -36,6 +37,7 @@ class IndependentMomentumSurvivalExecutor:
 
     def __init__(self, client: BinanceDemoClient):
         self.client = client
+        self.feeder: MultiSymbolOrderBookFeeder | None = None
         self.engine = MomentumSurvivalExecutionEngine(MomentumSurvivalConfig())
         self.enabled = ENABLED
         self.positions: dict[str, dict[str, Any]] = {}
@@ -233,6 +235,9 @@ class IndependentMomentumSurvivalExecutor:
         self._last_scan_ms = now
         live_symbols = {p["symbol"] for p in positions}
         self.positions = {p["symbol"]: p for p in positions}
+        # Avoid bootstrapping hundreds of REST depth snapshots. Subscribe only to live positions.
+        if self.feeder is not None:
+            await self.feeder.set_symbols(sorted(live_symbols))
         for symbol in list(self.states):
             if symbol not in live_symbols:
                 self.states.pop(symbol, None)
@@ -308,9 +313,11 @@ async def lifespan(app: FastAPI):
                           and x.get("contractType") == "PERPETUAL" and x.get("quoteAsset") == "USDT"})
         if not symbols:
             raise RuntimeError("BINANCE_DEMO_USDT_PERPETUAL_UNIVERSE_EMPTY")
-        await feeder.start(symbols[:MAX_SYMBOLS])
+        executor.feeder = feeder
+        # Start idle; scan_once subscribes only to symbols with open account positions.
+        await feeder.start([])
         executor.start()
-        logger.info("INDEPENDENT_MOMENTUM_SURVIVAL_STARTED symbols=%d enabled=%s", min(len(symbols), MAX_SYMBOLS), ENABLED)
+        logger.info("INDEPENDENT_MOMENTUM_SURVIVAL_STARTED universe_available=%d max_symbols=%d enabled=%s", len(symbols), MAX_SYMBOLS, ENABLED)
         yield
     finally:
         await executor.stop()
