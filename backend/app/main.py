@@ -2639,23 +2639,36 @@ async def configure_momentum_survival_executor(
 
     horizon = payload.get("prediction_horizon_seconds")
     threshold = payload.get("markov_exit_threshold_pct")
-    if horizon is None and threshold is None:
-        raise HTTPException(status_code=422, detail="Provide prediction_horizon_seconds or markov_exit_threshold_pct.")
+    observations = payload.get("min_observations")
+    consecutive_hits = payload.get("consecutive_threshold_hits")
+    if all(value is None for value in (horizon, threshold, observations, consecutive_hits)):
+        raise HTTPException(status_code=422, detail="Provide at least one Momentum Survival Markov setting.")
+
+    # Validate every supplied value before mutating runtime configuration.
+    if horizon is not None and (isinstance(horizon, bool) or not isinstance(horizon, (int, float)) or not math.isfinite(float(horizon)) or not 1 <= float(horizon) <= 60):
+        raise HTTPException(status_code=422, detail="Prediction horizon must be between 1 and 60 seconds.")
+    if threshold is not None and (isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(float(threshold)) or not 1 <= float(threshold) <= 90):
+        raise HTTPException(status_code=422, detail="Markov threshold must be between 1 and 90 percent.")
+    if observations is not None and (isinstance(observations, bool) or not isinstance(observations, int) or not 1 <= observations <= 80):
+        raise HTTPException(status_code=422, detail="Number of observations must be an integer between 1 and 80.")
+    if consecutive_hits is not None and (isinstance(consecutive_hits, bool) or not isinstance(consecutive_hits, int) or not 1 <= consecutive_hits <= 80):
+        raise HTTPException(status_code=422, detail="Consecutive threshold hits must be an integer between 1 and 80.")
 
     if horizon is not None:
-        if isinstance(horizon, bool) or not isinstance(horizon, (int, float)) or not math.isfinite(float(horizon)) or not 1 <= float(horizon) <= 60:
-            raise HTTPException(status_code=422, detail="Prediction horizon must be between 1 and 60 seconds.")
         executor.engine.config.horizon_seconds = float(horizon)
-
     if threshold is not None:
-        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(float(threshold)) or not 1 <= float(threshold) <= 90:
-            raise HTTPException(status_code=422, detail="Markov threshold must be between 1 and 90 percent.")
         executor.engine.config.markov_exit_probability = float(threshold) / 100.0
+    if observations is not None:
+        executor.engine.config.min_samples_for_exit = observations
+    if consecutive_hits is not None:
+        executor.engine.config.persistence_observations = consecutive_hits
 
     logger.info(
-        "MOMENTUM_SURVIVAL_MARKOV_CONFIG_UPDATED horizon_seconds=%.2f exit_threshold_pct=%.2f critical_threshold_pct=%.2f",
+        "MOMENTUM_SURVIVAL_MARKOV_CONFIG_UPDATED horizon_seconds=%.2f exit_threshold_pct=%.2f min_observations=%d consecutive_threshold_hits=%d critical_threshold_pct=%.2f",
         executor.engine.config.horizon_seconds,
         executor.engine.config.markov_exit_probability * 100.0,
+        executor.engine.config.min_samples_for_exit,
+        executor.engine.config.persistence_observations,
         executor.engine.config.markov_critical_exit_probability * 100.0,
     )
     return executor.status()
