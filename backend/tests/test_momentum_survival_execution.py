@@ -48,14 +48,18 @@ def test_markov_85_percent_adverse_requires_two_fresh_observations():
     assert second["mode"] == "INDEPENDENT_MARKOV_BINANCE_EXIT"
 
 
-def test_90_percent_critical_markov_signal_exits_immediately():
+def test_90_percent_critical_markov_signal_cannot_bypass_two_hits():
     engine = MomentumSurvivalExecutionEngine()
-    result = engine.evaluate(
-        state(), evidence(alpha=1.0), now_ms=10_000
-    )
-    assert result["markov_adverse_strength"] >= 90.0
-    assert result["status"] == "EXIT_RECOMMENDED"
-    assert result["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
+    position = state()
+    first = engine.evaluate(position, evidence(10_000, alpha=1.0), now_ms=10_000)
+    second = engine.evaluate(position, evidence(10_250, alpha=1.0), now_ms=10_250)
+
+    assert first["markov_adverse_strength"] >= 90.0
+    assert first["status"] == "HOLD"
+    assert first["deteriorating_observations"] == 1
+    assert second["status"] == "EXIT_RECOMMENDED"
+    assert second["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
+    assert second["deteriorating_observations"] == 2
 
 
 def test_markov_adverse_state_alone_can_trigger_exit():
@@ -65,7 +69,8 @@ def test_markov_adverse_state_alone_can_trigger_exit():
     )
     assert result["markov_adverse_state_probability"] == 1.0
     assert result["markov_adverse_strength"] == 100.0
-    assert result["status"] == "EXIT_RECOMMENDED"
+    assert result["status"] == "HOLD"
+    assert result["deteriorating_observations"] == 1
 
 
 def test_duplicate_timestamp_does_not_reset_confirmation():
@@ -118,8 +123,17 @@ def test_configurable_minimum_observations_gates_markov_evaluation():
     at_minimum = engine.evaluate(position, evidence(10_250, samples=30), now_ms=10_250)
 
     assert below_minimum["reason"] == "MARKOV_EVIDENCE_INSUFFICIENT"
-    assert at_minimum["reason"] == "MARKOV_ADVERSE_CONFIRMATION_PENDING"
+    assert at_minimum["reason"] == "MARKOV_WARMUP_COMPLETE"
     assert at_minimum["markov_sample_count"] == 30
+    first_after_warmup = engine.evaluate(
+        position, evidence(10_500, samples=31), now_ms=10_500
+    )
+    second_after_warmup = engine.evaluate(
+        position, evidence(10_750, samples=32), now_ms=10_750
+    )
+    assert first_after_warmup["reason"] == "MARKOV_ADVERSE_CONFIRMATION_PENDING"
+    assert first_after_warmup["deteriorating_observations"] == 1
+    assert second_after_warmup["status"] == "EXIT_RECOMMENDED"
 
 
 def test_configurable_consecutive_threshold_hits_are_enforced():
@@ -127,11 +141,13 @@ def test_configurable_consecutive_threshold_hits_are_enforced():
         MomentumSurvivalConfig(min_samples_for_exit=1, persistence_observations=5)
     )
     position = state()
+    # Sample 1 completes the warm-up; five qualifying hits must follow it.
     results = [
-        engine.evaluate(position, evidence(10_000 + i * 250, samples=10), now_ms=10_000 + i * 250)
-        for i in range(5)
+        engine.evaluate(position, evidence(10_000 + i * 250, samples=i + 1), now_ms=10_000 + i * 250)
+        for i in range(6)
     ]
 
-    assert [x["status"] for x in results[:4]] == ["HOLD"] * 4
-    assert results[4]["status"] == "EXIT_RECOMMENDED"
-    assert results[4]["deteriorating_observations"] == 5
+    assert results[0]["reason"] == "MARKOV_WARMUP_COMPLETE"
+    assert [x["status"] for x in results[1:5]] == ["HOLD"] * 4
+    assert results[5]["status"] == "EXIT_RECOMMENDED"
+    assert results[5]["deteriorating_observations"] == 5
