@@ -1,17 +1,12 @@
-"""Markov-only momentum-survival exit decision core.
-
-This module computes an adverse-state probability from directional Markov
-transition rates. The independent Momentum Survival executor owns Binance
-reduce-only close submission and exchange verification.
-"""
+"""Three-state continuous-time Markov momentum-survival decision core."""
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass, field
 import math
 from typing import Any
 
 _EPS = 1e-12
+_STATES = ("FAVOURABLE", "NEUTRAL", "ADVERSE")
 
 
 def _finite(value: Any) -> float | None:
@@ -28,17 +23,58 @@ def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
     return max(low, min(high, value))
 
 
+def _matrix_multiply(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def _markov_probability(generator: list[list[float]], initial_state: int,
+                        horizon_seconds: float) -> list[float]:
+    """Uniformization computes one row of exp(Q*t), without SciPy/NumPy."""
+    lam = max(-generator[i][i] for i in range(3))
+    if lam <= _EPS or horizon_seconds <= 0:
+        return [1.0 if i == initial_state else 0.0 for i in range(3)]
+    p = [[(1.0 if i == j else 0.0) + generator[i][j] / lam
+          for j in range(3)] for i in range(3)]
+    # Start with the initial-state row of I; accumulate Poisson-weighted P^k.
+    power = [[1.0 if i == j else 0.0 for j in range(3)] for i in range(3)]
+    mu = lam * horizon_seconds
+    weight = math.exp(-mu) if mu < 700 else 0.0
+    result = [weight * power[initial_state][j] for j in range(3)]
+    cumulative = weight
+    # For large mu, split the horizon into stable sub-steps.
+    if mu > 30:
+        steps = math.ceil(mu / 20.0)
+        row = [1.0 if i == initial_state else 0.0 for i in range(3)]
+        sub = _markov_probability(generator, initial_state, horizon_seconds / steps) if steps == 1 else None
+        if sub is None:
+            # Repeatedly apply a stable short-interval transition matrix.
+            transition_rows = [_markov_probability(generator, i, horizon_seconds / steps) for i in range(3)]
+            for _ in range(steps):
+                row = [sum(row[i] * transition_rows[i][j] for i in range(3)) for j in range(3)]
+            return [_clamp(x) for x in row]
+        return sub
+    for k in range(1, 256):
+        power = _matrix_multiply(power, p)
+        weight *= mu / k
+        cumulative += weight
+        for j in range(3):
+            result[j] += weight * power[initial_state][j]
+        if 1.0 - cumulative < 1e-12 and k > mu:
+            break
+    total = sum(result)
+    return [_clamp(x / total) for x in result] if total > _EPS else [0.0, 0.0, 0.0]
+
+
 @dataclass
 class MomentumSurvivalConfig:
-    """Conservative, explicitly provisional thresholds; calibrate on Demo data."""
+    """Provisional thresholds; calibrate against timestamped Demo outcomes."""
     max_event_age_ms: int = 1500
     persistence_observations: int = 2
     markov_exit_probability: float = 0.80
     markov_critical_exit_probability: float = 0.90
     min_samples_for_exit: int = 8
     horizon_seconds: float = 5.0
-    hawkes_beta_per_second: float = 2.0
-    hawkes_baseline_events_per_second: float = 1.0
+    neutral_band: float = 0.05
 
 
 @dataclass
@@ -49,58 +85,34 @@ class MomentumSurvivalExecutionState:
     deteriorating_observations: int = 0
     last_observation_ms: int = 0
     last_decision: dict[str, Any] = field(default_factory=dict)
-    opposing_event_times_ms: deque = field(default_factory=lambda: deque(maxlen=128))
-    own_event_times_ms: deque = field(default_factory=lambda: deque(maxlen=128))
 
 
 class MomentumSurvivalExecutionEngine:
-    """Evaluate Markov adverse-state probability and fresh-evidence persistence."""
-
-    def __init__(self, config: MomentumSurvivalConfig | None = None):
-        self.config = config or MomentumSurvivalConfig()
+    """Evaluate adverse-state occupancy from a three-state CTMC."""
 
     @staticmethod
-    def _markov_survival(current_to_opposite_rate: float,
-                         opposite_to_current_rate: float,
-                         horizon_seconds: float,
-                         currently_favourable: bool = True) -> float:
-        """Probability of being in the favourable state at the horizon.
-
-        Rates are directional transitions: favourable -> adverse (a), and
-        adverse -> favourable (b). Respect the observed initial state so an
-        already-adverse position cannot be reported as strongly favourable.
-        """
-        a = max(0.0, current_to_opposite_rate)
-        b = max(0.0, opposite_to_current_rate)
-        total = a + b
-        if total <= _EPS:
-            return 1.0 if currently_favourable else 0.0
-        stationary_favourable = b / total
-        decay = math.exp(-total * max(0.0, horizon_seconds))
-        probability = (
-            stationary_favourable + (1.0 - stationary_favourable) * decay
-            if currently_favourable
-            else stationary_favourable * (1.0 - decay)
+    def _three_state_probability(rates: dict[str, dict[str, float]],
+                                 current_state: str, horizon_seconds: float) -> dict[str, float]:
+        generator = []
+        for source in _STATES:
+            row = []
+            outgoing = 0.0
+            for target in _STATES:
+                rate = 0.0 if source == target else max(0.0, float(rates.get(source, {}).get(target, 0.0)))
+                row.append(rate)
+                outgoing += rate
+            row[_STATES.index(source)] = -outgoing
+            generator.append(row)
+        probabilities = _markov_probability(
+            generator, _STATES.index(current_state), max(0.0, horizon_seconds)
         )
-        return _clamp(probability)
-
-    @staticmethod
-    def _hawkes_intensity(event_times_ms: list[int], now_ms: int,
-                          baseline: float, alpha: float, beta: float) -> float:
-        intensity = max(0.0, baseline)
-        for event_ms in event_times_ms:
-            age_seconds = max(0.0, (now_ms - event_ms) / 1000.0)
-            intensity += max(0.0, alpha) * math.exp(-max(0.0, beta) * age_seconds)
-        return intensity
+        return dict(zip(_STATES, probabilities))
 
     def evaluate(self, state: MomentumSurvivalExecutionState, evidence: dict[str, Any],
                  *, now_ms: int) -> dict[str, Any]:
-        """Return a Markov-only exit decision; other equation inputs are ignored."""
-        symbol = str(state.symbol or "").upper()
-        side = str(state.side or "").upper()
+        symbol, side = str(state.symbol or "").upper(), str(state.side or "").upper()
         if side not in {"BUY", "SELL"} or not symbol.endswith("USDT"):
             return self._result("INVALID_POSITION_CONTEXT", state, now_ms)
-
         ts = _finite(evidence.get("captured_at_ms"))
         if ts is None or now_ms - int(ts) < 0 or now_ms - int(ts) > self.config.max_event_age_ms:
             state.deteriorating_observations = 0
@@ -111,101 +123,77 @@ class MomentumSurvivalExecutionEngine:
         if observed_at < state.last_observation_ms:
             return self._result("OUT_OF_ORDER_EVIDENCE_IGNORED", state, now_ms, reset_persistence=False)
 
-        alpha = _finite(evidence.get("current_to_opposite_rate"))
-        beta = _finite(evidence.get("opposite_to_current_rate"))
-        favourable = evidence.get("current_pressure_favourable")
+        current = evidence.get("current_state")
         samples = evidence.get("consecutive_sample_count")
-        if (alpha is None or beta is None or alpha < 0 or beta < 0
-                or not isinstance(favourable, bool)
+        rates = evidence.get("transition_rates")
+        if (current not in _STATES or not isinstance(rates, dict)
                 or isinstance(samples, bool) or not isinstance(samples, (int, float))
                 or not math.isfinite(float(samples)) or int(samples) < self.config.min_samples_for_exit):
             state.deteriorating_observations = 0
             return self._result("MARKOV_EVIDENCE_INSUFFICIENT", state, now_ms, reset_persistence=False)
-
+        for source in _STATES:
+            if not isinstance(rates.get(source), dict):
+                return self._result("MARKOV_EVIDENCE_INSUFFICIENT", state, now_ms)
+            for target in _STATES:
+                if source != target:
+                    value = _finite(rates[source].get(target))
+                    if value is None or value < 0:
+                        return self._result("MARKOV_EVIDENCE_INSUFFICIENT", state, now_ms)
         state.last_observation_ms = observed_at
         sample_count = int(samples)
-        # The configured minimum is a pure warm-up period. The observation
-        # that completes warm-up is not also eligible as a threshold hit.
         if sample_count <= self.config.min_samples_for_exit:
             state.deteriorating_observations = 0
-            result = {
-                "engine": "MOMENTUM_SURVIVAL_EXECUTION",
-                "status": "HOLD",
-                "reason": "MARKOV_WARMUP_COMPLETE" if sample_count == self.config.min_samples_for_exit
-                          else "MARKOV_EVIDENCE_WARMING_UP",
+            return self._store(state, {
+                "engine": "MOMENTUM_SURVIVAL_EXECUTION", "status": "HOLD",
+                "reason": "MARKOV_WARMUP_COMPLETE" if sample_count == self.config.min_samples_for_exit else "MARKOV_EVIDENCE_WARMING_UP",
                 "symbol": symbol, "side": side, "captured_at_ms": observed_at,
-                "markov_sample_count": sample_count,
-                "min_observations_required": self.config.min_samples_for_exit,
-                "deteriorating_observations": 0,
-                "persistence_required": self.config.persistence_observations,
-                "execution_authorized": False,
-                "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
-            }
-            state.last_decision = result
-            return result
+                "markov_sample_count": sample_count, "min_observations_required": self.config.min_samples_for_exit,
+                "deteriorating_observations": 0, "persistence_required": self.config.persistence_observations,
+                "execution_authorized": False, "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
+            })
 
-        survival = self._markov_survival(
-            alpha, beta, self.config.horizon_seconds,
-            currently_favourable=favourable,
-        )
-        adverse_probability = _clamp(1.0 - survival)
-        adverse_strength = adverse_probability * 100.0
+        probabilities = self._three_state_probability(rates, current, self.config.horizon_seconds)
+        adverse_probability = probabilities["ADVERSE"]
         critical = adverse_probability >= self.config.markov_critical_exit_probability
         breached = adverse_probability >= self.config.markov_exit_probability
-        # Critical Markov readings remain high-priority signals, but they
-        # cannot bypass persistence. Only the independent Hazardous Entry
-        # emergency path may authorize an immediate close.
-        if breached:
-            state.deteriorating_observations += 1
-        else:
-            state.deteriorating_observations = 0
-
+        state.deteriorating_observations = state.deteriorating_observations + 1 if breached else 0
         should_exit = state.deteriorating_observations >= self.config.persistence_observations
-        reason = (
-            "MARKOV_CRITICAL_ADVERSE_STATE"
-            if should_exit and critical else
-            "MARKOV_PERSISTENT_ADVERSE_STATE"
-            if should_exit else
-            "MARKOV_ADVERSE_CONFIRMATION_PENDING"
-            if breached else
-            "MARKOV_FAVOURABLE_OR_ADVERSE_BELOW_THRESHOLD"
-        )
+        reason = ("MARKOV_CRITICAL_ADVERSE_STATE" if should_exit and critical else
+                  "MARKOV_PERSISTENT_ADVERSE_STATE" if should_exit else
+                  "MARKOV_ADVERSE_CONFIRMATION_PENDING" if breached else
+                  "MARKOV_FAVOURABLE_OR_ADVERSE_BELOW_THRESHOLD")
         result = {
             "engine": "MOMENTUM_SURVIVAL_EXECUTION",
             "status": "EXIT_RECOMMENDED" if should_exit else "HOLD",
-            "reason": reason,
-            "symbol": symbol, "side": side, "captured_at_ms": observed_at,
+            "reason": reason, "symbol": symbol, "side": side, "captured_at_ms": observed_at,
             "horizon_seconds": self.config.horizon_seconds,
-            "markov_current_pressure_favourable": favourable,
-            "markov_favourable_to_adverse_rate": alpha,
-            "markov_adverse_to_favourable_rate": beta,
-            "markov_direction_survival_probability": survival,
+            "markov_current_state": current,
+            "markov_state_probabilities": probabilities,
             "markov_adverse_state_probability": adverse_probability,
-            "markov_adverse_strength": adverse_strength,
+            "markov_adverse_strength": adverse_probability * 100.0,
+            "markov_transition_rates_per_second": rates,
             "markov_exit_threshold": self.config.markov_exit_probability,
             "markov_critical_exit_threshold": self.config.markov_critical_exit_probability,
-            "markov_critical_signal": critical,
-            "markov_sample_count": int(samples),
+            "markov_critical_signal": critical, "markov_sample_count": sample_count,
             "deteriorating_observations": state.deteriorating_observations,
             "persistence_required": self.config.persistence_observations,
-            "execution_authorized": should_exit,
-            "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
+            "execution_authorized": should_exit, "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
         }
+        return self._store(state, result)
+
+    @staticmethod
+    def _store(state: MomentumSurvivalExecutionState, result: dict[str, Any]) -> dict[str, Any]:
         state.last_decision = result
         return result
 
     @staticmethod
-    def _result(reason: str, state: MomentumSurvivalExecutionState,
-                now_ms: int, *, reset_persistence: bool = True) -> dict[str, Any]:
+    def _result(reason: str, state: MomentumSurvivalExecutionState, now_ms: int,
+                *, reset_persistence: bool = True) -> dict[str, Any]:
         if reset_persistence:
             state.deteriorating_observations = 0
-        result = {
-            "engine": "MOMENTUM_SURVIVAL_EXECUTION",
-            "status": "HOLD", "reason": reason,
-            "symbol": state.symbol, "side": state.side,
-            "captured_at_ms": int(now_ms), "components": {},
-            "execution_authorized": False,
-            "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
-        }
+        result = {"engine": "MOMENTUM_SURVIVAL_EXECUTION", "status": "HOLD",
+                  "reason": reason, "symbol": state.symbol, "side": state.side,
+                  "captured_at_ms": int(now_ms), "components": {},
+                  "execution_authorized": False, "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT"}
         state.last_decision = result
         return result
