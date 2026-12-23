@@ -95,3 +95,25 @@ def test_unsupported_hedge_position_update_is_not_registered():
         "a": {"P": [{"s": "ETHUSDT", "pa": "0.2", "ep": "3000", "ps": "LONG"}]},
     }))
     assert executor.positions == {}
+
+
+
+def test_repeated_adverse_pressure_is_not_markov_recovery():
+    executor = IndependentMomentumSurvivalExecutor(FakeClient())
+    now = 50_000
+    executor.pressure_history["BTCUSDT"].extend(
+        (now - offset, -0.5, 100.0) for offset in range(700, 0, -100)
+    )
+    executor.ingest_book({
+        "symbol": "BTCUSDT", "received_at_ms": now,
+        "bids": [["99", "5"]], "asks": [["101", "5"]],
+    })
+    executor.ingest_trade({"s": "BTCUSDT", "q": "1.0", "T": now, "m": True})
+
+    evidence = executor._evidence("BTCUSDT", "BUY", now)
+
+    assert evidence is not None
+    assert evidence["current_pressure_favourable"] is False
+    assert evidence["current_to_opposite_rate"] == 0.0
+    assert evidence["opposite_to_current_rate"] == 0.0
+    assert evidence["adverse_to_favourable_transitions"] == 0
