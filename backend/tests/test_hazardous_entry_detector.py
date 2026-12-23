@@ -54,3 +54,17 @@ def test_stale_book_is_never_an_emergency_signal():
     )
     assert result["confirmed"] is False
     assert result["reason"] == "HAZARD_BOOK_STALE"
+
+
+def test_liquidity_withdrawal_and_spread_shock_confirm_without_price_shock():
+    detector = HazardousEntryDetector()
+    now, history, trades = market("BUY", shock=False)
+    latest = history[-1]
+    latest["spread_bps"] = 2.5
+    latest["bids"] = [[99.99, 8.0]] * 5
+    result = detector.evaluate(
+        side="BUY", book_history=history, trades=trades, now_ms=now
+    )
+    assert result["confirmed"] is True
+    assert result["adverse_price_shock"] is False
+    assert result["liquidity_spread_shock"] is True
