@@ -45,6 +45,9 @@ class IndependentMomentumSurvivalExecutor:
         self.states: dict[str, MomentumSurvivalExecutionState] = {}
         self.books: dict[str, dict[str, Any]] = {}
         self.trades: dict[str, deque] = defaultdict(lambda: deque(maxlen=512))
+        # Compact per-second volume buckets preserve hazard baselines even
+        # when a high-frequency symbol rolls raw trades out of the 512-event ring.
+        self.hazard_trade_buckets: dict[str, deque] = defaultdict(lambda: deque(maxlen=60))
         self.pressure_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=80))
         self.book_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=128))
         self.hazard_detector = HazardousEntryDetector()
@@ -102,6 +105,12 @@ class IndependentMomentumSurvivalExecutor:
         except (TypeError, ValueError, OverflowError):
             return
         self.trades[symbol].append((ts, qty, buyer_maker))
+        bucket_ms = (ts // 1000) * 1000
+        buckets = self.hazard_trade_buckets[symbol]
+        if not buckets or buckets[-1][0] != bucket_ms:
+            buckets.append([bucket_ms, 0.0, 0.0])
+        # Index 1 = aggressive buy volume; index 2 = aggressive sell volume.
+        buckets[-1][2 if buyer_maker else 1] += qty
 
     @staticmethod
     def _safe_rate(events: list[tuple[int, float, bool]], now: int, *, buyer_maker: bool, window_ms: int = 5000) -> float:
@@ -274,6 +283,7 @@ class IndependentMomentumSurvivalExecutor:
                 self.pressure_history.pop(symbol, None)
                 self.book_history.pop(symbol, None)
                 self.trades.pop(symbol, None)
+                self.hazard_trade_buckets.pop(symbol, None)
                 logger.info("MOMENTUM_SURVIVAL_POSITION_FLAT symbol=%s source=%s", symbol, source)
                 await self._sync_market_symbols()
             return
@@ -413,10 +423,16 @@ class IndependentMomentumSurvivalExecutor:
         # Emergency hazard detection is a separate, continuously evaluated
         # decision path. It runs before Markov evidence readiness and never
         # imports or calls another trading engine.
+        hazard_trades = []
+        for bucket_ms, aggressive_buy_qty, aggressive_sell_qty in self.hazard_trade_buckets.get(symbol, ()):
+            if aggressive_buy_qty > 0:
+                hazard_trades.append((bucket_ms, aggressive_buy_qty, False))
+            if aggressive_sell_qty > 0:
+                hazard_trades.append((bucket_ms, aggressive_sell_qty, True))
         hazard = self.hazard_detector.evaluate(
             side=side,
             book_history=list(self.book_history.get(symbol, ())),
-            trades=list(self.trades.get(symbol, ())),
+            trades=hazard_trades,
             now_ms=now,
         )
         if hazard.get("confirmed"):
