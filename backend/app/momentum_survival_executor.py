@@ -272,6 +272,7 @@ class IndependentMomentumSurvivalExecutor:
                 self.states.pop(symbol, None)
                 self._last_decisions.pop(symbol, None)
                 self.pressure_history.pop(symbol, None)
+                self.book_history.pop(symbol, None)
                 self.trades.pop(symbol, None)
                 logger.info("MOMENTUM_SURVIVAL_POSITION_FLAT symbol=%s source=%s", symbol, source)
                 await self._sync_market_symbols()
