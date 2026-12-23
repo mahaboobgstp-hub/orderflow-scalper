@@ -119,7 +119,7 @@ class IndependentMomentumSurvivalExecutor:
         raw_pressure = aggressive_buy - aggressive_sell + imbalance * max(total_depth, 1e-9)
         aligned_pressure = raw_pressure if long_position else -raw_pressure
         history = self.pressure_history[symbol]
-        history.append((now, aligned_pressure, book["mid"]))
+        history.append((now, raw_pressure, book["mid"]))
         if len(history) < 8:
             return None
         aligned = [p if long_position else -p for _, p, _ in history]
