@@ -26,15 +26,23 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   });
   const [pluginMessage,setPluginMessage] = useState("");
   const [ledgerDownloadMessage,setLedgerDownloadMessage] = useState("");
+  const [recordLedgerThisRun,setRecordLedgerThisRun] = useState(false);
+  const [ledgerRuns,setLedgerRuns] = useState([]);
+  const [selectedLedgerRun,setSelectedLedgerRun] = useState("");
+  const refreshLedgerRuns=useCallback(async()=>{
+    if(!base||!controlToken)return;
+    try{const data=await request("/api/independent-exits/ledger/runs");setLedgerRuns(data.runs||[]);}
+    catch(e){setLedgerDownloadMessage(e.message||"Could not load recorded runs.");}
+  },[base,controlToken,request]);
   const downloadIndependentLedger=useCallback(async(format)=>{
     if(!base||!controlToken)return;
     setLedgerDownloadMessage("Preparing "+format.toUpperCase()+" ledger…");
     try{
-      const response=await fetch(base+"/api/independent-exits/ledger/export?output="+format,{headers:{"X-Control-Token":controlToken}});
+      const response=await fetch(base+"/api/independent-exits/ledger/export?output="+format+(selectedLedgerRun?"&run_id="+encodeURIComponent(selectedLedgerRun):""),{headers:{"X-Control-Token":controlToken}});
       if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.detail||"Ledger export failed ("+response.status+")");}
       const blob=await response.blob();
       if(!blob.size)throw new Error("The ledger export is empty.");
-      const filename="independent_trade_ledger."+format;
+      const filename="independent_trade_ledger"+(selectedLedgerRun?"_"+selectedLedgerRun:"")+"."+format;
       if(Capacitor.isNativePlatform()){
         const base64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>{const value=String(reader.result||"");resolve(value.slice(value.indexOf(",")+1));};reader.onerror=()=>reject(new Error("Could not prepare ledger file."));reader.readAsDataURL(blob);});
         const saved=await Filesystem.writeFile({path:filename,data:base64,directory:Directory.Documents,recursive:true});
@@ -255,6 +263,16 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <span style={{fontSize:11,color:"#fbbf24"}}>The three exit modules are independently configurable. Live exchange execution and market-data integration must pass separate validation before enabling them.</span>
         <div style={{display:"grid",gap:7,borderTop:"1px solid #374151",paddingTop:10}}>
           <b>Trade research ledger</b>
+          <label style={{display:"flex",gap:8,alignItems:"center",fontSize:13}}>
+            <input type="checkbox" checked={recordLedgerThisRun} disabled={!!status?.running||busy} onChange={e=>setRecordLedgerThisRun(e.target.checked)}/>
+            <b>Record ledger for this run</b>
+          </label>
+          <span style={muted}>Tick this before START to record only that run. It resets automatically after STOP and is off by default for the next run.</span>
+          <button style={btn} onClick={()=>void refreshLedgerRuns()}>REFRESH RECORDED RUNS</button>
+          <select value={selectedLedgerRun} onChange={e=>setSelectedLedgerRun(e.target.value)} style={field}>
+            <option value="">Latest / all available records</option>
+            {ledgerRuns.map(run=><option key={run.run_id} value={run.run_id}>{new Date(run.started_at_ms).toLocaleString()} · {run.status}</option>)}
+          </select>
           <span style={muted}>Download captured tick-by-tick observations and trade-close records. The ledger is observational only and never closes a position.</span>
           <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
             <button style={{...btn,background:"#166534",border:"1px solid #15803d"}} onClick={()=>void downloadIndependentLedger("csv")}>DOWNLOAD CSV</button>
