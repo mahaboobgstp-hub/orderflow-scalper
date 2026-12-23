@@ -37,3 +37,30 @@ def test_invalid_or_crossed_book_is_ignored():
         "asks": [["100", "2"]],
     })
     assert "BTCUSDT" not in executor.books
+
+
+class PositionClient:
+    async def get_position_risk(self):
+        return [
+            {"symbol": "BTCUSDT", "positionAmt": "0.01", "entryPrice": "60000"},
+            {"symbol": "ETHUSDT", "positionAmt": "0", "entryPrice": "0"},
+        ]
+
+
+class RecordingFeeder:
+    def __init__(self):
+        self.symbol_sets = []
+
+    async def set_symbols(self, symbols):
+        self.symbol_sets.append(list(symbols))
+
+
+async def test_market_feed_is_scoped_to_open_positions_only():
+    executor = IndependentMomentumSurvivalExecutor(PositionClient())
+    feeder = RecordingFeeder()
+    executor.feeder = feeder
+
+    await executor.scan_once()
+
+    assert feeder.symbol_sets == [["BTCUSDT"]]
+    assert set(executor.positions) == {"BTCUSDT"}
