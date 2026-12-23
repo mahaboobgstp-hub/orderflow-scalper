@@ -329,9 +329,16 @@ class IndependentMomentumSurvivalExecutor:
             )
         self._last_account_event_ms = int(time.time() * 1000)
 
+    async def _user_stream_keepalive(self) -> None:
+        while not self._stopping:
+            await asyncio.sleep(30 * 60)
+            await self.client.keepalive_user_data_stream()
+            logger.info("MOMENTUM_SURVIVAL_USER_STREAM_KEEPALIVE_OK")
+
     async def _user_stream_loop(self) -> None:
         backoff = 2.0
         while not self._stopping:
+            keepalive_task = None
             try:
                 listen_key = await self.client.start_user_data_stream()
                 url = f"wss://demo-fstream.binance.com/ws/{listen_key}"
@@ -345,16 +352,13 @@ class IndependentMomentumSurvivalExecutor:
                     self._account_stream_connected = True
                     logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTED")
                     backoff = 2.0
-                    while not self._stopping:
-                        try:
-                            raw = await asyncio.wait_for(websocket.recv(), timeout=30 * 60)
-                            event = json.loads(raw)
-                            if isinstance(event, dict):
-                                await self._handle_account_event(event)
-                        except asyncio.TimeoutError:
-                            # Binance listenKeys expire after 60 minutes.
-                            await self.client.keepalive_user_data_stream()
-                            logger.info("MOMENTUM_SURVIVAL_USER_STREAM_KEEPALIVE_OK")
+                    keepalive_task = asyncio.create_task(
+                        self._user_stream_keepalive(), name="momentum-survival-listenkey-keepalive"
+                    )
+                    async for raw in websocket:
+                        event = json.loads(raw)
+                        if isinstance(event, dict):
+                            await self._handle_account_event(event)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -365,6 +369,11 @@ class IndependentMomentumSurvivalExecutor:
                 if not self._stopping:
                     await asyncio.sleep(backoff)
                     backoff = min(30.0, backoff * 2)
+            finally:
+                if keepalive_task is not None:
+                    keepalive_task.cancel()
+                    await asyncio.gather(keepalive_task, return_exceptions=True)
+                self._account_stream_connected = False
 
     async def _evaluate_symbol(self, symbol: str) -> None:
         position = self.positions.get(symbol)
