@@ -48,7 +48,7 @@ class IndependentMomentumSurvivalExecutor:
         # Compact per-second volume buckets preserve hazard baselines even
         # when a high-frequency symbol rolls raw trades out of the 512-event ring.
         self.hazard_trade_buckets: dict[str, deque] = defaultdict(lambda: deque(maxlen=60))
-        self.pressure_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=80))
+        self.pressure_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=160))
         self.book_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=128))
         self.hazard_detector = HazardousEntryDetector()
         self._hazard_confirmed_count = 0
@@ -186,7 +186,7 @@ class IndependentMomentumSurvivalExecutor:
             "own_event_alpha": 0.25,
             "opposing_event_times_ms": adverse_events,
             "own_event_times_ms": own_events,
-            "consecutive_sample_count": min(len(history), 80),
+            "consecutive_sample_count": len(history),
         }
 
     async def _positions_snapshot(self) -> list[dict[str, Any]]:
