@@ -502,6 +502,9 @@ async def lifespan(app: FastAPI):
     # Independent Flow execution runtime: separate streams and strategy, never wired to the nine-layer engine.
     app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
     await app.state.independent_flow_engine.initialize_persistence()
+    # The timer worker is process-scoped, not strategy-scoped: stopping Flow/Five-Equation
+    # must not stop countdowns for positions already registered from confirmed fills.
+    app.state.independent_flow_engine.exchange_timer_executor.start()
     # Read-only operator preview has a dedicated Binance REST pool. Scanner,
     # market-data and order-lifecycle traffic must not consume its connections.
     # It shares credentials/host configuration, but never submits orders.
@@ -815,6 +818,8 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        try: await app.state.independent_flow_engine.exchange_timer_executor.stop()
+        except Exception: logger.exception("Independent exchange timer shutdown error")
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
         if unknown_protection_task is not None:
