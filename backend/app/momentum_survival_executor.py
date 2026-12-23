@@ -191,10 +191,19 @@ class IndependentMomentumSurvivalExecutor:
             close_side = "SELL" if amount > 0 else "BUY"
             digest = __import__("hashlib").sha256(f"{symbol}:{side}:{int(position['entry_price']*1e8)}".encode()).hexdigest()[:24]
             client_id = f"msv{digest}"
-            await self.client.close_position_market_order(
-                symbol=symbol, position_side="LONG" if amount > 0 else "SHORT",
-                side=close_side, quantity=abs(amount), client_order_id=client_id,
-            )
+            try:
+                await self.client.close_position_market_order(
+                    symbol=symbol, position_side="LONG" if amount > 0 else "SHORT",
+                    side=close_side, quantity=abs(amount), client_order_id=client_id,
+                )
+            except Exception as submit_error:
+                # A timed-out POST may have reached Binance. Never blindly retry;
+                # reconcile the authoritative position before deciding the result.
+                after_ambiguous = await self.client.get_position_risk(symbol=symbol)
+                ambiguous_rows = [r for r in after_ambiguous if str(r.get("symbol", "")).upper() == symbol]
+                ambiguous_amount = float(ambiguous_rows[0].get("positionAmt", 0)) if len(ambiguous_rows) == 1 else float("nan")
+                if not math.isfinite(ambiguous_amount) or abs(ambiguous_amount) > 1e-12:
+                    raise submit_error
             after = await self.client.get_position_risk(symbol=symbol)
             remain = [r for r in after if str(r.get("symbol", "")).upper() == symbol]
             remaining = float(remain[0].get("positionAmt", 0)) if len(remain) == 1 else 0.0
