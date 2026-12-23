@@ -1116,6 +1116,25 @@ class IndependentFlowStrategyRequest(BaseModel):
     strategy_id: str = Field(pattern="^(INDEPENDENT_FLOW|FIVE_EQUATION)$")
 
 
+@app.get("/api/independent-flow/timer/status")
+async def independent_flow_timer_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.independent_flow_engine.exchange_timer_executor.status()
+
+
+@app.post("/api/independent-flow/timer/config")
+async def independent_flow_timer_config(request: dict[str, Any],
+                                        x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.independent_flow_engine.exchange_timer_executor.configure(
+            enabled=request.get("enabled"),
+            duration_seconds=request.get("duration_seconds"),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @app.get("/api/independent-flow/report")
 async def independent_flow_report(
     start_date: str = Query(..., description="Start date in YYYY-MM-DD (India time)"),
