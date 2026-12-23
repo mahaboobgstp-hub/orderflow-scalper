@@ -315,7 +315,7 @@ async def lifespan(app: FastAPI):
             raise RuntimeError("BINANCE_DEMO_USDT_PERPETUAL_UNIVERSE_EMPTY")
         executor.feeder = feeder
         # Start idle; scan_once subscribes only to symbols with open account positions.
-        await feeder.start([])
+        await feeder.set_symbols([])
         executor.start()
         logger.info("INDEPENDENT_MOMENTUM_SURVIVAL_STARTED universe_available=%d max_symbols=%d enabled=%s", len(symbols), MAX_SYMBOLS, ENABLED)
         yield
