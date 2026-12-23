@@ -1,8 +1,8 @@
-"""Five-equation momentum-survival exit decision core.
+"""Markov-only momentum-survival exit decision core.
 
-This module is deliberately side-effect free: it computes a close recommendation
-from fresh, complete market evidence. A separate execution adapter must submit
-and verify any Binance close. It never changes TP/SL or timer registrations.
+This module computes an adverse-state probability from directional Markov
+transition rates. The independent Momentum Survival executor owns Binance
+reduce-only close submission and exchange verification.
 """
 from __future__ import annotations
 
@@ -33,9 +33,9 @@ class MomentumSurvivalConfig:
     """Conservative, explicitly provisional thresholds; calibrate on Demo data."""
     max_event_age_ms: int = 1500
     persistence_observations: int = 2
-    exit_score_threshold: float = 0.72
-    min_markov_survival: float = 0.35
-    min_samples_for_exit: int = 2
+    markov_exit_probability: float = 0.80
+    markov_critical_exit_probability: float = 0.90
+    min_samples_for_exit: int = 8
     horizon_seconds: float = 5.0
     hawkes_beta_per_second: float = 2.0
     hawkes_baseline_events_per_second: float = 1.0
@@ -54,7 +54,7 @@ class MomentumSurvivalExecutionState:
 
 
 class MomentumSurvivalExecutionEngine:
-    """Evaluate five independent mathematical signals and persistence."""
+    """Evaluate Markov adverse-state probability and fresh-evidence persistence."""
 
     def __init__(self, config: MomentumSurvivalConfig | None = None):
         self.config = config or MomentumSurvivalConfig()
@@ -95,138 +95,95 @@ class MomentumSurvivalExecutionEngine:
 
     def evaluate(self, state: MomentumSurvivalExecutionState, evidence: dict[str, Any],
                  *, now_ms: int) -> dict[str, Any]:
-        """Return HOLD or EXIT_RECOMMENDED. Missing/stale evidence never exits."""
+        """Return a Markov-only exit decision; other equation inputs are ignored."""
         symbol = str(state.symbol or "").upper()
         side = str(state.side or "").upper()
         if side not in {"BUY", "SELL"} or not symbol.endswith("USDT"):
             return self._result("INVALID_POSITION_CONTEXT", state, now_ms)
+
         ts = _finite(evidence.get("captured_at_ms"))
         if ts is None or now_ms - int(ts) < 0 or now_ms - int(ts) > self.config.max_event_age_ms:
-            return self._result("STALE_OR_INVALID_EVIDENCE", state, now_ms)
-        if int(ts) <= state.last_observation_ms:
-            return self._result("NON_MONOTONIC_EVIDENCE", state, now_ms)
+            state.deteriorating_observations = 0
+            return self._result("STALE_OR_INVALID_EVIDENCE", state, now_ms, reset_persistence=False)
+        observed_at = int(ts)
+        if observed_at == state.last_observation_ms:
+            return self._result("DUPLICATE_EVIDENCE_IGNORED", state, now_ms, reset_persistence=False)
+        if observed_at < state.last_observation_ms:
+            return self._result("OUT_OF_ORDER_EVIDENCE_IGNORED", state, now_ms, reset_persistence=False)
 
-        required = (
-            "ofi", "ofi_beta", "opposing_queue_qty", "opposing_market_rate",
-            "opposing_limit_add_rate", "current_to_opposite_rate",
-            "opposite_to_current_rate", "hazard_base_rate",
-            "hazard_pressure", "opposing_event_alpha", "own_event_alpha",
-        )
-        values = {key: _finite(evidence.get(key)) for key in required}
-        if any(value is None for value in values.values()):
-            return self._result("INCOMPLETE_EVIDENCE", state, now_ms)
-        if any(values[k] < 0 for k in (
-            "opposing_queue_qty", "opposing_market_rate", "opposing_limit_add_rate",
-            "current_to_opposite_rate", "opposite_to_current_rate",
-            "hazard_base_rate", "hazard_pressure", "opposing_event_alpha",
-            "own_event_alpha",
-        )):
-            return self._result("INVALID_NEGATIVE_RATE_OR_QUEUE", state, now_ms)
+        alpha = _finite(evidence.get("current_to_opposite_rate"))
+        beta = _finite(evidence.get("opposite_to_current_rate"))
+        favourable = evidence.get("current_pressure_favourable")
+        samples = evidence.get("consecutive_sample_count")
+        if (alpha is None or beta is None or alpha < 0 or beta < 0
+                or not isinstance(favourable, bool)
+                or isinstance(samples, bool) or not isinstance(samples, (int, float))
+                or not math.isfinite(float(samples)) or int(samples) < self.config.min_samples_for_exit):
+            state.deteriorating_observations = 0
+            return self._result("MARKOV_EVIDENCE_INSUFFICIENT", state, now_ms, reset_persistence=False)
 
-        state.last_observation_ms = int(ts)
-        # (1) OFI price impact: expected signed impact = beta * OFI.
-        impact = values["ofi_beta"] * values["ofi"]
-        aligned_sign = 1.0 if side == "BUY" else -1.0
-        adverse_impact = max(0.0, -aligned_sign * impact)
-        ofi_score = _clamp(adverse_impact / max(abs(impact), 1e-6))
-
-        # (2) Queue depletion: Q/(mu-lambda), valid only when opposing
-        # market consumption exceeds replenishment. Otherwise the queue is not
-        # predicted to deplete under this simple fluid approximation.
-        net_depletion_rate = values["opposing_market_rate"] - values["opposing_limit_add_rate"]
-        if net_depletion_rate > _EPS:
-            depletion_seconds = values["opposing_queue_qty"] / net_depletion_rate
-            queue_score = _clamp(1.0 - depletion_seconds / max(self.config.horizon_seconds, _EPS))
-        else:
-            depletion_seconds = None
-            queue_score = 0.0
-
-        # (3) Two-state continuous-time Markov direction-survival probability.
-        currently_favourable = bool(evidence.get("current_pressure_favourable", True))
+        state.last_observation_ms = observed_at
         survival = self._markov_survival(
-            values["current_to_opposite_rate"],
-            values["opposite_to_current_rate"],
-            self.config.horizon_seconds,
-            currently_favourable=currently_favourable,
+            alpha, beta, self.config.horizon_seconds,
+            currently_favourable=favourable,
         )
-        markov_score = _clamp(1.0 - survival)
+        adverse_probability = _clamp(1.0 - survival)
+        adverse_strength = adverse_probability * 100.0
+        critical = adverse_probability >= self.config.markov_critical_exit_probability
+        breached = adverse_probability >= self.config.markov_exit_probability
+        if critical:
+            state.deteriorating_observations = self.config.persistence_observations
+        elif breached:
+            state.deteriorating_observations += 1
+        else:
+            state.deteriorating_observations = 0
 
-        # (4) Competing hazard: cumulative reversal probability over horizon.
-        hazard_rate = values["hazard_base_rate"] * math.exp(
-            min(20.0, values["hazard_pressure"])
-        )
-        reversal_probability = _clamp(1.0 - math.exp(
-            -hazard_rate * self.config.horizon_seconds
-        ))
-        hazard_score = reversal_probability
-
-        # (5) Hawkes event clustering: opposing event intensity relative to
-        # own-direction event intensity; recent event times are supplied by
-        # the caller and bounded in state.
-        opposing_intensity = self._hawkes_intensity(
-            list(state.opposing_event_times_ms), int(ts),
-            self.config.hawkes_baseline_events_per_second,
-            values["opposing_event_alpha"], self.config.hawkes_beta_per_second,
-        )
-        own_intensity = self._hawkes_intensity(
-            list(state.own_event_times_ms), int(ts),
-            self.config.hawkes_baseline_events_per_second,
-            values["own_event_alpha"], self.config.hawkes_beta_per_second,
-        )
-        hawkes_score = _clamp(opposing_intensity / max(
-            opposing_intensity + own_intensity, _EPS
-        ))
-
-        components = {
-            "ofi_adverse_impact": ofi_score,
-            "opposing_queue_depletion": queue_score,
-            "markov_direction_failure": markov_score,
-            "reversal_hazard": hazard_score,
-            "opposing_hawkes_clustering": hawkes_score,
-        }
-        # Equal weights at v1: no trained calibration exists yet. Keep every
-        # component visible so weights can be fitted using out-of-sample labels.
-        composite = sum(components.values()) / len(components)
-        enough_samples = int(evidence.get("consecutive_sample_count") or 0) >= self.config.min_samples_for_exit
-        weak_survival = survival <= self.config.min_markov_survival
-        deteriorating = enough_samples and composite >= self.config.exit_score_threshold and weak_survival
-        state.deteriorating_observations = (
-            state.deteriorating_observations + 1 if deteriorating else 0
-        )
         should_exit = state.deteriorating_observations >= self.config.persistence_observations
+        reason = (
+            "MARKOV_CRITICAL_ADVERSE_STATE"
+            if should_exit and critical else
+            "MARKOV_PERSISTENT_ADVERSE_STATE"
+            if should_exit else
+            "MARKOV_ADVERSE_CONFIRMATION_PENDING"
+            if breached else
+            "MARKOV_FAVOURABLE_OR_ADVERSE_BELOW_THRESHOLD"
+        )
         result = {
             "engine": "MOMENTUM_SURVIVAL_EXECUTION",
             "status": "EXIT_RECOMMENDED" if should_exit else "HOLD",
-            "reason": "FIVE_EQUATION_PERSISTENT_MOMENTUM_DETERIORATION" if should_exit else "MOMENTUM_SURVIVAL_NOT_BREACHED",
-            "symbol": symbol, "side": side, "captured_at_ms": int(ts),
+            "reason": reason,
+            "symbol": symbol, "side": side, "captured_at_ms": observed_at,
             "horizon_seconds": self.config.horizon_seconds,
-            "components": components, "composite_deterioration_score": composite,
+            "markov_current_pressure_favourable": favourable,
+            "markov_favourable_to_adverse_rate": alpha,
+            "markov_adverse_to_favourable_rate": beta,
             "markov_direction_survival_probability": survival,
-            "markov_current_pressure_favourable": currently_favourable,
-            "markov_favourable_to_adverse_rate": values["current_to_opposite_rate"],
-            "markov_adverse_to_favourable_rate": values["opposite_to_current_rate"],
-            "reversal_hazard_probability": reversal_probability,
-            "opposing_queue_depletion_seconds": depletion_seconds,
-            "hawkes_opposing_intensity": opposing_intensity,
-            "hawkes_own_intensity": own_intensity,
+            "markov_adverse_state_probability": adverse_probability,
+            "markov_adverse_strength": adverse_strength,
+            "markov_exit_threshold": self.config.markov_exit_probability,
+            "markov_critical_exit_threshold": self.config.markov_critical_exit_probability,
+            "markov_critical_signal": critical,
+            "markov_sample_count": int(samples),
             "deteriorating_observations": state.deteriorating_observations,
-            "execution_authorized": False,
-            "mode": "SHADOW_ONLY_PENDING_DEMO_VALIDATION",
+            "persistence_required": self.config.persistence_observations,
+            "execution_authorized": should_exit,
+            "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
         }
         state.last_decision = result
         return result
 
     @staticmethod
     def _result(reason: str, state: MomentumSurvivalExecutionState,
-                now_ms: int) -> dict[str, Any]:
-        state.deteriorating_observations = 0
+                now_ms: int, *, reset_persistence: bool = True) -> dict[str, Any]:
+        if reset_persistence:
+            state.deteriorating_observations = 0
         result = {
             "engine": "MOMENTUM_SURVIVAL_EXECUTION",
             "status": "HOLD", "reason": reason,
             "symbol": state.symbol, "side": state.side,
             "captured_at_ms": int(now_ms), "components": {},
             "execution_authorized": False,
-            "mode": "SHADOW_ONLY_PENDING_DEMO_VALIDATION",
+            "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
         }
         state.last_decision = result
         return result
