@@ -45,12 +45,13 @@ def test_ledger_captures_ticks_only_during_explicit_run():
     suite.observe("t1", {"price": 101, "timestamp_ms": 2000})
     assert suite.ledger("t1")["ticks"] == []
     run = suite.start_ledger_run()
-    suite.observe("t1", {"price": 102, "timestamp_ms": 3000})
-    assert suite.ledger("t1")["ticks"][0]["price"] == 102
+    position(suite, "t2")
+    suite.observe("t2", {"price": 102, "timestamp_ms": 3000})
+    assert suite.ledger("t2")["ticks"][0]["price"] == 102
     stopped = suite.stop_ledger_run()
     assert stopped["status"] == "FINALIZED"
-    suite.observe("t1", {"price": 103, "timestamp_ms": 4000})
-    assert len(suite.ledger("t1")["ticks"]) == 1
+    suite.observe("t2", {"price": 103, "timestamp_ms": 4000})
+    assert len(suite.ledger("t2")["ticks"]) == 1
     assert suite.ledger_runs()["runs"][0]["run_id"] == run["run_id"]
 
 
