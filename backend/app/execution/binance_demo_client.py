@@ -27,13 +27,40 @@ class BinanceDemoOrderNotFound(BinanceDemoError):
 
 
 class BinanceDemoClient:
-    def __init__(self, base_url: str | None = None):
-        self.base_url = (base_url or settings.binance_base_url).rstrip("/")
+    """Environment-scoped Binance USD-M client; Demo remains the safe default."""
+
+    ENVIRONMENTS = {
+        "demo": {
+            "rest": "https://demo-fapi.binance.com",
+            "websocket": "wss://demo-fstream.binance.com",
+            "api_key": "binance_api_key",
+            "api_secret": "binance_api_secret",
+        },
+        "live": {
+            "rest": "https://fapi.binance.com",
+            "websocket": "wss://fstream.binance.com",
+            "api_key": "binance_live_api_key",
+            "api_secret": "binance_live_api_secret",
+        },
+    }
+
+    def __init__(self, base_url: str | None = None, *, environment: str = "demo"):
+        env = str(environment or "demo").strip().lower()
+        if env not in self.ENVIRONMENTS:
+            raise BinanceDemoError("Binance environment must be demo or live.")
+        config = self.ENVIRONMENTS[env]
+        expected_url = getattr(settings, config["api_key"].replace("_api_key", "_base_url"), None)
+        if expected_url is None:
+            expected_url = settings.binance_base_url if env == "demo" else settings.binance_live_base_url
+        self.base_url = (base_url or expected_url or config["rest"]).rstrip("/")
         parsed = urlparse(self.base_url)
-        if parsed.scheme != "https" or parsed.hostname != "demo-fapi.binance.com" or parsed.port or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise BinanceDemoError("Unsafe Binance demo URL rejected. Only https://demo-fapi.binance.com is allowed.")
-        self.api_key = settings.binance_api_key
-        self.api_secret = settings.binance_api_secret
+        expected_host = urlparse(config["rest"]).hostname
+        if parsed.scheme != "https" or parsed.hostname != expected_host or parsed.port or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+            raise BinanceDemoError(f"Unsafe Binance {env} URL rejected.")
+        self.environment = env
+        self.websocket_base_url = config["websocket"]
+        self.api_key = getattr(settings, config["api_key"])
+        self.api_secret = getattr(settings, config["api_secret"])
         self._server_time_offset_ms = 0
         self._server_time_synced_at = 0.0
         self._time_sync_lock = asyncio.Lock()
@@ -358,10 +385,10 @@ class BinanceDemoClient:
         ranked.sort(key=lambda row: (row["change_pct"], row["quote_volume"]), reverse=True)
         gainers = ranked[:20]
         losers = sorted(ranked, key=lambda row: (row["change_pct"], -row["quote_volume"]))[:20]
-        return {"exchange": "BINANCE_FUTURES_DEMO", "window": "24h",
+        return {"exchange": "BINANCE_FUTURES_" + self.environment.upper(), "window": "24h",
                 "gainers": gainers, "losers": losers,
                 "tradable_symbol_count": sum(1 for item in demo_symbols.values() if item.get("status") == "TRADING"),
-                "source": "DEMO_EXCHANGE_INFO_AND_DEMO_24H_TICKER"}
+                "source": self.environment.upper() + "_EXCHANGE_INFO_AND_24H_TICKER"}
 
     async def check_flow_symbol(self, symbol: str) -> dict:
         normalized = str(symbol or "").strip().upper()
@@ -467,6 +494,12 @@ class BinanceDemoClient:
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,256}", key):
             raise BinanceDemoError("Invalid Binance Demo listenKey.")
         return f"wss://demo-fstream.binance.com/ws/{key}"
+
+    def get_user_data_stream_url(self, listen_key: str) -> str:
+        key = str(listen_key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,256}", key):
+            raise BinanceDemoError(f"Invalid Binance {self.environment} listenKey.")
+        return f"{self.websocket_base_url}/ws/{key}"
 
     async def get_account(self, *, preflight: bool = False) -> dict:
         # Binance recommends Account Information V3 as the replacement for V2.
