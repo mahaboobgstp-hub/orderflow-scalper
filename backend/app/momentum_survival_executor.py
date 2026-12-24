@@ -53,8 +53,10 @@ MAX_SYMBOLS = max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "80
 class IndependentMomentumSurvivalExecutor:
     """Independent account-wide monitor. All closes are reduce-only and verified."""
 
-    def __init__(self, client: BinanceDemoClient):
+    def __init__(self, client: BinanceDemoClient, on_reconcile=None):
         self.client = client
+        self.on_reconcile = on_reconcile
+        self._last_reconciliation_audit: dict[str, Any] | None = None
         self.feeder: MultiSymbolOrderBookFeeder | None = None
         self.engine = MomentumSurvivalExecutionEngine(MomentumSurvivalConfig())
         self.enabled = False  # Only the authenticated operator checkbox may open this execution gate.
@@ -424,6 +426,21 @@ class IndependentMomentumSurvivalExecutor:
         self._last_scan_ms = self._last_reconcile_ms
         logger.info("MOMENTUM_SURVIVAL_RECONCILIATION_COMPLETE reason=%s active_positions=%d",
                     reason, len(self.positions))
+        # The position snapshot and the durable order/protection ledger must be
+        # reconciled together after every startup, stream reconnect or monitor
+        # recovery. A failed audit remains visible and latches the Live kill switch
+        # through the callback; this worker never clears that latch itself.
+        if self.on_reconcile is not None:
+            audit = await self.on_reconcile(reason=reason)
+            self._last_reconciliation_audit = audit if isinstance(audit, dict) else {
+                "status": "INCOMPLETE", "complete": False,
+                "failures": ["INVALID_RECONCILIATION_CALLBACK_RESULT"],
+            }
+            if self._last_reconciliation_audit.get("complete") is not True:
+                logger.error(
+                    "MOMENTUM_SURVIVAL_LEDGER_RECONCILIATION_INCOMPLETE reason=%s failures=%s",
+                    reason, self._last_reconciliation_audit.get("failures", []),
+                )
 
     async def _handle_account_event(self, event: dict[str, Any]) -> None:
         if event.get("e") != "ACCOUNT_UPDATE":
@@ -713,6 +730,7 @@ class IndependentMomentumSurvivalExecutor:
             "account_stream_reconnects": self._account_stream_reconnects,
             "last_account_event_ms": self._last_account_event_ms,
             "last_reconcile_ms": self._last_reconcile_ms,
+            "last_reconciliation_audit": self._last_reconciliation_audit,
             "enabled": self.enabled, "mode": "BINANCE_FUTURES_" + str(getattr(self.client, "environment", "demo")).upper() + "_ONLY",
             "independent_position_discovery": True,
             "position_discovery_source": "BINANCE_USER_DATA_STREAM_WITH_STARTUP_RECONCILIATION",

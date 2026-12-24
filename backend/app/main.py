@@ -21,6 +21,8 @@ from app.services.binance_connectivity_diagnostics import run_binance_diagnostic
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
+from app.services.live_runtime_recovery import reconcile_live_runtime
+from app.services.live_storage import verify_live_persistent_storage
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.market_data.order_flow_monitor import OrderFlowMonitor
@@ -521,18 +523,12 @@ async def lifespan(app: FastAPI):
     # The Demo runtime above is not mutated or rebound when Live is selected.
     live_client = BinanceDemoClient(environment="live")
     live_risk_path = os.getenv("LIVE_RISK_DB_PATH", "data/live-risk-ledger.sqlite3")
-    live_risk_mount = os.path.realpath(os.getenv("LIVE_RISK_STORAGE_MOUNT", "/var/data"))
-    live_risk_real_path = os.path.realpath(live_risk_path)
-    try:
-        live_risk_path_is_mounted = (
-            os.path.isabs(live_risk_path)
-            and os.path.commonpath([live_risk_real_path, live_risk_mount]) == live_risk_mount
-            and live_risk_real_path != live_risk_mount
-        )
-    except ValueError:
-        live_risk_path_is_mounted = False
+    live_risk_mount = os.getenv("LIVE_RISK_STORAGE_MOUNT", "/var/data")
     live_risk_storage_attested = str(os.getenv("LIVE_RISK_STORAGE_PERSISTENT", "false")).strip().lower() in {"1", "true", "yes", "on"}
-    live_risk_storage_ready = bool(live_risk_path_is_mounted and live_risk_storage_attested)
+    live_risk_storage_diagnostics = verify_live_persistent_storage(
+        live_risk_path, live_risk_mount, live_risk_storage_attested
+    )
+    live_risk_storage_ready = bool(live_risk_storage_diagnostics.get("ready"))
     live_risk_ledger = SQLiteRiskLedger(live_risk_path)
     live_order_service = DemoOrderService(client=live_client, risk_ledger=live_risk_ledger)
     live_strategy_store = InMemoryStrategyStore()
@@ -543,7 +539,19 @@ async def lifespan(app: FastAPI):
     live_flow_engine.exchange_timer_executor.start()
     live_percentage_executor = BinancePercentageExecutor(live_client)
     live_percentage_executor.start()
-    live_momentum_executor = IndependentMomentumSurvivalExecutor(live_client)
+    async def reconcile_live_after_private_stream(reason: str):
+        result = await reconcile_live_runtime(live_order_service)
+        app.state.live_startup_reconciliation = result
+        if result.get("complete") is not True:
+            try:
+                live_risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+            except Exception:
+                logger.exception("LIVE_RECONCILIATION_KILL_SWITCH_PERSIST_FAILED reason=%s", reason)
+        return result
+
+    live_momentum_executor = IndependentMomentumSurvivalExecutor(
+        live_client, on_reconcile=reconcile_live_after_private_stream
+    )
     live_momentum_feeder = MultiSymbolOrderBookFeeder(
         on_book=live_momentum_executor.ingest_book,
         on_trade=live_momentum_executor.ingest_trade,
@@ -552,11 +560,15 @@ async def lifespan(app: FastAPI):
     )
     live_momentum_executor.feeder = live_momentum_feeder
     await live_momentum_feeder.set_symbols([])
-    live_momentum_executor.start()
     app.state.live_client = live_client
     app.state.live_risk_ledger = live_risk_ledger
     app.state.live_risk_storage_provider = "sqlite_persistent_volume" if live_risk_storage_ready else "sqlite_persistence_unverified"
     app.state.live_risk_storage_ready = live_risk_storage_ready
+    app.state.live_risk_storage_diagnostics = live_risk_storage_diagnostics
+    # The current shared Flow entry/exit path is not yet wired end-to-end to
+    # this Live ledger. Keep a code-level interlock so an environment flag alone
+    # can never authorize real order submission.
+    app.state.live_risk_lifecycle_integrated = False
     app.state.live_risk_db_path = live_risk_path
     app.state.live_order_service = live_order_service
     app.state.live_strategy_store = live_strategy_store
@@ -564,6 +576,16 @@ async def lifespan(app: FastAPI):
     app.state.live_percentage_executor = live_percentage_executor
     app.state.live_momentum_executor = live_momentum_executor
     app.state.live_momentum_feeder = live_momentum_feeder
+    # After every process start, reconcile durable reservations and protective
+    # orders against Binance before Live may be considered ready. This recovery
+    # pass never clears operator halts or enables order submission.
+    app.state.live_startup_reconciliation = await reconcile_live_runtime(live_order_service)
+    logger.info(
+        "LIVE_STARTUP_RECONCILIATION status=%s complete=%s",
+        app.state.live_startup_reconciliation.get("status"),
+        app.state.live_startup_reconciliation.get("complete"),
+    )
+    live_momentum_executor.start()
     logger.info(
         "LIVE_RUNTIME_INITIALIZED enabled=%s credentials_configured=%s risk_store=%s",
         settings.live_execution_enabled, bool(live_client.api_key and live_client.api_secret),
@@ -1473,17 +1495,25 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
         risk = {"active": True, "reason": type(exc).__name__}
         ledger_summary = {"available": False, "error": type(exc).__name__}
         ledger_available = False
-    risk_ready = bool(ledger_available and app.state.live_risk_storage_ready)
+    startup_reconciliation = getattr(app.state, "live_startup_reconciliation", {"status":"NOT_RUN","complete":False})
+    risk_ready = bool(
+        ledger_available
+        and app.state.live_risk_storage_ready
+        and startup_reconciliation.get("complete") is True
+    )
     client = app.state.live_client
     return {
         "environment": "BINANCE_FUTURES_LIVE",
         "risk_ledger": ledger_summary,
         "execution_enabled_by_server": bool(settings.live_execution_enabled),
         "risk_reservations_certified": bool(settings.live_risk_reservations_enabled),
+        "risk_lifecycle_integrated": bool(app.state.live_risk_lifecycle_integrated),
         "credentials_configured": bool(client.api_key and client.api_secret),
         "risk_storage_provider": app.state.live_risk_storage_provider,
         "risk_storage_ready": risk_ready,
+        "risk_storage_diagnostics": app.state.live_risk_storage_diagnostics,
         "risk_ledger_available": ledger_available,
+        "startup_reconciliation": startup_reconciliation,
         "risk_storage_path": app.state.live_risk_db_path,
         "risk_kill_switch": risk,
         "flow": app.state.live_flow_engine.status(),
@@ -1492,6 +1522,7 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
         "timer_exit": app.state.live_flow_engine.exchange_timer_executor.status(),
         "live_order_submission_enabled": bool(
             settings.live_execution_enabled and settings.live_risk_reservations_enabled
+            and app.state.live_risk_lifecycle_integrated
             and risk_ready and not risk.get("active", True)
         ),
     }
@@ -1598,6 +1629,19 @@ async def live_account_snapshot(x_control_token: str | None = Header(default=Non
         raise HTTPException(status_code=503, detail=f"Live account reconciliation unavailable: {type(exc).__name__}")
 
 
+@app.post("/api/live/risk/reconcile")
+async def live_risk_reconcile(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    result = await reconcile_live_runtime(app.state.live_order_service)
+    app.state.live_startup_reconciliation = result
+    return {
+        "environment": "BINANCE_FUTURES_LIVE",
+        "storage_ready": bool(app.state.live_risk_storage_ready),
+        "live_order_submission_allowed": False,
+        **result,
+    }
+
+
 @app.post("/api/live/risk/kill-switch")
 async def live_risk_kill_switch(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
@@ -1606,8 +1650,17 @@ async def live_risk_kill_switch(request: dict[str, Any], x_control_token: str | 
         raise HTTPException(status_code=422, detail="active must be a boolean.")
     reason = str(request.get("reason") or "LIVE_OPERATOR_CONTROL")[:160]
     try:
+        if not active:
+            if not app.state.live_risk_storage_ready:
+                raise HTTPException(status_code=423, detail="Persistent Live risk storage is not verified; the Live kill switch cannot be cleared.")
+            reconciliation = await reconcile_live_runtime(app.state.live_order_service)
+            app.state.live_startup_reconciliation = reconciliation
+            if reconciliation.get("complete") is not True:
+                raise HTTPException(status_code=423, detail="Live exchange-to-ledger reconciliation is incomplete; the Live kill switch remains active.")
         result = app.state.live_risk_ledger.set_kill_switch(active, reason)
         return {"environment": "BINANCE_FUTURES_LIVE", **result}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Live risk ledger unavailable: {type(exc).__name__}")
 
@@ -1638,11 +1691,17 @@ async def live_flow_start(request: LiveFlowStartRequest, x_control_token: str | 
         raise HTTPException(status_code=423, detail="Server Live execution is disabled.")
     if not settings.live_risk_reservations_enabled:
         raise HTTPException(status_code=423, detail="Live risk reservation lifecycle is not certified; Live order submission remains blocked.")
+    if not app.state.live_risk_lifecycle_integrated:
+        raise HTTPException(status_code=423, detail="Live Flow entry, fill, protection and exit lifecycle is not integrated with the durable risk ledger; Live order submission remains blocked.")
     if not app.state.live_risk_storage_ready:
         raise HTTPException(status_code=423, detail="Live risk storage is not verified on a persistent mounted volume; order submission remains blocked.")
     if not app.state.live_client.api_key or not app.state.live_client.api_secret:
         raise HTTPException(status_code=503, detail="Live Binance API credentials are not configured.")
     try:
+        reconciliation = await reconcile_live_runtime(app.state.live_order_service)
+        app.state.live_startup_reconciliation = reconciliation
+        if reconciliation.get("complete") is not True:
+            raise HTTPException(status_code=423, detail="Live restart/account reconciliation is incomplete; no Live entries may start.")
         risk = app.state.live_risk_ledger.kill_switch_status()
         if risk.get("active") is not False:
             raise HTTPException(status_code=423, detail="Live risk kill switch is active; explicitly clear the Live-only kill switch before starting.")
