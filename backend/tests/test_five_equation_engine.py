@@ -154,3 +154,28 @@ def test_feature_builder_tracks_bid_and_ask_queue_baselines_independently():
     assert second_features["queue_ahead"] == 205.0
     assert second_features["queue_replenishment_rate"] == pytest.approx(50.0)
     assert second_features["queue_consumption_rate"] == pytest.approx(20.0)
+
+
+def test_feature_builder_preserves_distinct_trades_with_same_millisecond():
+    from app.execution.five_equation_engine import FiveEquationFeatureBuilder
+
+    builder = FiveEquationFeatureBuilder()
+    first = {
+        "symbol": "BTCUSDT", "captured_at_ms": 1000, "mid_price": 100.0,
+        "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 200.0, "imbalance_pct": 5.0}},
+        "trade_flow_15s": {"aggressive_buy_qty": 1.0, "aggressive_sell_qty": 0.0},
+        "recent_trades": [],
+    }
+    builder.build(first)
+    second = {
+        "symbol": "BTCUSDT", "captured_at_ms": 1100, "mid_price": 100.01,
+        "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 200.0, "imbalance_pct": 5.0}},
+        "trade_flow_15s": {"aggressive_buy_qty": 3.0, "aggressive_sell_qty": 0.0},
+        "recent_trades": [
+            {"aggressor": "BUY", "timestamp_ms": 1050, "trade_id": 501, "quantity": 1.0},
+            {"aggressor": "BUY", "timestamp_ms": 1050, "trade_id": 502, "quantity": 2.0},
+        ],
+    }
+    features = builder.build(second)
+    assert features["queue_interval_consumed_quantity"] == pytest.approx(3.0)
+    assert len(features["signed_events"]) == 2
