@@ -394,7 +394,7 @@ class FiveEquationFeatureBuilder:
         events = self._signed_events.setdefault(symbol, [])
         if isinstance(trades, list):
             # Exchange trade IDs distinguish separate prints sharing one millisecond.
-            known = {(event["side"], event.get("trade_id", event["timestamp_ms"])) for event in events}
+            known = {(event["side"], event["trade_id"] if event.get("trade_id") is not None else event["timestamp_ms"]) for event in events}
             for trade in trades:
                 if not isinstance(trade, dict):
                     continue
