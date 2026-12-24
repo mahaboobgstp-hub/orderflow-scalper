@@ -1284,6 +1284,98 @@ async def independent_flow_metrics(
         raise HTTPException(status_code=503, detail="Flow metrics are temporarily unavailable; no zero values were substituted.") from exc
 
 
+@app.get("/api/independent-flow/scorecards")
+async def independent_flow_scorecards(
+    hours: int = Query(default=10, ge=1, le=720),
+    x_control_token: str | None = Header(default=None),
+):
+    """Ledger-backed Flow scorecards for the requested rolling window."""
+    control_auth(x_control_token)
+    from datetime import datetime, timedelta, timezone
+
+    end_at = datetime.now(timezone.utc)
+    start_at = end_at - timedelta(hours=hours)
+    start_iso = start_at.isoformat()
+    end_iso = end_at.isoformat()
+    try:
+        opened = await repository.db.select(
+            "independent_flow_positions",
+            columns="order_id,symbol,side,quantity,entry_price,opened_at,closed_at,status,close_reason,metadata",
+            filters={"opened_at": f"gte.{start_iso}", "and": f"(opened_at.lt.{end_iso})"},
+            limit=5000, order="opened_at.desc",
+        )
+        closed = await repository.db.select(
+            "independent_flow_positions",
+            columns="order_id,symbol,side,quantity,entry_price,opened_at,closed_at,status,close_reason,metadata",
+            filters={"closed_at": f"gte.{start_iso}", "and": f"(closed_at.lt.{end_iso},status.eq.CLOSED)"},
+            limit=5000, order="closed_at.desc",
+        )
+        def numeric(value):
+            try:
+                result = float(value)
+                return result if math.isfinite(result) else None
+            except (TypeError, ValueError, OverflowError):
+                return None
+
+        executed_turnover = 0.0
+        for row in opened or []:
+            quantity = numeric(row.get("quantity"))
+            price = numeric(row.get("entry_price"))
+            if quantity is not None and price is not None:
+                executed_turnover += abs(quantity * price)
+
+        profit_exits = 0
+        loss_exits = 0
+        gross_values = []
+        commission_values = []
+        exit_turnover = 0.0
+        pnl_reconciled = 0
+        for row in closed or []:
+            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            pnl = numeric(metadata.get("actual_exit_realized_pnl_usdt"))
+            fee = numeric(metadata.get("actual_exit_commission_usdt"))
+            exit_price = numeric(metadata.get("exit_price"))
+            quantity = numeric(row.get("quantity"))
+            if pnl is not None:
+                gross_values.append(pnl)
+                pnl_reconciled += 1
+                if pnl > 0:
+                    profit_exits += 1
+                elif pnl < 0:
+                    loss_exits += 1
+            if fee is not None:
+                commission_values.append(fee)
+            if exit_price is not None and quantity is not None:
+                exit_turnover += abs(exit_price * quantity)
+
+        gross_pnl = round(sum(gross_values), 8) if gross_values else None
+        commission = round(sum(commission_values), 8) if commission_values else None
+        net_pnl = round(gross_pnl - commission, 8) if gross_pnl is not None and commission is not None else None
+        return {
+            "status": "AVAILABLE",
+            "source": "INDEPENDENT_FLOW_POSITION_LEDGER",
+            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "hours": hours,
+            "start_at": start_iso,
+            "end_at": end_iso,
+            "executed_positions": len(opened or []),
+            "closed_positions": len(closed or []),
+            "profit_exits": profit_exits,
+            "loss_exits": loss_exits,
+            "profit_trade_turnover": round(exit_turnover, 8) if pnl_reconciled else None,
+            "loss_trade_turnover": round(exit_turnover, 8) if pnl_reconciled else None,
+            "executed_trade_turnover": round(executed_turnover, 8),
+            "gross_pnl": gross_pnl,
+            "commission": commission,
+            "net_pnl": net_pnl,
+            "pnl_reconciled_exits": pnl_reconciled,
+            "pnl_unreconciled_exits": max(0, len(closed or []) - pnl_reconciled),
+        }
+    except Exception as exc:
+        logger.exception("Independent Flow ledger scorecards unavailable")
+        raise HTTPException(status_code=503, detail="Flow scorecards are temporarily unavailable; ledger values were not replaced with zero.") from exc
+
+
 @app.get("/api/independent-flow/status")
 async def independent_flow_status(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
