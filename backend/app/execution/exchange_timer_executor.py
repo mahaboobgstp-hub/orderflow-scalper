@@ -41,6 +41,11 @@ class ExchangeTimerExecutor:
             self.duration_seconds = duration
         if enabled is not None:
             self.enabled = enabled
+            if not enabled:
+                # Closing the checkbox gate also disarms every pending timer;
+                # re-enabling later must not trigger an expired, stale timer.
+                for trade_id in list(self.positions):
+                    self.disarm(trade_id, reason="EXECUTOR_DISABLED_BY_OPERATOR")
         return self.status()
 
     def register_fill(self, *, trade_id: str, symbol: str, side: str,
@@ -58,6 +63,9 @@ class ExchangeTimerExecutor:
             raise ValueError("quantity and entry_price must be positive and finite")
         if key in self.positions:
             raise ValueError("trade_id already registered")
+        if not self.enabled:
+            logger.info("EXCHANGE_TIMER_REGISTRATION_BLOCKED reason=EXECUTOR_DISABLED trade_id=%s symbol=%s", key, sym)
+            return {"trade_id": key, "symbol": sym, "status": "DISABLED", "registered": False}
         now_ms = int(filled_at_ms or time.time() * 1000)
         row = {
             "trade_id": key, "symbol": sym, "side": direction,
@@ -120,6 +128,11 @@ class ExchangeTimerExecutor:
                     return dict(row)
                 if (amount > 0) != (row["side"] == "BUY"):
                     raise BinanceDemoError("Binance position direction differs from registered fill")
+                # Recheck immediately before the irreversible Binance POST.
+                if not self.enabled or row["status"] != "CLOSING":
+                    row["status"] = "DISARMED"
+                    row["disarm_reason"] = "EXECUTOR_DISABLED_BEFORE_SUBMISSION"
+                    return dict(row)
                 close_side = "SELL" if amount > 0 else "BUY"
                 digest = hashlib.sha256(trade_id.encode()).hexdigest()[:20]
                 client_id = f"tmr{digest}"
