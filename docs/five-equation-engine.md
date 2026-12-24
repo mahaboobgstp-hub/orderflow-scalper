@@ -19,7 +19,7 @@ switch until that adapter is connected.
    price changes on OFI changes. Expected movement is `abs(beta * OFI)`.
 2. **Queue depletion:** estimates `T = Q / (mu - lambda)` only when the
    measured consumption rate exceeds replenishment.
-3. **Markov directional survival:** estimates the observed adverse direction-flip rate per second and projects `P(survive 2s) = exp(-flip_rate × 2)`. A weak prior prevents zero observed flips from being treated as certainty. The candidate direction must meet the configured minimum survival probability across the full two-second forward horizon.
+3. **Markov directional survival:** estimates the observed adverse direction-flip rate per second and projects `P(survive 5s) = exp(-flip_rate × 5)`. A weak prior prevents zero observed flips from being treated as certainty. The candidate direction must meet the configured minimum survival probability across the full five-second forward horizon.
 4. **Reversal hazard:** estimates an exponential event hazard from completed
    directional episodes and observed exposure. The output is a probability over
    a configured forecast horizon, not a guaranteed reversal timestamp.
