@@ -35,6 +35,8 @@ class BinancePercentageExecutor:
         self._reconcile_count = 0
 
     async def _cleanup_sibling_protection(self, symbol: str, position_side: str) -> None:
+        if not callable(self.on_position_closed):
+            return
         close_side = "SELL" if str(position_side).upper() == "BUY" else "BUY"
         protective_types = {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}
         orders = await self.client.get_open_orders(symbol=symbol)
