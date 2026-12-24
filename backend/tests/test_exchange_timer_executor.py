@@ -32,12 +32,12 @@ def registered(executor, trade_id="entry-1"):
 
 
 @pytest.mark.asyncio
-async def test_timer_disabled_by_default_and_does_not_close():
+async def test_timer_disabled_by_default_does_not_register_or_close():
     client = FakeBinance()
     executor = ExchangeTimerExecutor(client)
-    registered(executor)
-    result = await executor.execute_due("entry-1", now_ms=12000)
-    assert result["status"] == "REGISTERED"
+    result = registered(executor)
+    assert result["status"] == "DISABLED"
+    assert executor.status()["registered_positions"] == 0
     assert client.close_calls == []
 
 
@@ -102,3 +102,16 @@ async def test_repeated_due_tick_does_not_duplicate_verified_close():
     second = await executor.execute_due("entry-1", now_ms=13000)
     assert first["status"] == second["status"] == "CLOSED_VERIFIED"
     assert len(client.close_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_disabling_timer_disarms_pending_deadlines_even_after_reenable():
+    client = FakeBinance()
+    executor = ExchangeTimerExecutor(client)
+    executor.configure(enabled=True, duration_seconds=10)
+    registered(executor)
+    executor.configure(enabled=False)
+    executor.configure(enabled=True)
+    result = await executor.execute_due("entry-1", now_ms=12000)
+    assert result["status"] == "DISARMED"
+    assert client.close_calls == []
