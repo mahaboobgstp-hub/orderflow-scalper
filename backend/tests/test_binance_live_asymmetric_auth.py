@@ -2,12 +2,12 @@ import base64
 from urllib.parse import unquote
 
 import pytest
+from types import SimpleNamespace
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
 
-from app.config import settings
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 
 
@@ -21,10 +21,17 @@ def _write_private_key(path, key):
 
 
 def _configure_live(monkeypatch, path, auth_type):
-    monkeypatch.setattr(settings, "binance_live_api_key", "test-api-key")
-    monkeypatch.setattr(settings, "binance_live_api_secret", "")
-    monkeypatch.setattr(settings, "binance_live_auth_type", auth_type)
-    monkeypatch.setattr(settings, "binance_live_private_key_path", str(path))
+    monkeypatch.setattr(
+        "app.execution.binance_demo_client.settings",
+        SimpleNamespace(
+            binance_api_key="", binance_api_secret="",
+            binance_base_url="https://demo-fapi.binance.com",
+            binance_live_api_key="test-api-key", binance_live_api_secret="",
+            binance_live_base_url="https://fapi.binance.com",
+            binance_live_auth_type=auth_type,
+            binance_live_private_key_path=str(path),
+        ),
+    )
 
 
 def test_live_ed25519_signature_round_trips_through_public_key(tmp_path, monkeypatch):
@@ -57,6 +64,16 @@ def test_live_asymmetric_auth_requires_secret_file(tmp_path, monkeypatch):
 
 
 def test_demo_client_remains_hmac_even_when_live_uses_ed25519(monkeypatch):
-    monkeypatch.setattr(settings, "binance_live_auth_type", "ed25519")
+    monkeypatch.setattr(
+        "app.execution.binance_demo_client.settings",
+        SimpleNamespace(
+            binance_api_key="demo-key", binance_api_secret="demo-secret",
+            binance_base_url="https://demo-fapi.binance.com",
+            binance_live_api_key="test-api-key", binance_live_api_secret="",
+            binance_live_base_url="https://fapi.binance.com",
+            binance_live_auth_type="ed25519",
+            binance_live_private_key_path="/not/used/by/demo.pem",
+        ),
+    )
     client = BinanceDemoClient(environment="demo")
     assert client.auth_type == "hmac"
