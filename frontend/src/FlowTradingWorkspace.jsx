@@ -264,6 +264,27 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <p style={muted}>Independent V1 Demo engine · separate from the nine-layer decision engine.</p>
     </div>
     <section style={{...card,display:"grid",gap:10}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+        <div><b>Flow performance</b><div style={muted}>Rolling Binance Demo results · last {scorecardHours} hour{Number(scorecardHours)===1?"":"s"}</div></div>
+        <label style={{display:"flex",alignItems:"center",gap:7,...muted}}>Lookback (hours)
+          <input aria-label="Flow performance lookback hours" type="number" min="1" max="720" step="1" value={scorecardHours} onChange={e=>setScorecardHours(e.target.value)} onBlur={()=>{if(!/^\d+$/.test(scorecardHours)||Number(scorecardHours)<1||Number(scorecardHours)>720)setScorecardHours("1");}} style={{...field,width:86,padding:8}}/>
+        </label>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8}}>
+        {[
+          ["Executed positions",scorecards?.executed_positions??"--","#e5e7eb"],
+          ["Profit exits",scorecards?.profit_exits??"--","#4ade80"],
+          ["Loss exits",scorecards?.loss_exits??"--","#f87171"],
+          ["Gross P&L",scorecards?moneyValue(scorecards.gross_pnl):"--",Number(scorecards?.gross_pnl||0)>=0?"#4ade80":"#f87171"],
+          ["Commission",scorecards?moneyValue(scorecards.commission):"--","#fbbf24"],
+          ["Net P&L",scorecards?moneyValue(scorecards.net_pnl):"--",Number(scorecards?.net_pnl||0)>=0?"#4ade80":"#f87171"]
+        ].map(([label,value,color])=><div key={label} style={{background:"#0b1220",border:"1px solid #263244",borderRadius:9,padding:10,minWidth:0}}>
+          <div style={{...muted,minHeight:30}}>{label}</div><b style={{fontSize:18,color,overflowWrap:"anywhere"}}>{value}</b>
+        </div>)}
+      </div>
+      <div style={muted}>{scorecardsBusy?"Updating Flow scorecards…":scorecardsError|| (scorecards?"Updated "+new Date(scorecards.window_end).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})+" · "+scorecards.data_source.replaceAll("_"," ").toLowerCase():"Waiting for scorecard data.")}</div>
+    </section>
+    <section style={{...card,display:"grid",gap:10}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
         <b>Currency-pair watchlist</b><span style={muted}>{symbols.length}/30 pairs · monitoring all added pairs</span>
       </div>
