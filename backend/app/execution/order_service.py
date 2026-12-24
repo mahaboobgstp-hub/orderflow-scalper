@@ -33,7 +33,7 @@ class DemoOrderService:
         self._reconciliation_waiters = 0
         self._symbol_locks = {}
 
-    def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO") -> dict:
+    def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO", recovery_import: bool = False) -> dict:
         """Atomic service-level reservation; this does not submit an exchange order."""
         try:
             reservation_args = {
@@ -52,6 +52,8 @@ class DemoOrderService:
             }
             if execution_mode != "AUTONOMOUS_DEMO":
                 reservation_args["execution_mode"] = execution_mode
+            if recovery_import:
+                reservation_args["recovery_import"] = True
             return self.risk_ledger.reserve_entry(**reservation_args)
         except ReservationRejected as exc:
             raise OrderRejected(str(exc)) from exc
