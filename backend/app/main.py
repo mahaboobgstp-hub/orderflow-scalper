@@ -1448,9 +1448,10 @@ async def independent_flow_select_strategy(request: IndependentFlowStrategyReque
 @app.post("/api/independent-flow/start-shadow")
 async def independent_flow_start_shadow(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
-    if app.state.flow_control_scheduler.halted:
-        raise HTTPException(status_code=423, detail="Engine halt due to capital threshold drop. Remove halt manually before starting.")
     try:
+        await app.state.flow_control_scheduler.verify_capital()
+        if app.state.flow_control_scheduler.halted:
+            raise HTTPException(status_code=423, detail="Engine halt due to capital threshold drop. Remove halt manually before starting.")
         return await app.state.independent_flow_engine.start_shadow_only()
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -1463,9 +1464,10 @@ async def independent_flow_start(request: IndependentFlowStartRequest, x_control
     control_auth(x_control_token)
     if not settings.execution_enabled:
         raise HTTPException(status_code=423, detail="Server Binance Demo execution is disabled.")
-    if app.state.flow_control_scheduler.halted:
-        raise HTTPException(status_code=423, detail="Engine halt due to capital threshold drop. Remove halt manually before starting.")
     try:
+        await app.state.flow_control_scheduler.verify_capital()
+        if app.state.flow_control_scheduler.halted:
+            raise HTTPException(status_code=423, detail="Engine halt due to capital threshold drop. Remove halt manually before starting.")
         return await app.state.independent_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
