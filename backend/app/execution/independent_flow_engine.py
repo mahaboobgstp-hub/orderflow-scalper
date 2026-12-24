@@ -435,19 +435,33 @@ class IndependentFlowExecutionEngine:
             self._entry_quality_feed_errors += 1
             logger.debug("FIVE_EQUATION_ENTRY_OBSERVATION_FAILED symbol=%s", symbol, exc_info=True)
 
-    async def _entry_quality_feed_loop(self) -> None:
-        """Sample synchronized Binance WebSocket state at a 100ms target cadence."""
+    async def _entry_quality_symbol_feed_loop(self, symbol: str) -> None:
+        """Sample one symbol independently so a slow feed cannot stale every other symbol."""
         while self.running:
             started = time.perf_counter()
             if self.selected_strategy_id == "FIVE_EQUATION" and self.entry_quality_gate.enabled:
-                symbols = list(self.watchlist)
-                if symbols:
-                    await asyncio.gather(
-                        *(self._observe_entry_quality_symbol(symbol) for symbol in symbols),
-                        return_exceptions=True,
-                    )
+                await self._observe_entry_quality_symbol(symbol)
             elapsed = time.perf_counter() - started
             await asyncio.sleep(max(0.0, 0.1 - elapsed))
+
+    async def _entry_quality_feed_loop(self) -> None:
+        """Run an independent 100ms observer cadence for every watched symbol.
+
+        A single gather-and-wait loop made every symbol depend on the slowest
+        symbol's WebSocket/status read. One delayed feed could therefore leave
+        otherwise healthy symbols without a fresh observation for more than
+        the entry gate's 300ms freshness window. Independent coroutines retain
+        the same observation cadence and all quality-gate rules without
+        changing any thresholds or decision behaviour.
+        """
+        symbols = list(self.watchlist)
+        if not symbols:
+            while self.running:
+                await asyncio.sleep(0.1)
+            return
+        await asyncio.gather(
+            *(self._entry_quality_symbol_feed_loop(symbol) for symbol in symbols)
+        )
 
     def _start_entry_quality_feed(self) -> None:
         if self._entry_quality_task is None or self._entry_quality_task.done():

@@ -999,3 +999,31 @@ async def test_flat_position_retains_exit_state_until_late_binance_algo_update()
     assert "BTCUSDT" not in engine.owned_positions
     assert "BTCUSDT" not in engine.exit_states
     assert persistence.closed[0]["reason"] == "TAKE_PROFIT"
+
+
+@pytest.mark.asyncio
+async def test_entry_quality_observers_run_independently_when_one_symbol_is_slow():
+    import asyncio
+
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
+    engine.running = True
+    engine.selected_strategy_id = "FIVE_EQUATION"
+    engine.watchlist = ["SLOWUSDT", "FASTUSDT"]
+    calls = {"SLOWUSDT": 0, "FASTUSDT": 0}
+
+    async def observe(symbol):
+        calls[symbol] += 1
+        if symbol == "SLOWUSDT":
+            await asyncio.sleep(0.5)
+
+    engine._observe_entry_quality_symbol = observe
+    task = asyncio.create_task(engine._entry_quality_feed_loop())
+    try:
+        await asyncio.sleep(0.25)
+    finally:
+        engine.running = False
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert calls["FASTUSDT"] >= 2
+    assert calls["SLOWUSDT"] == 1
