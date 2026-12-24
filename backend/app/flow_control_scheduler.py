@@ -63,6 +63,10 @@ class FlowControlScheduler:
         self.current_balance=balance; self.baseline_balance=balance
         self.halted=False; self.halt_reason=None; self._save()
         return self.status()
+    async def verify_capital(self):
+        async with self.lock:
+            await self._check_capital()
+            return self.status()
     async def _check_capital(self):
         account=await self.client.get_account()
         balance=float(account.get("totalWalletBalance") or 0)
