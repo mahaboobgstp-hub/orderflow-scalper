@@ -43,7 +43,8 @@ class OrderFlowMonitor:
                 return await self.status(env)
             if current:
                 await current.stop()
-            tape = deque(maxlen=2000)
+            # Retain a time-bounded tape, not an arbitrary trade-count window.
+            tape = deque()
             cfg = ENVIRONMENTS[env]
 
             def on_trade(event):
@@ -60,6 +61,10 @@ class OrderFlowMonitor:
                         "aggressor": aggressor, "timestamp_ms": timestamp,
                         "trade_id": event.get("a"),
                     })
+                    # Keep 30 seconds for the 15-second decision window plus jitter.
+                    cutoff = timestamp - 30000
+                    while tape and int(tape[0]["timestamp_ms"]) < cutoff:
+                        tape.popleft()
                 except (KeyError, TypeError, ValueError, OverflowError):
                     return
 
