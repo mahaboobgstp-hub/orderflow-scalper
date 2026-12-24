@@ -61,6 +61,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [startDate,setStartDate] = useState(today);
   const [endDate,setEndDate] = useState(today);
   const [scorecardHours,setScorecardHours] = useState("1");
+  const [flowControl,setFlowControl] = useState(null);
+  const [schedules,setSchedules] = useState([]);
+  const schedulesDirty = useRef(false);
+  const controlInitialized = useRef(false);
+  const [scheduleMessage,setScheduleMessage] = useState("");
+  const [thresholdDraft,setThresholdDraft] = useState("20");
+  const [capitalMessage,setCapitalMessage] = useState("");
   const [scorecards,setScorecards] = useState(null);
   const [scorecardsBusy,setScorecardsBusy] = useState(false);
   const [scorecardsError,setScorecardsError] = useState("");
@@ -114,6 +121,32 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     const timer=setInterval(()=>void refreshScorecards(),30000);
     return()=>clearInterval(timer);
   },[refreshScorecards]);
+  const refreshFlowControl=useCallback(async()=>{
+    if(!base||!controlToken)return;
+    try{
+      const data=await request("/api/independent-flow/control");
+      setFlowControl(data);
+      if(!schedulesDirty.current)setSchedules(data.schedules||[]);
+      if(!controlInitialized.current){setThresholdDraft(String(data.threshold_pct??20));controlInitialized.current=true;}
+    }catch(e){setScheduleMessage(e.message||"Could not load engine schedules.");}
+  },[base,controlToken,request]);
+  useEffect(()=>{void refreshFlowControl();const t=setInterval(refreshFlowControl,5000);return()=>clearInterval(t);},[refreshFlowControl]);
+  const saveSchedules=async()=>{
+    setScheduleMessage("");
+    try{const data=await request("/api/independent-flow/schedules",{method:"POST",body:JSON.stringify({schedules})});setFlowControl(data);setSchedules(data.schedules||[]);schedulesDirty.current=false;setScheduleMessage("Schedules saved. Backend scheduler is active in IST.");}
+    catch(e){setScheduleMessage(e.message||"Schedule save failed.");}
+  };
+  const saveThreshold=async()=>{
+    setCapitalMessage("");
+    try{const data=await request("/api/independent-flow/capital-threshold",{method:"POST",body:JSON.stringify({threshold_pct:Number(thresholdDraft)})});setFlowControl(data);setCapitalMessage("Capital halt threshold saved.");}
+    catch(e){setCapitalMessage(e.message||"Could not save capital threshold.");}
+  };
+  const removeCapitalHalt=async()=>{
+    setCapitalMessage("");
+    try{const data=await request("/api/independent-flow/remove-halt",{method:"POST"});setFlowControl(data);setCapitalMessage("Halt removed. Baseline reset to current Binance Demo wallet balance.");}
+    catch(e){setCapitalMessage(e.message||"Could not remove capital halt.");}
+  };
+
   const downloadExcel=useCallback(async()=>{
     if(!base||!controlToken||!startDate||!endDate)return;
     setReportDownloadBusy(true);setError("");setReportDownloadMessage("");
