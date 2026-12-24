@@ -1,11 +1,10 @@
-from app.config import settings
+from types import SimpleNamespace
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 
 
 def test_demo_remains_default_and_uses_only_demo_endpoints(monkeypatch):
-    monkeypatch.setattr(settings, "binance_api_key", "demo-key")
-    monkeypatch.setattr(settings, "binance_api_secret", "demo-secret")
+    monkeypatch.setattr("app.execution.binance_demo_client.settings", SimpleNamespace(binance_api_key="demo-key", binance_api_secret="demo-secret", binance_base_url="https://demo-fapi.binance.com", binance_live_api_key="", binance_live_api_secret="", binance_live_base_url="https://fapi.binance.com"))
     client = BinanceDemoClient()
     assert client.environment == "demo"
     assert client.base_url == "https://demo-fapi.binance.com"
@@ -15,8 +14,7 @@ def test_demo_remains_default_and_uses_only_demo_endpoints(monkeypatch):
 
 
 def test_live_client_uses_live_credentials_and_canonical_endpoints(monkeypatch):
-    monkeypatch.setattr(settings, "binance_live_api_key", "live-key")
-    monkeypatch.setattr(settings, "binance_live_api_secret", "live-secret")
+    monkeypatch.setattr("app.execution.binance_demo_client.settings", SimpleNamespace(binance_api_key="", binance_api_secret="", binance_base_url="https://demo-fapi.binance.com", binance_live_api_key="live-key", binance_live_api_secret="live-secret", binance_live_base_url="https://fapi.binance.com"))
     client = BinanceDemoClient(environment="live")
     assert client.environment == "live"
     assert client.base_url == "https://fapi.binance.com"
