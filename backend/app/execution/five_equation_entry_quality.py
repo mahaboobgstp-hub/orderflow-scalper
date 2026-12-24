@@ -100,7 +100,7 @@ class FiveEquationEntryQualityGate:
         book_id = feed.get("last_update_id")
         trades = snapshot.get("recent_trades") or []
         latest_trade_id = trades[0].get("trade_id") if trades and isinstance(trades[0], dict) else None
-        key = (book_id, latest_trade_id)
+        observation_key = (book_id, latest_trade_id)
         ts = int(_finite(snapshot.get("captured_at_ms")))
         mid = _finite(snapshot.get("mid_price"))
         if ts <= 0 or mid <= 0:
@@ -109,7 +109,7 @@ class FiveEquationEntryQualityGate:
         # Refresh liveness before deduplication, but do not append duplicate
         # samples to Markov/consecutive-transition history.
         self.last_feed_seen_at_ms[symbol] = ts
-        if key == self.last_observation_key.get(symbol):
+        if observation_key == self.last_observation_key.get(symbol):
             return False
         depth = snapshot.get("depth", {}).get("10", {})
         imbalance = _finite(depth.get("imbalance_pct")) / 100.0
@@ -137,8 +137,8 @@ class FiveEquationEntryQualityGate:
         recent.sort(key=lambda item: item[0])
         tape = self.trades_by_symbol[symbol]
         for trade in recent:
-            key = (trade[0], trade[3], trade[1], trade[2])
-            tape[key] = trade[:3]
+            tape_key = (trade[0], trade[3], trade[1], trade[2])
+            tape[tape_key] = trade[:3]
         cutoff = ts - 30000
         for key in [key for key, trade in tape.items() if trade[0] < cutoff]:
             tape.pop(key, None)
@@ -161,7 +161,7 @@ class FiveEquationEntryQualityGate:
         cutoff = ts - 30000
         while history and history[0]["ts"] < cutoff:
             history.popleft()
-        self.last_observation_key[symbol] = key
+        self.last_observation_key[symbol] = observation_key
         self.last_observation_at_ms[symbol] = ts
         self.observations_received += 1
         return True
