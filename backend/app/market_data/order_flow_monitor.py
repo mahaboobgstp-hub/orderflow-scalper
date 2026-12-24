@@ -205,6 +205,41 @@ class OrderFlowMonitor:
                       "Demo and production market data can differ; compare them, do not assume identity."],
         }
 
+    async def entry_observation(self, environment: str, symbol: str) -> dict[str, Any]:
+        """Lightweight high-frequency observation for pre-entry quality gates."""
+        env = str(environment).lower()
+        pair = str(symbol).upper().strip()
+        await self.select(env, pair)
+        stream = self._streams[env]
+        status = await stream.get_status()
+        book = await stream.get_order_book(depth=10)
+        if book is None:
+            return {"environment": env, "symbol": pair, "feed": status,
+                    "book_ready": False, "read_only": True}
+        bids, asks = book.get("bids", []), book.get("asks", [])
+        if not bids or not asks:
+            return {"environment": env, "symbol": pair, "feed": status,
+                    "book_ready": False, "read_only": True}
+        best_bid, best_ask = float(bids[0][0]), float(asks[0][0])
+        mid = (best_bid + best_ask) / 2.0
+        now_ms = int(time.time() * 1000)
+        tape = list(self._trades.get(env, []))
+        recent = [t for t in tape if now_ms - int(t["timestamp_ms"]) <= 30000]
+        short = [t for t in recent if now_ms - int(t["timestamp_ms"]) <= 1000]
+        buy = sum(float(t["quantity"]) for t in short if t["aggressor"] == "BUY")
+        sell = sum(float(t["quantity"]) for t in short if t["aggressor"] == "SELL")
+        depth = self._depth_metrics(book, 10)
+        return {
+            "environment": env, "symbol": pair, "feed": status,
+            "book_ready": True, "read_only": True, "execution_enabled": False,
+            "captured_at_ms": now_ms, "mid_price": mid,
+            "spread_bps": (best_ask - best_bid) / mid * 10000.0 if mid else None,
+            "depth": {"10": depth},
+            "book_levels": {"bids": bids[:5], "asks": asks[:5]},
+            "trade_flow_1s": {"aggressive_buy_qty": buy, "aggressive_sell_qty": sell},
+            "recent_trades": recent[-2000:][::-1],
+        }
+
     async def stop(self):
         for stream in list(self._streams.values()):
             await stream.stop()
