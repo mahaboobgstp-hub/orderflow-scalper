@@ -410,11 +410,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           <input aria-label="Flow performance lookback hours" type="number" min="1" max="720" step="1" value={scorecardHours} onChange={e=>setScorecardHours(e.target.value)} onBlur={()=>{if(!/^\d+$/.test(scorecardHours)||Number(scorecardHours)<1||Number(scorecardHours)>720)setScorecardHours("1");}} style={{...field,width:86,padding:8}}/>
         </label>
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8}}>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(96px,1fr))",gap:8}}>
         {[
           ["Executed positions",scorecards?.executed_positions??"--","#e5e7eb"],
           ["Profit exits",scorecards?.profit_exits??"--","#4ade80"],
           ["Loss exits",scorecards?.loss_exits??"--","#f87171"],
+          ["Gross profit",scorecards?moneyValue(scorecards.gross_profit):"--","#4ade80"],
+          ["Gross loss",scorecards?moneyValue(Math.abs(Number(scorecards.gross_loss||0))):"--","#f87171"],
           ["Gross P&L",scorecards?moneyValue(scorecards.gross_pnl):"--",Number(scorecards?.gross_pnl||0)>=0?"#4ade80":"#f87171"],
           ["Commission",scorecards?moneyValue(scorecards.commission):"--","#fbbf24"],
           ["Net P&L",scorecards?moneyValue(scorecards.net_pnl):"--",Number(scorecards?.net_pnl||0)>=0?"#4ade80":"#f87171"]
