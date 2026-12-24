@@ -16,6 +16,7 @@ import websockets
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 
@@ -449,8 +450,8 @@ class IndependentMomentumSurvivalExecutor:
                     # Backward-compatible Demo-only test/client adapters.
                     url = f"wss://demo-fstream.binance.com/ws/{listen_key}"
                 expected_ws = getattr(self.client, "websocket_base_url", "wss://demo-fstream.binance.com")
-                parsed_ws = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(url)
-                expected_host = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(expected_ws).hostname
+                parsed_ws = urlparse(url)
+                expected_host = urlparse(expected_ws).hostname
                 if parsed_ws.scheme != "wss" or parsed_ws.hostname != expected_host or parsed_ws.port or parsed_ws.username or parsed_ws.password:
                     raise RuntimeError("Unsafe Binance private user-stream host")
                 logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTING environment=%s", getattr(self.client, "environment", "demo").upper())
