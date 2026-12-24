@@ -15,6 +15,7 @@ from app.services.exchange_rules_manager import ExchangeRulesManager
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
 from app.services.flow_trade_reporting import collect_demo_report, build_trade_workbook
+from app.flow_control_scheduler import FlowControlScheduler
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
@@ -504,6 +505,8 @@ async def lifespan(app: FastAPI):
     # Independent Flow execution runtime: separate streams and strategy, never wired to the nine-layer engine.
     app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
     await app.state.independent_flow_engine.initialize_persistence()
+    app.state.flow_control_scheduler=FlowControlScheduler(app.state.independent_flow_engine, app.state.demo_order_service.client, app.state.independent_flow_engine.execution_ledger.path, settings.execution_enabled)
+    app.state.flow_control_scheduler.start()
     # The timer worker is process-scoped, not strategy-scoped: stopping Flow/Five-Equation
     # must not stop countdowns for positions already registered from confirmed fills.
     app.state.independent_flow_engine.exchange_timer_executor.start()
@@ -857,6 +860,8 @@ async def lifespan(app: FastAPI):
             await app.state.momentum_survival_executor_client.aclose()
         except Exception:
             logger.exception("Momentum Survival Binance client shutdown error")
+        try: await app.state.flow_control_scheduler.stop()
+        except Exception: logger.exception("Flow control scheduler shutdown failed")
         try: await app.state.independent_flow_engine.exchange_timer_executor.stop()
         except Exception: logger.exception("Independent exchange timer shutdown error")
         try: await app.state.percentage_executor.stop()
@@ -1348,6 +1353,35 @@ async def independent_flow_scorecards(
         raise HTTPException(status_code=503, detail="Flow scorecards are temporarily unavailable; no zero values were substituted.") from exc
 
 
+class FlowScheduleRequest(BaseModel):
+    schedules: list[dict[str, Any]] = Field(default_factory=list)
+
+class FlowCapitalThresholdRequest(BaseModel):
+    threshold_pct: float = Field(ge=1, le=90)
+
+@app.get("/api/independent-flow/control")
+async def flow_control_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.flow_control_scheduler.status()
+
+@app.post("/api/independent-flow/schedules")
+async def flow_control_save_schedules(request: FlowScheduleRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try: return app.state.flow_control_scheduler.save_schedules(request.schedules)
+    except ValueError as exc: raise HTTPException(status_code=422, detail=str(exc))
+
+@app.post("/api/independent-flow/capital-threshold")
+async def flow_control_capital_threshold(request: FlowCapitalThresholdRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try: return app.state.flow_control_scheduler.configure_threshold(request.threshold_pct)
+    except ValueError as exc: raise HTTPException(status_code=422, detail=str(exc))
+
+@app.post("/api/independent-flow/remove-halt")
+async def flow_control_remove_halt(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try: return await app.state.flow_control_scheduler.remove_halt()
+    except RuntimeError as exc: raise HTTPException(status_code=409, detail=str(exc))
+
 @app.get("/api/independent-flow/status")
 async def independent_flow_status(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
@@ -1415,10 +1449,15 @@ async def independent_flow_select_strategy(request: IndependentFlowStrategyReque
 async def independent_flow_start_shadow(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
     try:
+        await app.state.flow_control_scheduler.verify_capital()
+        if app.state.flow_control_scheduler.halted:
+            raise HTTPException(status_code=423, detail="Engine halt due to capital threshold drop. Remove halt manually before starting.")
         return await app.state.independent_flow_engine.start_shadow_only()
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except BinanceDemoError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 
 
@@ -1428,11 +1467,16 @@ async def independent_flow_start(request: IndependentFlowStartRequest, x_control
     if not settings.execution_enabled:
         raise HTTPException(status_code=423, detail="Server Binance Demo execution is disabled.")
     try:
+        await app.state.flow_control_scheduler.verify_capital()
+        if app.state.flow_control_scheduler.halted:
+            raise HTTPException(status_code=423, detail="Engine halt due to capital threshold drop. Remove halt manually before starting.")
         return await app.state.independent_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     except BinanceDemoError as exc:
         raise HTTPException(status_code=423, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @app.post("/api/independent-flow/stop")
