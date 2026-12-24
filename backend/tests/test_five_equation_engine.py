@@ -67,7 +67,7 @@ def test_markov_five_second_horizon_vetoes_direction_unlikely_to_survive():
         markov_exposure_ms=10_000,
     ))
     markov = decision.model_evidence["markov_survival"]
-    assert markov["prediction_horizon_seconds"] == 2.0
+    assert markov["prediction_horizon_seconds"] == 5.0
     assert markov["survival_probability"] < 0.62
     assert decision.action == "WAIT"
     assert "markov_survival" in decision.model_evidence["diagnostics"]["failed_equations"]
