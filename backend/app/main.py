@@ -1462,6 +1462,7 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
     return {
         "environment": "BINANCE_FUTURES_LIVE",
         "execution_enabled_by_server": bool(settings.live_execution_enabled),
+        "risk_reservations_certified": bool(settings.live_risk_reservations_enabled),
         "credentials_configured": bool(client.api_key and client.api_secret),
         "risk_storage_provider": app.state.live_risk_storage_provider,
         "risk_storage_ready": risk_ready,
@@ -1470,7 +1471,10 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
         "percentage_exit": app.state.live_percentage_executor.status(),
         "momentum_survival": app.state.live_momentum_executor.status(),
         "timer_exit": app.state.live_flow_engine.exchange_timer_executor.status(),
-        "live_order_submission_enabled": bool(settings.live_execution_enabled and risk_ready and not risk.get("active", True)),
+        "live_order_submission_enabled": bool(
+            settings.live_execution_enabled and settings.live_risk_reservations_enabled
+            and risk_ready and not risk.get("active", True)
+        ),
     }
 
 
@@ -1554,7 +1558,9 @@ async def live_flow_status(x_control_token: str | None = Header(default=None)):
 async def live_flow_start(request: LiveFlowStartRequest, x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
     if not settings.live_execution_enabled:
-        raise HTTPException(status_code=423, detail="Server Live execution is disabled. Set LIVE_EXECUTION_ENABLED only after Live certification.")
+        raise HTTPException(status_code=423, detail="Server Live execution is disabled.")
+    if not settings.live_risk_reservations_enabled:
+        raise HTTPException(status_code=423, detail="Live risk reservation lifecycle is not certified; Live order submission remains blocked.")
     if not app.state.live_client.api_key or not app.state.live_client.api_secret:
         raise HTTPException(status_code=503, detail="Live Binance API credentials are not configured.")
     try:
