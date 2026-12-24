@@ -232,8 +232,16 @@ class IndependentMomentumSurvivalExecutor:
         return active
 
     async def _close(self, position: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
+        if not self.enabled:
+            logger.info("MOMENTUM_SURVIVAL_CLOSE_BLOCKED reason=EXECUTOR_DISABLED symbol=%s", position.get("symbol"))
+            return {"status": "BLOCKED", "reason": "EXECUTOR_DISABLED", "verified_flat": False}
         symbol, side = position["symbol"], position["side"]
         async with self._locks[symbol]:
+            # Re-check under the per-symbol lock so a deselection that races a
+            # decision cannot authorize a later Binance order submission.
+            if not self.enabled:
+                logger.info("MOMENTUM_SURVIVAL_CLOSE_BLOCKED reason=EXECUTOR_DISABLED symbol=%s", symbol)
+                return {"status": "BLOCKED", "reason": "EXECUTOR_DISABLED", "verified_flat": False}
             fresh = await self.client.get_position_risk(symbol=symbol)
             matches = [r for r in fresh if str(r.get("symbol", "")).upper() == symbol]
             if len(matches) != 1:
@@ -243,6 +251,9 @@ class IndependentMomentumSurvivalExecutor:
                 return {"status": "ALREADY_FLAT", "verified_flat": True}
             if (amount > 0) != (side == "BUY"):
                 raise BinanceDemoError("Position direction changed before close; refusing close")
+            if not self.enabled:
+                logger.info("MOMENTUM_SURVIVAL_CLOSE_BLOCKED reason=EXECUTOR_DISABLED symbol=%s", symbol)
+                return {"status": "BLOCKED", "reason": "EXECUTOR_DISABLED", "verified_flat": False}
             close_side = "SELL" if amount > 0 else "BUY"
             digest = __import__("hashlib").sha256(f"{symbol}:{side}:{int(position['entry_price']*1e8)}".encode()).hexdigest()[:24]
             client_id = f"msv{digest}"
@@ -462,6 +473,10 @@ class IndependentMomentumSurvivalExecutor:
                 self._account_stream_connected = False
 
     async def _evaluate_symbol(self, symbol: str) -> None:
+        # When deselected, keep account reconciliation/stream recovery alive,
+        # but do not evaluate or authorize any Momentum Survival exit path.
+        if not self.enabled:
+            return
         position = self.positions.get(symbol)
         if position is None:
             return
@@ -618,6 +633,13 @@ class IndependentMomentumSurvivalExecutor:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._account_stream_connected = False
+
+    def configure(self, *, enabled: bool) -> dict[str, Any]:
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be boolean")
+        self.enabled = enabled
+        logger.info("MOMENTUM_SURVIVAL_EXECUTION_CONFIGURED enabled=%s", self.enabled)
+        return self.status()
 
     def status(self) -> dict[str, Any]:
         return {
