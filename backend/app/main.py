@@ -1531,6 +1531,7 @@ async def live_account_snapshot(x_control_token: str | None = Header(default=Non
             str(row.get("algoId") or row.get("orderId") or "")
             for row in algo_orders
         }
+        known_ledger_algo_ids = set()
         missing_protection_ids = []
         protection_errors = []
         for position in ledger_positions:
@@ -1539,6 +1540,8 @@ async def live_account_snapshot(x_control_token: str | None = Header(default=Non
                 for order in protection.get("orders", []):
                     if order.get("status") == "CONFIRMED":
                         exchange_id = str(order.get("exchange_order_id") or "")
+                        if exchange_id:
+                            known_ledger_algo_ids.add(exchange_id)
                         if not exchange_id or exchange_id not in open_algo_ids:
                             missing_protection_ids.append({
                                 "symbol": position.get("symbol"),
@@ -1547,10 +1550,11 @@ async def live_account_snapshot(x_control_token: str | None = Header(default=Non
                             })
             except Exception as protection_error:
                 protection_errors.append(type(protection_error).__name__)
+        untracked_algo_ids = sorted(value for value in open_algo_ids if value and value not in known_ledger_algo_ids)
         unresolved_reservations = max(0, int(ledger_status.get("active_reservations", 0)) - len(ledger_positions))
-        if quantity_mismatches or missing_protection_ids:
+        if quantity_mismatches or missing_protection_ids or untracked_algo_ids:
             reconciliation_status = "MISMATCH"
-        elif unresolved_reservations or ledger_status.get("unprotected_open_positions") or protection_errors:
+        elif unresolved_reservations or ledger_status.get("unprotected_open_positions") or protection_errors or orders:
             reconciliation_status = "INCOMPLETE"
         else:
             reconciliation_status = "MATCHED"
@@ -1562,6 +1566,7 @@ async def live_account_snapshot(x_control_token: str | None = Header(default=Non
             "ledger_open_position_count": len(ledger_positions),
             "quantity_mismatches": quantity_mismatches,
             "missing_protection_orders": missing_protection_ids,
+            "untracked_exchange_algo_order_ids": untracked_algo_ids,
             "protection_reconciliation_errors": protection_errors,
             "unresolved_reservation_count": unresolved_reservations,
             "account": account,
