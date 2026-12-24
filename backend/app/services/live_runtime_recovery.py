@@ -271,7 +271,24 @@ async def reconcile_live_runtime(order_service: Any) -> dict[str, Any]:
             raise TypeError("Live reconciliation returned a non-object result.")
         complete = result.get("complete") is True
         latch_persisted = None
-        if not complete:
+        ledger = getattr(order_service, "risk_ledger", None)
+        try:
+            risk_state = ledger.kill_switch_status() if ledger is not None else {}
+        except Exception:
+            risk_state = {"active": True, "reason": "LIVE_RISK_STATE_UNAVAILABLE"}
+        rebuild_review_required = (
+            rebuild.get("status") == "REBUILT_OPERATOR_REVIEW_REQUIRED"
+            or risk_state.get("reason") == "LIVE_LEDGER_REBUILT_OPERATOR_REVIEW_REQUIRED"
+        )
+        if rebuild_review_required:
+            complete = False
+            try:
+                if ledger is not None:
+                    ledger.set_kill_switch(True, "LIVE_LEDGER_REBUILT_OPERATOR_REVIEW_REQUIRED")
+                    latch_persisted = True
+            except Exception:
+                latch_persisted = False
+        if not complete and not rebuild_review_required:
             ledger = getattr(order_service, "risk_ledger", None)
             set_kill_switch = getattr(ledger, "set_kill_switch", None)
             if callable(set_kill_switch):
@@ -283,7 +300,7 @@ async def reconcile_live_runtime(order_service: Any) -> dict[str, Any]:
         failures = list(result.get("failures") or [])
         if latch_persisted is False:
             failures.append("LIVE_RECONCILIATION_KILL_SWITCH_PERSIST_FAILED")
-        if rebuild.get("status") == "REBUILT_OPERATOR_REVIEW_REQUIRED":
+        if rebuild_review_required:
             complete = False
             failures.append("LIVE_LEDGER_REBUILT_OPERATOR_REVIEW_REQUIRED")
         return {
