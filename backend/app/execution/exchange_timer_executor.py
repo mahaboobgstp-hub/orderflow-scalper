@@ -31,6 +31,33 @@ class ExchangeTimerExecutor:
         self._task: asyncio.Task | None = None
         self._stopping = False
 
+    async def _cleanup_sibling_protection(self, row: dict[str, Any]) -> None:
+        symbol = str(row["symbol"]).upper()
+        close_side = "SELL" if str(row.get("side") or "").upper() == "BUY" else "BUY"
+        protective_types = {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}
+        orders = await self.client.get_open_orders(symbol=symbol)
+        for order in orders:
+            if str(order.get("side") or "").upper() != close_side:
+                continue
+            order_type = str(order.get("type") or order.get("origType") or "").upper()
+            if not (str(order.get("reduceOnly") or "").lower() == "true" or order_type in protective_types):
+                continue
+            order_id = order.get("orderId")
+            if order_id is None:
+                raise BinanceDemoError("Timer exit cannot identify a sibling protective order.")
+            if order.get("isAlgoOrder") or order.get("algoId") is not None:
+                await self.client.cancel_algo_order(symbol=symbol, algo_id=order_id)
+            else:
+                await self.client.cancel_order(symbol=symbol, order_id=order_id)
+        remaining = await self.client.get_open_orders(symbol=symbol)
+        if any(
+            str(item.get("side") or "").upper() == close_side
+            and (str(item.get("reduceOnly") or "").lower() == "true"
+                 or str(item.get("type") or item.get("origType") or "").upper() in protective_types)
+            for item in remaining
+        ):
+            raise BinanceDemoError("Timer exit could not verify sibling protective-order cleanup.")
+
     async def _notify_ledger_closed(self, row: dict[str, Any], source: str) -> dict[str, Any] | None:
         if not callable(self.on_position_closed):
             return None
@@ -135,6 +162,7 @@ class ExchangeTimerExecutor:
                 amount = await self._position_amount(row["symbol"])
                 if abs(amount) <= 1e-12:
                     row["verified_flat"] = True
+                    await self._cleanup_sibling_protection(row)
                     await self._notify_ledger_closed(row, "TIMER_ALREADY_FLAT")
                     row["status"] = "CLOSED_EXTERNALLY"
                     logger.info("EXCHANGE_TIMER_ALREADY_FLAT trade_id=%s symbol=%s",
@@ -176,6 +204,7 @@ class ExchangeTimerExecutor:
                 row["verified_flat"] = True
                 row["closed_at_ms"] = int(time.time() * 1000)
                 try:
+                    await self._cleanup_sibling_protection(row)
                     await self._notify_ledger_closed(row, "TIMER_CLOSE")
                 except Exception as ledger_error:
                     row["status"] = "LEDGER_RECONCILIATION_PENDING"
