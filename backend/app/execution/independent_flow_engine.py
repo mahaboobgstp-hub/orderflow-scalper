@@ -43,8 +43,19 @@ class IndependentFlowExecutionEngine:
         self.order_service = order_service
         self.exchange_timer_executor = ExchangeTimerExecutor(client)
         self.persistence = persistence
-        self.research_ledger = FiveEquationResearchLedger()
-        self.execution_ledger = FiveEquationExecutionLedger()
+        # Keep the Demo journal paths and contents exactly as before. Live gets
+        # independent journals so a Live restart/reconciliation cannot overwrite
+        # Demo Five-Equation evidence or position checkpoints.
+        if self.environment == "live":
+            self.research_ledger = FiveEquationResearchLedger(
+                path=os.getenv("LIVE_FLOW_RESEARCH_LEDGER_PATH", "data/live-five-equation-research.sqlite3")
+            )
+            self.execution_ledger = FiveEquationExecutionLedger(
+                path=os.getenv("LIVE_FLOW_EXECUTION_LEDGER_PATH", "data/live-five-equation-execution.sqlite3")
+            )
+        else:
+            self.research_ledger = FiveEquationResearchLedger()
+            self.execution_ledger = FiveEquationExecutionLedger()
         self.research_trade_ids: dict[str, str] = {}
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
