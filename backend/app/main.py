@@ -1454,13 +1454,16 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
     ledger = app.state.live_risk_ledger
     try:
         risk = ledger.kill_switch_status()
+        ledger_summary = ledger.status()
         risk_ready = True
     except Exception as exc:
         risk = {"active": True, "reason": type(exc).__name__}
+        ledger_summary = {"available": False, "error": type(exc).__name__}
         risk_ready = False
     client = app.state.live_client
     return {
         "environment": "BINANCE_FUTURES_LIVE",
+        "risk_ledger": ledger_summary,
         "execution_enabled_by_server": bool(settings.live_execution_enabled),
         "risk_reservations_certified": bool(settings.live_risk_reservations_enabled),
         "credentials_configured": bool(client.api_key and client.api_secret),
@@ -1505,9 +1508,62 @@ async def live_account_snapshot(x_control_token: str | None = Header(default=Non
                 continue
             if math.isfinite(amount) and abs(amount) > 1e-12:
                 active.append(row)
+        ledger = app.state.live_risk_ledger
+        ledger_status = ledger.status()
+        ledger_positions = ledger.get_open_positions()
+        expected_by_symbol = {}
+        for item in ledger_positions:
+            symbol = str(item.get("symbol") or "").upper()
+            quantity = float(item.get("remaining_quantity") or item.get("filled_quantity") or 0)
+            signed = quantity if str(item.get("side") or "").upper() == "BUY" else -quantity
+            expected_by_symbol[symbol] = expected_by_symbol.get(symbol, 0.0) + signed
+        exchange_by_symbol = {
+            str(row.get("symbol") or "").upper(): float(row.get("positionAmt") or 0)
+            for row in active
+        }
+        quantity_mismatches = []
+        for symbol in sorted(set(expected_by_symbol) | set(exchange_by_symbol)):
+            expected = expected_by_symbol.get(symbol, 0.0)
+            observed = exchange_by_symbol.get(symbol, 0.0)
+            if abs(expected - observed) > max(1e-10, abs(expected) * 1e-8, abs(observed) * 1e-8):
+                quantity_mismatches.append({"symbol": symbol, "ledger_quantity": expected, "exchange_quantity": observed})
+        open_algo_ids = {
+            str(row.get("algoId") or row.get("orderId") or "")
+            for row in algo_orders
+        }
+        missing_protection_ids = []
+        protection_errors = []
+        for position in ledger_positions:
+            try:
+                protection = ledger.protection_status(str(position["idempotency_key"]))
+                for order in protection.get("orders", []):
+                    if order.get("status") == "CONFIRMED":
+                        exchange_id = str(order.get("exchange_order_id") or "")
+                        if not exchange_id or exchange_id not in open_algo_ids:
+                            missing_protection_ids.append({
+                                "symbol": position.get("symbol"),
+                                "role": order.get("role"),
+                                "exchange_order_id": exchange_id or None,
+                            })
+            except Exception as protection_error:
+                protection_errors.append(type(protection_error).__name__)
+        unresolved_reservations = max(0, int(ledger_status.get("active_reservations", 0)) - len(ledger_positions))
+        if quantity_mismatches or missing_protection_ids:
+            reconciliation_status = "MISMATCH"
+        elif unresolved_reservations or ledger_status.get("unprotected_open_positions") or protection_errors:
+            reconciliation_status = "INCOMPLETE"
+        else:
+            reconciliation_status = "MATCHED"
         return {
             "environment": "BINANCE_FUTURES_LIVE",
-            "reconciliation_status": "COMPLETE",
+            "reconciliation_status": reconciliation_status,
+            "reconciliation_scope": "EXCHANGE_POSITIONS_AND_CONFIRMED_ALGO_PROTECTIONS_VS_LIVE_RISK_LEDGER",
+            "ledger": ledger_status,
+            "ledger_open_position_count": len(ledger_positions),
+            "quantity_mismatches": quantity_mismatches,
+            "missing_protection_orders": missing_protection_ids,
+            "protection_reconciliation_errors": protection_errors,
+            "unresolved_reservation_count": unresolved_reservations,
             "account": account,
             "positions": active,
             "open_orders": orders,
