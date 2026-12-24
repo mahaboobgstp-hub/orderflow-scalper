@@ -7,7 +7,9 @@ import logging
 import math
 import re
 import time
-from urllib.parse import urlencode, urlparse
+from base64 import b64encode
+from pathlib import Path
+from urllib.parse import quote, urlencode, urlparse
 
 import httpx
 
@@ -61,6 +63,9 @@ class BinanceDemoClient:
         self.websocket_base_url = config["websocket"]
         self.api_key = getattr(settings, config["api_key"])
         self.api_secret = getattr(settings, config["api_secret"])
+        self.auth_type = settings.binance_live_auth_type if env == "live" else "hmac"
+        self.private_key_path = settings.binance_live_private_key_path if env == "live" else ""
+        self._private_key = None
         self._server_time_offset_ms = 0
         self._server_time_synced_at = 0.0
         self._time_sync_lock = asyncio.Lock()
@@ -106,10 +111,53 @@ class BinanceDemoClient:
                 await close()
 
     def _require_credentials(self):
-        if not self.api_key or not self.api_secret:
-            raise BinanceDemoError(
-                "Binance Demo API credentials are not configured."
-            )
+        if not self.api_key:
+            raise BinanceDemoError(f"Binance {self.environment} API key is not configured.")
+        if self.auth_type == "hmac":
+            if not self.api_secret:
+                raise BinanceDemoError(f"Binance {self.environment} HMAC secret is not configured.")
+            return
+        if self.environment != "live" or self.auth_type not in {"ed25519", "rsa"}:
+            raise BinanceDemoError("Unsupported Binance API authentication configuration.")
+        if not self.private_key_path:
+            raise BinanceDemoError("Binance Live private-key Secret File path is not configured.")
+        if self._private_key is None:
+            try:
+                from cryptography.hazmat.primitives import serialization
+                raw = Path(self.private_key_path).read_bytes()
+                key = serialization.load_pem_private_key(raw, password=None)
+                if self.auth_type == "ed25519":
+                    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+                    if not isinstance(key, Ed25519PrivateKey):
+                        raise ValueError("Configured key is not Ed25519.")
+                else:
+                    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+                    if not isinstance(key, RSAPrivateKey) or key.key_size < 2048:
+                        raise ValueError("Configured RSA key must be at least 2048 bits.")
+                self._private_key = key
+            except Exception as exc:
+                raise BinanceDemoError(
+                    f"Binance Live {self.auth_type} private key could not be loaded or validated ({type(exc).__name__})."
+                ) from exc
+
+    def _make_signature(self, payload: str) -> str:
+        if self.auth_type == "hmac":
+            return hmac.new(
+                self.api_secret.encode("utf-8"),
+                payload.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+        self._require_credentials()
+        data = payload.encode("utf-8")
+        if self.auth_type == "ed25519":
+            raw_signature = self._private_key.sign(data)
+        elif self.auth_type == "rsa":
+            from cryptography.hazmat.primitives import hashes
+            from cryptography.hazmat.primitives.asymmetric import padding
+            raw_signature = self._private_key.sign(data, padding.PKCS1v15(), hashes.SHA256())
+        else:
+            raise BinanceDemoError("Unsupported Binance signature algorithm.")
+        return quote(b64encode(raw_signature).decode("ascii"), safe="")
 
     async def _sync_server_time(self, *, force: bool = False, timeout_seconds: float = 3.0) -> int:
         """Synchronize signed-request timestamps against Binance Demo server time.
@@ -192,11 +240,7 @@ class BinanceDemoClient:
                 "recvWindow": 10000,
             }
             query = urlencode(payload)
-            signature = hmac.new(
-                self.api_secret.encode("utf-8"),
-                query.encode("utf-8"),
-                hashlib.sha256,
-            ).hexdigest()
+            signature = self._make_signature(query)
             url = f"{self.base_url}{path}?{query}&signature={signature}"
             try:
                 client = await self._get_http_client()
