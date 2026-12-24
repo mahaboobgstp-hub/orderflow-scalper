@@ -598,19 +598,39 @@ async def lifespan(app: FastAPI):
     app.state.live_percentage_executor = live_percentage_executor
     app.state.live_momentum_executor = live_momentum_executor
     app.state.live_momentum_feeder = live_momentum_feeder
-    # After every process start, reconcile durable reservations and protective
-    # orders against Binance before Live may be considered ready. This recovery
-    # pass never clears operator halts or enables order submission.
-    app.state.live_startup_reconciliation = await reconcile_live_runtime(live_order_service)
-    logger.info(
-        "LIVE_STARTUP_RECONCILIATION status=%s complete=%s",
-        app.state.live_startup_reconciliation.get("status"),
-        app.state.live_startup_reconciliation.get("complete"),
-    )
-    live_momentum_executor.start()
+    # Live is an opt-in runtime. When the Live execution gate is off, do not
+    # contact production Binance at startup: Demo deployments must not consume
+    # the shared Render IP's production REST quota or attempt a Live listenKey
+    # with absent/unused Live credentials. The Live objects remain available
+    # for status/configuration, but their account reconciliation and private
+    # stream are started only after Live execution is explicitly enabled.
+    live_credentials_configured = bool(live_client.api_key and (
+        live_client.api_secret or live_client.auth_type in {"ed25519", "rsa"}
+    ))
+    if settings.live_execution_enabled and live_credentials_configured:
+        app.state.live_startup_reconciliation = await reconcile_live_runtime(live_order_service)
+        logger.info(
+            "LIVE_STARTUP_RECONCILIATION status=%s complete=%s",
+            app.state.live_startup_reconciliation.get("status"),
+            app.state.live_startup_reconciliation.get("complete"),
+        )
+        live_momentum_executor.start()
+    else:
+        app.state.live_startup_reconciliation = {
+            "status": "SKIPPED",
+            "complete": False,
+            "reason": (
+                "LIVE_EXECUTION_DISABLED" if not settings.live_execution_enabled
+                else "LIVE_CREDENTIALS_NOT_CONFIGURED"
+            ),
+        }
+        logger.info(
+            "LIVE_STARTUP_BINANCE_ACCESS_SKIPPED enabled=%s credentials_configured=%s",
+            settings.live_execution_enabled, live_credentials_configured,
+        )
     logger.info(
         "LIVE_RUNTIME_INITIALIZED enabled=%s credentials_configured=%s risk_store=%s",
-        settings.live_execution_enabled, bool(live_client.api_key and live_client.api_secret),
+        settings.live_execution_enabled, live_credentials_configured,
         app.state.live_risk_storage_provider,
     )
     # Momentum Survival runs in this same API process, alongside the timer
