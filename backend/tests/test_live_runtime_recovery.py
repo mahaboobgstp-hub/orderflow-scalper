@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from app.execution.order_service import DemoOrderService
@@ -96,8 +98,8 @@ class RebuildClient:
 
     async def get_user_trades(self, **kwargs):
         return [
-            {"id": 1, "orderId": 100, "buyer": True, "qty": "1", "price": "100", "time": 1764500000000, "commission": "0.04", "realizedPnl": "0", "positionSide": "BOTH"},
-            {"id": 2, "orderId": 200, "buyer": False, "qty": "0.5", "price": "110", "time": 1764500001000, "commission": "0.01", "realizedPnl": "5", "positionSide": "BOTH"},
+            {"id": 1, "orderId": 100, "buyer": True, "qty": "1", "price": "100", "time": int(time.time() * 1000) - 10000, "commission": "0.04", "realizedPnl": "0", "positionSide": "BOTH"},
+            {"id": 2, "orderId": 200, "buyer": False, "qty": "0.5", "price": "110", "time": int(time.time() * 1000) - 9000, "commission": "0.01", "realizedPnl": "5", "positionSide": "BOTH"},
         ]
 
     async def get_order(self, **kwargs):
