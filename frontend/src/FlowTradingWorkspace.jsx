@@ -393,9 +393,15 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     </section>
   </div>;
   return <div style={{display:"grid",gap:12,color:"#f3f4f6"}}>
-    <div>
-      <h1 style={{margin:"0 0 4px"}}>Order Flow & Auto Execution</h1>
-      <p style={muted}>Independent V1 Demo engine · separate from the nine-layer decision engine.</p>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+      <div>
+        <h1 style={{margin:"0 0 4px"}}>Order Flow & Auto Execution</h1>
+        <p style={muted}>Independent V1 Demo engine · separate from the nine-layer decision engine.</p>
+      </div>
+      <div style={{display:"flex",gap:6}}>
+        <button type="button" style={{...btn,background:"#172554",borderColor:"#1d4ed8"}} aria-pressed="true">Demo</button>
+        <button type="button" style={{...btn,background:"#7f1d1d",borderColor:"#ef4444"}} onClick={()=>{setSelectedEnvironment("live");setLiveMessage("");}}>Live</button>
+      </div>
     </div>
     <section style={{...card,display:"grid",gap:10}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
