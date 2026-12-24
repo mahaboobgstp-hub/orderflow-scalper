@@ -7,7 +7,7 @@ import OrderFlowMonitor from "./OrderFlowMonitor.jsx";
 const card = { background:"#111827", border:"1px solid #263244", borderRadius:12, padding:12, minWidth:0 };
 const muted = { color:"#9ca3af", fontSize:12 };
 const field = { width:"100%", minWidth:0, boxSizing:"border-box", padding:11, borderRadius:8, border:"1px solid #374151", background:"#030712", color:"#fff" };
-const btn = { padding:"10px 13px", borderRadius:8, border:"1px solid #374151", background:"#1f2937", color:"#fff", fontWeight:700 };\nconst moneyValue = (v) => Number(v||0).toLocaleString(undefined,{style:"currency",currency:"USDT",maximumFractionDigits:2});
+const btn = { padding:"10px 13px", borderRadius:8, border:"1px solid #374151", background:"#1f2937", color:"#fff", fontWeight:700 };\nconst moneyValue = (v) => Number(v||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+" USDT";
 
 export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const base = String(apiBase||"").trim().replace(/\/$/,"");
