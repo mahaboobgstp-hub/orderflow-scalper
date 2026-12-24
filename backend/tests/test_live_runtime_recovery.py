@@ -60,6 +60,8 @@ async def test_live_reconciliation_exception_fails_closed():
     assert result["complete"] is False
     assert result["live_order_submission_allowed"] is False
     assert result["failures"] == ["LIVE_RECONCILIATION_FAILED:RuntimeError"]
+    assert result["kill_switch_latch_persisted"] is True
+    assert ledger.calls == [(True, "RESTART_RECONCILIATION_INCOMPLETE")]
 
 
 @pytest.mark.asyncio
