@@ -138,6 +138,7 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
             "Commission (USDT)": float(t.get("commission") or 0),
             "Commission Asset": t.get("commissionAsset", ""),
             "Maker": bool(t.get("maker")),
+            "Position Side": t.get("positionSide", "BOTH"),
         })
 
     fee_by_symbol = {}
@@ -242,7 +243,7 @@ def build_trade_workbook(report: dict, start_label: str, end_label: str) -> byte
     wb = Workbook()
     ws = wb.active
     ws.title = "Executions"
-    columns = ["Trade Source", "Symbol", "Side", "Trade ID", "Order ID", "Execution Time (UTC)", "Price", "Quantity", "Quote Quantity (USDT)", "Realized P&L (USDT)", "Commission (USDT)", "Commission Asset", "Maker"]
+    columns = ["Trade Source", "Symbol", "Side", "Position Side", "Trade ID", "Order ID", "Execution Time (UTC)", "Price", "Quantity", "Quote Quantity (USDT)", "Realized P&L (USDT)", "Commission (USDT)", "Commission Asset", "Maker"]
     ws.append(columns)
     for row in report["trades"]:
         ws.append([row.get(c) for c in columns])
