@@ -37,6 +37,12 @@ class Settings:
         os.getenv("LIVE_EXECUTION_ENABLED"),
         False,
     )
+    # Separate explicit certification gate. Live cannot submit until the
+    # environment-scoped risk reservation lifecycle is certified end-to-end.
+    live_risk_reservations_enabled: bool = _as_bool(
+        os.getenv("LIVE_RISK_RESERVATIONS_ENABLED"),
+        False,
+    )
     trading_environment: str = os.getenv("TRADING_ENVIRONMENT", "demo").strip().lower()
 
 
