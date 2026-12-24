@@ -132,6 +132,12 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
             if entry_quantity <= 0 or entry_notional <= 0:
                 raise RuntimeError(f"LIVE_ENTRY_FILL_TOTAL_INVALID:{symbol}")
             entry_price = entry_notional / entry_quantity
+            entry_commission_usdt = sum(
+                (Decimal(str(item.get("commission") or "0")) for item in segment_entries
+                 if str(item.get("commissionAsset") or "USDT").upper() == "USDT"),
+                Decimal("0"),
+            )
+            recovered_fee_rate = float(entry_commission_usdt / entry_notional) if entry_commission_usdt > 0 else 0.0004
             order = await client.get_order(symbol=symbol, order_id=entry_order_id)
             client_order_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "")
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_order_id):
@@ -170,7 +176,7 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
                 idempotency_key=key, client_order_id=client_order_id,
                 symbol=symbol, side=side, quantity=float(entry_quantity),
                 entry_price=float(entry_price), stop_loss_price=stop_trigger,
-                leverage=float(mode_leverage), equity=equity, fee_rate=0.0004,
+                leverage=float(mode_leverage), equity=equity, fee_rate=recovered_fee_rate,
                 limits=limits, execution_mode="RECOVERED_LIVE", recovery_import=True,
             )
             order_service.mark_entry_submitted(key, entry_order_id)
