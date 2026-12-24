@@ -154,6 +154,8 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
             take_client = str(take_row.get("clientOrderId") or "")
             if not all((stop_id, take_id, stop_client, take_client, stop_trigger > 0, take_trigger > 0)):
                 raise RuntimeError(f"LIVE_POSITION_PROTECTION_IDENTITY_INCOMPLETE:{symbol}")
+            if str(stop_row.get("closePosition") or "").lower() != "true" or str(take_row.get("closePosition") or "").lower() != "true":
+                raise RuntimeError(f"LIVE_PROTECTION_MUST_CLOSE_ENTIRE_POSITION:{symbol}")
             stop_verified = await client.verify_protective_algo_order(
                 symbol=symbol, algo_id=stop_id, client_algo_id=stop_client,
                 expected_side=exit_side, expected_type="STOP_MARKET", expected_trigger=stop_trigger,
@@ -202,7 +204,7 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
                     protection_id, exchange_order_id=algo_id,
                     exchange_status=str(verified.get("status") or "NEW"),
                     verified_values=verified["verified_values"],
-                    position_quantity=float(entry_quantity),
+                    position_quantity=float(abs(signed_amount)),
                 )
             for trade in segment_exits:
                 order_side = "SELL" if trade.get("buyer") is False or str(trade.get("buyer")).lower() == "false" else "BUY"
