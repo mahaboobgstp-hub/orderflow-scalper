@@ -317,6 +317,55 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       </div>
       <div style={muted}>{scorecardsBusy?"Updating Flow scorecards…":scorecardsError|| (scorecards?"Updated "+new Date(scorecards.window_end).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})+" · "+scorecards.data_source.replaceAll("_"," ").toLowerCase():"Waiting for scorecard data.")}</div>
     </section>
+    <section style={{...card,display:"grid",gap:12,border:"1px solid #334155"}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+        <div><b>Engine schedule</b><div style={muted}>Daily operating windows · Asia/Kolkata (IST)</div></div>
+        <span style={{...muted,color:flowControl?.active_schedule?"#4ade80":"#9ca3af"}}>{flowControl?.active_schedule?"ACTIVE WINDOW":"SCHEDULE "+(schedules.filter(x=>x.enabled).length?"CONFIGURED":"NOT CONFIGURED")}</span>
+      </div>
+      <div style={{display:"flex",gap:6,borderBottom:"1px solid #263244",paddingBottom:8}}>
+        <span style={{padding:"7px 11px",borderRadius:8,background:"#1d4ed8",fontSize:12,fontWeight:800}}>Schedules</span>
+        <span style={{padding:"7px 11px",borderRadius:8,background:"#0b1220",fontSize:12,color:"#9ca3af"}}>Daily · IST</span>
+      </div>
+      <div style={{display:"grid",gap:8}}>
+        {schedules.map((item,index)=><div key={item.id||index} style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) minmax(0,1fr) auto",gap:8,alignItems:"end",padding:10,background:"#0b1220",border:"1px solid #263244",borderRadius:10}}>
+          <label style={{fontSize:11,color:"#9ca3af"}}>Schedule {index+1} · FROM<input type="time" value={item.from} onChange={e=>{schedulesDirty.current=true;setSchedules(current=>current.map((x,i)=>i===index?{...x,from:e.target.value}:x));}} style={{...field,marginTop:5,padding:9}}/></label>
+          <label style={{fontSize:11,color:"#9ca3af"}}>TO<input type="time" value={item.to} onChange={e=>{schedulesDirty.current=true;setSchedules(current=>current.map((x,i)=>i===index?{...x,to:e.target.value}:x));}} style={{...field,marginTop:5,padding:9}}/></label>
+          <button type="button" title="Remove schedule" style={{...btn,color:"#fca5a5",padding:"9px 11px"}} onClick={()=>{schedulesDirty.current=true;setSchedules(current=>current.filter((_,i)=>i!==index));}}>✕</button>
+        </div>)}
+      </div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <button type="button" style={{...btn,background:"#172554",borderColor:"#1d4ed8"}} onClick={()=>{schedulesDirty.current=true;setSchedules(current=>[...current,{id:"schedule-"+Date.now(),from:"09:00",to:"17:00",enabled:true}]);}} disabled={schedules.length>=24}>＋ Add schedule</button>
+        <button type="button" style={{...btn,background:"#166534",borderColor:"#15803d"}} onClick={saveSchedules}>Save schedules</button>
+      </div>
+      <div style={muted}>Schedules cannot overlap. Each window starts Flow at its From time and stops it at its To time. With no enabled schedules, manual engine control remains available.</div>
+      {scheduleMessage&&<div role="status" style={{fontSize:12,color:scheduleMessage.toLowerCase().includes("overlap")||scheduleMessage.toLowerCase().includes("failed")?"#fca5a5":"#86efac"}}>{scheduleMessage}</div>}
+      <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap",fontSize:12}}>
+        <span>Engine: <b style={{color:flowControl?.running?"#4ade80":"#9ca3af"}}>{flowControl?.running?"RUNNING":"STOPPED"}</b></span>
+        <span>Active window: <b>{flowControl?.active_schedule||"None"}</b></span>
+      </div>
+    </section>
+    <section style={{...card,display:"grid",gap:12,border:flowControl?.halted?"1px solid #b91c1c":"1px solid #334155"}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+        <div><b>Capital protection</b><div style={muted}>Binance Futures Demo wallet · automatic engine halt</div></div>
+        {flowControl?.halted&&<span style={{background:"#7f1d1d",color:"#fecaca",padding:"5px 9px",borderRadius:20,fontSize:11,fontWeight:800}}>HALTED</span>}
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
+        <div style={{background:"#0b1220",border:"1px solid #263244",borderRadius:9,padding:11}}><div style={muted}>Current balance</div><b style={{fontSize:19}}>{flowControl?.current_balance==null?"--":moneyValue(flowControl.current_balance)}</b></div>
+        <div style={{background:"#0b1220",border:"1px solid #263244",borderRadius:9,padding:11}}><div style={muted}>Baseline capital</div><b style={{fontSize:19}}>{flowControl?.baseline_balance==null?"--":moneyValue(flowControl.baseline_balance)}</b></div>
+      </div>
+      <label style={{fontSize:12,color:"#9ca3af"}}>Halt when capital falls by (%)
+        <div style={{display:"flex",gap:8,marginTop:6}}>
+          <input type="number" min="1" max="90" step="1" value={thresholdDraft} onChange={e=>setThresholdDraft(e.target.value)} style={{...field,maxWidth:120}}/>
+          <button type="button" style={btn} onClick={saveThreshold}>Save threshold</button>
+        </div>
+      </label>
+      <div style={muted}>Halt level: {flowControl?.halt_balance==null?"Set after first wallet check":moneyValue(flowControl.halt_balance)} · Default threshold: 20%. When triggered, scheduled and manual starts are blocked until you remove the halt.</div>
+      {flowControl?.halted&&<div role="alert" style={{padding:11,borderRadius:9,background:"#450a0a",color:"#fecaca",fontWeight:800}}>Engine halt due to capital threshold drop. All schedules are suspended.</div>}
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <button type="button" style={{...btn,background:"#991b1b",borderColor:"#b91c1c"}} onClick={removeCapitalHalt} disabled={!flowControl?.halted}>Remove halt</button>
+        {capitalMessage&&<span role="status" style={{...muted,alignSelf:"center"}}>{capitalMessage}</span>}
+      </div>
+    </section>
     <section style={{...card,display:"grid",gap:10}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
         <b>Currency-pair watchlist</b><span style={muted}>{symbols.length}/30 pairs · monitoring all added pairs</span>
