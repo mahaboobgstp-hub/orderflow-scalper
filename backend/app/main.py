@@ -22,6 +22,7 @@ from app.execution.order_service import DemoOrderService, OrderRejected
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.execution.risk_ledger import SQLiteRiskLedger, RiskLimits
 from app.services.live_runtime_recovery import reconcile_live_runtime
+from app.services.live_storage import verify_live_persistent_storage
 from app.execution.postgres_risk_ledger import PostgresRiskLedger, PostgresRiskLedgerError
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 from app.market_data.order_flow_monitor import OrderFlowMonitor
@@ -522,18 +523,12 @@ async def lifespan(app: FastAPI):
     # The Demo runtime above is not mutated or rebound when Live is selected.
     live_client = BinanceDemoClient(environment="live")
     live_risk_path = os.getenv("LIVE_RISK_DB_PATH", "data/live-risk-ledger.sqlite3")
-    live_risk_mount = os.path.realpath(os.getenv("LIVE_RISK_STORAGE_MOUNT", "/var/data"))
-    live_risk_real_path = os.path.realpath(live_risk_path)
-    try:
-        live_risk_path_is_mounted = (
-            os.path.isabs(live_risk_path)
-            and os.path.commonpath([live_risk_real_path, live_risk_mount]) == live_risk_mount
-            and live_risk_real_path != live_risk_mount
-        )
-    except ValueError:
-        live_risk_path_is_mounted = False
+    live_risk_mount = os.getenv("LIVE_RISK_STORAGE_MOUNT", "/var/data")
     live_risk_storage_attested = str(os.getenv("LIVE_RISK_STORAGE_PERSISTENT", "false")).strip().lower() in {"1", "true", "yes", "on"}
-    live_risk_storage_ready = bool(live_risk_path_is_mounted and live_risk_storage_attested)
+    live_risk_storage_diagnostics = verify_live_persistent_storage(
+        live_risk_path, live_risk_mount, live_risk_storage_attested
+    )
+    live_risk_storage_ready = bool(live_risk_storage_diagnostics.get("ready"))
     live_risk_ledger = SQLiteRiskLedger(live_risk_path)
     live_order_service = DemoOrderService(client=live_client, risk_ledger=live_risk_ledger)
     live_strategy_store = InMemoryStrategyStore()
@@ -569,6 +564,7 @@ async def lifespan(app: FastAPI):
     app.state.live_risk_ledger = live_risk_ledger
     app.state.live_risk_storage_provider = "sqlite_persistent_volume" if live_risk_storage_ready else "sqlite_persistence_unverified"
     app.state.live_risk_storage_ready = live_risk_storage_ready
+    app.state.live_risk_storage_diagnostics = live_risk_storage_diagnostics
     # The current shared Flow entry/exit path is not yet wired end-to-end to
     # this Live ledger. Keep a code-level interlock so an environment flag alone
     # can never authorize real order submission.
@@ -1515,6 +1511,7 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
         "credentials_configured": bool(client.api_key and client.api_secret),
         "risk_storage_provider": app.state.live_risk_storage_provider,
         "risk_storage_ready": risk_ready,
+        "risk_storage_diagnostics": app.state.live_risk_storage_diagnostics,
         "risk_ledger_available": ledger_available,
         "startup_reconciliation": startup_reconciliation,
         "risk_storage_path": app.state.live_risk_db_path,
