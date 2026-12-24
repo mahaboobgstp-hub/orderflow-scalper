@@ -1656,6 +1656,8 @@ async def live_risk_kill_switch(request: dict[str, Any], x_control_token: str | 
                 raise HTTPException(status_code=423, detail="Live exchange-to-ledger reconciliation is incomplete; the Live kill switch remains active.")
         result = app.state.live_risk_ledger.set_kill_switch(active, reason)
         return {"environment": "BINANCE_FUTURES_LIVE", **result}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Live risk ledger unavailable: {type(exc).__name__}")
 
