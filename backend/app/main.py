@@ -1284,6 +1284,70 @@ async def independent_flow_metrics(
         raise HTTPException(status_code=503, detail="Flow metrics are temporarily unavailable; no zero values were substituted.") from exc
 
 
+@app.get("/api/independent-flow/scorecards")
+async def independent_flow_scorecards(
+    hours: int = Query(1, ge=1, le=720, description="Rolling lookback window in hours"),
+    x_control_token: str | None = Header(default=None),
+):
+    control_auth(x_control_token)
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(hours=hours)
+    start_ms = int(start.timestamp() * 1000)
+    end_ms = int(now.timestamp() * 1000)
+    cache = getattr(app.state, "flow_scorecard_cache", {})
+    cached = cache.get(hours)
+    if cached and now.timestamp() - cached["cached_at"] < 20:
+        return {**cached["data"], "cached": True}
+    try:
+        engine = app.state.independent_flow_engine
+        metrics = await repository.independent_flow_metrics(start.isoformat(), now.isoformat())
+        symbols = sorted(
+            set(getattr(engine, "watchlist", []) or [])
+            | set(getattr(engine, "owned_positions", {}).keys())
+            | set(getattr(engine, "open_positions", {}).keys())
+        )
+        report = await collect_demo_report(engine.client, symbols, start_ms, end_ms)
+        flow_trades = [row for row in report.get("trades", []) if row.get("Trade Source") == "FLOW"]
+        closing_orders = {}
+        commission = 0.0
+        for row in flow_trades:
+            if str(row.get("Commission Asset", "")).upper() == "USDT":
+                commission += abs(float(row.get("Commission (USDT)") or 0))
+            realized = float(row.get("Realized P&L (USDT)") or 0)
+            if abs(realized) > 0:
+                order_id = str(row.get("Order ID") or row.get("Trade ID") or "")
+                closing_orders[order_id] = closing_orders.get(order_id, 0.0) + realized
+        profit_exits = sum(1 for value in closing_orders.values() if value > 0)
+        loss_exits = sum(1 for value in closing_orders.values() if value < 0)
+        gross_profit = sum(value for value in closing_orders.values() if value > 0)
+        gross_loss = sum(value for value in closing_orders.values() if value < 0)
+        data = {
+            "hours": hours,
+            "window_start": start.isoformat(),
+            "window_end": now.isoformat(),
+            "executed_positions": int(metrics.get("taken") or 0),
+            "closed_positions": int(metrics.get("closed") or 0),
+            "profit_exits": profit_exits,
+            "loss_exits": loss_exits,
+            "gross_profit": gross_profit,
+            "gross_loss": gross_loss,
+            "gross_pnl": gross_profit + gross_loss,
+            "commission": commission,
+            "net_pnl": gross_profit + gross_loss - commission,
+            "active_positions": int(metrics.get("active") or 0),
+            "data_source": "FLOW_ORDER_FILLS_AND_POSITION_LEDGER",
+            "persistence_status": getattr(repository, "persistence_status", "AVAILABLE"),
+            "cached": False,
+        }
+        cache[hours] = {"cached_at": now.timestamp(), "data": data}
+        app.state.flow_scorecard_cache = cache
+        return data
+    except Exception as exc:
+        logger.exception("Independent Flow scorecard refresh failed")
+        raise HTTPException(status_code=503, detail="Flow scorecards are temporarily unavailable; no zero values were substituted.") from exc
+
+
 @app.get("/api/independent-flow/status")
 async def independent_flow_status(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
