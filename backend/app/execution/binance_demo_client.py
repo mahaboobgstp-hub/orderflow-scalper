@@ -63,8 +63,8 @@ class BinanceDemoClient:
         self.websocket_base_url = config["websocket"]
         self.api_key = getattr(settings, config["api_key"])
         self.api_secret = getattr(settings, config["api_secret"])
-        self.auth_type = settings.binance_live_auth_type if env == "live" else "hmac"
-        self.private_key_path = settings.binance_live_private_key_path if env == "live" else ""
+        self.auth_type = getattr(settings, "binance_live_auth_type", "hmac") if env == "live" else "hmac"
+        self.private_key_path = getattr(settings, "binance_live_private_key_path", "") if env == "live" else ""
         self._private_key = None
         self._server_time_offset_ms = 0
         self._server_time_synced_at = 0.0
