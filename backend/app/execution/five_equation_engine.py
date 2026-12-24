@@ -108,7 +108,7 @@ class FiveEquationEngine:
         exposure_seconds = max(0.0, _number(data.get("markov_exposure_ms"))) / 1000.0
         prior = max(0.0, _number(data.get("markov_prior"), 1.0))
         prior_exposure_seconds = max(0.001, _number(data.get("markov_prior_exposure_seconds"), 10.0))
-        horizon_seconds = max(0.001, _number(data.get("markov_horizon_seconds"), 2.0))
+        horizon_seconds = max(0.001, _number(data.get("markov_horizon_seconds"), 5.0))
         flip_rate = (flip + prior) / (exposure_seconds + prior_exposure_seconds)
         survival = exp(-flip_rate * horizon_seconds)
         return {
@@ -440,7 +440,7 @@ class FiveEquationFeatureBuilder:
             "queue_replenishment_rate": replenishment,
             "markov_stay_count": stay, "markov_flip_count": flip,
             "markov_exposure_ms": markov_exposure_ms,
-            "markov_horizon_seconds": 2.0,
+            "markov_horizon_seconds": 5.0,
             "markov_prior": 1.0, "markov_prior_exposure_seconds": 10.0,
             "directional_episode_durations_ms": list(episodes),
             "reversal_count": len(episodes),
