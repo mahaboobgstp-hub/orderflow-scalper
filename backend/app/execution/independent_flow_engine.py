@@ -20,7 +20,6 @@ from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoErro
 from app.market_data.order_flow_monitor import OrderFlowMonitor
 from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, calculate_momentum_bracket, DEFAULT_TAKER_FEE_RATE
 from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder
-from app.execution.five_equation_entry_quality import FiveEquationEntryQualityGate
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
 from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
@@ -59,7 +58,6 @@ class IndependentFlowExecutionEngine:
         self.research_trade_ids: dict[str, str] = {}
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
-        self.entry_quality_gate = FiveEquationEntryQualityGate()
         self._entry_quality_task: asyncio.Task | None = None
         self._entry_quality_feed_errors = 0
         self.selected_strategy_id = "INDEPENDENT_FLOW"
@@ -428,7 +426,7 @@ class IndependentFlowExecutionEngine:
             return
         try:
             observation = await monitor.entry_observation(self.environment, symbol)
-            self.entry_quality_gate.observe(observation)
+            self.five_equation_engine.observe_entry_quality(observation)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -439,7 +437,7 @@ class IndependentFlowExecutionEngine:
         """Sample one symbol independently so a slow feed cannot stale every other symbol."""
         while self.running:
             started = time.perf_counter()
-            if self.selected_strategy_id == "FIVE_EQUATION" and self.entry_quality_gate.enabled:
+            if self.selected_strategy_id == "FIVE_EQUATION" and self.five_equation_engine.entry_quality.enabled:
                 await self._observe_entry_quality_symbol(symbol)
             elapsed = time.perf_counter() - started
             await asyncio.sleep(max(0.0, 0.1 - elapsed))
@@ -967,32 +965,6 @@ class IndependentFlowExecutionEngine:
                     return
                 strategy_decision = self.five_equation_engine.evaluate(equation_snapshot)
                 decision_payload = strategy_decision.to_dict()
-                if strategy_decision.action == "ENTER":
-                    gate_started_ns = time.perf_counter_ns()
-                    gate_result = self.entry_quality_gate.evaluate(
-                        symbol, side, now_ms=int(time.time() * 1000)
-                    )
-                    gate_result["evaluation_latency_ms"] = round(
-                        (time.perf_counter_ns() - gate_started_ns) / 1_000_000.0, 3
-                    )
-                    decision_payload["entry_quality_gates"] = gate_result
-                    if not gate_result.get("passed"):
-                        decision_payload["action"] = "WAIT"
-                        decision_payload["reason"] = gate_result.get("reason", "ENTRY_QUALITY_GATE_REJECTED")
-                        await self._record_five_equation_decision(
-                            symbol, decision_payload, side=side,
-                            timestamp_ms=int(data.get("captured_at_ms") or time.time() * 1000),
-                            status="WAIT")
-                        state.update({
-                            "feed_status": "CONNECTED", "signal": "WAITING",
-                            "reason": "FIVE_EQUATION_ENTRY_GATE_WAIT: " + str(decision_payload["reason"]),
-                            "entry_quality_gates": gate_result,
-                        })
-                        logger.info(
-                            "FIVE_EQUATION_ENTRY_QUALITY_REJECTED symbol=%s side=%s reason=%s latency_ms=%.3f",
-                            symbol, side, decision_payload["reason"], gate_result["evaluation_latency_ms"],
-                        )
-                        return
                 await self._record_five_equation_decision(
                     symbol, decision_payload, side=side,
                     timestamp_ms=int(data.get("captured_at_ms") or time.time() * 1000),
@@ -2648,7 +2620,7 @@ class IndependentFlowExecutionEngine:
             "no_protective_stops_test": self.no_protective_stops_test,
             "existing_nine_layer_engine_connected": False,
             "selected_strategy_id": self.selected_strategy_id,
-            "entry_quality_gates": self.entry_quality_gate.status(),
+            "entry_quality_gates": self.five_equation_engine.entry_quality.status(),
             "entry_quality_feed_running": bool(self._entry_quality_task and not self._entry_quality_task.done()),
             "entry_quality_feed_errors": self._entry_quality_feed_errors,
             "strategy_options": ["INDEPENDENT_FLOW", "FIVE_EQUATION"],
