@@ -88,6 +88,8 @@ class FiveEquationEntryQualityGate:
         self.observations_received = 0
         self.last_observation_interval_ms: dict[str, float] = {}
         self.last_observation_at_ms: dict[str, int] = {}
+        # Freshness tracks valid feed polls independently of deduplicated market-state samples.
+        self.last_feed_seen_at_ms: dict[str, int] = {}
         self.rejections: dict[str, int] = defaultdict(int)
 
     def observe(self, snapshot: dict[str, Any]) -> bool:
@@ -99,11 +101,15 @@ class FiveEquationEntryQualityGate:
         trades = snapshot.get("recent_trades") or []
         latest_trade_id = trades[0].get("trade_id") if trades and isinstance(trades[0], dict) else None
         key = (book_id, latest_trade_id)
-        if key == self.last_observation_key.get(symbol):
-            return False
         ts = int(_finite(snapshot.get("captured_at_ms")))
         mid = _finite(snapshot.get("mid_price"))
         if ts <= 0 or mid <= 0:
+            return False
+        # A healthy, unchanged order book is still a fresh feed observation.
+        # Refresh liveness before deduplication, but do not append duplicate
+        # samples to Markov/consecutive-transition history.
+        self.last_feed_seen_at_ms[symbol] = ts
+        if key == self.last_observation_key.get(symbol):
             return False
         depth = snapshot.get("depth", {}).get("10", {})
         imbalance = _finite(depth.get("imbalance_pct")) / 100.0
@@ -270,8 +276,10 @@ class FiveEquationEntryQualityGate:
         side = str(side or "").upper()
         if side not in {"BUY", "SELL"}:
             return {"enabled": True, "passed": False, "reason": "INVALID_PROPOSED_SIDE"}
-        history = list(self.history.get(str(symbol).upper(), ()))
-        if not history or now_ms - history[-1]["ts"] > 300:
+        symbol = str(symbol).upper()
+        history = list(self.history.get(symbol, ()))
+        last_feed_seen = self.last_feed_seen_at_ms.get(symbol)
+        if not history or last_feed_seen is None or now_ms - last_feed_seen > 300:
             result = {"enabled": True, "passed": False, "reason": "ENTRY_OBSERVATION_STALE"}
             self.rejections[result["reason"]] += 1
             return result
