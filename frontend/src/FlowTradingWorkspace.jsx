@@ -480,7 +480,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <div style={{...muted,display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
         <span>Notional per entry</span><b style={{color:"#e5e7eb"}}>{(Number(margin||0)*Number(leverage||0)).toLocaleString(undefined,{maximumFractionDigits:2})} USDT</b>
       </div>
-      <button onClick={toggle} disabled={busy||!base||!controlToken||(!status?.running&&symbols.length===0)} style={{padding:15,borderRadius:10,border:0,background:status?.running?"#991b1b":"#15803d",color:"#fff",fontWeight:900,fontSize:16}}>
+      <button onClick={toggle} disabled={busy||!base||!controlToken||(!status?.running&&symbols.length===0)||(!status?.running&&flowControl?.halted)} style={{padding:15,borderRadius:10,border:0,background:status?.running?"#991b1b":"#15803d",color:"#fff",fontWeight:900,fontSize:16}}>
         {busy?"PLEASE WAIT…":status?.running?"STOP ENGINE":"START ENGINE"}
       </button>
       <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
