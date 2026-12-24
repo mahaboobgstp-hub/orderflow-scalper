@@ -20,6 +20,7 @@ from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoErro
 from app.market_data.order_flow_monitor import OrderFlowMonitor
 from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, calculate_momentum_bracket, DEFAULT_TAKER_FEE_RATE
 from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder
+from app.execution.five_equation_entry_quality import FiveEquationEntryQualityGate
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.database.repository import repository
 from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
@@ -44,6 +45,9 @@ class IndependentFlowExecutionEngine:
         self.research_trade_ids: dict[str, str] = {}
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
+        self.entry_quality_gate = FiveEquationEntryQualityGate()
+        self._entry_quality_task: asyncio.Task | None = None
+        self._entry_quality_feed_errors = 0
         self.selected_strategy_id = "INDEPENDENT_FLOW"
         self.owned_positions: dict[str, dict[str, Any]] = {}
         self.metrics_24h = {"identified": 0, "taken": 0, "closed": 0, "active": 0, "window": "24h"}
@@ -345,6 +349,7 @@ class IndependentFlowExecutionEngine:
         self.shadow_only = True
         self.last_error = None
         self.running = True
+        self._start_entry_quality_feed()
         self.task = asyncio.create_task(self._run_loop(), name="independent-flow-five-equation-shadow")
         logger.warning("FIVE_EQUATION_SHADOW_STARTED symbols=%s order_submission_enabled=False supabase_required=False", self.watchlist)
         return self.status()
@@ -376,6 +381,7 @@ class IndependentFlowExecutionEngine:
             return self.status()
         self.shadow_only = False
         self.running = True
+        self._start_entry_quality_feed()
         self.user_stream = BinanceDemoUserDataMonitor(
             client=self.client, on_event=self._on_private_order_event,
             on_algo_event=self._on_private_algo_event,
@@ -390,13 +396,50 @@ class IndependentFlowExecutionEngine:
         self.running = False
         self.shadow_only = False
         task, self.task = self.task, None
+        quality_task, self._entry_quality_task = self._entry_quality_task, None
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        if quality_task:
+            quality_task.cancel()
+            await asyncio.gather(quality_task, return_exceptions=True)
         if self.user_stream:
             await self.user_stream.stop()
             self.user_stream = None
         return self.status()
+
+    async def _observe_entry_quality_symbol(self, symbol: str) -> None:
+        monitor = self.monitors.get(symbol)
+        if monitor is None:
+            return
+        try:
+            observation = await monitor.entry_observation("demo", symbol)
+            self.entry_quality_gate.observe(observation)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._entry_quality_feed_errors += 1
+            logger.debug("FIVE_EQUATION_ENTRY_OBSERVATION_FAILED symbol=%s", symbol, exc_info=True)
+
+    async def _entry_quality_feed_loop(self) -> None:
+        """Sample synchronized Binance WebSocket state at a 100ms target cadence."""
+        while self.running:
+            started = time.perf_counter()
+            if self.selected_strategy_id == "FIVE_EQUATION" and self.entry_quality_gate.enabled:
+                symbols = list(self.watchlist)
+                if symbols:
+                    await asyncio.gather(
+                        *(self._observe_entry_quality_symbol(symbol) for symbol in symbols),
+                        return_exceptions=True,
+                    )
+            elapsed = time.perf_counter() - started
+            await asyncio.sleep(max(0.0, 0.1 - elapsed))
+
+    def _start_entry_quality_feed(self) -> None:
+        if self._entry_quality_task is None or self._entry_quality_task.done():
+            self._entry_quality_task = asyncio.create_task(
+                self._entry_quality_feed_loop(), name="five-equation-entry-quality-websocket-observer"
+            )
 
     async def _run_loop(self):
         while self.running:
@@ -890,6 +933,32 @@ class IndependentFlowExecutionEngine:
                     return
                 strategy_decision = self.five_equation_engine.evaluate(equation_snapshot)
                 decision_payload = strategy_decision.to_dict()
+                if strategy_decision.action == "ENTER":
+                    gate_started_ns = time.perf_counter_ns()
+                    gate_result = self.entry_quality_gate.evaluate(
+                        symbol, side, now_ms=int(time.time() * 1000)
+                    )
+                    gate_result["evaluation_latency_ms"] = round(
+                        (time.perf_counter_ns() - gate_started_ns) / 1_000_000.0, 3
+                    )
+                    decision_payload["entry_quality_gates"] = gate_result
+                    if not gate_result.get("passed"):
+                        decision_payload["action"] = "WAIT"
+                        decision_payload["reason"] = gate_result.get("reason", "ENTRY_QUALITY_GATE_REJECTED")
+                        await self._record_five_equation_decision(
+                            symbol, decision_payload, side=side,
+                            timestamp_ms=int(data.get("captured_at_ms") or time.time() * 1000),
+                            status="WAIT")
+                        state.update({
+                            "feed_status": "CONNECTED", "signal": "WAITING",
+                            "reason": "FIVE_EQUATION_ENTRY_GATE_WAIT: " + str(decision_payload["reason"]),
+                            "entry_quality_gates": gate_result,
+                        })
+                        logger.info(
+                            "FIVE_EQUATION_ENTRY_QUALITY_REJECTED symbol=%s side=%s reason=%s latency_ms=%.3f",
+                            symbol, side, decision_payload["reason"], gate_result["evaluation_latency_ms"],
+                        )
+                        return
                 await self._record_five_equation_decision(
                     symbol, decision_payload, side=side,
                     timestamp_ms=int(data.get("captured_at_ms") or time.time() * 1000),
@@ -899,7 +968,7 @@ class IndependentFlowExecutionEngine:
                     state.update({"feed_status": "CONNECTED", "signal": side, "reason": reason})
                     return
                 data["_five_equation_decision"] = decision_payload
-                reason = "Five-Equation independently generated and confirmed " + side
+                reason = "Five-Equation and all pre-entry quality gates confirmed " + side
             except (ValueError, TypeError, KeyError) as exc:
                 error_payload = {"action": "WAIT", "reason": "FEATURE_ERROR: " + str(exc)[:120],
                                  "symbol": symbol, "model_evidence": {"diagnostics": {
@@ -913,7 +982,7 @@ class IndependentFlowExecutionEngine:
         state.update({
             "feed_status": "CONNECTED", "signal": side or "WAITING", "reason": reason,
             "strategy_id": self.selected_strategy_id,
-            "strategy_decision": strategy_decision.to_dict() if strategy_decision else None,
+            "strategy_decision": data.get("_five_equation_decision") if strategy_decision else None,
             "price": data.get("price"), "delta_usdt": flow.get("delta_usdt"),
             "delta_share_pct": round(delta_share * 100, 2),
             "top10_imbalance_pct": depth.get("imbalance_pct"),
@@ -2416,6 +2485,9 @@ class IndependentFlowExecutionEngine:
             "no_protective_stops_test": self.no_protective_stops_test,
             "existing_nine_layer_engine_connected": False,
             "selected_strategy_id": self.selected_strategy_id,
+            "entry_quality_gates": self.entry_quality_gate.status(),
+            "entry_quality_feed_running": bool(self._entry_quality_task and not self._entry_quality_task.done()),
+            "entry_quality_feed_errors": self._entry_quality_feed_errors,
             "strategy_options": ["INDEPENDENT_FLOW", "FIVE_EQUATION"],
             "strategy_switch_scope": "NEW_ENTRIES_ONLY",
         }
