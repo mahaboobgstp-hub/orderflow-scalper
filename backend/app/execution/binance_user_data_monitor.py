@@ -28,7 +28,7 @@ class BinanceDemoUserDataMonitor:
         if self._task and not self._task.done():
             return
         self._stop.clear()
-        self._task = asyncio.create_task(self.run(), name="binance-demo-user-data-stream")
+        self._task = asyncio.create_task(self.run(), name="binance-user-data-stream")
 
     async def stop(self):
         self._stop.set()
@@ -68,14 +68,17 @@ class BinanceDemoUserDataMonitor:
         while not self._stop.is_set():
             try:
                 self._listen_key = await self.client.create_user_data_listen_key()
-                url = self.client.user_data_stream_url(self._listen_key)
+                url_builder = getattr(self.client, "get_user_data_stream_url", None)
+                url = url_builder(self._listen_key) if callable(url_builder) else self.client.user_data_stream_url(self._listen_key)
                 parsed = urlparse(url)
-                if parsed.scheme != "wss" or parsed.hostname != "demo-fstream.binance.com":
-                    raise RuntimeError("Unsafe Binance Demo user-stream host")
+                expected_ws = getattr(self.client, "websocket_base_url", "wss://demo-fstream.binance.com")
+                expected_host = urlparse(expected_ws).hostname
+                if parsed.scheme != "wss" or parsed.hostname != expected_host or parsed.port or parsed.username or parsed.password:
+                    raise RuntimeError("Unsafe Binance private user-stream host")
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20, close_timeout=5) as socket:
                     self.connected = True
                     self.last_error = None
-                    logger.info("Binance Demo private user stream connected; global reconciliation is retired")
+                    logger.info("Binance %s private user stream connected; global reconciliation is retired", getattr(self.client, "environment", "demo").upper())
                     keepalive = asyncio.create_task(self._keepalive())
                     try:
                         async for raw in socket:
@@ -96,7 +99,7 @@ class BinanceDemoUserDataMonitor:
                 raise
             except Exception as exc:
                 self.last_error = type(exc).__name__
-                logger.warning("Binance Demo private user stream disconnected: %s", type(exc).__name__)
+                logger.warning("Binance %s private user stream disconnected: %s", getattr(self.client, "environment", "demo").upper(), type(exc).__name__)
                 if not self._stop.is_set():
                     await self._notify_disconnect()
             finally:
@@ -112,7 +115,7 @@ class BinanceDemoUserDataMonitor:
 
     def status(self):
         return {
-            "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "mode": "BINANCE_FUTURES_" + str(getattr(self.client, "environment", "demo")).upper() + "_ONLY",
             "connected": self.connected,
             "last_event": self.last_event,
             "last_error": self.last_error,
