@@ -890,6 +890,21 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        # Tear down Live-owned tasks and clients independently of Demo shutdown.
+        try: await app.state.live_flow_engine.close()
+        except Exception: logger.exception("Live Flow runtime shutdown error")
+        try: await app.state.live_flow_engine.exchange_timer_executor.stop()
+        except Exception: logger.exception("Live timer executor shutdown error")
+        try: await app.state.live_percentage_executor.stop()
+        except Exception: logger.exception("Live percentage executor shutdown error")
+        try: await app.state.live_momentum_executor.stop()
+        except Exception: logger.exception("Live Momentum Survival shutdown error")
+        try: await app.state.live_momentum_feeder.stop()
+        except Exception: logger.exception("Live market-data feeder shutdown error")
+        try: app.state.live_risk_ledger.close()
+        except Exception: logger.exception("Live risk ledger shutdown error")
+        try: await app.state.live_client.aclose()
+        except Exception: logger.exception("Live Binance client shutdown error")
         try:
             await app.state.momentum_survival_executor.stop()
         except Exception:
