@@ -86,8 +86,8 @@ class RebuildClient:
 
     async def get_open_algo_orders(self):
         return [
-            {"symbol": "BTCUSDT", "orderId": "900", "clientOrderId": "rebuildStop1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "95", "status": "NEW"},
-            {"symbol": "BTCUSDT", "orderId": "901", "clientOrderId": "rebuildTake1", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "110", "status": "NEW"},
+            {"symbol": "BTCUSDT", "orderId": "900", "clientOrderId": "rebuildStop1", "type": "STOP_MARKET", "side": "SELL", "stopPrice": "95", "status": "NEW", "closePosition": "true"},
+            {"symbol": "BTCUSDT", "orderId": "901", "clientOrderId": "rebuildTake1", "type": "TAKE_PROFIT_MARKET", "side": "SELL", "stopPrice": "110", "status": "NEW", "closePosition": "true"},
         ]
 
     async def get_all_open_orders(self):
