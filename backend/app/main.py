@@ -521,6 +521,18 @@ async def lifespan(app: FastAPI):
     # The Demo runtime above is not mutated or rebound when Live is selected.
     live_client = BinanceDemoClient(environment="live")
     live_risk_path = os.getenv("LIVE_RISK_DB_PATH", "data/live-risk-ledger.sqlite3")
+    live_risk_mount = os.path.realpath(os.getenv("LIVE_RISK_STORAGE_MOUNT", "/var/data"))
+    live_risk_real_path = os.path.realpath(live_risk_path)
+    try:
+        live_risk_path_is_mounted = (
+            os.path.isabs(live_risk_path)
+            and os.path.commonpath([live_risk_real_path, live_risk_mount]) == live_risk_mount
+            and live_risk_real_path != live_risk_mount
+        )
+    except ValueError:
+        live_risk_path_is_mounted = False
+    live_risk_storage_attested = str(os.getenv("LIVE_RISK_STORAGE_PERSISTENT", "false")).strip().lower() in {"1", "true", "yes", "on"}
+    live_risk_storage_ready = bool(live_risk_path_is_mounted and live_risk_storage_attested)
     live_risk_ledger = SQLiteRiskLedger(live_risk_path)
     live_order_service = DemoOrderService(client=live_client, risk_ledger=live_risk_ledger)
     live_strategy_store = InMemoryStrategyStore()
@@ -543,7 +555,8 @@ async def lifespan(app: FastAPI):
     live_momentum_executor.start()
     app.state.live_client = live_client
     app.state.live_risk_ledger = live_risk_ledger
-    app.state.live_risk_storage_provider = "sqlite_environment_isolated"
+    app.state.live_risk_storage_provider = "sqlite_persistent_volume" if live_risk_storage_ready else "sqlite_persistence_unverified"
+    app.state.live_risk_storage_ready = live_risk_storage_ready
     app.state.live_risk_db_path = live_risk_path
     app.state.live_order_service = live_order_service
     app.state.live_strategy_store = live_strategy_store
@@ -1455,11 +1468,12 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
     try:
         risk = ledger.kill_switch_status()
         ledger_summary = ledger.status()
-        risk_ready = True
+        ledger_available = True
     except Exception as exc:
         risk = {"active": True, "reason": type(exc).__name__}
         ledger_summary = {"available": False, "error": type(exc).__name__}
-        risk_ready = False
+        ledger_available = False
+    risk_ready = bool(ledger_available and app.state.live_risk_storage_ready)
     client = app.state.live_client
     return {
         "environment": "BINANCE_FUTURES_LIVE",
@@ -1469,6 +1483,8 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
         "credentials_configured": bool(client.api_key and client.api_secret),
         "risk_storage_provider": app.state.live_risk_storage_provider,
         "risk_storage_ready": risk_ready,
+        "risk_ledger_available": ledger_available,
+        "risk_storage_path": app.state.live_risk_db_path,
         "risk_kill_switch": risk,
         "flow": app.state.live_flow_engine.status(),
         "percentage_exit": app.state.live_percentage_executor.status(),
@@ -1622,6 +1638,8 @@ async def live_flow_start(request: LiveFlowStartRequest, x_control_token: str | 
         raise HTTPException(status_code=423, detail="Server Live execution is disabled.")
     if not settings.live_risk_reservations_enabled:
         raise HTTPException(status_code=423, detail="Live risk reservation lifecycle is not certified; Live order submission remains blocked.")
+    if not app.state.live_risk_storage_ready:
+        raise HTTPException(status_code=423, detail="Live risk storage is not verified on a persistent mounted volume; order submission remains blocked.")
     if not app.state.live_client.api_key or not app.state.live_client.api_secret:
         raise HTTPException(status_code=503, detail="Live Binance API credentials are not configured.")
     try:
