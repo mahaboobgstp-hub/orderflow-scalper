@@ -531,13 +531,24 @@ async def lifespan(app: FastAPI):
     live_risk_storage_ready = bool(live_risk_storage_diagnostics.get("ready"))
     live_risk_ledger = SQLiteRiskLedger(live_risk_path)
     live_order_service = DemoOrderService(client=live_client, risk_ledger=live_risk_ledger)
+
+    async def reconcile_live_exit_event(event: dict[str, Any]):
+        result = await live_order_service.process_exit_trade_event(event)
+        status = str(result.get("status") or "").upper()
+        if status not in {"CLOSED", "RECONCILED", "NO_EXIT_TRADES", "IGNORED"}:
+            raise RuntimeError(f"LIVE_EXIT_LEDGER_RECONCILIATION_{status or 'INCOMPLETE'}")
+        return result
+
     live_strategy_store = InMemoryStrategyStore()
     live_flow_engine = IndependentFlowExecutionEngine(
         live_client, live_order_service, persistence=live_strategy_store
     )
+    live_flow_engine.exchange_timer_executor.on_position_closed = reconcile_live_exit_event
     await live_flow_engine.initialize_persistence()
     live_flow_engine.exchange_timer_executor.start()
-    live_percentage_executor = BinancePercentageExecutor(live_client)
+    live_percentage_executor = BinancePercentageExecutor(
+        live_client, on_position_closed=reconcile_live_exit_event
+    )
     live_percentage_executor.start()
     async def reconcile_live_after_private_stream(reason: str):
         result = await reconcile_live_runtime(live_order_service)
@@ -550,7 +561,8 @@ async def lifespan(app: FastAPI):
         return result
 
     live_momentum_executor = IndependentMomentumSurvivalExecutor(
-        live_client, on_reconcile=reconcile_live_after_private_stream
+        live_client, on_reconcile=reconcile_live_after_private_stream,
+        on_position_closed=reconcile_live_exit_event,
     )
     live_momentum_feeder = MultiSymbolOrderBookFeeder(
         on_book=live_momentum_executor.ingest_book,
