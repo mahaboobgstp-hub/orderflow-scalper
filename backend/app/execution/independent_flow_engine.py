@@ -497,6 +497,12 @@ class IndependentFlowExecutionEngine:
     async def _on_private_order_event(self, event: dict):
         """Process exact private order event, then reconcile exchange position state."""
         event_type = str(event.get("e") or "")
+        if self.environment == "live" and event_type == "ORDER_TRADE_UPDATE":
+            try:
+                lifecycle_result = await self.order_service.process_private_order_event(event)
+                logger.info("LIVE_PRIVATE_TRADE_LEDGER_RECONCILIATION result=%s", lifecycle_result)
+            except Exception:
+                logger.exception("LIVE_PRIVATE_TRADE_LEDGER_RECONCILIATION_FAILED")
         if event_type == "ALGO_UPDATE":
             algo = event.get("o") if isinstance(event.get("o"), dict) else {}
             logger.info(
@@ -2520,6 +2526,26 @@ class IndependentFlowExecutionEngine:
         remaining_amount = float((remaining or {}).get("positionAmt", 0) or 0)
         if remaining_amount:
             raise BinanceDemoError(f"Exit was submitted but position remains open with quantity {abs(remaining_amount)}.")
+        if self.environment == "live":
+            # The private event is only a wake-up. The coordinator retrieves
+            # complete Binance user-trade history and allocates realized PnL
+            # and commissions FIFO into the durable Live ledger.
+            try:
+                ledger_exit = await self.order_service.process_exit_trade_event({
+                    "e": "ORDER_TRADE_UPDATE",
+                    "o": {"s": symbol, "i": str(response.get("orderId") or client_id)},
+                })
+            except Exception as ledger_error:
+                ui_state.update({
+                    "exit_status": "CLOSED_LEDGER_RECONCILIATION_PENDING",
+                    "exit_error": f"{type(ledger_error).__name__}: {str(ledger_error)[:180]}",
+                    "entry_blocked": True,
+                })
+                logger.exception("LIVE_EXIT_LEDGER_RECONCILIATION_PENDING symbol=%s order_id=%s", symbol, response.get("orderId"))
+                raise BinanceDemoError("Binance confirms the position is flat, but Live exit fills and fees are not yet fully allocated in the risk ledger.") from ledger_error
+            if str(ledger_exit.get("status") or "").upper() not in {"CLOSED", "RECONCILED"}:
+                raise BinanceDemoError("Live exit fills were not fully reconciled into the risk ledger.")
+            logger.info("LIVE_EXIT_LEDGER_RECONCILED symbol=%s result=%s", symbol, ledger_exit)
         exit_state.pending_close_client_order_id = None
         self.exit_states.pop(symbol, None)
         owned = self.owned_positions.get(symbol) or {}
