@@ -364,6 +364,7 @@ class SQLiteRiskLedger:
         limits: RiskLimits = RiskLimits(),
         now_ms: int | None = None,
         execution_mode: str = "AUTONOMOUS_DEMO",
+        recovery_import: bool = False,
     ) -> dict[str, Any]:
         """Reserve risk using independently calculated notional and stop risk."""
         key = str(idempotency_key or "").strip()
@@ -371,8 +372,10 @@ class SQLiteRiskLedger:
         direction = str(side or "").strip().upper()
         client_id = str(client_order_id or "").strip()
         mode = str(execution_mode or "").strip().upper()
-        if mode not in {"AUTONOMOUS_DEMO", "MANUAL_DEMO", "PRESSURE_SCALPER_DEMO", "AUTONOMOUS_LIVE"}:
+        if mode not in {"AUTONOMOUS_DEMO", "MANUAL_DEMO", "PRESSURE_SCALPER_DEMO", "AUTONOMOUS_LIVE", "RECOVERED_LIVE"}:
             raise ReservationRejected("Unsupported execution mode.")
+        if recovery_import is True and mode != "RECOVERED_LIVE":
+            raise ReservationRejected("Recovery import requires RECOVERED_LIVE execution mode.")
         if not key or len(key) > 128:
             raise ReservationRejected("A 1-128 character idempotency key is required.")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
@@ -404,17 +407,18 @@ class SQLiteRiskLedger:
         open_risk_limit = account_equity * limits.max_total_open_risk_pct / 100
         per_trade_risk_limit = account_equity * limits.max_risk_per_trade_pct / 100
 
-        if risk > per_trade_risk_limit:
-            raise ReservationRejected("PER_TRADE_RISK_LIMIT_EXCEEDED")
-        if limits.enforce_single_position_notional and exposure > single_notional_limit:
-            raise ReservationRejected("SINGLE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
-        if lev > limits.max_leverage:
-            raise ReservationRejected("MAX_LEVERAGE_EXCEEDED")
+        if not recovery_import:
+            if risk > per_trade_risk_limit:
+                raise ReservationRejected("PER_TRADE_RISK_LIMIT_EXCEEDED")
+            if limits.enforce_single_position_notional and exposure > single_notional_limit:
+                raise ReservationRejected("SINGLE_POSITION_NOTIONAL_LIMIT_EXCEEDED")
+            if lev > limits.max_leverage:
+                raise ReservationRejected("MAX_LEVERAGE_EXCEEDED")
 
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             kill = conn.execute("SELECT kill_switch_active,kill_switch_reason FROM risk_control_state WHERE singleton_id=1").fetchone()
-            if kill is None or bool(kill["kill_switch_active"]):
+            if (kill is None or bool(kill["kill_switch_active"])) and not recovery_import:
                 conn.rollback()
                 raise ReservationRejected("RISK_KILL_SWITCH_ACTIVE_OR_UNINITIALIZED")
             existing = conn.execute("SELECT * FROM risk_reservations WHERE idempotency_key=?", (key,)).fetchone()
@@ -438,7 +442,7 @@ class SQLiteRiskLedger:
             if any(row["side"] != direction for row in same_symbol_active):
                 conn.rollback()
                 raise ReservationRejected("CONFLICTING_DIRECTION_ACTIVE_FOR_SYMBOL")
-            cooldown_ms = int(limits.same_symbol_cooldown_seconds) * 1000
+            cooldown_ms = 0 if recovery_import else int(limits.same_symbol_cooldown_seconds) * 1000
             # Cooldown applies to a new position after the prior one is released/
             # closed, not to an add-on belonging to the existing same-side net position.
             if cooldown_ms > 0 and not same_symbol_active:
@@ -463,16 +467,16 @@ class SQLiteRiskLedger:
             active_risk = sum(self._active_totals(row)[1] for row in active)
             active_symbols = {row["symbol"] for row in active}
             same_symbol_notional = sum(self._active_totals(row)[0] for row in same_symbol_active)
-            if limits.enforce_single_position_notional and same_symbol_notional + exposure > single_notional_limit:
+            if not recovery_import and limits.enforce_single_position_notional and same_symbol_notional + exposure > single_notional_limit:
                 conn.rollback()
                 raise ReservationRejected("AGGREGATE_SYMBOL_NOTIONAL_LIMIT_EXCEEDED")
-            if limits.enforce_total_exposure and active_notional + exposure > total_exposure_limit:
+            if not recovery_import and limits.enforce_total_exposure and active_notional + exposure > total_exposure_limit:
                 conn.rollback()
                 raise ReservationRejected("TOTAL_EXPOSURE_LIMIT_EXCEEDED")
-            if active_risk + risk > open_risk_limit:
+            if not recovery_import and active_risk + risk > open_risk_limit:
                 conn.rollback()
                 raise ReservationRejected("TOTAL_OPEN_RISK_LIMIT_EXCEEDED")
-            if len(active_symbols | {sym}) > limits.max_open_positions:
+            if not recovery_import and len(active_symbols | {sym}) > limits.max_open_positions:
                 conn.rollback()
                 raise ReservationRejected("MAX_OPEN_POSITIONS_REACHED")
 
@@ -482,7 +486,7 @@ class SQLiteRiskLedger:
             ).fetchall()
             daily_net = sum(float(row["net_pnl"]) for row in closed_today)
             daily_loss = max(0.0, -daily_net)
-            if daily_loss >= daily_limit or daily_loss + active_risk + risk > daily_limit:
+            if not recovery_import and (daily_loss >= daily_limit or daily_loss + active_risk + risk > daily_limit):
                 conn.rollback()
                 raise ReservationRejected("DAILY_LOSS_RISK_BUDGET_EXCEEDED")
 
@@ -490,7 +494,7 @@ class SQLiteRiskLedger:
                 "SELECT COUNT(*) FROM risk_reservations WHERE created_ms>=? AND created_ms<=? AND status!='RELEASED'",
                 (day_start, ts),
             ).fetchone()[0]
-            if daily_entries >= limits.max_trades_per_day:
+            if not recovery_import and daily_entries >= limits.max_trades_per_day:
                 conn.rollback()
                 raise ReservationRejected("DAILY_TRADE_LIMIT_REACHED")
 
@@ -504,7 +508,7 @@ class SQLiteRiskLedger:
                     consecutive += 1
                 else:
                     break
-            if consecutive >= limits.max_consecutive_losses:
+            if not recovery_import and consecutive >= limits.max_consecutive_losses:
                 conn.rollback()
                 raise ReservationRejected("CONSECUTIVE_LOSS_LIMIT_REACHED")
 
