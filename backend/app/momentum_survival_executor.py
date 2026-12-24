@@ -69,6 +69,10 @@ class IndependentMomentumSurvivalExecutor:
         self._last_monitor_success_ms = 0
         self._last_monitor_error_ms = 0
         self._monitor_recovery_count = 0
+        self._last_recovery_duration_ms = 0.0
+        self._last_recovery_started_ms = 0
+        self._symbol_evaluation_errors = 0
+        self._last_symbol_error_ms = 0
         self._position_audit: deque[dict[str, Any]] = deque(maxlen=500)
 
     def ingest_book(self, book: dict[str, Any]) -> None:
@@ -575,20 +579,35 @@ class IndependentMomentumSurvivalExecutor:
                 await self._apply_position_update(symbol, 0.0, 0.0, source="MOMENTUM_SURVIVAL_CLOSE")
 
     async def _run(self) -> None:
-        """Consume market updates only for registered open positions; no account polling."""
+        """Consume market updates; isolate symbol failures from the monitor loop."""
+        recovery_failures = 0
         while not self._stopping:
             try:
                 if self.feeder is None:
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(0.05)
                     continue
                 update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=1.0)
                 symbol = str(update.get("symbol") or "").upper()
                 if symbol in self.positions:
-                    await self._evaluate_symbol(symbol)
-                    self._last_scan_ms = int(time.time() * 1000)
-                    self._last_monitor_success_ms = self._last_scan_ms
-                    self._monitor_healthy = True
-                    self._last_error = None
+                    try:
+                        await self._evaluate_symbol(symbol)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as symbol_error:
+                        # A single symbol/close/API error must not tear down the
+                        # account-wide market monitor or force unrelated symbols
+                        # through a full recovery cycle.
+                        self._symbol_evaluation_errors += 1
+                        self._last_symbol_error_ms = int(time.time() * 1000)
+                        logger.exception(
+                            "MOMENTUM_SURVIVAL_SYMBOL_EVALUATION_FAILED symbol=%s status=RETRY_ON_NEXT_UPDATE",
+                            symbol,
+                        )
+                self._last_scan_ms = int(time.time() * 1000)
+                self._last_monitor_success_ms = self._last_scan_ms
+                self._monitor_healthy = True
+                self._last_error = None
+                recovery_failures = 0
             except asyncio.TimeoutError:
                 continue
             except asyncio.CancelledError:
@@ -599,21 +618,41 @@ class IndependentMomentumSurvivalExecutor:
                 self._last_monitor_error_ms = int(time.time() * 1000)
                 self._last_error = f"MONITOR: {type(exc).__name__}: {str(exc)[:200]}"
                 logger.exception("MOMENTUM_SURVIVAL_MONITOR_FAILED status=DEGRADED")
-                # Keep the task alive, but do not silently resume decisions on
-                # potentially stale position state after a monitor exception.
+                recovery_started = time.monotonic()
+                self._last_recovery_started_ms = int(time.time() * 1000)
                 try:
-                    await asyncio.sleep(min(5.0, 0.5 * (2 ** min(self._scan_errors, 4))))
+                    # Restart only failed/stopped feeder groups for the current
+                    # position set, then reconcile against Binance immediately.
+                    if self.feeder is not None:
+                        await self.feeder.set_symbols(sorted(self.positions))
                     await self.reconcile_positions(reason="MONITOR_EXCEPTION_RECOVERY")
+                    self._last_recovery_duration_ms = round(
+                        (time.monotonic() - recovery_started) * 1000, 2
+                    )
                     self._monitor_recovery_count += 1
                     self._monitor_healthy = True
                     self._last_error = None
-                    logger.warning("MOMENTUM_SURVIVAL_MONITOR_RECOVERED reconciliation=COMPLETE")
+                    recovery_failures = 0
+                    logger.warning(
+                        "MOMENTUM_SURVIVAL_MONITOR_RECOVERED reconciliation=COMPLETE recovery_duration_ms=%.2f",
+                        self._last_recovery_duration_ms,
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as recovery_error:
+                    self._last_recovery_duration_ms = round(
+                        (time.monotonic() - recovery_started) * 1000, 2
+                    )
+                    recovery_failures += 1
                     self._monitor_healthy = False
                     self._last_error = f"RECOVERY: {type(recovery_error).__name__}: {str(recovery_error)[:180]}"
-                    logger.exception("MOMENTUM_SURVIVAL_MONITOR_RECOVERY_FAILED status=DEGRADED")
+                    logger.exception(
+                        "MOMENTUM_SURVIVAL_MONITOR_RECOVERY_FAILED status=DEGRADED recovery_duration_ms=%.2f",
+                        self._last_recovery_duration_ms,
+                    )
+                    # Retry quickly without the previous multi-second backoff;
+                    # a small bounded yield prevents a hot loop during outages.
+                    await asyncio.sleep(min(0.5, 0.05 * recovery_failures))
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -648,6 +687,10 @@ class IndependentMomentumSurvivalExecutor:
             "last_monitor_success_ms": self._last_monitor_success_ms,
             "last_monitor_error_ms": self._last_monitor_error_ms,
             "monitor_recovery_count": self._monitor_recovery_count,
+            "last_recovery_duration_ms": self._last_recovery_duration_ms,
+            "last_recovery_started_ms": self._last_recovery_started_ms,
+            "symbol_evaluation_errors": self._symbol_evaluation_errors,
+            "last_symbol_error_ms": self._last_symbol_error_ms,
             "position_audit": list(self._position_audit),
             "account_stream_connected": self._account_stream_connected,
             "account_stream_reconnects": self._account_stream_reconnects,
