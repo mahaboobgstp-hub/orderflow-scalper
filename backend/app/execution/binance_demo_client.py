@@ -353,9 +353,9 @@ class BinanceDemoClient:
         return payload
 
     async def get_flow_market_selection(self) -> dict:
-        """Return 24h leaders that are confirmed tradable on this Demo USD-M account."""
+        """Return 24h leaders confirmed tradable on this client USD-M environment."""
         exchange_info = await self.get_exchange_info()
-        demo_symbols = {
+        exchange_symbols = {
             str(item.get("symbol", "")).upper(): item
             for item in exchange_info.get("symbols", [])
             if isinstance(item, dict)
@@ -370,8 +370,8 @@ class BinanceDemoClient:
             symbol = str(item.get("symbol", "")).upper()
             if not symbol.endswith("USDT"):
                 continue
-            demo_contract = demo_symbols.get(symbol)
-            tradable = bool(demo_contract and demo_contract.get("status") == "TRADING")
+            exchange_contract = exchange_symbols.get(symbol)
+            tradable = bool(exchange_contract and exchange_contract.get("status") == "TRADING")
             try:
                 change = float(item.get("priceChangePercent"))
                 quote_volume = float(item.get("quoteVolume", 0))
@@ -381,13 +381,13 @@ class BinanceDemoClient:
                 continue
             ranked.append({"symbol": symbol, "change_pct": change, "quote_volume": quote_volume,
                            "tradable": tradable,
-                           "status": demo_contract.get("status") if demo_contract else "NOT_LISTED_ON_DEMO"})
+                           "status": exchange_contract.get("status") if exchange_contract else "NOT_LISTED_ON_" + self.environment.upper()})
         ranked.sort(key=lambda row: (row["change_pct"], row["quote_volume"]), reverse=True)
         gainers = ranked[:20]
         losers = sorted(ranked, key=lambda row: (row["change_pct"], -row["quote_volume"]))[:20]
         return {"exchange": "BINANCE_FUTURES_" + self.environment.upper(), "window": "24h",
                 "gainers": gainers, "losers": losers,
-                "tradable_symbol_count": sum(1 for item in demo_symbols.values() if item.get("status") == "TRADING"),
+                "tradable_symbol_count": sum(1 for item in exchange_symbols.values() if item.get("status") == "TRADING"),
                 "source": self.environment.upper() + "_EXCHANGE_INFO_AND_24H_TICKER"}
 
     async def check_flow_symbol(self, symbol: str) -> dict:
@@ -401,10 +401,10 @@ class BinanceDemoClient:
                         and match.get("contractType") == "PERPETUAL"
                         and match.get("quoteAsset") == "USDT")
         return {"symbol": normalized, "tradable": tradable,
-                "status": match.get("status") if match else "NOT_LISTED_ON_DEMO",
+                "status": match.get("status") if match else "NOT_LISTED_ON_" + self.environment.upper(),
                 "contract_type": match.get("contractType") if match else None,
                 "quote_asset": match.get("quoteAsset") if match else None,
-                "reason": None if tradable else "NOT_AVAILABLE_FOR_TRADING_ON_BINANCE_FUTURES_DEMO"}
+                "reason": None if tradable else "NOT_AVAILABLE_FOR_TRADING_ON_BINANCE_FUTURES_" + self.environment.upper()}
 
     def install_exchange_info_snapshot(self, payload: dict, *, fetched_at_monotonic: float | None = None) -> None:
         """Atomically install a validated persistent snapshot in memory."""
