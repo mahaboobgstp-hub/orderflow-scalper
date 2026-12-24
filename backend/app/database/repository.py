@@ -342,6 +342,22 @@ class OrderFlowRepository:
                  "percentage": round(count * 100 / max(len(rows or []), 1), 2)}
                 for reason, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
+    async def independent_flow_scorecard_rows(self, start_at: str, end_at: str) -> dict[str, list[dict[str, Any]]]:
+        """Return Flow position rows for scorecards from the durable ledger."""
+        columns = "order_id,symbol,side,quantity,entry_price,opened_at,closed_at,status,close_reason,metadata"
+        opened = await self.db.select(
+            "independent_flow_positions", columns=columns,
+            filters={"opened_at": f"gte.{start_at}", "and": f"(opened_at.lt.{end_at})"},
+            limit=500, order="opened_at.desc",
+        )
+        closed = await self.db.select(
+            "independent_flow_positions", columns=columns,
+            filters={"closed_at": f"gte.{start_at}",
+                     "and": f"(closed_at.lt.{end_at},status.eq.CLOSED)"},
+            limit=500, order="closed_at.desc",
+        )
+        return {"opened": opened or [], "closed": closed or []}
+
     async def load_independent_flow_active_positions(self) -> list[dict[str, Any]]:
         return await self.db.select("independent_flow_positions",
             columns="order_id,symbol,side,quantity,entry_price,opened_at,metadata",
@@ -510,6 +526,7 @@ class ResilientIndependentFlowRepository:
         "close_independent_flow_position", "load_independent_flow_active_positions",
         "independent_flow_metrics_24h", "independent_flow_metrics",
         "independent_flow_exit_reason_breakdown", "independent_flow_opportunity_outcomes",
+        "independent_flow_scorecard_rows",
     }
 
     def __init__(self, primary: OrderFlowRepository):
