@@ -75,7 +75,9 @@ class BinancePercentageExecutor:
         return candidates[0]
 
     async def reconcile(self) -> dict[str, Any]:
-        """Refresh active positions and their Binance-native TP trigger prices."""
+        """Refresh positions only while the operator checkbox gate is open."""
+        if not self.enabled:
+            return {"status": "DISABLED", "active_positions": 0, "positions": []}
         rows, orders = await asyncio.gather(
             self.client.get_position_risk(),
             self.client.get_all_open_orders(),
@@ -154,6 +156,8 @@ class BinancePercentageExecutor:
                     row["status"] = "MONITORING"
                     return dict(row)
                 mode = await self.client.get_position_mode()
+                if not self.enabled:
+                    return dict(row)
                 if mode.get("dualSidePosition") is not False:
                     raise BinanceDemoError("Percentage executor requires Binance One-way Mode")
                 snapshot = await self.client.get_position_risk(symbol=row["symbol"])
@@ -166,9 +170,15 @@ class BinancePercentageExecutor:
                     return dict(row)
                 if (amount > 0) != (row["side"] == "BUY"):
                     raise BinanceDemoError("Binance position direction changed; refusing close")
+                if not self.enabled:
+                    return dict(row)
                 row["status"] = "CLOSING"
                 digest = hashlib.sha256(key.encode()).hexdigest()[:20]
                 client_id = "pct" + digest
+                # Last gate check immediately before the Binance close request.
+                if not self.enabled:
+                    row["status"] = "MONITORING"
+                    return dict(row)
                 try:
                     response = await self.client.close_position_market_order(
                         symbol=row["symbol"],
@@ -203,17 +213,17 @@ class BinancePercentageExecutor:
     async def _run(self) -> None:
         while not self._stopping:
             try:
-                # Account-wide reconciliation is deliberately slower than
-                # per-position price checks to avoid polling the whole account
-                # as though it were a market scanner.
-                now_ms = int(time.time() * 1000)
-                if self._last_reconcile_ms is None or now_ms - self._last_reconcile_ms >= 2000:
-                    await self.reconcile()
+                # The checkbox gates all executor activity, including account
+                # reconciliation, position monitoring and close evaluation.
                 if self.enabled:
-                    due = [key for key, row in self.positions.items()
-                           if row.get("status") in {"MONITORING", "CLOSE_FAILED"}]
-                    for key in due:
-                        await self.evaluate_position(key)
+                    now_ms = int(time.time() * 1000)
+                    if self._last_reconcile_ms is None or now_ms - self._last_reconcile_ms >= 2000:
+                        await self.reconcile()
+                    if self.enabled:
+                        due = [key for key, row in self.positions.items()
+                               if row.get("status") in {"MONITORING", "CLOSE_FAILED"}]
+                        for key in due:
+                            await self.evaluate_position(key)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
