@@ -173,11 +173,17 @@ class MultiSymbolOrderBookFeeder:
                     continue
 
                 for symbol in added:
-                    self.streams[symbol] = BinanceOrderBookStream(
-                        symbol=symbol, on_book=self._handle_book_update, on_trade=self.on_trade,
-                        rest_base_url=self.rest_base_url,
-                        websocket_base_url=self.websocket_base_url,
-                    )
+                    stream_args = {
+                        "symbol": symbol,
+                        "on_book": self._handle_book_update,
+                        "on_trade": self.on_trade,
+                    }
+                    # Preserve the original Demo constructor contract for existing
+                    # adapters/tests; Live streams explicitly receive Live endpoints.
+                    if self.environment == "live":
+                        stream_args["rest_base_url"] = self.rest_base_url
+                        stream_args["websocket_base_url"] = self.websocket_base_url
+                    self.streams[symbol] = BinanceOrderBookStream(**stream_args)
                 self._group_symbols[group_id] = list(new_symbols)
                 update_queue = self._group_update_queues.get(group_id)
                 if update_queue is None or group_id not in self._group_tasks or self._group_tasks[group_id].done():
