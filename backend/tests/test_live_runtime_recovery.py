@@ -93,6 +93,9 @@ class RebuildClient:
     async def get_all_open_orders(self):
         return []
 
+    async def get_position_mode(self):
+        return {"dualSidePosition": False}
+
     async def get_account(self):
         return {"totalWalletBalance": "10000"}
 
