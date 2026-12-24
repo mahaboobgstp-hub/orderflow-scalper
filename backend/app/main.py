@@ -544,7 +544,19 @@ async def lifespan(app: FastAPI):
     live_flow_engine.exchange_timer_executor.start()
     live_percentage_executor = BinancePercentageExecutor(live_client)
     live_percentage_executor.start()
-    live_momentum_executor = IndependentMomentumSurvivalExecutor(live_client)
+    async def reconcile_live_after_private_stream(reason: str):
+        result = await reconcile_live_runtime(live_order_service)
+        app.state.live_startup_reconciliation = result
+        if result.get("complete") is not True:
+            try:
+                live_risk_ledger.set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+            except Exception:
+                logger.exception("LIVE_RECONCILIATION_KILL_SWITCH_PERSIST_FAILED reason=%s", reason)
+        return result
+
+    live_momentum_executor = IndependentMomentumSurvivalExecutor(
+        live_client, on_reconcile=reconcile_live_after_private_stream
+    )
     live_momentum_feeder = MultiSymbolOrderBookFeeder(
         on_book=live_momentum_executor.ingest_book,
         on_trade=live_momentum_executor.ingest_trade,
@@ -553,7 +565,6 @@ async def lifespan(app: FastAPI):
     )
     live_momentum_executor.feeder = live_momentum_feeder
     await live_momentum_feeder.set_symbols([])
-    live_momentum_executor.start()
     app.state.live_client = live_client
     app.state.live_risk_ledger = live_risk_ledger
     app.state.live_risk_storage_provider = "sqlite_persistent_volume" if live_risk_storage_ready else "sqlite_persistence_unverified"
@@ -574,6 +585,7 @@ async def lifespan(app: FastAPI):
         app.state.live_startup_reconciliation.get("status"),
         app.state.live_startup_reconciliation.get("complete"),
     )
+    live_momentum_executor.start()
     logger.info(
         "LIVE_RUNTIME_INITIALIZED enabled=%s credentials_configured=%s risk_store=%s",
         settings.live_execution_enabled, bool(live_client.api_key and live_client.api_secret),
