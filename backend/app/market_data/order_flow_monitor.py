@@ -113,8 +113,9 @@ class OrderFlowMonitor:
         pair = str(symbol).upper().strip()
         await self.select(env, pair)
         stream = self._streams[env]
-        status = await stream.get_status()
+        # Read book before status so health describes the snapshot just read.
         book = await stream.get_order_book(depth=1000)
+        status = await stream.get_status()
         if book is None:
             return {
                 "environment": env, "symbol": pair, "venue": ENVIRONMENTS[env]["label"],
@@ -198,7 +199,8 @@ class OrderFlowMonitor:
                                "trade_count": len(recent)},
             "cvd_quantity": cvd, "absorption_watch": absorption,
             "liquidity_wall_changes": wall_changes,
-            "recent_trades": list(reversed(tape))[:40],
+            # Keep the complete 15-second tape for interval queue consumption.
+            "recent_trades": recent[::-1],
             "captured_at_ms": now_ms,
             "notes": ["Order-book quantities are displayed resting liquidity, not executed volume.",
                       "Absorption is a heuristic watch, not a confirmed signal.",
