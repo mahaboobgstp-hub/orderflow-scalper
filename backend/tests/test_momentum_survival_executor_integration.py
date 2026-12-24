@@ -19,7 +19,7 @@ class DummyHazardDetector:
 async def test_evaluate_symbol_consumes_real_three_state_evidence_and_updates_event_buffers(monkeypatch):
     executor = IndependentMomentumSurvivalExecutor(DummyClient())
     executor.hazard_detector = DummyHazardDetector()
-    executor.enabled = False
+    executor.enabled = True  # This test exercises decision evaluation while the operator toggle is selected.
     executor.positions["BTCUSDT"] = {
         "symbol": "BTCUSDT",
         "side": "BUY",
