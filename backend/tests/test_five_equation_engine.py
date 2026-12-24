@@ -123,3 +123,34 @@ def test_engine_originates_direction_from_its_own_ofi_and_ignores_flow_hint():
     ), proposed_side="BUY")
     assert sell.action == "ENTER"
     assert sell.side == "SELL"
+
+
+def test_feature_builder_tracks_bid_and_ask_queue_baselines_independently():
+    from app.execution.five_equation_engine import FiveEquationFeatureBuilder
+
+    builder = FiveEquationFeatureBuilder()
+    first = {
+        "symbol": "BTCUSDT", "captured_at_ms": 1000, "mid_price": 100.0,
+        "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 200.0, "imbalance_pct": -10.0}},
+        "trade_flow_15s": {"aggressive_buy_qty": 1.0, "aggressive_sell_qty": 5.0},
+        "recent_trades": [],
+    }
+    first_features = builder.build(first)
+    assert first_features["queue_direction"] == "SELL"
+    assert first_features["queue_ahead"] == 100.0
+
+    # OFI reverses to BUY. The current ask queue is compared with the prior
+    # ask queue (200), not the prior bid queue (100).
+    second = {
+        "symbol": "BTCUSDT", "captured_at_ms": 1100, "mid_price": 100.01,
+        "depth": {"10": {"bid_quantity": 110.0, "ask_quantity": 205.0, "imbalance_pct": 5.0}},
+        "trade_flow_15s": {"aggressive_buy_qty": 6.0, "aggressive_sell_qty": 1.0},
+        "recent_trades": [
+            {"aggressor": "BUY", "timestamp_ms": 1050, "quantity": 2.0},
+        ],
+    }
+    second_features = builder.build(second)
+    assert second_features["queue_direction"] == "BUY"
+    assert second_features["queue_ahead"] == 205.0
+    assert second_features["queue_replenishment_rate"] == pytest.approx(50.0)
+    assert second_features["queue_consumption_rate"] == pytest.approx(20.0)

@@ -211,8 +211,12 @@ class OrderFlowMonitor:
         pair = str(symbol).upper().strip()
         await self.select(env, pair)
         stream = self._streams[env]
-        status = await stream.get_status()
+        # Read status after the book snapshot. A status read immediately
+        # before a progressing depth event can report stale even though the
+        # subsequent book read is already fresh; that race used to discard a
+        # valid observation and leave the entry gate's liveness clock behind.
         book = await stream.get_order_book(depth=10)
+        status = await stream.get_status()
         if book is None:
             return {"environment": env, "symbol": pair, "feed": status,
                     "book_ready": False, "read_only": True}
