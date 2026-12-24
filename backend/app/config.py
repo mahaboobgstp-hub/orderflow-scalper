@@ -29,6 +29,8 @@ class Settings:
     # environment-specific reconciliation and protection certification.
     binance_live_api_key: str = os.getenv("BINANCE_LIVE_API_KEY", "")
     binance_live_api_secret: str = os.getenv("BINANCE_LIVE_API_SECRET", "")
+    binance_live_auth_type: str = os.getenv("BINANCE_LIVE_AUTH_TYPE", "hmac").strip().lower()
+    binance_live_private_key_path: str = os.getenv("BINANCE_LIVE_PRIVATE_KEY_PATH", "")
     binance_live_base_url: str = os.getenv(
         "BINANCE_LIVE_BASE_URL",
         "https://fapi.binance.com",
