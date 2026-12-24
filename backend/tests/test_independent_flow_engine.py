@@ -835,12 +835,6 @@ async def test_five_equation_generates_own_direction_and_reuses_shared_entry_pat
     engine.selected_strategy_id = "FIVE_EQUATION"
     engine.five_equation_features = Features()
     engine.five_equation_engine = Validator()
-    class PassingEntryGate:
-        def evaluate(self, symbol, side, *, now_ms):
-            return {"enabled": True, "passed": True, "reason": "TEST_ENTRY_GATES_PASSED"}
-        def status(self):
-            return {"enabled": True}
-    engine.entry_quality_gate = PassingEntryGate()
     submitted = {}
 
     async def fake_submit(symbol, side, data, *, opportunity_id):
@@ -851,7 +845,7 @@ async def test_five_equation_generates_own_direction_and_reuses_shared_entry_pat
     assert submitted["symbol"] == "BTCUSDT"
     assert submitted["side"] == "BUY"
     assert submitted["decision"]["take_profit_price"] == 100.5
-    assert submitted["decision"]["entry_quality_gates"]["passed"] is True
+    assert submitted["decision"]["reason"] == "TEST_CONFIRMED"
 
 
 @pytest.mark.asyncio
