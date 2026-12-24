@@ -115,16 +115,28 @@ class FiveEquationEngine:
         durations = durations if isinstance(durations, list) else []
         valid = [max(1.0, _number(x)) for x in durations if _number(x) > 0]
         reversal_count = max(0.0, _number(data.get("reversal_count"), float(len(valid))))
-        exposure_ms = max(0.0, _number(data.get("directional_exposure_ms"), sum(valid)))
-        if exposure_ms <= 0 or reversal_count <= 0:
-            return {"hazard_per_ms": None, "reversal_probability": 0.5, "reversal_eta_ms": None}
-        hazard = reversal_count / exposure_ms
+        completed_exposure_ms = max(0.0, _number(data.get("directional_exposure_ms"), sum(valid)))
+        current_age_ms = max(0.0, _number(data.get("current_direction_age_ms")))
+        exposure_ms = completed_exposure_ms + current_age_ms
+        if exposure_ms <= 0:
+            return {"hazard_per_ms": None, "reversal_probability": 0.5, "reversal_eta_ms": None,
+                    "completed_reversals": reversal_count, "directional_exposure_ms": exposure_ms}
+        # Gamma-Poisson smoothing: 0.5 pseudo-reversals over a 5-second
+        # prior exposure prevents a never-yet-reversed but observed regime
+        # from being assigned an arbitrary 50% hazard. The existing reversal
+        # probability threshold is unchanged; evidence remains conservative
+        # until real directional exposure accumulates.
+        prior_reversals = 0.5
+        prior_exposure_ms = 5000.0
+        hazard = (reversal_count + prior_reversals) / (exposure_ms + prior_exposure_ms)
         age = max(0.0, _number(data.get("current_direction_age_ms")))
         horizon = max(1.0, _number(data.get("forecast_horizon_ms"), 1000.0))
         probability = 1.0 - exp(-hazard * horizon)
         eta = max(0.0, (1.0 / hazard) - age)
         return {"hazard_per_ms": hazard, "reversal_probability": _clamp(probability),
-                "reversal_eta_ms": eta}
+                "reversal_eta_ms": eta, "completed_reversals": reversal_count,
+                "directional_exposure_ms": exposure_ms,
+                "hazard_prior": {"reversals": prior_reversals, "exposure_ms": prior_exposure_ms}}
 
     @staticmethod
     def _hawkes(data: dict[str, Any]) -> dict[str, float]:
@@ -393,15 +405,17 @@ class FiveEquationFeatureBuilder:
         # No newly observed tape volume means queue depletion cannot confirm.
         events = self._signed_events.setdefault(symbol, [])
         if isinstance(trades, list):
-            known = {(event["side"], event["timestamp_ms"]) for event in events}
+            known = {(event["side"], event["timestamp_ms"], event.get("trade_id"))
+                     for event in events}
             for trade in trades:
                 if not isinstance(trade, dict):
                     continue
                 side = str(trade.get("aggressor") or "").upper()
                 timestamp = int(_number(trade.get("timestamp_ms")))
-                key = (side, timestamp)
+                trade_id = str(trade.get("trade_id") or "")
+                key = (side, timestamp, trade_id)
                 if side in {"BUY", "SELL"} and timestamp > 0 and key not in known:
-                    events.append({"side": side, "timestamp_ms": timestamp})
+                    events.append({"side": side, "timestamp_ms": timestamp, "trade_id": trade_id})
                     known.add(key)
         events[:] = [event for event in events if now - event["timestamp_ms"] <= 30000][-200:]
 
