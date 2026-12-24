@@ -393,15 +393,18 @@ class FiveEquationFeatureBuilder:
         # No newly observed tape volume means queue depletion cannot confirm.
         events = self._signed_events.setdefault(symbol, [])
         if isinstance(trades, list):
-            known = {(event["side"], event["timestamp_ms"]) for event in events}
+            # Exchange trade IDs distinguish separate prints sharing one millisecond.
+            known = {(event["side"], event.get("trade_id", event["timestamp_ms"])) for event in events}
             for trade in trades:
                 if not isinstance(trade, dict):
                     continue
                 side = str(trade.get("aggressor") or "").upper()
                 timestamp = int(_number(trade.get("timestamp_ms")))
-                key = (side, timestamp)
+                trade_id = trade.get("trade_id")
+                identity = trade_id if trade_id is not None else timestamp
+                key = (side, identity)
                 if side in {"BUY", "SELL"} and timestamp > 0 and key not in known:
-                    events.append({"side": side, "timestamp_ms": timestamp})
+                    events.append({"side": side, "timestamp_ms": timestamp, "trade_id": trade_id})
                     known.add(key)
         events[:] = [event for event in events if now - event["timestamp_ms"] <= 30000][-200:]
 
