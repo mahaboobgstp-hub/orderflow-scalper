@@ -10,6 +10,7 @@ from app.api.independent_exits import router as independent_exits_router
 from app.database.supabase_client import database
 from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
+from app.execution.binance_percentage_executor import BinancePercentageExecutor
 from app.services.exchange_rules_manager import ExchangeRulesManager
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
@@ -506,6 +507,10 @@ async def lifespan(app: FastAPI):
     # The timer worker is process-scoped, not strategy-scoped: stopping Flow/Five-Equation
     # must not stop countdowns for positions already registered from confirmed fills.
     app.state.independent_flow_engine.exchange_timer_executor.start()
+    # Percentage closing is a separate account-position monitor. It owns no
+    # market scanner subscriptions and does not call Flow/Five-Equation logic.
+    app.state.percentage_executor = BinancePercentageExecutor(app.state.demo_order_service.client)
+    app.state.percentage_executor.start()
     # Momentum Survival runs in this same API process, alongside the timer
     # executor. This avoids a separate idle-prone Free web-service lifecycle.
     # It owns a separate Binance client, private user stream and position-scoped
@@ -854,6 +859,8 @@ async def lifespan(app: FastAPI):
             logger.exception("Momentum Survival Binance client shutdown error")
         try: await app.state.independent_flow_engine.exchange_timer_executor.stop()
         except Exception: logger.exception("Independent exchange timer shutdown error")
+        try: await app.state.percentage_executor.stop()
+        except Exception: logger.exception("Independent percentage executor shutdown error")
         try: await app.state.binance_user_data_monitor.stop()
         except Exception: logger.exception("Binance Demo User Data Stream shutdown error")
         if unknown_protection_task is not None:
