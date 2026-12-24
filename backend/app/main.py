@@ -569,6 +569,10 @@ async def lifespan(app: FastAPI):
     app.state.live_risk_ledger = live_risk_ledger
     app.state.live_risk_storage_provider = "sqlite_persistent_volume" if live_risk_storage_ready else "sqlite_persistence_unverified"
     app.state.live_risk_storage_ready = live_risk_storage_ready
+    # The current shared Flow entry/exit path is not yet wired end-to-end to
+    # this Live ledger. Keep a code-level interlock so an environment flag alone
+    # can never authorize real order submission.
+    app.state.live_risk_lifecycle_integrated = False
     app.state.live_risk_db_path = live_risk_path
     app.state.live_order_service = live_order_service
     app.state.live_strategy_store = live_strategy_store
@@ -1507,6 +1511,7 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
         "risk_ledger": ledger_summary,
         "execution_enabled_by_server": bool(settings.live_execution_enabled),
         "risk_reservations_certified": bool(settings.live_risk_reservations_enabled),
+        "risk_lifecycle_integrated": bool(app.state.live_risk_lifecycle_integrated),
         "credentials_configured": bool(client.api_key and client.api_secret),
         "risk_storage_provider": app.state.live_risk_storage_provider,
         "risk_storage_ready": risk_ready,
@@ -1520,6 +1525,7 @@ async def live_runtime_status(x_control_token: str | None = Header(default=None)
         "timer_exit": app.state.live_flow_engine.exchange_timer_executor.status(),
         "live_order_submission_enabled": bool(
             settings.live_execution_enabled and settings.live_risk_reservations_enabled
+            and app.state.live_risk_lifecycle_integrated
             and risk_ready and not risk.get("active", True)
         ),
     }
@@ -1688,6 +1694,8 @@ async def live_flow_start(request: LiveFlowStartRequest, x_control_token: str | 
         raise HTTPException(status_code=423, detail="Server Live execution is disabled.")
     if not settings.live_risk_reservations_enabled:
         raise HTTPException(status_code=423, detail="Live risk reservation lifecycle is not certified; Live order submission remains blocked.")
+    if not app.state.live_risk_lifecycle_integrated:
+        raise HTTPException(status_code=423, detail="Live Flow entry, fill, protection and exit lifecycle is not integrated with the durable risk ledger; Live order submission remains blocked.")
     if not app.state.live_risk_storage_ready:
         raise HTTPException(status_code=423, detail="Live risk storage is not verified on a persistent mounted volume; order submission remains blocked.")
     if not app.state.live_client.api_key or not app.state.live_client.api_secret:
