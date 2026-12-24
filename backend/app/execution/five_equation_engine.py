@@ -316,7 +316,7 @@ class FiveEquationFeatureBuilder:
         self.max_history = max(20, int(max_history))
         self._previous: dict[str, dict[str, float]] = {}
         self._directions: dict[str, list[tuple[int, int]]] = {}
-        self._markov_exposure_ms: dict[str, float] = {}
+        self._markov_intervals: dict[str, list[tuple[int, int, int]]] = {}
         self._episodes: dict[str, list[int]] = {}
         self._signed_events: dict[str, list[dict[str, Any]]] = {}
         self._impact_history: dict[str, list[tuple[float, float]]] = {}
@@ -363,14 +363,16 @@ class FiveEquationFeatureBuilder:
             transitions = self._directions.setdefault(symbol, [])
             transitions.append((old_direction, direction))
             transitions[:] = transitions[-self.max_history:]
-            if old_direction != 0:
-                self._markov_exposure_ms[symbol] = self._markov_exposure_ms.get(symbol, 0.0) + (now - int(prior["timestamp_ms"]))
+            intervals = self._markov_intervals.setdefault(symbol, [])
+            intervals.append((old_direction, direction, now - int(prior["timestamp_ms"])))
+            intervals[:] = intervals[-self.max_history:]
         else:
             direction = 1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0
 
         transitions = self._directions.get(symbol, [])
         stay = sum(1 for old, new in transitions if old == new and old != 0)
         flip = sum(1 for old, new in transitions if old != 0 and new == -old)
+        markov_exposure_ms = sum(dt_ms for old, _new, dt_ms in self._markov_intervals.get(symbol, []) if old != 0)
         episodes = self._episodes.setdefault(symbol, [])
         if prior and prior["direction"] and direction and prior["direction"] != direction:
             episodes.append(max(1, now - int(prior["direction_started_ms"])))
@@ -437,7 +439,7 @@ class FiveEquationFeatureBuilder:
             "queue_consumption_rate": consumption_rate,
             "queue_replenishment_rate": replenishment,
             "markov_stay_count": stay, "markov_flip_count": flip,
-            "markov_exposure_ms": self._markov_exposure_ms.get(symbol, 0.0),
+            "markov_exposure_ms": markov_exposure_ms,
             "markov_horizon_seconds": 2.0,
             "markov_prior": 1.0, "markov_prior_exposure_seconds": 10.0,
             "directional_episode_durations_ms": list(episodes),
