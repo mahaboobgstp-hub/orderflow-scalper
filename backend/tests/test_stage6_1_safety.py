@@ -165,10 +165,14 @@ async def test_protective_orders_validate_position_side_and_one_way_mode(monkeyp
     calls = []
     async def fake_mode():
         return {"dualSidePosition":False}
+    async def fake_mark_price(symbol):
+        from decimal import Decimal
+        return Decimal("100000")
     async def fake_signed(method, path, params):
         calls.append((method,path,params))
         return {"algoId":99,"clientAlgoId":params["clientAlgoId"],"algoStatus":"NEW","orderType":params["type"],"triggerPrice":params["triggerPrice"]}
     monkeypatch.setattr(client, "get_position_mode", fake_mode)
+    monkeypatch.setattr(client, "get_mark_price", fake_mark_price)
     monkeypatch.setattr(client, "_signed_request", fake_signed)
     stop = await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=95000, client_order_id="stop_001")
     take = await client.place_take_profit(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=105000, client_order_id="tp_001")
@@ -176,7 +180,7 @@ async def test_protective_orders_validate_position_side_and_one_way_mode(monkeyp
     assert calls[0][2]["type"] == "STOP_MARKET"
     assert calls[0][1] == calls[1][1] == "/fapi/v1/algoOrder"
     assert calls[0][2]["algoType"] == "CONDITIONAL"
-    assert calls[0][2]["triggerPrice"] == 95000
+    assert calls[0][2]["triggerPrice"] == "95000"
     assert calls[0][2]["closePosition"] == "true"
     assert calls[0][2]["workingType"] == "MARK_PRICE"
     assert calls[1][2]["type"] == "TAKE_PROFIT_MARKET"
@@ -628,6 +632,10 @@ async def test_protective_orders_use_binance_algo_service_after_migration(monkey
     async def one_way():
         return {"dualSidePosition": False}
 
+    async def fake_mark_price(symbol):
+        from decimal import Decimal
+        return Decimal("412")
+
     async def signed(method, path, params, **kwargs):
         calls.append((method, path, dict(params)))
         if method == "POST" and path == "/fapi/v1/algoOrder":
@@ -635,6 +643,7 @@ async def test_protective_orders_use_binance_algo_service_after_migration(monkey
         raise AssertionError(f"Unexpected endpoint: {method} {path}")
 
     monkeypatch.setattr(client, "get_position_mode", one_way)
+    monkeypatch.setattr(client, "get_mark_price", fake_mark_price)
     monkeypatch.setattr(client, "_signed_request", signed)
     stop = await client.place_stop_loss(symbol="BNBUSDT", side="BUY", position_side="SHORT", entry_price=412, stop_price=417, client_order_id="protect_stop")
     take = await client.place_take_profit(symbol="BNBUSDT", side="BUY", position_side="SHORT", entry_price=412, stop_price=405, client_order_id="protect_take")
