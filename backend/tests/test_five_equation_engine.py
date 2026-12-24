@@ -36,7 +36,7 @@ def snapshot(**overrides):
 
 
 def test_five_equation_engine_emits_standardized_demo_decision_when_all_models_confirm():
-    decision = FiveEquationEngine().evaluate(snapshot(), proposed_side="BUY")
+    decision = FiveEquationEngine(entry_quality_enabled=False).evaluate(snapshot(), proposed_side="BUY")
     assert decision.action == "ENTER"
     assert decision.strategy_id == "FIVE_EQUATION"
     assert decision.side == "BUY"
@@ -48,7 +48,7 @@ def test_five_equation_engine_emits_standardized_demo_decision_when_all_models_c
 
 
 def test_engine_waits_when_snapshot_is_stale():
-    decision = FiveEquationEngine(max_snapshot_age_ms=500).evaluate(
+    decision = FiveEquationEngine(max_snapshot_age_ms=500, entry_quality_enabled=False).evaluate(
         snapshot(now_ms=12_000), proposed_side="BUY"
     )
     assert decision.action == "WAIT"
@@ -56,7 +56,7 @@ def test_engine_waits_when_snapshot_is_stale():
 
 
 def test_engine_waits_when_queue_is_not_depleting():
-    decision = FiveEquationEngine().evaluate(snapshot(
+    decision = FiveEquationEngine(entry_quality_enabled=False).evaluate(snapshot(
         queue_consumption_rate=10, queue_replenishment_rate=20
     ), proposed_side="BUY")
     assert decision.action == "WAIT"
@@ -65,7 +65,7 @@ def test_engine_waits_when_queue_is_not_depleting():
 
 
 def test_engine_waits_when_markov_or_hazard_conflicts():
-    decision = FiveEquationEngine().evaluate(snapshot(
+    decision = FiveEquationEngine(entry_quality_enabled=False).evaluate(snapshot(
         markov_stay_count=5, markov_flip_count=90,
         reversal_count=50, directional_exposure_ms=1000,
     ), proposed_side="BUY")
@@ -74,7 +74,7 @@ def test_engine_waits_when_markov_or_hazard_conflicts():
 
 
 def test_engine_does_not_invent_direction_without_ofi_or_hawkes_consensus():
-    decision = FiveEquationEngine().evaluate(snapshot(
+    decision = FiveEquationEngine(entry_quality_enabled=False).evaluate(snapshot(
         ofi=0,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     ), proposed_side="BUY")
@@ -83,7 +83,7 @@ def test_engine_does_not_invent_direction_without_ofi_or_hawkes_consensus():
 
 def test_strategy_selector_only_accepts_selected_strategy_entries():
     selector = StrategySelector()
-    flow_decision = FiveEquationEngine().evaluate(snapshot(), proposed_side="BUY")
+    flow_decision = FiveEquationEngine(entry_quality_enabled=False).evaluate(snapshot(), proposed_side="BUY")
     assert selector.selected == "INDEPENDENT_FLOW"
     assert selector.accepts(flow_decision) is False
     assert selector.select("FIVE_EQUATION") == "FIVE_EQUATION"
@@ -100,7 +100,7 @@ def test_sell_decision_places_tp_below_and_sl_above_reference():
         ofi=-80,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     )
-    decision = FiveEquationEngine().evaluate(data, proposed_side="SELL")
+    decision = FiveEquationEngine(entry_quality_enabled=False).evaluate(data, proposed_side="SELL")
     assert decision.action == "ENTER"
     assert decision.side == "SELL"
     assert decision.take_profit_price < decision.reference_price
@@ -108,7 +108,7 @@ def test_sell_decision_places_tp_below_and_sl_above_reference():
 
 
 def test_engine_originates_direction_from_its_own_ofi_and_ignores_flow_hint():
-    engine = FiveEquationEngine()
+    engine = FiveEquationEngine(entry_quality_enabled=False)
     # The same Five-Equation snapshot must produce the same decision even if a
     # caller supplies a conflicting Flow direction.
     decision = engine.evaluate(snapshot(), proposed_side="SELL")
