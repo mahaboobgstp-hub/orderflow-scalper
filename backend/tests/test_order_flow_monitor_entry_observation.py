@@ -34,6 +34,10 @@ async def test_entry_observation_uses_feed_status_after_book_snapshot():
     monitor._symbols["demo"] = "BTCUSDT"
     monitor._trades["demo"] = []
 
+    async def already_selected(_environment, _symbol):
+        return {}
+    monitor.select = already_selected
+
     observation = await monitor.entry_observation("demo", "BTCUSDT")
 
     assert observation["book_ready"] is True
