@@ -17,7 +17,7 @@ def snapshot(**overrides):
         "markov_stay_count": 90,
         "markov_flip_count": 0,
         "markov_exposure_ms": 20_000,
-        "markov_horizon_seconds": 2.0,
+        "markov_horizon_seconds": 5.0,
         "markov_prior": 1,
         "markov_prior_exposure_seconds": 10.0,
         "directional_episode_durations_ms": [1000, 1200, 900, 1100],
