@@ -53,9 +53,10 @@ MAX_SYMBOLS = max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "80
 class IndependentMomentumSurvivalExecutor:
     """Independent account-wide monitor. All closes are reduce-only and verified."""
 
-    def __init__(self, client: BinanceDemoClient, on_reconcile=None):
+    def __init__(self, client: BinanceDemoClient, on_reconcile=None, on_position_closed=None):
         self.client = client
         self.on_reconcile = on_reconcile
+        self.on_position_closed = on_position_closed
         self._last_reconciliation_audit: dict[str, Any] | None = None
         self.feeder: MultiSymbolOrderBookFeeder | None = None
         self.engine = MomentumSurvivalExecutionEngine(MomentumSurvivalConfig())
@@ -271,6 +272,8 @@ class IndependentMomentumSurvivalExecutor:
                 raise BinanceDemoError("Cannot uniquely identify position before close")
             amount = float(matches[0].get("positionAmt", 0))
             if abs(amount) <= 1e-12:
+                if callable(self.on_position_closed):
+                    await self.on_position_closed({"e": "ORDER_TRADE_UPDATE", "o": {"s": symbol, "i": "MOMENTUM_ALREADY_FLAT"}})
                 return {"status": "ALREADY_FLAT", "verified_flat": True}
             if (amount > 0) != (side == "BUY"):
                 raise BinanceDemoError("Position direction changed before close; refusing close")
@@ -332,6 +335,13 @@ class IndependentMomentumSurvivalExecutor:
                     commission = sum(float(x.get("commission", 0) or 0) for x in fills)
                 except Exception as audit_error:
                     fill_audit_error = f"{type(audit_error).__name__}: {str(audit_error)[:180]}"
+            if callable(self.on_position_closed):
+                ledger_result = await self.on_position_closed({
+                    "e": "ORDER_TRADE_UPDATE",
+                    "o": {"s": symbol, "i": str(order_id or client_id)},
+                })
+                if str((ledger_result or {}).get("status") or "").upper() not in {"CLOSED", "RECONCILED", "IGNORED", "NO_EXIT_TRADES"}:
+                    raise BinanceDemoError("Momentum Survival close is flat but Live risk-ledger exit reconciliation is incomplete.")
             audit = {
                 "symbol": symbol, "side": side, "decision": dict(decision),
                 "trigger_source": decision.get("trigger_source", "MARKOV"),
@@ -364,6 +374,27 @@ class IndependentMomentumSurvivalExecutor:
         previous = self.positions.get(symbol)
         if abs(amount) <= 1e-12:
             if previous is not None:
+                if callable(self.on_position_closed):
+                    try:
+                        close_side = "SELL" if str(previous.get("side") or "").upper() == "BUY" else "BUY"
+                        open_orders = await self.client.get_open_orders(symbol=symbol)
+                        protective_types = {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}
+                        for order in open_orders:
+                            order_type = str(order.get("type") or order.get("origType") or "").upper()
+                            protective = str(order.get("reduceOnly") or "").lower() == "true" or order_type in protective_types
+                            if str(order.get("side") or "").upper() != close_side or not protective:
+                                continue
+                            order_id = order.get("orderId")
+                            if order_id is None:
+                                raise BinanceDemoError("Momentum Survival cannot identify a sibling protective order.")
+                            if order.get("isAlgoOrder") or order.get("algoId") is not None:
+                                await self.client.cancel_algo_order(symbol=symbol, algo_id=order_id)
+                            else:
+                                await self.client.cancel_order(symbol=symbol, order_id=order_id)
+                        await self.on_position_closed({"e": "ORDER_TRADE_UPDATE", "o": {"s": symbol, "i": "MOMENTUM_ACCOUNT_UPDATE_FLAT"}})
+                    except Exception:
+                        logger.exception("MOMENTUM_SURVIVAL_FLAT_LEDGER_RECONCILIATION_PENDING symbol=%s", symbol)
+                        return
                 self.positions.pop(symbol, None)
                 self.states.pop(symbol, None)
                 self._last_decisions.pop(symbol, None)

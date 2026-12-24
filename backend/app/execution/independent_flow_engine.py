@@ -497,6 +497,12 @@ class IndependentFlowExecutionEngine:
     async def _on_private_order_event(self, event: dict):
         """Process exact private order event, then reconcile exchange position state."""
         event_type = str(event.get("e") or "")
+        if self.environment == "live" and event_type == "ORDER_TRADE_UPDATE":
+            try:
+                lifecycle_result = await self.order_service.process_private_order_event(event)
+                logger.info("LIVE_PRIVATE_TRADE_LEDGER_RECONCILIATION result=%s", lifecycle_result)
+            except Exception:
+                logger.exception("LIVE_PRIVATE_TRADE_LEDGER_RECONCILIATION_FAILED")
         if event_type == "ALGO_UPDATE":
             algo = event.get("o") if isinstance(event.get("o"), dict) else {}
             logger.info(
@@ -1249,6 +1255,115 @@ class IndependentFlowExecutionEngine:
                 }
             ),
         })
+
+        if self.environment == "live":
+            # Live uses the same battle-tested risk lifecycle coordinator as
+            # protected Demo execution, but with the isolated Live client and
+            # Live SQLite ledger injected at runtime.
+            from app.execution.risk_ledger import RiskLimits
+            idempotency_key = f"LIVE-FLOW-{symbol}-{now_ms}"
+            stop_pct = abs(stop_trigger - price) / price * 100.0
+            take_pct = abs(target_trigger - price) / price * 100.0
+            equity = float(
+                account.get("totalWalletBalance")
+                or account.get("totalMarginBalance")
+                or account.get("availableBalance")
+                or 0
+            )
+            if not math.isfinite(equity) or equity <= 0:
+                raise BinanceDemoError("Live account equity is unavailable; risk reservation refused.")
+            risk_fee_rate = float(cost_inputs["taker_fee_rate"]) if isinstance(cost_inputs, dict) else float(DEFAULT_TAKER_FEE_RATE)
+            try:
+                live_result = await self.order_service.execute_protected_demo_order(
+                    idempotency_key=idempotency_key,
+                    client_order_id=entry_client_id,
+                    symbol=symbol,
+                    side=side,
+                    quantity=float(quantity),
+                    entry_price=price,
+                    stop_loss_price=stop_trigger,
+                    take_profit_price=target_trigger,
+                    stop_loss_pct=stop_pct,
+                    take_profit_pct=take_pct,
+                    leverage=float(self.leverage),
+                    equity=equity,
+                    limits=RiskLimits(max_leverage=float(self.leverage)),
+                    fee_rate=risk_fee_rate,
+                    max_slippage_pct=float(os.getenv("LIVE_MAX_ENTRY_SLIPPAGE_PCT", "0.20")),
+                    preflight_timeout_seconds=float(os.getenv("LIVE_PREFLIGHT_TIMEOUT_SECONDS", "8")),
+                    execution_mode="AUTONOMOUS_LIVE",
+                )
+            except Exception as exc:
+                self.symbol_state[symbol].update({
+                    "execution": "LIVE_RISK_LIFECYCLE_REJECTED",
+                    "pair_status": "LIVE_COORDINATOR_REJECTED",
+                    "entry_blocked": True,
+                    "pair_error": f"{type(exc).__name__}: {str(exc)[:180]}",
+                })
+                logger.exception("LIVE_PROTECTED_ENTRY_REJECTED symbol=%s idempotency_key=%s", symbol, idempotency_key)
+                raise BinanceDemoError("Live protected-order coordinator rejected the entry; no independent Flow submission was attempted.") from exc
+            if not isinstance(live_result, dict) or live_result.get("status") != "PROTECTED":
+                raise BinanceDemoError("Live coordinator did not confirm a fully protected entry.")
+            reservation = live_result.get("reservation") or {}
+            protection = live_result.get("protection") or {}
+            protection_rows = protection.get("orders") or []
+            stop_row = next((row for row in protection_rows if str(row.get("role") or "").upper() == "STOP_LOSS"), None)
+            take_row = next((row for row in protection_rows if str(row.get("role") or "").upper() == "TAKE_PROFIT"), None)
+            if not stop_row or not take_row or stop_row.get("status") != "CONFIRMED" or take_row.get("status") != "CONFIRMED":
+                raise BinanceDemoError("Live risk ledger did not independently confirm both protective legs.")
+            final_order = live_result.get("order") or {}
+            executed_quantity = float(reservation.get("filled_quantity") or final_order.get("executedQty") or 0)
+            entry_price = float(reservation.get("entry_price") or final_order.get("avgPrice") or price)
+            order_id = str(reservation.get("exchange_order_id") or final_order.get("orderId") or entry_client_id)
+            if executed_quantity <= 0 or entry_price <= 0:
+                raise BinanceDemoError("Live ledger returned no authoritative filled quantity or entry price.")
+            staged_state.entry_price = entry_price
+            staged_state.quantity = executed_quantity
+            staged_state.protective_order_id = str(stop_row.get("exchange_order_id") or "")
+            staged_state.protective_trigger = float(stop_row.get("trigger_price") or stop_trigger)
+            staged_state.pending_client_algo_id = str(stop_row.get("client_order_id") or stop_client_id)
+            staged_state.take_profit_order_id = str(take_row.get("exchange_order_id") or "")
+            staged_state.take_profit_trigger = float(take_row.get("trigger_price") or target_trigger)
+            staged_state.pending_take_profit_client_algo_id = str(take_row.get("client_order_id") or take_profit_client_id)
+            staged_state.protection_status = "PROTECTED"
+            staged_state.strategy_id = entry_strategy_id
+            self.owned_positions[symbol] = {
+                "order_id": order_id, "symbol": symbol, "side": side,
+                "quantity": executed_quantity, "entry_price": entry_price,
+                "risk_idempotency_key": idempotency_key,
+            }
+            self.open_positions[symbol] = {
+                "symbol": symbol, "side": side, "quantity": executed_quantity,
+                "entry_price": entry_price, "order_id": order_id, "status": "FILLED",
+                "risk_idempotency_key": idempotency_key,
+            }
+            self.exit_states[symbol] = staged_state
+            await self._persist_exit_state_best_effort(symbol, staged_state)
+            self.last_execution_ms[symbol] = int(time.time() * 1000)
+            self.execution_count += 1
+            self._roll_metrics_day()
+            self.positions_taken_today += 1
+            self.symbol_state[symbol].update({
+                "execution": "FILLED", "execution_side": side,
+                "order_id": order_id, "executed_quantity": executed_quantity,
+                "execution_notional_usdt": executed_quantity * entry_price,
+                "execution_at_ms": self.last_execution_ms[symbol],
+                "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
+                "protection_status": "PROTECTED",
+                "protective_stop_verified": True,
+                "protective_stop_price": staged_state.protective_trigger,
+                "take_profit_verified": True,
+                "take_profit_price": staged_state.take_profit_trigger,
+                "entry_client_order_id": entry_client_id,
+                "risk_idempotency_key": idempotency_key,
+                "reason": "Live entry, authoritative fills and both exchange protections confirmed by the durable risk coordinator.",
+            })
+            logger.info(
+                "LIVE_PAIRED_ENTRY_PROTECTED symbol=%s side=%s qty=%s sl=%s tp=%s order=%s risk_key=%s",
+                symbol, side, executed_quantity, staged_state.protective_trigger,
+                staged_state.take_profit_trigger, order_id, idempotency_key,
+            )
+            return
 
         entry_submission_started_ns = time.perf_counter_ns()
         try:
@@ -2413,6 +2528,26 @@ class IndependentFlowExecutionEngine:
         remaining_amount = float((remaining or {}).get("positionAmt", 0) or 0)
         if remaining_amount:
             raise BinanceDemoError(f"Exit was submitted but position remains open with quantity {abs(remaining_amount)}.")
+        if self.environment == "live":
+            # The private event is only a wake-up. The coordinator retrieves
+            # complete Binance user-trade history and allocates realized PnL
+            # and commissions FIFO into the durable Live ledger.
+            try:
+                ledger_exit = await self.order_service.process_exit_trade_event({
+                    "e": "ORDER_TRADE_UPDATE",
+                    "o": {"s": symbol, "i": str(response.get("orderId") or client_id)},
+                })
+            except Exception as ledger_error:
+                ui_state.update({
+                    "exit_status": "CLOSED_LEDGER_RECONCILIATION_PENDING",
+                    "exit_error": f"{type(ledger_error).__name__}: {str(ledger_error)[:180]}",
+                    "entry_blocked": True,
+                })
+                logger.exception("LIVE_EXIT_LEDGER_RECONCILIATION_PENDING symbol=%s order_id=%s", symbol, response.get("orderId"))
+                raise BinanceDemoError("Binance confirms the position is flat, but Live exit fills and fees are not yet fully allocated in the risk ledger.") from ledger_error
+            if str(ledger_exit.get("status") or "").upper() not in {"CLOSED", "RECONCILED"}:
+                raise BinanceDemoError("Live exit fills were not fully reconciled into the risk ledger.")
+            logger.info("LIVE_EXIT_LEDGER_RECONCILED symbol=%s result=%s", symbol, ledger_exit)
         exit_state.pending_close_client_order_id = None
         self.exit_states.pop(symbol, None)
         owned = self.owned_positions.get(symbol) or {}

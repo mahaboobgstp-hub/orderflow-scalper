@@ -531,13 +531,24 @@ async def lifespan(app: FastAPI):
     live_risk_storage_ready = bool(live_risk_storage_diagnostics.get("ready"))
     live_risk_ledger = SQLiteRiskLedger(live_risk_path)
     live_order_service = DemoOrderService(client=live_client, risk_ledger=live_risk_ledger)
+
+    async def reconcile_live_exit_event(event: dict[str, Any]):
+        result = await live_order_service.process_exit_trade_event(event)
+        status = str(result.get("status") or "").upper()
+        if status not in {"CLOSED", "RECONCILED", "NO_EXIT_TRADES", "IGNORED"}:
+            raise RuntimeError(f"LIVE_EXIT_LEDGER_RECONCILIATION_{status or 'INCOMPLETE'}")
+        return result
+
     live_strategy_store = InMemoryStrategyStore()
     live_flow_engine = IndependentFlowExecutionEngine(
         live_client, live_order_service, persistence=live_strategy_store
     )
+    live_flow_engine.exchange_timer_executor.on_position_closed = reconcile_live_exit_event
     await live_flow_engine.initialize_persistence()
     live_flow_engine.exchange_timer_executor.start()
-    live_percentage_executor = BinancePercentageExecutor(live_client)
+    live_percentage_executor = BinancePercentageExecutor(
+        live_client, on_position_closed=reconcile_live_exit_event
+    )
     live_percentage_executor.start()
     async def reconcile_live_after_private_stream(reason: str):
         result = await reconcile_live_runtime(live_order_service)
@@ -550,7 +561,8 @@ async def lifespan(app: FastAPI):
         return result
 
     live_momentum_executor = IndependentMomentumSurvivalExecutor(
-        live_client, on_reconcile=reconcile_live_after_private_stream
+        live_client, on_reconcile=reconcile_live_after_private_stream,
+        on_position_closed=reconcile_live_exit_event,
     )
     live_momentum_feeder = MultiSymbolOrderBookFeeder(
         on_book=live_momentum_executor.ingest_book,
@@ -565,10 +577,13 @@ async def lifespan(app: FastAPI):
     app.state.live_risk_storage_provider = "sqlite_persistent_volume" if live_risk_storage_ready else "sqlite_persistence_unverified"
     app.state.live_risk_storage_ready = live_risk_storage_ready
     app.state.live_risk_storage_diagnostics = live_risk_storage_diagnostics
-    # The current shared Flow entry/exit path is not yet wired end-to-end to
-    # this Live ledger. Keep a code-level interlock so an environment flag alone
-    # can never authorize real order submission.
-    app.state.live_risk_lifecycle_integrated = False
+    # Live Flow entries now pass through the isolated Live order service:
+    # durable reservation -> submission boundary -> authoritative Binance fills
+    # -> fill-based risk rebasing -> registered and independently verified SL/TP.
+    # Momentum/software exits feed the same service's authoritative FIFO exit
+    # fill and commission allocator. Storage and reconciliation gates remain
+    # independent and must still pass before the API can authorize an order.
+    app.state.live_risk_lifecycle_integrated = True
     app.state.live_risk_db_path = live_risk_path
     app.state.live_order_service = live_order_service
     app.state.live_strategy_store = live_strategy_store
@@ -1640,6 +1655,37 @@ async def live_risk_reconcile(x_control_token: str | None = Header(default=None)
         "live_order_submission_allowed": False,
         **result,
     }
+
+
+@app.post("/api/live/risk/acknowledge-rebuild")
+async def live_risk_acknowledge_rebuild(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    """Explicit operator acknowledgement after a Binance-based ledger rebuild."""
+    control_auth(x_control_token)
+    if request.get("confirm_rebuilt_ledger_reviewed") is not True:
+        raise HTTPException(status_code=422, detail="Explicit confirmation that the rebuilt Live ledger was reviewed is required.")
+    if not app.state.live_risk_storage_ready:
+        raise HTTPException(status_code=423, detail="Verified persistent Live storage is required.")
+    ledger = app.state.live_risk_ledger
+    try:
+        risk_state = ledger.kill_switch_status()
+        if risk_state.get("reason") != "LIVE_LEDGER_REBUILT_OPERATOR_REVIEW_REQUIRED":
+            raise HTTPException(status_code=409, detail="There is no rebuilt-ledger review latch to acknowledge.")
+        reconciliation = await app.state.live_order_service.reconcile_persisted_state()
+        if not isinstance(reconciliation, dict) or reconciliation.get("complete") is not True:
+            raise HTTPException(status_code=423, detail="Fresh Binance-to-ledger reconciliation is incomplete; the Live kill switch remains active.")
+        result = ledger.set_kill_switch(False, "LIVE_OPERATOR_ACKNOWLEDGED_REBUILT_LEDGER")
+        app.state.live_startup_reconciliation = {
+            **reconciliation, "status": "COMPLETE", "complete": True,
+            "operator_acknowledged_rebuilt_ledger": True,
+            "live_order_submission_allowed": False,
+        }
+        return {"environment": "BINANCE_FUTURES_LIVE", "risk_kill_switch": result,
+                "reconciliation": app.state.live_startup_reconciliation,
+                "live_order_submission_allowed": False}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Live ledger rebuild acknowledgement failed: {type(exc).__name__}")
 
 
 @app.post("/api/live/risk/kill-switch")

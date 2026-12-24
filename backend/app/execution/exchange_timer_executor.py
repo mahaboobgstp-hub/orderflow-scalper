@@ -20,8 +20,9 @@ class ExchangeTimerExecutor:
     It never scans the account to discover positions and is disabled by default.
     """
 
-    def __init__(self, client: Any, *, interval_seconds: float = 0.25):
+    def __init__(self, client: Any, *, interval_seconds: float = 0.25, on_position_closed=None):
         self.client = client
+        self.on_position_closed = on_position_closed
         self.interval_seconds = max(0.1, float(interval_seconds))
         self.enabled = False
         self.duration_seconds = 10.0
@@ -29,6 +30,47 @@ class ExchangeTimerExecutor:
         self._locks: dict[str, asyncio.Lock] = {}
         self._task: asyncio.Task | None = None
         self._stopping = False
+
+    async def _cleanup_sibling_protection(self, row: dict[str, Any]) -> None:
+        if not callable(self.on_position_closed):
+            return
+        symbol = str(row["symbol"]).upper()
+        close_side = "SELL" if str(row.get("side") or "").upper() == "BUY" else "BUY"
+        protective_types = {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}
+        orders = await self.client.get_open_orders(symbol=symbol)
+        for order in orders:
+            if str(order.get("side") or "").upper() != close_side:
+                continue
+            order_type = str(order.get("type") or order.get("origType") or "").upper()
+            if not (str(order.get("reduceOnly") or "").lower() == "true" or order_type in protective_types):
+                continue
+            order_id = order.get("orderId")
+            if order_id is None:
+                raise BinanceDemoError("Timer exit cannot identify a sibling protective order.")
+            if order.get("isAlgoOrder") or order.get("algoId") is not None:
+                await self.client.cancel_algo_order(symbol=symbol, algo_id=order_id)
+            else:
+                await self.client.cancel_order(symbol=symbol, order_id=order_id)
+        remaining = await self.client.get_open_orders(symbol=symbol)
+        if any(
+            str(item.get("side") or "").upper() == close_side
+            and (str(item.get("reduceOnly") or "").lower() == "true"
+                 or str(item.get("type") or item.get("origType") or "").upper() in protective_types)
+            for item in remaining
+        ):
+            raise BinanceDemoError("Timer exit could not verify sibling protective-order cleanup.")
+
+    async def _notify_ledger_closed(self, row: dict[str, Any], source: str) -> dict[str, Any] | None:
+        if not callable(self.on_position_closed):
+            return None
+        result = await self.on_position_closed({
+            "e": "ORDER_TRADE_UPDATE",
+            "o": {"s": row["symbol"], "i": str(row.get("exchange_order_id") or source)},
+        })
+        status = str((result or {}).get("status") or "").upper()
+        if status not in {"CLOSED", "RECONCILED", "IGNORED", "NO_EXIT_TRADES"}:
+            raise BinanceDemoError("Timer exit is flat but Live risk-ledger reconciliation is incomplete.")
+        return result
 
     def configure(self, *, enabled: bool | None = None,
                   duration_seconds: float | None = None) -> dict[str, Any]:
@@ -109,7 +151,7 @@ class ExchangeTimerExecutor:
             raise ValueError("Unknown timer trade_id")
         async with self._locks[trade_id]:
             row = self.positions[trade_id]
-            if not self.enabled or row["status"] != "REGISTERED":
+            if not self.enabled or row["status"] not in {"REGISTERED", "LEDGER_RECONCILIATION_PENDING"}:
                 return dict(row)
             now = int(now_ms or time.time() * 1000)
             if now < row["deadline_ms"]:
@@ -121,8 +163,10 @@ class ExchangeTimerExecutor:
                     raise BinanceDemoError("Timer executor requires Binance One-way Mode")
                 amount = await self._position_amount(row["symbol"])
                 if abs(amount) <= 1e-12:
-                    row["status"] = "CLOSED_EXTERNALLY"
                     row["verified_flat"] = True
+                    await self._cleanup_sibling_protection(row)
+                    await self._notify_ledger_closed(row, "TIMER_ALREADY_FLAT")
+                    row["status"] = "CLOSED_EXTERNALLY"
                     logger.info("EXCHANGE_TIMER_ALREADY_FLAT trade_id=%s symbol=%s",
                                 trade_id, row["symbol"])
                     return dict(row)
@@ -159,14 +203,25 @@ class ExchangeTimerExecutor:
                     logger.error("EXCHANGE_TIMER_CLOSE_UNVERIFIED trade_id=%s symbol=%s amount=%s",
                                  trade_id, row["symbol"], remaining)
                     return dict(row)
-                row["status"] = "CLOSED_VERIFIED"
                 row["verified_flat"] = True
                 row["closed_at_ms"] = int(time.time() * 1000)
+                try:
+                    await self._cleanup_sibling_protection(row)
+                    await self._notify_ledger_closed(row, "TIMER_CLOSE")
+                except Exception as ledger_error:
+                    row["status"] = "LEDGER_RECONCILIATION_PENDING"
+                    row["last_error"] = f"{type(ledger_error).__name__}: {str(ledger_error)[:180]}"
+                    logger.exception("EXCHANGE_TIMER_LEDGER_RECONCILIATION_PENDING trade_id=%s symbol=%s", trade_id, row["symbol"])
+                    return dict(row)
+                row["status"] = "CLOSED_VERIFIED"
                 row["last_error"] = None
                 logger.info("EXCHANGE_TIMER_CLOSE_VERIFIED trade_id=%s symbol=%s order_id=%s",
                             trade_id, row["symbol"], row["exchange_order_id"])
             except Exception as exc:
-                row["status"] = "CLOSE_FAILED"
+                if row.get("verified_flat") is True:
+                    row["status"] = "LEDGER_RECONCILIATION_PENDING"
+                else:
+                    row["status"] = "CLOSE_FAILED"
                 row["last_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
                 logger.exception("EXCHANGE_TIMER_CLOSE_FAILED trade_id=%s symbol=%s",
                                  trade_id, row["symbol"])
@@ -177,7 +232,7 @@ class ExchangeTimerExecutor:
             if self.enabled:
                 now = int(time.time() * 1000)
                 due = [key for key, row in self.positions.items()
-                       if row["status"] == "REGISTERED"
+                       if row["status"] in {"REGISTERED", "LEDGER_RECONCILIATION_PENDING"}
                        and now >= row["deadline_ms"]]
                 for key in due:
                     await self.execute_due(key, now_ms=now)

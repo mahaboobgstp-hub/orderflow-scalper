@@ -33,7 +33,7 @@ class DemoOrderService:
         self._reconciliation_waiters = 0
         self._symbol_locks = {}
 
-    def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO") -> dict:
+    def reserve_entry_risk(self, *, idempotency_key: str, client_order_id: str, symbol: str, side: str, quantity: float, entry_price: float, stop_loss_price: float, leverage: float, equity: float, fee_rate: float = 0.0004, limits: RiskLimits = RiskLimits(), now_ms: int | None = None, execution_mode: str = "AUTONOMOUS_DEMO", recovery_import: bool = False) -> dict:
         """Atomic service-level reservation; this does not submit an exchange order."""
         try:
             reservation_args = {
@@ -52,6 +52,8 @@ class DemoOrderService:
             }
             if execution_mode != "AUTONOMOUS_DEMO":
                 reservation_args["execution_mode"] = execution_mode
+            if recovery_import:
+                reservation_args["recovery_import"] = True
             return self.risk_ledger.reserve_entry(**reservation_args)
         except ReservationRejected as exc:
             raise OrderRejected(str(exc)) from exc
@@ -422,6 +424,8 @@ class DemoOrderService:
             price = self._decimal(trade.get("price"), "trade price")
             trade_time = self._decimal(trade.get("time"), "trade timestamp")
             pnl = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
+            if str(trade.get("commissionAsset") or "USDT").upper() != "USDT":
+                raise OrderRejected("Non-USDT commission asset requires historical FX conversion; exit allocation is blocked.")
             commission = self._decimal(trade.get("commission", 0), "commission")
             if qty <= 0 or price <= 0 or trade_time <= 0 or commission < 0:
                 raise OrderRejected("Binance trade history contains invalid exit economics.")
@@ -921,6 +925,7 @@ class DemoOrderService:
         leverage: float,
         equity: float,
         limits: RiskLimits = RiskLimits(),
+        fee_rate: float = 0.0004,
         max_slippage_pct: float = 0.2,
         preflight_timeout_seconds: float = 8.0,
         submission_deadline_ms: int | None = None,
@@ -953,6 +958,7 @@ class DemoOrderService:
                     leverage=leverage,
                     equity=equity,
                     limits=limits,
+                    fee_rate=fee_rate,
                     max_slippage_pct=max_slippage_pct,
                     preflight_timeout_seconds=preflight_timeout_seconds,
                     submission_deadline_ms=submission_deadline_ms,
@@ -986,21 +992,30 @@ class DemoOrderService:
         leverage: float,
         equity: float,
         limits: RiskLimits = RiskLimits(),
+        fee_rate: float = 0.0004,
         max_slippage_pct: float = 0.2,
         preflight_timeout_seconds: float = 8.0,
         submission_deadline_ms: int | None = None,
         execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict:
-        """Execute one fully guarded Binance Futures Demo order.
+        """Execute one fully guarded environment-scoped Binance Futures order.
 
-        This method is deliberately separate from place_market_order. Callers
-        must feature-gate it and provide authenticated, verified account equity.
-        Ambiguous outcomes and protection failures remain recorded per order.
-        Only autonomous execution may activate the global persistent halt. It never targets a live Binance host.
+        The injected client determines the exchange host. Demo modes require a
+        Demo client; AUTONOMOUS_LIVE requires the separate Live client. The
+        recovery-import mode is intentionally forbidden from order submission.
+        Ambiguous outcomes and protection failures remain durably recorded.
         """
         def activate_global_halt(reason: str):
             if execution_mode != "MANUAL_DEMO":
                 self.risk_ledger.set_kill_switch(True, reason)
+
+        client_environment = str(getattr(self.client, "environment", "demo")).strip().lower()
+        if execution_mode == "RECOVERED_LIVE":
+            raise OrderRejected("RECOVERED_LIVE is ledger-import-only and cannot submit exchange orders.")
+        if execution_mode == "AUTONOMOUS_LIVE" and client_environment != "live":
+            raise OrderRejected("AUTONOMOUS_LIVE requires the isolated Binance Live client.")
+        if execution_mode != "AUTONOMOUS_LIVE" and client_environment != "demo":
+            raise OrderRejected("Demo execution modes require the isolated Binance Demo client.")
 
         sym = str(symbol or "").strip().upper()
         direction = str(side or "").strip().upper()
@@ -1133,6 +1148,7 @@ class DemoOrderService:
             leverage=float(lev),
             equity=float(wallet),
             limits=limits,
+            fee_rate=float(fee_rate),
             execution_mode=execution_mode,
         )
         if reservation.get("status") != "RESERVED":
@@ -1488,6 +1504,8 @@ class DemoOrderService:
             net_pnl = Decimal("0")
             for trade in [*entry_trades, *close_trades]:
                 realized = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
+                if str(trade.get("commissionAsset") or "USDT").upper() != "USDT":
+                    raise OrderRejected("Non-USDT commission asset requires historical FX conversion; external-close allocation is blocked.")
                 commission = self._decimal(trade.get("commission", 0), "trade commission")
                 net_pnl += realized - commission
             result = self.close_position_confirmed(idempotency_key, net_pnl=float(net_pnl), now_ms=now_ms)
@@ -1758,6 +1776,8 @@ class DemoOrderService:
             price = self._decimal(trade.get("price"), "closing trade price")
             trade_time = self._decimal(trade.get("time"), "closing trade timestamp")
             realized = self._decimal(trade.get("realizedPnl", 0), "closing realized P&L")
+            if str(trade.get("commissionAsset") or "USDT").upper() != "USDT":
+                raise OrderRejected("Non-USDT commission asset requires historical FX conversion; FIFO exit allocation is blocked.")
             commission = self._decimal(trade.get("commission", 0), "closing trade commission")
             if qty <= 0 or price <= 0 or trade_time <= 0 or commission < 0:
                 raise OrderRejected("Binance closing trade contains invalid economics.")
