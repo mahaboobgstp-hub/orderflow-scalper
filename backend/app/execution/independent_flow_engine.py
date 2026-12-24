@@ -974,7 +974,7 @@ class IndependentFlowExecutionEngine:
                     state.update({"feed_status": "CONNECTED", "signal": side, "reason": reason})
                     return
                 data["_five_equation_decision"] = decision_payload
-                reason = "Five-Equation and all pre-entry quality gates confirmed " + side
+                reason = "Unified Five-Equation decision confirmed " + side
             except (ValueError, TypeError, KeyError) as exc:
                 error_payload = {"action": "WAIT", "reason": "FEATURE_ERROR: " + str(exc)[:120],
                                  "symbol": symbol, "model_evidence": {"diagnostics": {
@@ -2620,7 +2620,7 @@ class IndependentFlowExecutionEngine:
             "no_protective_stops_test": self.no_protective_stops_test,
             "existing_nine_layer_engine_connected": False,
             "selected_strategy_id": self.selected_strategy_id,
-            "entry_quality_gates": self.five_equation_engine.entry_quality.status(),
+            "integrated_entry_quality": self.five_equation_engine.entry_quality.status(),
             "entry_quality_feed_running": bool(self._entry_quality_task and not self._entry_quality_task.done()),
             "entry_quality_feed_errors": self._entry_quality_feed_errors,
             "strategy_options": ["INDEPENDENT_FLOW", "FIVE_EQUATION"],
