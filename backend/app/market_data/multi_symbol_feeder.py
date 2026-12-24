@@ -28,7 +28,13 @@ class MultiSymbolOrderBookFeeder:
         on_trade: Callable[[dict[str, Any]], None] | None = None,
         max_symbols: int | None = None,
         max_concurrent_handshakes: int = 4,
+        environment: str = "demo",
     ):
+        self.environment = str(environment or "demo").strip().lower()
+        if self.environment not in {"demo", "live"}:
+            raise ValueError("Environment must be demo or live.")
+        self.rest_base_url = "https://demo-fapi.binance.com" if self.environment == "demo" else "https://fapi.binance.com"
+        self.websocket_base_url = "wss://demo-fstream.binance.com" if self.environment == "demo" else "wss://fstream.binance.com"
         self.on_book = on_book
         self.on_trade = on_trade
         self.max_symbols = max(1, int(max_symbols)) if max_symbols is not None else None
@@ -169,6 +175,8 @@ class MultiSymbolOrderBookFeeder:
                 for symbol in added:
                     self.streams[symbol] = BinanceOrderBookStream(
                         symbol=symbol, on_book=self._handle_book_update, on_trade=self.on_trade,
+                        rest_base_url=self.rest_base_url,
+                        websocket_base_url=self.websocket_base_url,
                     )
                 self._group_symbols[group_id] = list(new_symbols)
                 update_queue = self._group_update_queues.get(group_id)
@@ -294,7 +302,7 @@ class MultiSymbolOrderBookFeeder:
                 for symbol in symbols:
                     lower = symbol.lower()
                     stream_names.extend((f"{lower}@depth@100ms", f"{lower}@aggTrade"))
-                stream_url = "wss://demo-fstream.binance.com/stream?streams=" + "/".join(stream_names)
+                stream_url = self.websocket_base_url + "/stream?streams=" + "/".join(stream_names)
                 # Reserve global bootstrap capacity before opening this group's
                 # socket. Otherwise groups waiting for a snapshot slot still receive
                 # depth events and can overflow their per-symbol queues.
