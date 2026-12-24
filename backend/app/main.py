@@ -9,6 +9,7 @@ from app.config import settings
 from app.api.independent_exits import router as independent_exits_router
 from app.database.supabase_client import database
 from app.database.repository import repository
+from app.database.in_memory_strategy_store import InMemoryStrategyStore
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.execution.binance_percentage_executor import BinancePercentageExecutor
 from app.services.exchange_rules_manager import ExchangeRulesManager
@@ -514,6 +515,60 @@ async def lifespan(app: FastAPI):
     # market scanner subscriptions and does not call Flow/Five-Equation logic.
     app.state.percentage_executor = BinancePercentageExecutor(app.state.demo_order_service.client)
     app.state.percentage_executor.start()
+    # Live is a second, isolated runtime. It reuses the exact Flow/Five-Equation
+    # and exit implementations but owns its own Binance client, risk database,
+    # strategy store, market-data feeder and account-wide Momentum Survival worker.
+    # The Demo runtime above is not mutated or rebound when Live is selected.
+    live_client = BinanceDemoClient(environment="live")
+    live_risk_path = os.getenv("LIVE_RISK_DB_PATH", "data/live-risk-ledger.sqlite3")
+    live_risk_mount = os.path.realpath(os.getenv("LIVE_RISK_STORAGE_MOUNT", "/var/data"))
+    live_risk_real_path = os.path.realpath(live_risk_path)
+    try:
+        live_risk_path_is_mounted = (
+            os.path.isabs(live_risk_path)
+            and os.path.commonpath([live_risk_real_path, live_risk_mount]) == live_risk_mount
+            and live_risk_real_path != live_risk_mount
+        )
+    except ValueError:
+        live_risk_path_is_mounted = False
+    live_risk_storage_attested = str(os.getenv("LIVE_RISK_STORAGE_PERSISTENT", "false")).strip().lower() in {"1", "true", "yes", "on"}
+    live_risk_storage_ready = bool(live_risk_path_is_mounted and live_risk_storage_attested)
+    live_risk_ledger = SQLiteRiskLedger(live_risk_path)
+    live_order_service = DemoOrderService(client=live_client, risk_ledger=live_risk_ledger)
+    live_strategy_store = InMemoryStrategyStore()
+    live_flow_engine = IndependentFlowExecutionEngine(
+        live_client, live_order_service, persistence=live_strategy_store
+    )
+    await live_flow_engine.initialize_persistence()
+    live_flow_engine.exchange_timer_executor.start()
+    live_percentage_executor = BinancePercentageExecutor(live_client)
+    live_percentage_executor.start()
+    live_momentum_executor = IndependentMomentumSurvivalExecutor(live_client)
+    live_momentum_feeder = MultiSymbolOrderBookFeeder(
+        on_book=live_momentum_executor.ingest_book,
+        on_trade=live_momentum_executor.ingest_trade,
+        max_symbols=max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "800")))),
+        environment="live",
+    )
+    live_momentum_executor.feeder = live_momentum_feeder
+    await live_momentum_feeder.set_symbols([])
+    live_momentum_executor.start()
+    app.state.live_client = live_client
+    app.state.live_risk_ledger = live_risk_ledger
+    app.state.live_risk_storage_provider = "sqlite_persistent_volume" if live_risk_storage_ready else "sqlite_persistence_unverified"
+    app.state.live_risk_storage_ready = live_risk_storage_ready
+    app.state.live_risk_db_path = live_risk_path
+    app.state.live_order_service = live_order_service
+    app.state.live_strategy_store = live_strategy_store
+    app.state.live_flow_engine = live_flow_engine
+    app.state.live_percentage_executor = live_percentage_executor
+    app.state.live_momentum_executor = live_momentum_executor
+    app.state.live_momentum_feeder = live_momentum_feeder
+    logger.info(
+        "LIVE_RUNTIME_INITIALIZED enabled=%s credentials_configured=%s risk_store=%s",
+        settings.live_execution_enabled, bool(live_client.api_key and live_client.api_secret),
+        app.state.live_risk_storage_provider,
+    )
     # Momentum Survival runs in this same API process, alongside the timer
     # executor. This avoids a separate idle-prone Free web-service lifecycle.
     # It owns a separate Binance client, private user stream and position-scoped
@@ -848,6 +903,21 @@ async def lifespan(app: FastAPI):
         logger.exception('Application lifecycle error')
         raise
     finally:
+        # Tear down Live-owned tasks and clients independently of Demo shutdown.
+        try: await app.state.live_flow_engine.close()
+        except Exception: logger.exception("Live Flow runtime shutdown error")
+        try: await app.state.live_flow_engine.exchange_timer_executor.stop()
+        except Exception: logger.exception("Live timer executor shutdown error")
+        try: await app.state.live_percentage_executor.stop()
+        except Exception: logger.exception("Live percentage executor shutdown error")
+        try: await app.state.live_momentum_executor.stop()
+        except Exception: logger.exception("Live Momentum Survival shutdown error")
+        try: await app.state.live_momentum_feeder.stop()
+        except Exception: logger.exception("Live market-data feeder shutdown error")
+        try: app.state.live_risk_ledger.close()
+        except Exception: logger.exception("Live risk ledger shutdown error")
+        try: await app.state.live_client.aclose()
+        except Exception: logger.exception("Live Binance client shutdown error")
         try:
             await app.state.momentum_survival_executor.stop()
         except Exception:
@@ -1381,6 +1451,264 @@ async def flow_control_remove_halt(x_control_token: str | None = Header(default=
     control_auth(x_control_token)
     try: return await app.state.flow_control_scheduler.remove_halt()
     except RuntimeError as exc: raise HTTPException(status_code=409, detail=str(exc))
+
+class LiveFlowWatchlistRequest(BaseModel):
+    symbols: list[str] = Field(default_factory=list, max_length=30)
+
+
+class LiveFlowStartRequest(BaseModel):
+    margin_usdt: float = Field(gt=0, le=1000000)
+    leverage: int = Field(ge=1, le=20)
+
+
+@app.get("/api/live/status")
+async def live_runtime_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    ledger = app.state.live_risk_ledger
+    try:
+        risk = ledger.kill_switch_status()
+        ledger_summary = ledger.status()
+        ledger_available = True
+    except Exception as exc:
+        risk = {"active": True, "reason": type(exc).__name__}
+        ledger_summary = {"available": False, "error": type(exc).__name__}
+        ledger_available = False
+    risk_ready = bool(ledger_available and app.state.live_risk_storage_ready)
+    client = app.state.live_client
+    return {
+        "environment": "BINANCE_FUTURES_LIVE",
+        "risk_ledger": ledger_summary,
+        "execution_enabled_by_server": bool(settings.live_execution_enabled),
+        "risk_reservations_certified": bool(settings.live_risk_reservations_enabled),
+        "credentials_configured": bool(client.api_key and client.api_secret),
+        "risk_storage_provider": app.state.live_risk_storage_provider,
+        "risk_storage_ready": risk_ready,
+        "risk_ledger_available": ledger_available,
+        "risk_storage_path": app.state.live_risk_db_path,
+        "risk_kill_switch": risk,
+        "flow": app.state.live_flow_engine.status(),
+        "percentage_exit": app.state.live_percentage_executor.status(),
+        "momentum_survival": app.state.live_momentum_executor.status(),
+        "timer_exit": app.state.live_flow_engine.exchange_timer_executor.status(),
+        "live_order_submission_enabled": bool(
+            settings.live_execution_enabled and settings.live_risk_reservations_enabled
+            and risk_ready and not risk.get("active", True)
+        ),
+    }
+
+
+@app.get("/api/live/market-selection")
+async def live_market_selection(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return await app.state.live_client.get_flow_market_selection()
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/live/account")
+async def live_account_snapshot(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        account, positions, orders, algo_orders = await asyncio.gather(
+            app.state.live_client.get_account(),
+            app.state.live_client.get_position_risk(),
+            app.state.live_client.get_all_open_orders(),
+            app.state.live_client.get_open_algo_orders(),
+        )
+        active = []
+        for row in positions:
+            try:
+                amount = float(row.get("positionAmt", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(amount) and abs(amount) > 1e-12:
+                active.append(row)
+        ledger = app.state.live_risk_ledger
+        ledger_status = ledger.status()
+        ledger_positions = ledger.get_open_positions()
+        expected_by_symbol = {}
+        for item in ledger_positions:
+            symbol = str(item.get("symbol") or "").upper()
+            quantity = float(item.get("remaining_quantity") or item.get("filled_quantity") or 0)
+            signed = quantity if str(item.get("side") or "").upper() == "BUY" else -quantity
+            expected_by_symbol[symbol] = expected_by_symbol.get(symbol, 0.0) + signed
+        exchange_by_symbol = {
+            str(row.get("symbol") or "").upper(): float(row.get("positionAmt") or 0)
+            for row in active
+        }
+        quantity_mismatches = []
+        for symbol in sorted(set(expected_by_symbol) | set(exchange_by_symbol)):
+            expected = expected_by_symbol.get(symbol, 0.0)
+            observed = exchange_by_symbol.get(symbol, 0.0)
+            if abs(expected - observed) > max(1e-10, abs(expected) * 1e-8, abs(observed) * 1e-8):
+                quantity_mismatches.append({"symbol": symbol, "ledger_quantity": expected, "exchange_quantity": observed})
+        open_algo_ids = {
+            str(row.get("algoId") or row.get("orderId") or "")
+            for row in algo_orders
+        }
+        known_ledger_algo_ids = set()
+        missing_protection_ids = []
+        protection_errors = []
+        for position in ledger_positions:
+            try:
+                protection = ledger.protection_status(str(position["idempotency_key"]))
+                for order in protection.get("orders", []):
+                    if order.get("status") == "CONFIRMED":
+                        exchange_id = str(order.get("exchange_order_id") or "")
+                        if exchange_id:
+                            known_ledger_algo_ids.add(exchange_id)
+                        if not exchange_id or exchange_id not in open_algo_ids:
+                            missing_protection_ids.append({
+                                "symbol": position.get("symbol"),
+                                "role": order.get("role"),
+                                "exchange_order_id": exchange_id or None,
+                            })
+            except Exception as protection_error:
+                protection_errors.append(type(protection_error).__name__)
+        untracked_algo_ids = sorted(value for value in open_algo_ids if value and value not in known_ledger_algo_ids)
+        unresolved_reservations = max(0, int(ledger_status.get("active_reservations", 0)) - len(ledger_positions))
+        if quantity_mismatches or missing_protection_ids or untracked_algo_ids:
+            reconciliation_status = "MISMATCH"
+        elif unresolved_reservations or ledger_status.get("unprotected_open_positions") or protection_errors or orders:
+            reconciliation_status = "INCOMPLETE"
+        else:
+            reconciliation_status = "MATCHED"
+        return {
+            "environment": "BINANCE_FUTURES_LIVE",
+            "reconciliation_status": reconciliation_status,
+            "reconciliation_scope": "EXCHANGE_POSITIONS_AND_CONFIRMED_ALGO_PROTECTIONS_VS_LIVE_RISK_LEDGER",
+            "ledger": ledger_status,
+            "ledger_open_position_count": len(ledger_positions),
+            "quantity_mismatches": quantity_mismatches,
+            "missing_protection_orders": missing_protection_ids,
+            "untracked_exchange_algo_order_ids": untracked_algo_ids,
+            "protection_reconciliation_errors": protection_errors,
+            "unresolved_reservation_count": unresolved_reservations,
+            "account": account,
+            "positions": active,
+            "open_orders": orders,
+            "open_algo_orders": algo_orders,
+            "active_position_count": len(active),
+            "open_order_count": len(orders),
+            "open_algo_order_count": len(algo_orders),
+            "observed_at_ms": int(time.time() * 1000),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Live account reconciliation unavailable: {type(exc).__name__}")
+
+
+@app.post("/api/live/risk/kill-switch")
+async def live_risk_kill_switch(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    active = request.get("active")
+    if not isinstance(active, bool):
+        raise HTTPException(status_code=422, detail="active must be a boolean.")
+    reason = str(request.get("reason") or "LIVE_OPERATOR_CONTROL")[:160]
+    try:
+        result = app.state.live_risk_ledger.set_kill_switch(active, reason)
+        return {"environment": "BINANCE_FUTURES_LIVE", **result}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Live risk ledger unavailable: {type(exc).__name__}")
+
+
+@app.post("/api/live/flow/watchlist")
+async def live_flow_watchlist(request: LiveFlowWatchlistRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return await app.state.live_flow_engine.configure_watchlist(request.symbols)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/api/live/flow/status")
+async def live_flow_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        await app.state.live_flow_engine.reconcile_exchange_positions()
+    except BinanceDemoError as exc:
+        logger.warning("Live Flow status reconciliation unavailable: %s", str(exc)[:160])
+    return app.state.live_flow_engine.status()
+
+
+@app.post("/api/live/flow/start")
+async def live_flow_start(request: LiveFlowStartRequest, x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    if not settings.live_execution_enabled:
+        raise HTTPException(status_code=423, detail="Server Live execution is disabled.")
+    if not settings.live_risk_reservations_enabled:
+        raise HTTPException(status_code=423, detail="Live risk reservation lifecycle is not certified; Live order submission remains blocked.")
+    if not app.state.live_risk_storage_ready:
+        raise HTTPException(status_code=423, detail="Live risk storage is not verified on a persistent mounted volume; order submission remains blocked.")
+    if not app.state.live_client.api_key or not app.state.live_client.api_secret:
+        raise HTTPException(status_code=503, detail="Live Binance API credentials are not configured.")
+    try:
+        risk = app.state.live_risk_ledger.kill_switch_status()
+        if risk.get("active") is not False:
+            raise HTTPException(status_code=423, detail="Live risk kill switch is active; explicitly clear the Live-only kill switch before starting.")
+        return await app.state.live_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=423, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Live Flow could not start: {type(exc).__name__}")
+
+
+@app.post("/api/live/flow/stop")
+async def live_flow_stop(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return await app.state.live_flow_engine.stop()
+
+
+@app.get("/api/live/percentage/status")
+async def live_percentage_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.live_percentage_executor.status()
+
+
+@app.post("/api/live/percentage/config")
+async def live_percentage_config(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.live_percentage_executor.configure(
+            enabled=request.get("enabled"), target_progress_pct=request.get("target_progress_pct"))
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/api/live/momentum/status")
+async def live_momentum_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.live_momentum_executor.status()
+
+
+@app.post("/api/live/momentum/config")
+async def live_momentum_config(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.live_momentum_executor.configure(enabled=request.get("enabled"))
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/api/live/timer/status")
+async def live_timer_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.live_flow_engine.exchange_timer_executor.status()
+
+
+@app.post("/api/live/timer/config")
+async def live_timer_config(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.live_flow_engine.exchange_timer_executor.configure(
+            enabled=request.get("enabled"), duration_seconds=request.get("duration_seconds"))
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
 
 @app.get("/api/independent-flow/status")
 async def independent_flow_status(x_control_token: str | None = Header(default=None)):

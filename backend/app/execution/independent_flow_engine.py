@@ -37,11 +37,25 @@ class _FlowPositionFlatDuringProtectionRecovery(Exception):
 class IndependentFlowExecutionEngine:
     def __init__(self, client: BinanceDemoClient, order_service: Any, persistence: Any = repository):
         self.client = client
+        self.environment = str(getattr(client, "environment", "demo")).strip().lower()
+        if self.environment not in {"demo", "live"}:
+            raise ValueError("Flow engine requires a supported Binance environment.")
         self.order_service = order_service
         self.exchange_timer_executor = ExchangeTimerExecutor(client)
         self.persistence = persistence
-        self.research_ledger = FiveEquationResearchLedger()
-        self.execution_ledger = FiveEquationExecutionLedger()
+        # Keep the Demo journal paths and contents exactly as before. Live gets
+        # independent journals so a Live restart/reconciliation cannot overwrite
+        # Demo Five-Equation evidence or position checkpoints.
+        if self.environment == "live":
+            self.research_ledger = FiveEquationResearchLedger(
+                path=os.getenv("LIVE_FLOW_RESEARCH_LEDGER_PATH", "data/live-five-equation-research.sqlite3")
+            )
+            self.execution_ledger = FiveEquationExecutionLedger(
+                path=os.getenv("LIVE_FLOW_EXECUTION_LEDGER_PATH", "data/live-five-equation-execution.sqlite3")
+            )
+        else:
+            self.research_ledger = FiveEquationResearchLedger()
+            self.execution_ledger = FiveEquationExecutionLedger()
         self.research_trade_ids: dict[str, str] = {}
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
@@ -330,15 +344,15 @@ class IndependentFlowExecutionEngine:
 
     async def _start_monitor(self, symbol: str, monitor: OrderFlowMonitor):
         try:
-            await monitor.select("demo", symbol)
+            await monitor.select(self.environment, symbol)
         except Exception as exc:
             self.symbol_state.setdefault(symbol, {})["feed_status"] = "ERROR"
             self.symbol_state.setdefault(symbol, {})["reason"] = str(exc)[:180]
 
     async def start_shadow_only(self) -> dict[str, Any]:
         """Start Five-Equation observation without private account reads or order submission."""
-        if self.client.base_url != "https://demo-fapi.binance.com":
-            raise BinanceDemoError("Observation mode is restricted to Binance Futures Demo public market data.")
+        if self.environment not in {"demo", "live"}:
+            raise BinanceDemoError("Observation mode requires a supported Binance Futures environment.")
         if not self.watchlist:
             await self.configure_watchlist(["BTCUSDT"], persist=False)
         if self.running:
@@ -362,10 +376,10 @@ class IndependentFlowExecutionEngine:
             raise ValueError("Leverage must be an integer between 1x and 20x.")
         if not self.watchlist:
             raise ValueError("Add at least one USDT perpetual pair to the Flow watchlist.")
-        if self.client.base_url != "https://demo-fapi.binance.com":
-            raise BinanceDemoError("Independent Flow execution is restricted to Binance Futures Demo.")
-        if self.no_protective_stops_test and self.client.base_url != "https://demo-fapi.binance.com":
-            raise BinanceDemoError("No-protective-stop research mode is restricted to Binance Futures Demo.")
+        if self.environment not in {"demo", "live"}:
+            raise BinanceDemoError("Independent Flow execution requires a supported Binance Futures environment.")
+        if self.no_protective_stops_test and self.environment == "live":
+            raise BinanceDemoError("No-protective-stop research mode is forbidden in Live.")
         mode = await self.client.get_position_mode()
         if mode.get("dualSidePosition") is not False:
             raise BinanceDemoError("V1 requires Binance One-way Mode. The engine will not change your account position mode.")
@@ -388,7 +402,7 @@ class IndependentFlowExecutionEngine:
             on_disconnect=self._on_private_stream_disconnect,
         )
         await self.user_stream.start()
-        self.task = asyncio.create_task(self._run_loop(), name="independent-flow-demo-execution")
+        self.task = asyncio.create_task(self._run_loop(), name="independent-flow-execution")
         logger.info("INDEPENDENT_FLOW_ENGINE_STARTED symbols=%s margin=%s leverage=%s", self.watchlist, margin, leverage)
         return self.status()
 
@@ -413,7 +427,7 @@ class IndependentFlowExecutionEngine:
         if monitor is None:
             return
         try:
-            observation = await monitor.entry_observation("demo", symbol)
+            observation = await monitor.entry_observation(self.environment, symbol)
             self.entry_quality_gate.observe(observation)
         except asyncio.CancelledError:
             raise
@@ -869,7 +883,7 @@ class IndependentFlowExecutionEngine:
                 state["reason"] = f"Entry blocked; protective-order cleanup lookup unavailable: {type(cleanup_error).__name__}"
                 return
         try:
-            data = await monitor.snapshot("demo", symbol)
+            data = await monitor.snapshot(self.environment, symbol)
             data["_strategy_id"] = self.selected_strategy_id
         except Exception as exc:
             state.update({"feed_status": "ERROR", "signal": "WAITING", "reason": str(exc)[:140]})
@@ -877,7 +891,7 @@ class IndependentFlowExecutionEngine:
         feed = data.get("feed", {})
         if data.get("book_ready") is not True or feed.get("healthy") is not True:
             state.update({"feed_status": "SYNCING", "signal": "WAITING",
-                          "reason": "Entry scanning paused: waiting for synchronized, fresh Demo order book"})
+                          "reason": "Entry scanning paused: waiting for synchronized, fresh Binance order book"})
             if position_row is not None:
                 mark = float(position_row.get("markPrice") or 0)
                 if mark > 0:
@@ -2457,8 +2471,8 @@ class IndependentFlowExecutionEngine:
 
     def status(self) -> dict[str, Any]:
         return {
-            "running": self.running, "environment": "BINANCE_FUTURES_DEMO",
-            "runtime_mode": "SHADOW_ONLY" if self.shadow_only else "DEMO_EXECUTION" if self.running else "STOPPED",
+            "running": self.running, "environment": "BINANCE_FUTURES_" + self.environment.upper(),
+            "runtime_mode": "SHADOW_ONLY" if self.shadow_only else ("LIVE_EXECUTION" if self.running and self.environment == "live" else "DEMO_EXECUTION") if self.running else "STOPPED",
             "shadow_only": self.shadow_only,
             "order_submission_enabled": self.running and not self.shadow_only,
             "stage4_worker_count": 0,

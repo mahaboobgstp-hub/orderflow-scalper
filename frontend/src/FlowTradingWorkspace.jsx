@@ -12,6 +12,14 @@ const moneyValue = (v) => Number(v||0).toLocaleString(undefined,{minimumFraction
 
 export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const base = String(apiBase||"").trim().replace(/\/$/,"");
+  const [selectedEnvironment,setSelectedEnvironment] = useState("demo");
+  const [liveStatus,setLiveStatus] = useState(null);
+  const [liveMarket,setLiveMarket] = useState(null);
+  const [liveAccount,setLiveAccount] = useState(null);
+  const [liveWatchlist,setLiveWatchlist] = useState(["BTCUSDT"]);
+  const [liveSymbolDraft,setLiveSymbolDraft] = useState("ETHUSDT");
+  const [liveBusy,setLiveBusy] = useState(false);
+  const [liveMessage,setLiveMessage] = useState("");
   const [symbols,setSymbols] = useState(["BTCUSDT"]);
   const [draft,setDraft] = useState("ETHUSDT");
   const [selected,setSelected] = useState("BTCUSDT");
@@ -291,10 +299,109 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const symbolStates=status?.symbols||[];
   const activePositions=status?.open_positions||[];
   const selectedState=symbolStates.find(x=>x.symbol===selected);
+  const refreshLive=useCallback(async()=>{
+    if(!base||!controlToken)return;
+    try{
+      const [status,market]=await Promise.all([
+        request("/api/live/status"),
+        request("/api/live/market-selection")
+      ]);
+      setLiveStatus(status);setLiveMarket(market);
+      if(Array.isArray(status?.flow?.watchlist))setLiveWatchlist(status.flow.watchlist);
+    }catch(e){setLiveMessage(e.message||"Live status unavailable.");}
+  },[base,controlToken,request]);
+  useEffect(()=>{
+    if(selectedEnvironment!=="live")return;
+    void refreshLive();
+    const timer=setInterval(()=>void refreshLive(),5000);
+    return()=>clearInterval(timer);
+  },[selectedEnvironment,refreshLive]);
+  const liveAction=async(path,options={})=>{
+    setLiveBusy(true);setLiveMessage("");
+    try{const result=await request(path,options);setLiveMessage("Live request completed.");await refreshLive();return result;}
+    catch(e){setLiveMessage(e.message||"Live request failed.");return null;}
+    finally{setLiveBusy(false);}
+  };
+  const saveLiveWatchlist=()=>liveAction("/api/live/flow/watchlist",{method:"POST",body:JSON.stringify({symbols:liveWatchlist})});
+  const startLive=()=>liveAction("/api/live/flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage)})});
+  const stopLive=()=>liveAction("/api/live/flow/stop",{method:"POST"});
+  const loadLiveAccount=async()=>{
+    setLiveBusy(true);setLiveMessage("");
+    try{setLiveAccount(await request("/api/live/account"));setLiveMessage("Live account snapshot refreshed.");}
+    catch(e){setLiveMessage(e.message||"Live account snapshot unavailable.");}
+    finally{setLiveBusy(false);}
+  };
+  if(selectedEnvironment==="live")return <div style={{display:"grid",gap:12,color:"#f3f4f6"}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+      <div><h1 style={{margin:"0 0 4px"}}>Order Flow · Trading Environment</h1><p style={muted}>Live controls are isolated from the Demo workspace.</p></div>
+      <div style={{display:"flex",gap:6}}>
+        <button type="button" style={{...btn,background:"#172554",borderColor:"#1d4ed8"}} onClick={()=>setSelectedEnvironment("demo")}>Demo</button>
+        <button type="button" style={{...btn,background:"#7f1d1d",borderColor:"#ef4444"}} aria-pressed="true">Live</button>
+      </div>
+    </div>
+    <section style={{...card,border:"1px solid #b45309",background:"#271b0b"}}>
+      <b style={{color:"#fbbf24"}}>Live execution remains fail-closed</b>
+      <p style={{...muted,color:"#fcd34d",lineHeight:1.5}}>This view calls only /api/live/* endpoints. It never falls back to Demo endpoints. Order submission stays blocked until the server-side Live execution and risk-reservation certification gates are enabled and the Live risk store is healthy.</p>
+    </section>
+    <section style={{...card,display:"grid",gap:10}}>
+      <b>Live runtime status</b>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
+        <div><small style={muted}>Server execution gate</small><div><b>{liveStatus?.execution_enabled_by_server?"ENABLED":"DISABLED"}</b></div></div>
+        <div><small style={muted}>Risk lifecycle gate</small><div><b>{liveStatus?.risk_reservations_certified?"CERTIFIED":"NOT CERTIFIED"}</b></div></div>
+        <div><small style={muted}>Credentials</small><div><b>{liveStatus?.credentials_configured?"CONFIGURED":"MISSING"}</b></div></div>
+        <div><small style={muted}>Risk storage</small><div><b>{liveStatus?.risk_storage_ready?"AVAILABLE":"UNAVAILABLE"}</b></div></div>
+        <div><small style={muted}>Flow engine</small><div><b>{liveStatus?.flow?.running?"RUNNING":"STOPPED"}</b></div></div>
+        <div><small style={muted}>Live order gate</small><div><b style={{color:liveStatus?.live_order_submission_enabled?"#4ade80":"#f87171"}}>{liveStatus?.live_order_submission_enabled?"OPEN":"BLOCKED"}</b></div></div>
+      </div>
+      <small style={muted}>Risk kill switch: {liveStatus?.risk_kill_switch?.active===false?"CLEARED":"ACTIVE / UNKNOWN"} · Store: {liveStatus?.risk_storage_provider||"checking"}</small>
+      <button type="button" style={btn} disabled={liveBusy} onClick={()=>void refreshLive()}>Refresh Live status</button>
+    </section>
+    <section style={{...card,display:"grid",gap:10}}>
+      <b>Live market selection</b>
+      <small style={muted}>{liveMarket?.tradable_symbol_count??"--"} tradable USDT perpetuals · {liveMarket?.source||"Awaiting exchange data"}</small>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+        <div><b>Top gainers</b>{(liveMarket?.gainers||[]).slice(0,8).map(x=><div key={x.symbol} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:"1px solid #263244"}}><span>{x.symbol}</span><span style={{color:"#4ade80"}}>{Number(x.change_pct).toFixed(2)}%</span></div>)}</div>
+        <div><b>Top losers</b>{(liveMarket?.losers||[]).slice(0,8).map(x=><div key={x.symbol} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:"1px solid #263244"}}><span>{x.symbol}</span><span style={{color:"#f87171"}}>{Number(x.change_pct).toFixed(2)}%</span></div>)}</div>
+      </div>
+    </section>
+    <section style={{...card,display:"grid",gap:10}}>
+      <b>Live watchlist</b>
+      <div style={{display:"flex",gap:8}}>
+        <input aria-label="Live symbol" value={liveSymbolDraft} onChange={e=>setLiveSymbolDraft(e.target.value.toUpperCase())} style={field}/>
+        <button type="button" style={btn} disabled={liveWatchlist.length>=30||!liveSymbolDraft.trim()} onClick={()=>{const symbol=liveSymbolDraft.trim().toUpperCase();if(/^[A-Z0-9]{3,20}USDT$/.test(symbol)&&!liveWatchlist.includes(symbol)){setLiveWatchlist(v=>[...v,symbol]);setLiveSymbolDraft("");}}}>Add</button>
+      </div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{liveWatchlist.map(symbol=><button key={symbol} type="button" style={{...btn,padding:"6px 9px"}} onClick={()=>setLiveWatchlist(v=>v.filter(x=>x!==symbol))}>{symbol} ×</button>)}</div>
+      <button type="button" style={btn} disabled={liveBusy} onClick={()=>void saveLiveWatchlist()}>Save Live watchlist</button>
+    </section>
+    <section style={{...card,display:"grid",gap:10}}>
+      <b>Live Flow controls</b>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+        <label style={muted}>Margin (USDT)<input value={margin} onChange={e=>setMargin(e.target.value)} type="number" min="1" style={{...field,marginTop:5}}/></label>
+        <label style={muted}>Leverage<input value={leverage} onChange={e=>setLeverage(e.target.value)} type="number" min="1" max="20" style={{...field,marginTop:5}}/></label>
+      </div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <button type="button" style={{...btn,background:"#14532d"}} disabled={liveBusy||!!liveStatus?.flow?.running} onClick={()=>void startLive()}>Start Live Flow</button>
+        <button type="button" style={{...btn,background:"#7f1d1d"}} disabled={liveBusy||!liveStatus?.flow?.running} onClick={()=>void stopLive()}>Stop Live Flow</button>
+        <button type="button" style={btn} disabled={liveBusy} onClick={()=>void loadLiveAccount()}>Reconcile Live account</button>
+      </div>
+      {liveAccount&&<div style={{padding:10,background:"#030712",borderRadius:8}}><b>Last account snapshot</b><div style={muted}>Positions: {liveAccount.active_position_count} · Standard orders: {liveAccount.open_order_count} · Algo orders: {liveAccount.open_algo_order_count} · Observed: {new Date(liveAccount.observed_at_ms).toLocaleString()}</div></div>}
+      {liveMessage&&<div role="status" style={{...muted,color:"#fbbf24"}}>{liveMessage}</div>}
+    </section>
+    <section style={{...card,display:"grid",gap:6}}>
+      <b>Live feature boundaries</b>
+      <small style={muted}>Live status, market selection, watchlist, Flow start/stop, account snapshot, percentage exit, Momentum Survival and timer controls are exposed by the current Live API. Live reports, Excel exports, schedule/capital controls and independent-exit ledger exports remain unavailable here and are intentionally not redirected to Demo.</small>
+    </section>
+  </div>;
   return <div style={{display:"grid",gap:12,color:"#f3f4f6"}}>
-    <div>
-      <h1 style={{margin:"0 0 4px"}}>Order Flow & Auto Execution</h1>
-      <p style={muted}>Independent V1 Demo engine · separate from the nine-layer decision engine.</p>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+      <div>
+        <h1 style={{margin:"0 0 4px"}}>Order Flow & Auto Execution</h1>
+        <p style={muted}>Independent V1 Demo engine · separate from the nine-layer decision engine.</p>
+      </div>
+      <div style={{display:"flex",gap:6}}>
+        <button type="button" style={{...btn,background:"#172554",borderColor:"#1d4ed8"}} aria-pressed="true">Demo</button>
+        <button type="button" style={{...btn,background:"#7f1d1d",borderColor:"#ef4444"}} onClick={()=>{setSelectedEnvironment("live");setLiveMessage("");}}>Live</button>
+      </div>
     </div>
     <section style={{...card,display:"grid",gap:10}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>

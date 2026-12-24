@@ -27,13 +27,40 @@ class BinanceDemoOrderNotFound(BinanceDemoError):
 
 
 class BinanceDemoClient:
-    def __init__(self, base_url: str | None = None):
-        self.base_url = (base_url or settings.binance_base_url).rstrip("/")
+    """Environment-scoped Binance USD-M client; Demo remains the safe default."""
+
+    ENVIRONMENTS = {
+        "demo": {
+            "rest": "https://demo-fapi.binance.com",
+            "websocket": "wss://demo-fstream.binance.com",
+            "api_key": "binance_api_key",
+            "api_secret": "binance_api_secret",
+        },
+        "live": {
+            "rest": "https://fapi.binance.com",
+            "websocket": "wss://fstream.binance.com",
+            "api_key": "binance_live_api_key",
+            "api_secret": "binance_live_api_secret",
+        },
+    }
+
+    def __init__(self, base_url: str | None = None, *, environment: str = "demo"):
+        env = str(environment or "demo").strip().lower()
+        if env not in self.ENVIRONMENTS:
+            raise BinanceDemoError("Binance environment must be demo or live.")
+        config = self.ENVIRONMENTS[env]
+        expected_url = getattr(settings, config["api_key"].replace("_api_key", "_base_url"), None)
+        if expected_url is None:
+            expected_url = settings.binance_base_url if env == "demo" else settings.binance_live_base_url
+        self.base_url = (base_url or expected_url or config["rest"]).rstrip("/")
         parsed = urlparse(self.base_url)
-        if parsed.scheme != "https" or parsed.hostname != "demo-fapi.binance.com" or parsed.port or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise BinanceDemoError("Unsafe Binance demo URL rejected. Only https://demo-fapi.binance.com is allowed.")
-        self.api_key = settings.binance_api_key
-        self.api_secret = settings.binance_api_secret
+        expected_host = urlparse(config["rest"]).hostname
+        if parsed.scheme != "https" or parsed.hostname != expected_host or parsed.port or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+            raise BinanceDemoError(f"Unsafe Binance {env} URL rejected.")
+        self.environment = env
+        self.websocket_base_url = config["websocket"]
+        self.api_key = getattr(settings, config["api_key"])
+        self.api_secret = getattr(settings, config["api_secret"])
         self._server_time_offset_ms = 0
         self._server_time_synced_at = 0.0
         self._time_sync_lock = asyncio.Lock()
@@ -326,9 +353,9 @@ class BinanceDemoClient:
         return payload
 
     async def get_flow_market_selection(self) -> dict:
-        """Return 24h leaders that are confirmed tradable on this Demo USD-M account."""
+        """Return 24h leaders confirmed tradable on this client USD-M environment."""
         exchange_info = await self.get_exchange_info()
-        demo_symbols = {
+        exchange_symbols = {
             str(item.get("symbol", "")).upper(): item
             for item in exchange_info.get("symbols", [])
             if isinstance(item, dict)
@@ -343,8 +370,8 @@ class BinanceDemoClient:
             symbol = str(item.get("symbol", "")).upper()
             if not symbol.endswith("USDT"):
                 continue
-            demo_contract = demo_symbols.get(symbol)
-            tradable = bool(demo_contract and demo_contract.get("status") == "TRADING")
+            exchange_contract = exchange_symbols.get(symbol)
+            tradable = bool(exchange_contract and exchange_contract.get("status") == "TRADING")
             try:
                 change = float(item.get("priceChangePercent"))
                 quote_volume = float(item.get("quoteVolume", 0))
@@ -354,14 +381,14 @@ class BinanceDemoClient:
                 continue
             ranked.append({"symbol": symbol, "change_pct": change, "quote_volume": quote_volume,
                            "tradable": tradable,
-                           "status": demo_contract.get("status") if demo_contract else "NOT_LISTED_ON_DEMO"})
+                           "status": exchange_contract.get("status") if exchange_contract else "NOT_LISTED_ON_" + self.environment.upper()})
         ranked.sort(key=lambda row: (row["change_pct"], row["quote_volume"]), reverse=True)
         gainers = ranked[:20]
         losers = sorted(ranked, key=lambda row: (row["change_pct"], -row["quote_volume"]))[:20]
-        return {"exchange": "BINANCE_FUTURES_DEMO", "window": "24h",
+        return {"exchange": "BINANCE_FUTURES_" + self.environment.upper(), "window": "24h",
                 "gainers": gainers, "losers": losers,
-                "tradable_symbol_count": sum(1 for item in demo_symbols.values() if item.get("status") == "TRADING"),
-                "source": "DEMO_EXCHANGE_INFO_AND_DEMO_24H_TICKER"}
+                "tradable_symbol_count": sum(1 for item in exchange_symbols.values() if item.get("status") == "TRADING"),
+                "source": self.environment.upper() + "_EXCHANGE_INFO_AND_24H_TICKER"}
 
     async def check_flow_symbol(self, symbol: str) -> dict:
         normalized = str(symbol or "").strip().upper()
@@ -374,10 +401,10 @@ class BinanceDemoClient:
                         and match.get("contractType") == "PERPETUAL"
                         and match.get("quoteAsset") == "USDT")
         return {"symbol": normalized, "tradable": tradable,
-                "status": match.get("status") if match else "NOT_LISTED_ON_DEMO",
+                "status": match.get("status") if match else "NOT_LISTED_ON_" + self.environment.upper(),
                 "contract_type": match.get("contractType") if match else None,
                 "quote_asset": match.get("quoteAsset") if match else None,
-                "reason": None if tradable else "NOT_AVAILABLE_FOR_TRADING_ON_BINANCE_FUTURES_DEMO"}
+                "reason": None if tradable else "NOT_AVAILABLE_FOR_TRADING_ON_BINANCE_FUTURES_" + self.environment.upper()}
 
     def install_exchange_info_snapshot(self, payload: dict, *, fetched_at_monotonic: float | None = None) -> None:
         """Atomically install a validated persistent snapshot in memory."""
@@ -467,6 +494,12 @@ class BinanceDemoClient:
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,256}", key):
             raise BinanceDemoError("Invalid Binance Demo listenKey.")
         return f"wss://demo-fstream.binance.com/ws/{key}"
+
+    def get_user_data_stream_url(self, listen_key: str) -> str:
+        key = str(listen_key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,256}", key):
+            raise BinanceDemoError(f"Invalid Binance {self.environment} listenKey.")
+        return f"{self.websocket_base_url}/ws/{key}"
 
     async def get_account(self, *, preflight: bool = False) -> dict:
         # Binance recommends Account Information V3 as the replacement for V2.

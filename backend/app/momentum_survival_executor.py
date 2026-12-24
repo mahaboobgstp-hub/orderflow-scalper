@@ -16,6 +16,7 @@ import websockets
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 
@@ -29,6 +30,22 @@ from app.execution.hazardous_entry_detector import HazardousEntryDetector
 from app.market_data.multi_symbol_feeder import MultiSymbolOrderBookFeeder
 
 logger = logging.getLogger("momentum-survival-executor")
+
+
+def _private_stream_url(client, listen_key: str) -> str:
+    """Build and validate the private stream URL for the selected account."""
+    url_builder = getattr(client, "get_user_data_stream_url", None)
+    if callable(url_builder):
+        url = url_builder(listen_key)
+    else:
+        # Backward-compatible Demo-only test/client adapters.
+        url = f"wss://demo-fstream.binance.com/ws/{listen_key}"
+    expected_ws = getattr(client, "websocket_base_url", "wss://demo-fstream.binance.com")
+    parsed_ws = urlparse(url)
+    expected_host = urlparse(expected_ws).hostname
+    if parsed_ws.scheme != "wss" or parsed_ws.hostname != expected_host or parsed_ws.port or parsed_ws.username or parsed_ws.password:
+        raise RuntimeError("Unsafe Binance private user-stream host")
+    return url
 ENABLED = os.getenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
 MAX_SYMBOLS = max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "800"))))
 
@@ -434,7 +451,7 @@ class IndependentMomentumSurvivalExecutor:
         while not self._stopping:
             await asyncio.sleep(30 * 60)
             await self.client.keepalive_user_data_stream()
-            logger.info("MOMENTUM_SURVIVAL_USER_STREAM_KEEPALIVE_OK")
+            logger.info("MOMENTUM_SURVIVAL_USER_STREAM_KEEPALIVE_OK environment=%s", getattr(self.client, "environment", "demo").upper())
 
     async def _user_stream_loop(self) -> None:
         backoff = 2.0
@@ -442,8 +459,8 @@ class IndependentMomentumSurvivalExecutor:
             keepalive_task = None
             try:
                 listen_key = await self.client.start_user_data_stream()
-                url = f"wss://demo-fstream.binance.com/ws/{listen_key}"
-                logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTING")
+                url = _private_stream_url(self.client, listen_key)
+                logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTING environment=%s", getattr(self.client, "environment", "demo").upper())
                 async with websockets.connect(
                     url, ping_interval=20, ping_timeout=20, close_timeout=10, max_size=2**20
                 ) as websocket:
@@ -696,7 +713,7 @@ class IndependentMomentumSurvivalExecutor:
             "account_stream_reconnects": self._account_stream_reconnects,
             "last_account_event_ms": self._last_account_event_ms,
             "last_reconcile_ms": self._last_reconcile_ms,
-            "enabled": self.enabled, "mode": "BINANCE_FUTURES_DEMO_ONLY",
+            "enabled": self.enabled, "mode": "BINANCE_FUTURES_" + str(getattr(self.client, "environment", "demo")).upper() + "_ONLY",
             "independent_position_discovery": True,
             "position_discovery_source": "BINANCE_USER_DATA_STREAM_WITH_STARTUP_RECONCILIATION",
             "open_positions": list(self.positions.values()),
