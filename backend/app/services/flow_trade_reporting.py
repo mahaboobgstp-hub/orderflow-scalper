@@ -119,7 +119,7 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
     for order in orders:
         oid = str(order.get("orderId", ""))
         cid = str(order.get("clientOrderId", ""))
-        order_source[oid] = "FLOW" if cid.startswith(("flowv1", "flow")) else "MANUAL"
+        order_source[oid] = "FLOW" if cid.startswith(("flowv1", "flow", "msv")) else "MANUAL"
 
     rows = []
     for t in sorted(trades, key=lambda x: int(x.get("time", 0))):
