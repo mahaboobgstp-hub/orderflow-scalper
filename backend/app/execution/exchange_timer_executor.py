@@ -134,9 +134,9 @@ class ExchangeTimerExecutor:
                     raise BinanceDemoError("Timer executor requires Binance One-way Mode")
                 amount = await self._position_amount(row["symbol"])
                 if abs(amount) <= 1e-12:
+                    row["verified_flat"] = True
                     await self._notify_ledger_closed(row, "TIMER_ALREADY_FLAT")
                     row["status"] = "CLOSED_EXTERNALLY"
-                    row["verified_flat"] = True
                     logger.info("EXCHANGE_TIMER_ALREADY_FLAT trade_id=%s symbol=%s",
                                 trade_id, row["symbol"])
                     return dict(row)
