@@ -2472,7 +2472,7 @@ class IndependentFlowExecutionEngine:
     def status(self) -> dict[str, Any]:
         return {
             "running": self.running, "environment": "BINANCE_FUTURES_" + self.environment.upper(),
-            "runtime_mode": "SHADOW_ONLY" if self.shadow_only else "DEMO_EXECUTION" if self.running else "STOPPED",
+            "runtime_mode": "SHADOW_ONLY" if self.shadow_only else ("LIVE_EXECUTION" if self.running and self.environment == "live" else "DEMO_EXECUTION") if self.running else "STOPPED",
             "shadow_only": self.shadow_only,
             "order_submission_enabled": self.running and not self.shadow_only,
             "stage4_worker_count": 0,
