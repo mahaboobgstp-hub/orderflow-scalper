@@ -48,9 +48,17 @@ class StrategyDecision:
 
 
 class FiveEquationEngine:
-    """Evaluate OFI, queue depletion, Markov survival, reversal hazard and Hawkes pressure."""
+    """Unified Five-Equation model plus integrated entry-quality safeguards."""
 
     strategy_id = "FIVE_EQUATION"
+
+    def __init_entry_quality(self) -> None:
+        from app.execution.five_equation_entry_quality import FiveEquationEntryQualityGate
+        self.entry_quality = FiveEquationEntryQualityGate()
+
+    def observe_entry_quality(self, snapshot: dict[str, Any]) -> bool:
+        """Feed high-frequency observations into this engine's integrated safeguards."""
+        return self.entry_quality.observe(snapshot)
 
     def __init__(
         self,
@@ -74,6 +82,7 @@ class FiveEquationEngine:
         self.slippage_bps_per_side = max(0.0, _number(slippage_bps_per_side, 2.0))
         self.tp_cost_buffer_bps = max(0.0, _number(tp_cost_buffer_bps, 2.0))
         self.stop_distance_bps = max(1.0, _number(stop_distance_bps, 12.0))
+        self.__init_entry_quality()
 
     @staticmethod
     def _ofi(data: dict[str, Any]) -> dict[str, float]:
@@ -242,6 +251,16 @@ class FiveEquationEngine:
         sl_bps = self.stop_distance_bps
         tp = price * (1 + tp_bps / 10000 if side == "BUY" else 1 - tp_bps / 10000)
         sl = price * (1 - sl_bps / 10000 if side == "BUY" else 1 + sl_bps / 10000)
+        # Integrate the four quality safeguards into this single Five-Equation
+        # decision. They do not run as a second caller-side approval layer.
+        quality = self.entry_quality.evaluate(symbol, side, now_ms=current)
+        evidence["integrated_entry_quality"] = quality
+        if not quality.get("passed"):
+            evidence["diagnostics"]["failed_integrated_quality_checks"] = [
+                name for name, passed in quality.get("checks", {}).items() if not passed
+            ]
+            return self._wait(symbol, now, quality.get("reason", "INTEGRATED_ENTRY_QUALITY_REJECTED"), evidence)
+
         return StrategyDecision(
             strategy_id=self.strategy_id, symbol=symbol, action="ENTER", side=side,
             reference_price=price, take_profit_price=tp, stop_loss_price=sl,
