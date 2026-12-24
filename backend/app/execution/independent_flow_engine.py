@@ -1272,6 +1272,7 @@ class IndependentFlowExecutionEngine:
             )
             if not math.isfinite(equity) or equity <= 0:
                 raise BinanceDemoError("Live account equity is unavailable; risk reservation refused.")
+            risk_fee_rate = float(cost_inputs["taker_fee_rate"]) if isinstance(cost_inputs, dict) else float(DEFAULT_TAKER_FEE_RATE)
             try:
                 live_result = await self.order_service.execute_protected_demo_order(
                     idempotency_key=idempotency_key,
@@ -1287,6 +1288,7 @@ class IndependentFlowExecutionEngine:
                     leverage=float(self.leverage),
                     equity=equity,
                     limits=RiskLimits(max_leverage=float(self.leverage)),
+                    fee_rate=risk_fee_rate,
                     max_slippage_pct=float(os.getenv("LIVE_MAX_ENTRY_SLIPPAGE_PCT", "0.20")),
                     preflight_timeout_seconds=float(os.getenv("LIVE_PREFLIGHT_TIMEOUT_SECONDS", "8")),
                     execution_mode="AUTONOMOUS_LIVE",
