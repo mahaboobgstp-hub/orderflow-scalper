@@ -726,6 +726,7 @@ class IndependentMomentumSurvivalExecutor:
             "account_stream_reconnects": self._account_stream_reconnects,
             "last_account_event_ms": self._last_account_event_ms,
             "last_reconcile_ms": self._last_reconcile_ms,
+            "last_reconciliation_audit": self._last_reconciliation_audit,
             "enabled": self.enabled, "mode": "BINANCE_FUTURES_" + str(getattr(self.client, "environment", "demo")).upper() + "_ONLY",
             "independent_position_discovery": True,
             "position_discovery_source": "BINANCE_USER_DATA_STREAM_WITH_STARTUP_RECONCILIATION",
