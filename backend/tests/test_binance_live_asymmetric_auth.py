@@ -5,7 +5,7 @@ import pytest
 from types import SimpleNamespace
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
 
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
