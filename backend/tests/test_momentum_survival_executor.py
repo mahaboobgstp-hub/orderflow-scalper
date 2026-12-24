@@ -148,3 +148,89 @@ def test_executor_checkbox_configuration_controls_execution_state():
     executor = IndependentMomentumSurvivalExecutor(FakeClient())
     assert executor.configure(enabled=True)["enabled"] is True
     assert executor.configure(enabled=False)["enabled"] is False
+
+
+def test_symbol_evaluation_failure_does_not_fail_account_wide_monitor():
+    class QueueFeeder:
+        def __init__(self):
+            self.queue = asyncio.Queue()
+
+        async def next_book_update(self):
+            return await self.queue.get()
+
+    async def run():
+        executor = IndependentMomentumSurvivalExecutor(FakeClient())
+        feeder = QueueFeeder()
+        executor.feeder = feeder
+        executor.positions = {
+            "BTCUSDT": {"symbol": "BTCUSDT", "side": "BUY", "entry_price": 60000},
+            "ETHUSDT": {"symbol": "ETHUSDT", "side": "BUY", "entry_price": 3000},
+        }
+        calls = []
+
+        async def evaluate(symbol):
+            calls.append(symbol)
+            if symbol == "BTCUSDT":
+                raise RuntimeError("simulated symbol-local failure")
+
+        executor._evaluate_symbol = evaluate
+        await feeder.queue.put({"symbol": "BTCUSDT"})
+        await feeder.queue.put({"symbol": "ETHUSDT"})
+        task = asyncio.create_task(executor._run())
+        for _ in range(100):
+            if len(calls) == 2:
+                break
+            await asyncio.sleep(0.001)
+        executor._stopping = True
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert calls == ["BTCUSDT", "ETHUSDT"]
+        assert executor._symbol_evaluation_errors == 1
+        assert executor._scan_errors == 0
+        assert executor._monitor_healthy is True
+
+    asyncio.run(run())
+
+
+def test_monitor_exception_recovery_restarts_feeder_and_reconciles_immediately():
+    class RecoveryFeeder:
+        def __init__(self):
+            self.calls = 0
+            self.symbol_sets = []
+
+        async def next_book_update(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("simulated feeder failure")
+            await asyncio.sleep(10)
+
+        async def set_symbols(self, symbols):
+            self.symbol_sets.append(list(symbols))
+
+    async def run():
+        executor = IndependentMomentumSurvivalExecutor(FakeClient())
+        feeder = RecoveryFeeder()
+        executor.feeder = feeder
+        executor.positions = {
+            "BTCUSDT": {"symbol": "BTCUSDT", "side": "BUY", "entry_price": 60000}
+        }
+        reconciliations = []
+
+        async def reconcile(*, reason):
+            reconciliations.append(reason)
+
+        executor.reconcile_positions = reconcile
+        task = asyncio.create_task(executor._run())
+        for _ in range(100):
+            if executor._monitor_recovery_count == 1:
+                break
+            await asyncio.sleep(0.001)
+        executor._stopping = True
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert feeder.symbol_sets == [["BTCUSDT"]]
+        assert reconciliations == ["MONITOR_EXCEPTION_RECOVERY"]
+        assert executor._monitor_recovery_count == 1
+        assert executor._last_recovery_duration_ms >= 0
+
+    asyncio.run(run())
