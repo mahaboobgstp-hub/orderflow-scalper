@@ -1298,18 +1298,9 @@ async def independent_flow_scorecards(
     start_iso = start_at.isoformat()
     end_iso = end_at.isoformat()
     try:
-        opened = await repository.db.select(
-            "independent_flow_positions",
-            columns="order_id,symbol,side,quantity,entry_price,opened_at,closed_at,status,close_reason,metadata",
-            filters={"opened_at": f"gte.{start_iso}", "and": f"(opened_at.lt.{end_iso})"},
-            limit=5000, order="opened_at.desc",
-        )
-        closed = await repository.db.select(
-            "independent_flow_positions",
-            columns="order_id,symbol,side,quantity,entry_price,opened_at,closed_at,status,close_reason,metadata",
-            filters={"closed_at": f"gte.{start_iso}", "and": f"(closed_at.lt.{end_iso},status.eq.CLOSED)"},
-            limit=5000, order="closed_at.desc",
-        )
+        ledger_rows = await repository.independent_flow_scorecard_rows(start_iso, end_iso)
+        opened = ledger_rows.get("opened") or []
+        closed = ledger_rows.get("closed") or []
         def numeric(value):
             try:
                 result = float(value)
