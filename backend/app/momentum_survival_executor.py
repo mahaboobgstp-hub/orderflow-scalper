@@ -40,7 +40,7 @@ class IndependentMomentumSurvivalExecutor:
         self.client = client
         self.feeder: MultiSymbolOrderBookFeeder | None = None
         self.engine = MomentumSurvivalExecutionEngine(MomentumSurvivalConfig())
-        self.enabled = ENABLED
+        self.enabled = False  # Only the authenticated operator checkbox may open this execution gate.
         self.positions: dict[str, dict[str, Any]] = {}
         self.states: dict[str, MomentumSurvivalExecutionState] = {}
         self.books: dict[str, dict[str, Any]] = {}

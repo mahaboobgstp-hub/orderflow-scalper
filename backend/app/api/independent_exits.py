@@ -25,6 +25,10 @@ async def status(request: Request, x_control_token: str | None = Header(default=
     momentum_executor = getattr(request.app.state, "momentum_survival_executor", None)
     if momentum_executor is not None:
         result["momentum_survival_executor"] = momentum_executor.status()
+    flow_engine = getattr(request.app.state, "independent_flow_engine", None)
+    timer_executor = getattr(flow_engine, "exchange_timer_executor", None)
+    if timer_executor is not None:
+        result["exchange_timer_executor"] = timer_executor.status()
     return result
 
 
