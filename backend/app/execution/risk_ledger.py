@@ -159,6 +159,7 @@ class SQLiteRiskLedger:
                     leverage REAL NOT NULL,
                     status TEXT NOT NULL CHECK(status IN ('RESERVED','SUBMITTED','UNKNOWN','PARTIAL','OPEN','RELEASED','CLOSED')),
                     exchange_order_id TEXT UNIQUE,
+                    execution_mode TEXT NOT NULL DEFAULT 'AUTONOMOUS_DEMO',
                     created_ms INTEGER NOT NULL,
                     updated_ms INTEGER NOT NULL
                 );
@@ -305,6 +306,8 @@ class SQLiteRiskLedger:
                 conn.execute("ALTER TABLE risk_reservations ADD COLUMN remaining_notional REAL NOT NULL DEFAULT 0")
             if "remaining_risk_cash" not in reservation_columns:
                 conn.execute("ALTER TABLE risk_reservations ADD COLUMN remaining_risk_cash REAL NOT NULL DEFAULT 0")
+            if "execution_mode" not in reservation_columns:
+                conn.execute("ALTER TABLE risk_reservations ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'AUTONOMOUS_DEMO'")
             # Backfill legacy filled positions exactly once; subsequent exit
             # allocations update these durable remaining values transactionally.
             conn.execute("""
@@ -360,12 +363,16 @@ class SQLiteRiskLedger:
         fee_rate: float = 0.0004,
         limits: RiskLimits = RiskLimits(),
         now_ms: int | None = None,
+        execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict[str, Any]:
         """Reserve risk using independently calculated notional and stop risk."""
         key = str(idempotency_key or "").strip()
         sym = str(symbol or "").strip().upper()
         direction = str(side or "").strip().upper()
         client_id = str(client_order_id or "").strip()
+        mode = str(execution_mode or "").strip().upper()
+        if mode not in {"AUTONOMOUS_DEMO", "MANUAL_DEMO", "PRESSURE_SCALPER_DEMO", "AUTONOMOUS_LIVE"}:
+            raise ReservationRejected("Unsupported execution mode.")
         if not key or len(key) > 128:
             raise ReservationRejected("A 1-128 character idempotency key is required.")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
@@ -504,15 +511,15 @@ class SQLiteRiskLedger:
             try:
                 conn.execute(
                     """INSERT INTO risk_reservations
-                    (idempotency_key,client_order_id,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,created_ms,updated_ms)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (key,client_id,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",ts,ts),
+                    (idempotency_key,client_order_id,symbol,side,quantity,entry_price,stop_loss_price,fee_rate,equity,max_daily_loss_cash,max_total_exposure_cash,max_total_open_risk_cash,max_position_notional_cash,max_risk_per_trade_cash,max_consecutive_losses,notional,risk_cash,leverage,status,execution_mode,created_ms,updated_ms)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (key,client_id,sym,direction,qty,entry,stop,fees,account_equity,daily_limit,total_exposure_limit,open_risk_limit,single_notional_limit,per_trade_risk_limit,limits.max_consecutive_losses,exposure,risk,lev,"RESERVED",mode,ts,ts),
                 )
             except sqlite3.IntegrityError as exc:
                 conn.rollback()
                 raise ReservationRejected("CLIENT_ORDER_ID_ALREADY_USED_OR_RESERVATION_CONFLICT") from exc
             conn.commit()
-            return {"idempotency_key":key,"client_order_id":client_id,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","created_ms":ts,"updated_ms":ts}
+            return {"idempotency_key":key,"client_order_id":client_id,"symbol":sym,"side":direction,"quantity":qty,"entry_price":entry,"stop_loss_price":stop,"fee_rate":fees,"notional":exposure,"risk_cash":risk,"leverage":lev,"status":"RESERVED","execution_mode":mode,"created_ms":ts,"updated_ms":ts}
 
     def _transition(self, key: str, allowed: tuple[str, ...], target: str, *, order_id: str | None = None, now_ms: int | None = None, quantity: float | None = None, notional: float | None = None, risk_cash: float | None = None) -> dict[str, Any]:
         ts = int(now_ms if now_ms is not None else self._now_ms())
