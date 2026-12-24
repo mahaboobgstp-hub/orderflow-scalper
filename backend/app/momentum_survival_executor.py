@@ -377,11 +377,20 @@ class IndependentMomentumSurvivalExecutor:
                 if callable(self.on_position_closed):
                     try:
                         close_side = "SELL" if str(previous.get("side") or "").upper() == "BUY" else "BUY"
-                        open_algos = await self.client.get_open_algo_orders(symbol=symbol)
-                        for order in open_algos:
-                            order_type = str(order.get("type") or "").upper()
-                            if str(order.get("side") or "").upper() == close_side and order_type in {"STOP_MARKET", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}:
-                                await self.client.cancel_algo_order(symbol=symbol, algo_id=order.get("orderId"))
+                        open_orders = await self.client.get_open_orders(symbol=symbol)
+                        protective_types = {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}
+                        for order in open_orders:
+                            order_type = str(order.get("type") or order.get("origType") or "").upper()
+                            protective = str(order.get("reduceOnly") or "").lower() == "true" or order_type in protective_types
+                            if str(order.get("side") or "").upper() != close_side or not protective:
+                                continue
+                            order_id = order.get("orderId")
+                            if order_id is None:
+                                raise BinanceDemoError("Momentum Survival cannot identify a sibling protective order.")
+                            if order.get("isAlgoOrder") or order.get("algoId") is not None:
+                                await self.client.cancel_algo_order(symbol=symbol, algo_id=order_id)
+                            else:
+                                await self.client.cancel_order(symbol=symbol, order_id=order_id)
                         await self.on_position_closed({"e": "ORDER_TRADE_UPDATE", "o": {"s": symbol, "i": "MOMENTUM_ACCOUNT_UPDATE_FLAT"}})
                     except Exception:
                         logger.exception("MOMENTUM_SURVIVAL_FLAT_LEDGER_RECONCILIATION_PENDING symbol=%s", symbol)
