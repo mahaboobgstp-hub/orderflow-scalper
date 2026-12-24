@@ -65,6 +65,11 @@ class IndependentMomentumSurvivalExecutor:
         self._close_count = 0
         self._last_error: str | None = None
         self._last_decisions: dict[str, dict[str, Any]] = {}
+        self._monitor_healthy = False
+        self._last_monitor_success_ms = 0
+        self._last_monitor_error_ms = 0
+        self._monitor_recovery_count = 0
+        self._position_audit: deque[dict[str, Any]] = deque(maxlen=500)
 
     def ingest_book(self, book: dict[str, Any]) -> None:
         symbol = str(book.get("symbol") or "").upper()
@@ -241,8 +246,9 @@ class IndependentMomentumSurvivalExecutor:
             close_side = "SELL" if amount > 0 else "BUY"
             digest = __import__("hashlib").sha256(f"{symbol}:{side}:{int(position['entry_price']*1e8)}".encode()).hexdigest()[:24]
             client_id = f"msv{digest}"
+            close_order = None
             try:
-                await self.client.close_position_market_order(
+                close_order = await self.client.close_position_market_order(
                     symbol=symbol, position_side="LONG" if amount > 0 else "SHORT",
                     side=close_side, quantity=abs(amount), client_order_id=client_id,
                 )
@@ -280,6 +286,31 @@ class IndependentMomentumSurvivalExecutor:
             except Exception as cleanup_error:
                 cleanup["errors"].append(f"{type(cleanup_error).__name__}:{str(cleanup_error)[:100]}")
             self._close_count += 1
+            realized_pnl = 0.0
+            commission = 0.0
+            fills = []
+            fill_audit_error = None
+            order_id = close_order.get("orderId") if isinstance(close_order, dict) else None
+            if order_id is not None:
+                try:
+                    fills = await self.client.get_user_trades(symbol=symbol, order_id=order_id, limit=1000)
+                    realized_pnl = sum(float(x.get("realizedPnl", 0) or 0) for x in fills)
+                    commission = sum(float(x.get("commission", 0) or 0) for x in fills)
+                except Exception as audit_error:
+                    fill_audit_error = f"{type(audit_error).__name__}: {str(audit_error)[:180]}"
+            audit = {
+                "symbol": symbol, "side": side, "decision": dict(decision),
+                "trigger_source": decision.get("trigger_source", "MARKOV"),
+                "trigger_reason": decision.get("reason"),
+                "close_order_submitted": close_order, "binance_order_id": order_id,
+                "binance_fill_count": len(fills), "binance_fills": fills,
+                "realized_pnl_usdt": realized_pnl, "commission_usdt": commission,
+                "net_realized_pnl_usdt": realized_pnl - commission,
+                "fill_audit_error": fill_audit_error, "verified_flat": True,
+                "verified_at_ms": int(time.time() * 1000),
+            }
+            self._position_audit.append(audit)
+            logger.info("MOMENTUM_SURVIVAL_POSITION_AUDIT %s", json.dumps(audit, sort_keys=True, default=str)[:6000])
             logger.warning("MOMENTUM_SURVIVAL_CLOSE_VERIFIED symbol=%s side=%s trigger_source=%s reason=%s markov_adverse_strength=%.2f%% cleanup=%s",
                            symbol, side, decision.get("trigger_source", "MARKOV"),
                            decision.get("reason"),
@@ -540,6 +571,8 @@ class IndependentMomentumSurvivalExecutor:
                 if symbol in self.positions:
                     await self._evaluate_symbol(symbol)
                     self._last_scan_ms = int(time.time() * 1000)
+                    self._last_monitor_success_ms = self._last_scan_ms
+                    self._monitor_healthy = True
                     self._last_error = None
             except asyncio.TimeoutError:
                 continue
@@ -547,8 +580,25 @@ class IndependentMomentumSurvivalExecutor:
                 raise
             except Exception as exc:
                 self._scan_errors += 1
-                self._last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
-                logger.exception("MOMENTUM_SURVIVAL_MONITOR_FAILED")
+                self._monitor_healthy = False
+                self._last_monitor_error_ms = int(time.time() * 1000)
+                self._last_error = f"MONITOR: {type(exc).__name__}: {str(exc)[:200]}"
+                logger.exception("MOMENTUM_SURVIVAL_MONITOR_FAILED status=DEGRADED")
+                # Keep the task alive, but do not silently resume decisions on
+                # potentially stale position state after a monitor exception.
+                try:
+                    await asyncio.sleep(min(5.0, 0.5 * (2 ** min(self._scan_errors, 4))))
+                    await self.reconcile_positions(reason="MONITOR_EXCEPTION_RECOVERY")
+                    self._monitor_recovery_count += 1
+                    self._monitor_healthy = True
+                    self._last_error = None
+                    logger.warning("MOMENTUM_SURVIVAL_MONITOR_RECOVERED reconciliation=COMPLETE")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as recovery_error:
+                    self._monitor_healthy = False
+                    self._last_error = f"RECOVERY: {type(recovery_error).__name__}: {str(recovery_error)[:180]}"
+                    logger.exception("MOMENTUM_SURVIVAL_MONITOR_RECOVERY_FAILED status=DEGRADED")
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -572,6 +622,11 @@ class IndependentMomentumSurvivalExecutor:
     def status(self) -> dict[str, Any]:
         return {
             "worker_running": self._task is not None and not self._task.done(),
+            "monitor_healthy": self._monitor_healthy and self._last_error is None,
+            "last_monitor_success_ms": self._last_monitor_success_ms,
+            "last_monitor_error_ms": self._last_monitor_error_ms,
+            "monitor_recovery_count": self._monitor_recovery_count,
+            "position_audit": list(self._position_audit),
             "account_stream_connected": self._account_stream_connected,
             "account_stream_reconnects": self._account_stream_reconnects,
             "last_account_event_ms": self._last_account_event_ms,
@@ -634,7 +689,9 @@ async def health():
         return {"status": "STARTING"}
     status = executor.status()
     feed = feeder.status(set(executor.positions))
-    healthy = status["worker_running"] and status["account_stream_connected"] and feed.get("synchronized_symbols", 0) >= len(executor.positions)
+    healthy = (status["worker_running"] and status["monitor_healthy"]
+               and status["account_stream_connected"]
+               and feed.get("synchronized_symbols", 0) >= len(executor.positions))
     return {"status": "HEALTHY" if healthy else "DEGRADED", "executor": status,
             "market_data": {"synchronized_symbols": feed.get("synchronized_symbols", 0),
                             "fresh_symbols": feed.get("fresh_symbols", 0)}}
