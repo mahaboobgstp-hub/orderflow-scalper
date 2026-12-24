@@ -203,7 +203,12 @@ class BinancePercentageExecutor:
     async def _run(self) -> None:
         while not self._stopping:
             try:
-                await self.reconcile()
+                # Account-wide reconciliation is deliberately slower than
+                # per-position price checks to avoid polling the whole account
+                # as though it were a market scanner.
+                now_ms = int(time.time() * 1000)
+                if self._last_reconcile_ms is None or now_ms - self._last_reconcile_ms >= 2000:
+                    await self.reconcile()
                 if self.enabled:
                     due = [key for key, row in self.positions.items()
                            if row.get("status") in {"MONITORING", "CLOSE_FAILED"}]
