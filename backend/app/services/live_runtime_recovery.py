@@ -101,6 +101,8 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
                 trade_side = "BUY" if buyer is True or str(buyer).lower() == "true" else "SELL" if buyer is False or str(buyer).lower() == "false" else ""
                 if quantity <= 0 or price <= 0 or not trade_side:
                     raise RuntimeError(f"LIVE_TRADE_ROW_INVALID:{symbol}")
+                if str(trade.get("commissionAsset") or "USDT").upper() != "USDT":
+                    raise RuntimeError(f"LIVE_NON_USDT_COMMISSION_REQUIRES_HISTORICAL_FX:{symbol}")
                 signed = quantity if trade_side == "BUY" else -quantity
                 if net == 0:
                     segment_entries = [trade]
