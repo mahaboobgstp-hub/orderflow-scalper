@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from decimal import Decimal
 from typing import Any
@@ -43,6 +44,14 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
             return {"status": "EMPTY_ACCOUNT_NO_REBUILD_REQUIRED", "complete": True, "rebuilt": 0}
         if not active_positions:
             raise RuntimeError("ORPHANED_OPEN_ORDERS_WITHOUT_OPEN_POSITION")
+        if standard_orders:
+            raise RuntimeError("UNRESOLVED_STANDARD_OPEN_ORDERS_DURING_LEDGER_REBUILD")
+        active_symbols = {str(row.get("symbol") or "").upper() for row, _ in active_positions}
+        if any(str(item.get("symbol") or "").upper() not in active_symbols for item in algo_orders):
+            raise RuntimeError("ORPHANED_ALGO_ORDERS_OUTSIDE_ACTIVE_POSITION_SET")
+        position_mode = await client.get_position_mode()
+        if bool(position_mode.get("dualSidePosition")):
+            raise RuntimeError("HEDGE_MODE_UNSUPPORTED_FOR_AUTOMATIC_LEDGER_REBUILD")
         account = await client.get_account()
         equity = float(account.get("totalWalletBalance") or account.get("totalMarginBalance") or 0)
         if equity <= 0:
@@ -68,8 +77,8 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
             symbol = str(position.get("symbol") or "").upper()
             if not symbol:
                 raise RuntimeError("LIVE_POSITION_SYMBOL_MISSING")
-            if any(str(item.get("symbol") or "").upper() == symbol for item in standard_orders):
-                raise RuntimeError(f"UNRESOLVED_STANDARD_OPEN_ORDERS:{symbol}")
+            if str(position.get("positionSide") or "BOTH").upper() != "BOTH":
+                raise RuntimeError(f"LIVE_POSITION_HEDGE_SIDE_UNSUPPORTED:{symbol}")
             side = "BUY" if signed_amount > 0 else "SELL"
             exit_side = "SELL" if side == "BUY" else "BUY"
             expected_position_side = "LONG" if side == "BUY" else "SHORT"
@@ -125,10 +134,8 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
             entry_price = entry_notional / entry_quantity
             order = await client.get_order(symbol=symbol, order_id=entry_order_id)
             client_order_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "")
-            if not client_order_id:
-                client_order_id = f"recovered_{symbol}_{now_ms % 1000000000}"
-            if len(client_order_id) > 36:
-                client_order_id = client_order_id[:36]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_order_id):
+                raise RuntimeError(f"LIVE_ENTRY_CLIENT_ORDER_ID_INVALID:{symbol}")
             algo_for_symbol = [
                 item for item in algo_orders
                 if str(item.get("symbol") or "").upper() == symbol
@@ -136,7 +143,7 @@ async def rebuild_empty_live_ledger_from_exchange(order_service: Any) -> dict[st
             ]
             stop_rows = [item for item in algo_for_symbol if str(item.get("type") or "").upper() == "STOP_MARKET" and str(item.get("side") or "").upper() == exit_side]
             take_rows = [item for item in algo_for_symbol if str(item.get("type") or "").upper() == "TAKE_PROFIT_MARKET" and str(item.get("side") or "").upper() == exit_side]
-            if len(stop_rows) != 1 or len(take_rows) != 1:
+            if len(stop_rows) != 1 or len(take_rows) != 1 or len(algo_for_symbol) != 2:
                 raise RuntimeError(f"LIVE_POSITION_PROTECTION_MISSING_OR_AMBIGUOUS:{symbol}")
             stop_row, take_row = stop_rows[0], take_rows[0]
             stop_trigger = float(stop_row.get("stopPrice") or 0)
