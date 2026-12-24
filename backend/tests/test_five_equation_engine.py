@@ -154,3 +154,33 @@ def test_feature_builder_tracks_bid_and_ask_queue_baselines_independently():
     assert second_features["queue_ahead"] == 205.0
     assert second_features["queue_replenishment_rate"] == pytest.approx(50.0)
     assert second_features["queue_consumption_rate"] == pytest.approx(20.0)
+
+def test_reversal_hazard_uses_current_direction_exposure_before_first_flip():
+    engine = FiveEquationEngine()
+    result = engine._hazard({
+        "directional_episode_durations_ms": [],
+        "reversal_count": 0,
+        "directional_exposure_ms": 0,
+        "current_direction_age_ms": 12000,
+        "forecast_horizon_ms": 1000,
+    })
+    assert result["hazard_per_ms"] is not None
+    assert result["directional_exposure_ms"] == 12000
+    assert result["reversal_probability"] < 0.30
+    assert result["hazard_prior"] == {"reversals": 0.5, "exposure_ms": 5000.0}
+
+
+def test_feature_builder_keeps_distinct_same_millisecond_trade_ids():
+    from app.execution.five_equation_engine import FiveEquationFeatureBuilder
+
+    builder = FiveEquationFeatureBuilder()
+    base = {
+        "symbol": "BTCUSDT", "mid_price": 100.0,
+        "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0, "imbalance_pct": 0.0}},
+        "trade_flow_15s": {},
+    }
+    result = builder.build({**base, "captured_at_ms": 1000, "recent_trades": [
+        {"aggressor": "BUY", "timestamp_ms": 990, "quantity": 1.0, "trade_id": 101},
+        {"aggressor": "BUY", "timestamp_ms": 990, "quantity": 2.0, "trade_id": 102},
+    ]})
+    assert len(result["signed_events"]) == 2
