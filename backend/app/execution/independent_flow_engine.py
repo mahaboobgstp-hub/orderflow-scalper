@@ -1286,7 +1286,7 @@ class IndependentFlowExecutionEngine:
                     take_profit_pct=take_pct,
                     leverage=float(self.leverage),
                     equity=equity,
-                    limits=RiskLimits(),
+                    limits=RiskLimits(max_leverage=float(self.leverage)),
                     max_slippage_pct=float(os.getenv("LIVE_MAX_ENTRY_SLIPPAGE_PCT", "0.20")),
                     preflight_timeout_seconds=float(os.getenv("LIVE_PREFLIGHT_TIMEOUT_SECONDS", "8")),
                     execution_mode="AUTONOMOUS_LIVE",
