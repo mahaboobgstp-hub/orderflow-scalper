@@ -424,6 +424,8 @@ class DemoOrderService:
             price = self._decimal(trade.get("price"), "trade price")
             trade_time = self._decimal(trade.get("time"), "trade timestamp")
             pnl = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
+            if str(trade.get("commissionAsset") or "USDT").upper() != "USDT":
+                raise OrderRejected("Non-USDT commission asset requires historical FX conversion; exit allocation is blocked.")
             commission = self._decimal(trade.get("commission", 0), "commission")
             if qty <= 0 or price <= 0 or trade_time <= 0 or commission < 0:
                 raise OrderRejected("Binance trade history contains invalid exit economics.")
@@ -1494,6 +1496,8 @@ class DemoOrderService:
             net_pnl = Decimal("0")
             for trade in [*entry_trades, *close_trades]:
                 realized = self._decimal(trade.get("realizedPnl", 0), "realized P&L")
+                if str(trade.get("commissionAsset") or "USDT").upper() != "USDT":
+                    raise OrderRejected("Non-USDT commission asset requires historical FX conversion; external-close allocation is blocked.")
                 commission = self._decimal(trade.get("commission", 0), "trade commission")
                 net_pnl += realized - commission
             result = self.close_position_confirmed(idempotency_key, net_pnl=float(net_pnl), now_ms=now_ms)
@@ -1764,6 +1768,8 @@ class DemoOrderService:
             price = self._decimal(trade.get("price"), "closing trade price")
             trade_time = self._decimal(trade.get("time"), "closing trade timestamp")
             realized = self._decimal(trade.get("realizedPnl", 0), "closing realized P&L")
+            if str(trade.get("commissionAsset") or "USDT").upper() != "USDT":
+                raise OrderRejected("Non-USDT commission asset requires historical FX conversion; FIFO exit allocation is blocked.")
             commission = self._decimal(trade.get("commission", 0), "closing trade commission")
             if qty <= 0 or price <= 0 or trade_time <= 0 or commission < 0:
                 raise OrderRejected("Binance closing trade contains invalid economics.")
