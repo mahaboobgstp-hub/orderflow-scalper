@@ -138,6 +138,7 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
             "Commission (USDT)": float(t.get("commission") or 0),
             "Commission Asset": t.get("commissionAsset", ""),
             "Maker": bool(t.get("maker")),
+            "Position Side": t.get("positionSide", "BOTH"),
         })
 
     fee_by_symbol = {}
@@ -177,11 +178,71 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
     }
 
 
+
+def calculate_profit_loss_turnover(trades: list[dict]) -> dict:
+    """Return round-trip quote turnover for profitable and losing FLOW fills.
+
+    Fills are matched FIFO by symbol and position side. Only opening quantity
+    represented in the supplied lookback window can be attributed; closing
+    turnover is always included. Unmatched closing quantity is reported so
+    callers can disclose lookback-boundary undercount rather than fabricate it.
+    """
+    from collections import defaultdict, deque
+
+    queues = defaultdict(deque)
+    totals = {"profit_turnover": 0.0, "loss_turnover": 0.0}
+    unmatched = {"profit_unmatched_close_qty": 0.0, "loss_unmatched_close_qty": 0.0}
+
+    ordered = sorted(trades, key=lambda row: row.get("Execution Time (UTC)", ""))
+    for row in ordered:
+        symbol = str(row.get("Symbol") or "").upper()
+        side = str(row.get("Side") or "").upper()
+        if not symbol or side not in ("BUY", "SELL"):
+            continue
+        qty = max(0.0, float(row.get("Quantity") or 0.0))
+        quote = max(0.0, float(row.get("Quote Quantity (USDT)") or 0.0))
+        realized = float(row.get("Realized P&L (USDT)") or 0.0)
+        if qty <= 0:
+            continue
+
+        explicit_position_side = str(row.get("Position Side") or "BOTH").upper()
+        if realized > 0 or realized < 0:
+            category = "profit" if realized > 0 else "loss"
+            total_key = f"{category}_turnover"
+            unmatched_key = f"{category}_unmatched_close_qty"
+            position_side = explicit_position_side
+            if position_side not in ("LONG", "SHORT"):
+                position_side = "LONG" if side == "SELL" else "SHORT"
+
+            remaining = qty
+            entry_quote = 0.0
+            queue = queues[(symbol, position_side)]
+            while remaining > 1e-12 and queue:
+                lot = queue[0]
+                used = min(remaining, lot["qty"])
+                entry_quote += lot["quote"] * (used / lot["qty"]) if lot["qty"] else 0.0
+                lot["qty"] -= used
+                lot["quote"] *= (1.0 - used / (lot["qty"] + used)) if (lot["qty"] + used) else 0.0
+                remaining -= used
+                if lot["qty"] <= 1e-12:
+                    queue.popleft()
+
+            exit_quote = quote
+            totals[total_key] += entry_quote + exit_quote
+            unmatched[unmatched_key] += remaining
+        else:
+            position_side = explicit_position_side
+            if position_side not in ("LONG", "SHORT"):
+                position_side = "LONG" if side == "BUY" else "SHORT"
+            queues[(symbol, position_side)].append({"qty": qty, "quote": quote})
+
+    return {**totals, **unmatched}
+
 def build_trade_workbook(report: dict, start_label: str, end_label: str) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "Executions"
-    columns = ["Trade Source", "Symbol", "Side", "Trade ID", "Order ID", "Execution Time (UTC)", "Price", "Quantity", "Quote Quantity (USDT)", "Realized P&L (USDT)", "Commission (USDT)", "Commission Asset", "Maker"]
+    columns = ["Trade Source", "Symbol", "Side", "Position Side", "Trade ID", "Order ID", "Execution Time (UTC)", "Price", "Quantity", "Quote Quantity (USDT)", "Realized P&L (USDT)", "Commission (USDT)", "Commission Asset", "Maker"]
     ws.append(columns)
     for row in report["trades"]:
         ws.append([row.get(c) for c in columns])

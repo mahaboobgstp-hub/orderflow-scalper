@@ -15,7 +15,7 @@ from app.execution.binance_percentage_executor import BinancePercentageExecutor
 from app.services.exchange_rules_manager import ExchangeRulesManager
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
-from app.services.flow_trade_reporting import collect_demo_report, build_trade_workbook
+from app.services.flow_trade_reporting import collect_demo_report, build_trade_workbook, calculate_profit_loss_turnover
 from app.flow_control_scheduler import FlowControlScheduler
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
 from app.execution.order_service import DemoOrderService, OrderRejected
@@ -1430,6 +1430,7 @@ async def independent_flow_scorecards(
             if abs(realized) > 0:
                 order_id = str(row.get("Order ID") or row.get("Trade ID") or "")
                 closing_orders[order_id] = closing_orders.get(order_id, 0.0) + realized
+        turnover = calculate_profit_loss_turnover(flow_trades)
         profit_exits = sum(1 for value in closing_orders.values() if value > 0)
         loss_exits = sum(1 for value in closing_orders.values() if value < 0)
         gross_profit = sum(value for value in closing_orders.values() if value > 0)
@@ -1444,6 +1445,7 @@ async def independent_flow_scorecards(
             "loss_exits": loss_exits,
             "gross_profit": gross_profit,
             "gross_loss": gross_loss,
+            **turnover,
             "gross_pnl": gross_profit + gross_loss,
             "commission": commission,
             "net_pnl": gross_profit + gross_loss - commission,
