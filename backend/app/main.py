@@ -9,6 +9,7 @@ from app.config import settings
 from app.api.independent_exits import router as independent_exits_router
 from app.database.supabase_client import database
 from app.database.repository import repository
+from app.database.in_memory_strategy_store import InMemoryStrategyStore
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.execution.binance_percentage_executor import BinancePercentageExecutor
 from app.services.exchange_rules_manager import ExchangeRulesManager
@@ -514,6 +515,47 @@ async def lifespan(app: FastAPI):
     # market scanner subscriptions and does not call Flow/Five-Equation logic.
     app.state.percentage_executor = BinancePercentageExecutor(app.state.demo_order_service.client)
     app.state.percentage_executor.start()
+    # Live is a second, isolated runtime. It reuses the exact Flow/Five-Equation
+    # and exit implementations but owns its own Binance client, risk database,
+    # strategy store, market-data feeder and account-wide Momentum Survival worker.
+    # The Demo runtime above is not mutated or rebound when Live is selected.
+    live_client = BinanceDemoClient(environment="live")
+    live_risk_path = os.getenv("LIVE_RISK_DB_PATH", "data/live-risk-ledger.sqlite3")
+    live_risk_ledger = SQLiteRiskLedger(live_risk_path)
+    live_order_service = DemoOrderService(client=live_client, risk_ledger=live_risk_ledger)
+    live_strategy_store = InMemoryStrategyStore()
+    live_flow_engine = IndependentFlowExecutionEngine(
+        live_client, live_order_service, persistence=live_strategy_store
+    )
+    await live_flow_engine.initialize_persistence()
+    live_flow_engine.exchange_timer_executor.start()
+    live_percentage_executor = BinancePercentageExecutor(live_client)
+    live_percentage_executor.start()
+    live_momentum_executor = IndependentMomentumSurvivalExecutor(live_client)
+    live_momentum_feeder = MultiSymbolOrderBookFeeder(
+        on_book=live_momentum_executor.ingest_book,
+        on_trade=live_momentum_executor.ingest_trade,
+        max_symbols=max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "800")))),
+        environment="live",
+    )
+    live_momentum_executor.feeder = live_momentum_feeder
+    await live_momentum_feeder.set_symbols([])
+    live_momentum_executor.start()
+    app.state.live_client = live_client
+    app.state.live_risk_ledger = live_risk_ledger
+    app.state.live_risk_storage_provider = "sqlite_environment_isolated"
+    app.state.live_risk_db_path = live_risk_path
+    app.state.live_order_service = live_order_service
+    app.state.live_strategy_store = live_strategy_store
+    app.state.live_flow_engine = live_flow_engine
+    app.state.live_percentage_executor = live_percentage_executor
+    app.state.live_momentum_executor = live_momentum_executor
+    app.state.live_momentum_feeder = live_momentum_feeder
+    logger.info(
+        "LIVE_RUNTIME_INITIALIZED enabled=%s credentials_configured=%s risk_store=%s",
+        settings.live_execution_enabled, bool(live_client.api_key and live_client.api_secret),
+        app.state.live_risk_storage_provider,
+    )
     # Momentum Survival runs in this same API process, alongside the timer
     # executor. This avoids a separate idle-prone Free web-service lifecycle.
     # It owns a separate Binance client, private user stream and position-scoped
