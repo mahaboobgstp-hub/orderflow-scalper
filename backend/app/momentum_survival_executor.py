@@ -426,6 +426,21 @@ class IndependentMomentumSurvivalExecutor:
         self._last_scan_ms = self._last_reconcile_ms
         logger.info("MOMENTUM_SURVIVAL_RECONCILIATION_COMPLETE reason=%s active_positions=%d",
                     reason, len(self.positions))
+        # The position snapshot and the durable order/protection ledger must be
+        # reconciled together after every startup, stream reconnect or monitor
+        # recovery. A failed audit remains visible and latches the Live kill switch
+        # through the callback; this worker never clears that latch itself.
+        if self.on_reconcile is not None:
+            audit = await self.on_reconcile(reason=reason)
+            self._last_reconciliation_audit = audit if isinstance(audit, dict) else {
+                "status": "INCOMPLETE", "complete": False,
+                "failures": ["INVALID_RECONCILIATION_CALLBACK_RESULT"],
+            }
+            if self._last_reconciliation_audit.get("complete") is not True:
+                logger.error(
+                    "MOMENTUM_SURVIVAL_LEDGER_RECONCILIATION_INCOMPLETE reason=%s failures=%s",
+                    reason, self._last_reconciliation_audit.get("failures", []),
+                )
 
     async def _handle_account_event(self, event: dict[str, Any]) -> None:
         if event.get("e") != "ACCOUNT_UPDATE":
@@ -469,17 +484,6 @@ class IndependentMomentumSurvivalExecutor:
                     # Connect first, then reconcile. Events arriving during the
                     # REST snapshot remain buffered by the websocket client.
                     await self.reconcile_positions(reason="STARTUP_OR_RECONNECT")
-                    if self.on_reconcile is not None:
-                        audit = await self.on_reconcile(reason="PRIVATE_STREAM_STARTUP_OR_RECONNECT")
-                        self._last_reconciliation_audit = audit if isinstance(audit, dict) else {
-                            "status": "INCOMPLETE", "complete": False,
-                            "failures": ["INVALID_RECONCILIATION_CALLBACK_RESULT"],
-                        }
-                        if self._last_reconciliation_audit.get("complete") is not True:
-                            logger.error(
-                                "MOMENTUM_SURVIVAL_LEDGER_RECONCILIATION_INCOMPLETE failures=%s",
-                                self._last_reconciliation_audit.get("failures", []),
-                            )
                     self._account_stream_connected = True
                     logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTED")
                     backoff = 2.0
