@@ -126,6 +126,19 @@ class InMemoryStrategyStore:
             })
             return True
 
+    async def independent_flow_scorecard_rows(self, start_at: str, end_at: str) -> dict[str, list[dict[str, Any]]]:
+        """Return process-memory Flow position rows in the requested window."""
+        async with self._lock:
+            opened = [row for row in self._positions.values()
+                      if start_at <= str(row.get("opened_at") or "") < end_at]
+            closed = [row for row in self._positions.values()
+                      if row.get("status") == "CLOSED"
+                      and start_at <= str(row.get("closed_at") or "") < end_at]
+            opened.sort(key=lambda row: row.get("opened_at") or "", reverse=True)
+            closed.sort(key=lambda row: row.get("closed_at") or "", reverse=True)
+            return {"opened": copy.deepcopy(opened[:500]),
+                    "closed": copy.deepcopy(closed[:500])}
+
     async def load_independent_flow_active_positions(self) -> list[dict[str, Any]]:
         async with self._lock:
             rows = [row for row in self._positions.values() if row.get("status") == "ACTIVE"]
