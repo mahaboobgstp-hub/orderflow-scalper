@@ -384,7 +384,11 @@ class FiveEquationFeatureBuilder:
         consumption_rate = interval_consumed / dt_seconds if prior and dt_seconds > 0 else 0.0
         replenishment = 0.0
         if prior and dt_seconds > 0:
-            previous_queue = prior["queue_ahead"]
+            # Compare like with like. OFI can reverse between observations, so
+            # the active queue may switch from asks to bids. Comparing the new
+            # side with the prior opposite side fabricates replenishment and
+            # suppresses the queue-depletion vote.
+            previous_queue = prior["ask_queue"] if queue_direction >= 0 else prior["bid_queue"]
             replenishment = max(0.0, queue_ahead - previous_queue) / dt_seconds
         # No newly observed tape volume means queue depletion cannot confirm.
         events = self._signed_events.setdefault(symbol, [])
@@ -404,7 +408,9 @@ class FiveEquationFeatureBuilder:
         self._previous[symbol] = {
             "timestamp_ms": float(now), "direction": float(direction),
             "direction_started_ms": float(direction_started_ms),
-            "queue_ahead": float(queue_ahead), "ofi": float(raw_ofi), "mid_price": float(price),
+            "queue_ahead": float(queue_ahead),
+            "bid_queue": float(bid_qty), "ask_queue": float(ask_qty),
+            "ofi": float(raw_ofi), "mid_price": float(price),
         }
         return {
             "symbol": symbol, "observed_at_ms": now, "now_ms": now,
