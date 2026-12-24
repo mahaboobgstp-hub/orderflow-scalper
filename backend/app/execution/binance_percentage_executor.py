@@ -34,6 +34,32 @@ class BinancePercentageExecutor:
         self._last_reconcile_ms: int | None = None
         self._reconcile_count = 0
 
+    async def _cleanup_sibling_protection(self, symbol: str, position_side: str) -> None:
+        close_side = "SELL" if str(position_side).upper() == "BUY" else "BUY"
+        protective_types = {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}
+        orders = await self.client.get_open_orders(symbol=symbol)
+        for order in orders:
+            if str(order.get("side") or "").upper() != close_side:
+                continue
+            order_type = str(order.get("type") or order.get("origType") or "").upper()
+            if not (str(order.get("reduceOnly") or "").lower() == "true" or order_type in protective_types):
+                continue
+            order_id = order.get("orderId")
+            if order_id is None:
+                raise BinanceDemoError("Percentage exit cannot identify a sibling protective order.")
+            if order.get("isAlgoOrder") or order.get("algoId") is not None:
+                await self.client.cancel_algo_order(symbol=symbol, algo_id=order_id)
+            else:
+                await self.client.cancel_order(symbol=symbol, order_id=order_id)
+        remaining = await self.client.get_open_orders(symbol=symbol)
+        if any(
+            str(item.get("side") or "").upper() == close_side
+            and (str(item.get("reduceOnly") or "").lower() == "true"
+                 or str(item.get("type") or item.get("origType") or "").upper() in protective_types)
+            for item in remaining
+        ):
+            raise BinanceDemoError("Percentage exit could not verify sibling protective-order cleanup.")
+
     async def _notify_ledger_closed(self, symbol: str, order_id: str | None, source: str) -> dict[str, Any] | None:
         if not callable(self.on_position_closed):
             return None
@@ -131,6 +157,7 @@ class BinancePercentageExecutor:
         for key, old in list(self.positions.items()):
             if key not in found and old.get("status") in {"MONITORING", "WAITING_FOR_TP", "CLOSE_FAILED", "LEDGER_RECONCILIATION_PENDING"}:
                 try:
+                    await self._cleanup_sibling_protection(old["symbol"], old["side"])
                     await self._notify_ledger_closed(old["symbol"], old.get("close_order_id"), "PERCENTAGE_EXTERNAL_FLAT")
                     old["status"] = "CLOSED_OR_NO_LONGER_OPEN"
                     old["verified_flat"] = True
@@ -185,6 +212,7 @@ class BinancePercentageExecutor:
                     raise BinanceDemoError("Ambiguous Binance position snapshot")
                 amount = float(matches[0].get("positionAmt", 0))
                 if abs(amount) <= 1e-12:
+                    await self._cleanup_sibling_protection(row["symbol"], row["side"])
                     await self._notify_ledger_closed(row["symbol"], row.get("close_order_id"), "PERCENTAGE_ALREADY_FLAT")
                     row.update(status="CLOSED_EXTERNALLY", verified_flat=True)
                     return dict(row)
@@ -219,6 +247,7 @@ class BinancePercentageExecutor:
                                 if str(x.get("symbol", "")).upper() == row["symbol"])
                 if abs(remaining) > 1e-12:
                     raise BinanceDemoError(f"Binance position remains open after close: {remaining}")
+                await self._cleanup_sibling_protection(row["symbol"], row["side"])
                 await self._notify_ledger_closed(row["symbol"], row.get("close_order_id"), "PERCENTAGE_CLOSE")
                 row.update(status="CLOSED_VERIFIED", verified_flat=True,
                            closed_at_ms=int(time.time() * 1000), last_error=None,
