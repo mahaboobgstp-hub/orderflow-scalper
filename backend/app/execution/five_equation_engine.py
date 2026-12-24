@@ -54,7 +54,7 @@ class FiveEquationEngine:
 
     def __init_entry_quality(self) -> None:
         from app.execution.five_equation_entry_quality import FiveEquationEntryQualityGate
-        self.entry_quality = FiveEquationEntryQualityGate()
+        self.entry_quality = FiveEquationEntryQualityGate(enabled=entry_quality_enabled)
 
     def observe_entry_quality(self, snapshot: dict[str, Any]) -> bool:
         """Feed high-frequency observations into this engine's integrated safeguards."""
@@ -72,6 +72,7 @@ class FiveEquationEngine:
         slippage_bps_per_side: float = 2.0,
         tp_cost_buffer_bps: float = 2.0,
         stop_distance_bps: float = 12.0,
+        entry_quality_enabled: bool | None = None,
     ) -> None:
         self.min_confidence = _clamp(_number(min_confidence, 0.68), 0.5, 0.99)
         self.min_survival_probability = _clamp(_number(min_survival_probability, 0.62), 0.5, 0.99)
