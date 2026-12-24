@@ -923,6 +923,7 @@ class DemoOrderService:
         leverage: float,
         equity: float,
         limits: RiskLimits = RiskLimits(),
+        fee_rate: float = 0.0004,
         max_slippage_pct: float = 0.2,
         preflight_timeout_seconds: float = 8.0,
         submission_deadline_ms: int | None = None,
@@ -955,6 +956,7 @@ class DemoOrderService:
                     leverage=leverage,
                     equity=equity,
                     limits=limits,
+                    fee_rate=fee_rate,
                     max_slippage_pct=max_slippage_pct,
                     preflight_timeout_seconds=preflight_timeout_seconds,
                     submission_deadline_ms=submission_deadline_ms,
@@ -1135,6 +1137,7 @@ class DemoOrderService:
             leverage=float(lev),
             equity=float(wallet),
             limits=limits,
+            fee_rate=float(fee_rate),
             execution_mode=execution_mode,
         )
         if reservation.get("status") != "RESERVED":
