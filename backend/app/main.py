@@ -1487,10 +1487,11 @@ async def live_market_selection(x_control_token: str | None = Header(default=Non
 async def live_account_snapshot(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
     try:
-        account, positions, orders = await asyncio.gather(
+        account, positions, orders, algo_orders = await asyncio.gather(
             app.state.live_client.get_account(),
             app.state.live_client.get_position_risk(),
             app.state.live_client.get_all_open_orders(),
+            app.state.live_client.get_open_algo_orders(),
         )
         active = []
         for row in positions:
@@ -1506,8 +1507,10 @@ async def live_account_snapshot(x_control_token: str | None = Header(default=Non
             "account": account,
             "positions": active,
             "open_orders": orders,
+            "open_algo_orders": algo_orders,
             "active_position_count": len(active),
             "open_order_count": len(orders),
+            "open_algo_order_count": len(algo_orders),
             "observed_at_ms": int(time.time() * 1000),
         }
     except Exception as exc:
