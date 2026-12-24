@@ -22,6 +22,9 @@ async def status(request: Request, x_control_token: str | None = Header(default=
     executor = getattr(request.app.state, "percentage_executor", None)
     if executor is not None:
         result["percentage_executor"] = executor.status()
+    momentum_executor = getattr(request.app.state, "momentum_survival_executor", None)
+    if momentum_executor is not None:
+        result["momentum_survival_executor"] = momentum_executor.status()
     return result
 
 
@@ -37,6 +40,10 @@ async def configure(mechanism: str, payload: dict[str, Any], request: Request,
                 executor.configure(enabled=payload.get("enabled"),
                                    target_progress_pct=payload.get("target_progress_pct"))
                 result["percentage_executor"] = executor.status()
+        if mechanism == "momentum":
+            executor = getattr(request.app.state, "momentum_survival_executor", None)
+            if executor is not None and "enabled" in payload:
+                result["momentum_survival_executor"] = executor.configure(enabled=payload["enabled"])
         if mechanism == "time":
             executor = getattr(request.app.state.independent_flow_engine, "exchange_timer_executor", None)
             if executor is not None:
