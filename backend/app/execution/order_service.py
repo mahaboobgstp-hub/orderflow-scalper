@@ -990,6 +990,7 @@ class DemoOrderService:
         leverage: float,
         equity: float,
         limits: RiskLimits = RiskLimits(),
+        fee_rate: float = 0.0004,
         max_slippage_pct: float = 0.2,
         preflight_timeout_seconds: float = 8.0,
         submission_deadline_ms: int | None = None,
