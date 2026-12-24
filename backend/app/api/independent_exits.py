@@ -16,9 +16,13 @@ def _auth(token: str | None):
 
 
 @router.get("/status")
-async def status(x_control_token: str | None = Header(default=None)):
+async def status(request: Request, x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
-    return suite.status()
+    result = suite.status()
+    executor = getattr(request.app.state, "percentage_executor", None)
+    if executor is not None:
+        result["percentage_executor"] = executor.status()
+    return result
 
 
 @router.post("/config/{mechanism}")
@@ -27,6 +31,12 @@ async def configure(mechanism: str, payload: dict[str, Any], request: Request,
     _auth(x_control_token)
     try:
         result = suite.configure(mechanism, payload)
+        if mechanism == "percentage":
+            executor = getattr(request.app.state, "percentage_executor", None)
+            if executor is not None:
+                executor.configure(enabled=payload.get("enabled"),
+                                   target_progress_pct=payload.get("target_progress_pct"))
+                result["percentage_executor"] = executor.status()
         if mechanism == "time":
             executor = getattr(request.app.state.independent_flow_engine, "exchange_timer_executor", None)
             if executor is not None:
