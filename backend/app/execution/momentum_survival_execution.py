@@ -1,6 +1,7 @@
 """Three-state continuous-time Markov momentum-survival decision core."""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 import math
 from typing import Any
@@ -85,6 +86,9 @@ class MomentumSurvivalExecutionState:
     deteriorating_observations: int = 0
     last_observation_ms: int = 0
     last_decision: dict[str, Any] = field(default_factory=dict)
+    # Event timestamps are populated from the executor's three-state evidence.
+    opposing_event_times_ms: deque[int] = field(default_factory=lambda: deque(maxlen=128))
+    own_event_times_ms: deque[int] = field(default_factory=lambda: deque(maxlen=128))
 
 
 class MomentumSurvivalExecutionEngine:
