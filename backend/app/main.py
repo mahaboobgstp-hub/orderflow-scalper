@@ -1645,6 +1645,37 @@ async def live_risk_reconcile(x_control_token: str | None = Header(default=None)
     }
 
 
+@app.post("/api/live/risk/acknowledge-rebuild")
+async def live_risk_acknowledge_rebuild(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
+    """Explicit operator acknowledgement after a Binance-based ledger rebuild."""
+    control_auth(x_control_token)
+    if request.get("confirm_rebuilt_ledger_reviewed") is not True:
+        raise HTTPException(status_code=422, detail="Explicit confirmation that the rebuilt Live ledger was reviewed is required.")
+    if not app.state.live_risk_storage_ready:
+        raise HTTPException(status_code=423, detail="Verified persistent Live storage is required.")
+    ledger = app.state.live_risk_ledger
+    try:
+        risk_state = ledger.kill_switch_status()
+        if risk_state.get("reason") != "LIVE_LEDGER_REBUILT_OPERATOR_REVIEW_REQUIRED":
+            raise HTTPException(status_code=409, detail="There is no rebuilt-ledger review latch to acknowledge.")
+        reconciliation = await app.state.live_order_service.reconcile_persisted_state()
+        if not isinstance(reconciliation, dict) or reconciliation.get("complete") is not True:
+            raise HTTPException(status_code=423, detail="Fresh Binance-to-ledger reconciliation is incomplete; the Live kill switch remains active.")
+        result = ledger.set_kill_switch(False, "LIVE_OPERATOR_ACKNOWLEDGED_REBUILT_LEDGER")
+        app.state.live_startup_reconciliation = {
+            **reconciliation, "status": "COMPLETE", "complete": True,
+            "operator_acknowledged_rebuilt_ledger": True,
+            "live_order_submission_allowed": False,
+        }
+        return {"environment": "BINANCE_FUTURES_LIVE", "risk_kill_switch": result,
+                "reconciliation": app.state.live_startup_reconciliation,
+                "live_order_submission_allowed": False}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Live ledger rebuild acknowledgement failed: {type(exc).__name__}")
+
+
 @app.post("/api/live/risk/kill-switch")
 async def live_risk_kill_switch(request: dict[str, Any], x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
