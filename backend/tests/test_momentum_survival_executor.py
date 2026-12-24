@@ -118,3 +118,33 @@ def test_repeated_adverse_pressure_is_not_markov_recovery():
     assert evidence["transition_rates"]["ADVERSE"]["NEUTRAL"] == 0.0
     assert evidence["adverse_to_favourable_transitions"] == 0
     assert "NEUTRAL" in evidence["transition_counts"]
+
+
+class CloseGuardClient:
+    def __init__(self):
+        self.position_reads = 0
+
+    async def get_position_risk(self, symbol=None):
+        self.position_reads += 1
+        raise AssertionError("Disabled executor must not contact Binance for a close")
+
+
+def test_disabled_executor_blocks_close_before_binance_submission():
+    client = CloseGuardClient()
+    executor = IndependentMomentumSurvivalExecutor(client)
+    executor.configure(enabled=False)
+
+    result = asyncio.run(executor._close(
+        {"symbol": "BTCUSDT", "side": "BUY", "entry_price": 60000},
+        {"reason": "TEST"},
+    ))
+
+    assert result["status"] == "BLOCKED"
+    assert result["reason"] == "EXECUTOR_DISABLED"
+    assert client.position_reads == 0
+
+
+def test_executor_checkbox_configuration_controls_execution_state():
+    executor = IndependentMomentumSurvivalExecutor(FakeClient())
+    assert executor.configure(enabled=True)["enabled"] is True
+    assert executor.configure(enabled=False)["enabled"] is False
