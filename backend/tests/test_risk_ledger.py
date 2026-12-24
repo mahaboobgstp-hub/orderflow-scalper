@@ -820,3 +820,23 @@ def test_same_symbol_cooldown_persists_after_position_is_closed(ledger):
         limits=limits, now_ms=NOW + 420_000,
     )
     assert allowed["status"] == "RESERVED"
+
+
+def test_live_execution_mode_is_persisted_and_survives_restart(tmp_path):
+    path = tmp_path / "live-risk.sqlite3"
+    live_ledger = SQLiteRiskLedger(path)
+    live_ledger.set_kill_switch(False, "TEST_SETUP", now_ms=NOW)
+    created = reserve(live_ledger, key="live-mode", execution_mode="AUTONOMOUS_LIVE")
+    assert created["execution_mode"] == "AUTONOMOUS_LIVE"
+    live_ledger.mark_submitted("live-mode", "live-exchange-order", now_ms=NOW + 1)
+    live_ledger.record_fill(
+        "live-mode", fill_id="live-fill-1", quantity=0.01,
+        notional=1000, order_id="live-exchange-order", now_ms=NOW + 2,
+    )
+    live_ledger.close()
+
+    reopened = SQLiteRiskLedger(path)
+    recovered = reopened.get_reservation("live-mode")
+    assert recovered["execution_mode"] == "AUTONOMOUS_LIVE"
+    assert recovered["status"] == "OPEN"
+    assert recovered["filled_quantity"] == pytest.approx(0.01)
