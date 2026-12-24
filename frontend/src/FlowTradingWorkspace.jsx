@@ -7,7 +7,7 @@ import OrderFlowMonitor from "./OrderFlowMonitor.jsx";
 const card = { background:"#111827", border:"1px solid #263244", borderRadius:12, padding:12, minWidth:0 };
 const muted = { color:"#9ca3af", fontSize:12 };
 const field = { width:"100%", minWidth:0, boxSizing:"border-box", padding:11, borderRadius:8, border:"1px solid #374151", background:"#030712", color:"#fff" };
-const btn = { padding:"10px 13px", borderRadius:8, border:"1px solid #374151", background:"#1f2937", color:"#fff", fontWeight:700 };
+const btn = { padding:"10px 13px", borderRadius:8, border:"1px solid #374151", background:"#1f2937", color:"#fff", fontWeight:700 };\nconst moneyValue = (v) => Number(v||0).toLocaleString(undefined,{style:"currency",currency:"USDT",maximumFractionDigits:2});
 
 export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const base = String(apiBase||"").trim().replace(/\/$/,"");
@@ -59,6 +59,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const today = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(new Date());
   const [startDate,setStartDate] = useState(today);
   const [endDate,setEndDate] = useState(today);
+  const [scorecardHours,setScorecardHours] = useState("1");
+  const [scorecards,setScorecards] = useState(null);
+  const [scorecardsBusy,setScorecardsBusy] = useState(false);
+  const [scorecardsError,setScorecardsError] = useState("");
+  const scorecardRequestInFlight = useRef(false);
   const [report,setReport] = useState(null);
   const [reportBusy,setReportBusy] = useState(false);
   const [reportDownloadBusy,setReportDownloadBusy] = useState(false);
@@ -95,6 +100,19 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     catch(e){setError(e.message);}
     finally{reportRequestInFlight.current=false;setReportBusy(false);}
   },[base,controlToken,startDate,endDate,request]);
+  const refreshScorecards=useCallback(async()=>{
+    if(!base||!controlToken||scorecardRequestInFlight.current)return;
+    scorecardRequestInFlight.current=true;
+    setScorecardsBusy(true);setScorecardsError("");
+    try{const data=await request("/api/independent-flow/scorecards?hours="+encodeURIComponent(scorecardHours));setScorecards(data);}
+    catch(e){setScorecardsError(e.message||"Flow performance metrics are unavailable.");}
+    finally{scorecardRequestInFlight.current=false;setScorecardsBusy(false);}
+  },[base,controlToken,scorecardHours,request]);
+  useEffect(()=>{
+    void refreshScorecards();
+    const timer=setInterval(()=>void refreshScorecards(),30000);
+    return()=>clearInterval(timer);
+  },[refreshScorecards]);
   const downloadExcel=useCallback(async()=>{
     if(!base||!controlToken||!startDate||!endDate)return;
     setReportDownloadBusy(true);setError("");setReportDownloadMessage("");
