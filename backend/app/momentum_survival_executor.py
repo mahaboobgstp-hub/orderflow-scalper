@@ -53,8 +53,10 @@ MAX_SYMBOLS = max(1, min(800, int(os.getenv("MOMENTUM_SURVIVAL_MAX_SYMBOLS", "80
 class IndependentMomentumSurvivalExecutor:
     """Independent account-wide monitor. All closes are reduce-only and verified."""
 
-    def __init__(self, client: BinanceDemoClient):
+    def __init__(self, client: BinanceDemoClient, on_reconcile=None):
         self.client = client
+        self.on_reconcile = on_reconcile
+        self._last_reconciliation_audit: dict[str, Any] | None = None
         self.feeder: MultiSymbolOrderBookFeeder | None = None
         self.engine = MomentumSurvivalExecutionEngine(MomentumSurvivalConfig())
         self.enabled = False  # Only the authenticated operator checkbox may open this execution gate.
@@ -467,6 +469,17 @@ class IndependentMomentumSurvivalExecutor:
                     # Connect first, then reconcile. Events arriving during the
                     # REST snapshot remain buffered by the websocket client.
                     await self.reconcile_positions(reason="STARTUP_OR_RECONNECT")
+                    if self.on_reconcile is not None:
+                        audit = await self.on_reconcile(reason="PRIVATE_STREAM_STARTUP_OR_RECONNECT")
+                        self._last_reconciliation_audit = audit if isinstance(audit, dict) else {
+                            "status": "INCOMPLETE", "complete": False,
+                            "failures": ["INVALID_RECONCILIATION_CALLBACK_RESULT"],
+                        }
+                        if self._last_reconciliation_audit.get("complete") is not True:
+                            logger.error(
+                                "MOMENTUM_SURVIVAL_LEDGER_RECONCILIATION_INCOMPLETE failures=%s",
+                                self._last_reconciliation_audit.get("failures", []),
+                            )
                     self._account_stream_connected = True
                     logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTED")
                     backoff = 2.0
