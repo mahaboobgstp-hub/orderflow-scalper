@@ -509,7 +509,14 @@ async def lifespan(app: FastAPI):
     app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
     await app.state.independent_flow_engine.initialize_persistence()
     app.state.flow_control_scheduler=FlowControlScheduler(app.state.independent_flow_engine, app.state.demo_order_service.client, app.state.independent_flow_engine.execution_ledger.path, settings.execution_enabled)
-    app.state.flow_control_scheduler.start()
+    # Operational kill switch for the automatic Flow schedule. When disabled,
+    # saved schedule windows remain intact but cannot start/restart the engine.
+    app.state.flow_scheduler_enabled = str(os.getenv("FLOW_SCHEDULER_ENABLED", "true")).strip().lower() in {"1", "true", "yes", "on"}
+    if app.state.flow_scheduler_enabled:
+        app.state.flow_control_scheduler.start()
+        logger.info("FLOW_CONTROL_SCHEDULER_STARTED enabled=true")
+    else:
+        logger.warning("FLOW_CONTROL_SCHEDULER_DISABLED_BY_ENV enabled=false")
     # The timer worker is process-scoped, not strategy-scoped: stopping Flow/Five-Equation
     # must not stop countdowns for positions already registered from confirmed fills.
     app.state.independent_flow_engine.exchange_timer_executor.start()
