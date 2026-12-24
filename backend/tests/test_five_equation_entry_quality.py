@@ -89,3 +89,28 @@ def test_feature_flag_can_restore_original_five_equation_entry_path():
     result = gate.evaluate("BTCUSDT", "BUY", now_ms=1000)
     assert result["passed"] is True
     assert result["reason"] == "ENTRY_QUALITY_GATES_DISABLED"
+
+def test_unchanged_healthy_book_refreshes_feed_liveness_without_duplicate_transition_sample():
+    gate = FiveEquationEntryQualityGate()
+    snapshot = {
+        "symbol": "BTCUSDT", "book_ready": True,
+        "feed": {"stale": False, "last_update_id": 101},
+        "captured_at_ms": 1000, "mid_price": 100, "spread_bps": 2,
+        "depth": {"10": {"imbalance_pct": 10}},
+        "book_levels": {"bids": [[99, 10]], "asks": [[101, 10]]},
+        "trade_flow_1s": {"aggressive_buy_qty": 10, "aggressive_sell_qty": 1},
+        "recent_trades": [{"trade_id": 7, "timestamp_ms": 1000,
+                           "quantity": 1, "aggressor": "BUY"}],
+    }
+    assert gate.observe(snapshot) is True
+    assert len(gate.history["BTCUSDT"]) == 1
+
+    # No new depth sequence or trade ID: refresh liveness only.
+    snapshot["captured_at_ms"] = 1400
+    assert gate.observe(snapshot) is False
+    assert gate.last_feed_seen_at_ms["BTCUSDT"] == 1400
+    assert len(gate.history["BTCUSDT"]) == 1
+
+    result = gate.evaluate("BTCUSDT", "BUY", now_ms=1500)
+    assert result["reason"] != "ENTRY_OBSERVATION_STALE"
+
