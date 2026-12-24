@@ -998,16 +998,24 @@ class DemoOrderService:
         submission_deadline_ms: int | None = None,
         execution_mode: str = "AUTONOMOUS_DEMO",
     ) -> dict:
-        """Execute one fully guarded Binance Futures Demo order.
+        """Execute one fully guarded environment-scoped Binance Futures order.
 
-        This method is deliberately separate from place_market_order. Callers
-        must feature-gate it and provide authenticated, verified account equity.
-        Ambiguous outcomes and protection failures remain recorded per order.
-        Only autonomous execution may activate the global persistent halt. It never targets a live Binance host.
+        The injected client determines the exchange host. Demo modes require a
+        Demo client; AUTONOMOUS_LIVE requires the separate Live client. The
+        recovery-import mode is intentionally forbidden from order submission.
+        Ambiguous outcomes and protection failures remain durably recorded.
         """
         def activate_global_halt(reason: str):
             if execution_mode != "MANUAL_DEMO":
                 self.risk_ledger.set_kill_switch(True, reason)
+
+        client_environment = str(getattr(self.client, "environment", "demo")).strip().lower()
+        if execution_mode == "RECOVERED_LIVE":
+            raise OrderRejected("RECOVERED_LIVE is ledger-import-only and cannot submit exchange orders.")
+        if execution_mode == "AUTONOMOUS_LIVE" and client_environment != "live":
+            raise OrderRejected("AUTONOMOUS_LIVE requires the isolated Binance Live client.")
+        if execution_mode != "AUTONOMOUS_LIVE" and client_environment != "demo":
+            raise OrderRejected("Demo execution modes require the isolated Binance Demo client.")
 
         sym = str(symbol or "").strip().upper()
         direction = str(side or "").strip().upper()
