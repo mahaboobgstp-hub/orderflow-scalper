@@ -16,7 +16,10 @@ def snapshot(**overrides):
         "queue_replenishment_rate": 10,
         "markov_stay_count": 90,
         "markov_flip_count": 5,
+        "markov_exposure_ms": 20_000,
+        "markov_horizon_seconds": 2.0,
         "markov_prior": 1,
+        "markov_prior_exposure_seconds": 10.0,
         "directional_episode_durations_ms": [1000, 1200, 900, 1100],
         "reversal_count": 4,
         "directional_exposure_ms": 9000,
@@ -46,6 +49,28 @@ def test_five_equation_engine_emits_standardized_demo_decision_when_all_models_c
     assert all(decision.model_evidence["model_votes"])
     assert decision.expected_direction_duration_ms > 0
 
+
+
+def test_markov_projects_directional_survival_over_two_seconds():
+    decision = FiveEquationEngine().evaluate(snapshot())
+    markov = decision.model_evidence["markov_survival"]
+    expected_rate = (5 + 1) / (20 + 10)
+    assert markov["prediction_horizon_seconds"] == 2.0
+    assert markov["flip_rate_per_second"] == pytest.approx(expected_rate)
+    assert markov["survival_probability"] == pytest.approx(__import__("math").exp(-expected_rate * 2.0))
+    assert decision.action == "ENTER"
+
+
+def test_markov_two_second_horizon_vetoes_direction_unlikely_to_survive():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        markov_flip_count=45,
+        markov_exposure_ms=10_000,
+    ))
+    markov = decision.model_evidence["markov_survival"]
+    assert markov["prediction_horizon_seconds"] == 2.0
+    assert markov["survival_probability"] < 0.62
+    assert decision.action == "WAIT"
+    assert "markov_survival" in decision.model_evidence["diagnostics"]["failed_equations"]
 
 def test_engine_waits_when_snapshot_is_stale():
     decision = FiveEquationEngine(max_snapshot_age_ms=500).evaluate(
