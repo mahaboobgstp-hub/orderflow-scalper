@@ -1328,7 +1328,8 @@ async def independent_flow_scorecards(
         loss_exits = 0
         gross_values = []
         commission_values = []
-        exit_turnover = 0.0
+        profit_turnover = 0.0
+        loss_turnover = 0.0
         pnl_reconciled = 0
         for row in closed or []:
             metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
@@ -1345,8 +1346,11 @@ async def independent_flow_scorecards(
                     loss_exits += 1
             if fee is not None:
                 commission_values.append(fee)
-            if exit_price is not None and quantity is not None:
-                exit_turnover += abs(exit_price * quantity)
+            if pnl is not None and exit_price is not None and quantity is not None:
+                if pnl > 0:
+                    profit_turnover += abs(exit_price * quantity)
+                elif pnl < 0:
+                    loss_turnover += abs(exit_price * quantity)
 
         gross_pnl = round(sum(gross_values), 8) if gross_values else None
         commission = round(sum(commission_values), 8) if commission_values else None
@@ -1362,8 +1366,8 @@ async def independent_flow_scorecards(
             "closed_positions": len(closed or []),
             "profit_exits": profit_exits,
             "loss_exits": loss_exits,
-            "profit_trade_turnover": round(exit_turnover, 8) if pnl_reconciled else None,
-            "loss_trade_turnover": round(exit_turnover, 8) if pnl_reconciled else None,
+            "profit_trade_turnover": round(profit_turnover, 8) if pnl_reconciled else None,
+            "loss_trade_turnover": round(loss_turnover, 8) if pnl_reconciled else None,
             "executed_trade_turnover": round(executed_turnover, 8),
             "gross_pnl": gross_pnl,
             "commission": commission,
