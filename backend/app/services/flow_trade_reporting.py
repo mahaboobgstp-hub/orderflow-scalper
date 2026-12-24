@@ -227,8 +227,7 @@ def calculate_profit_loss_turnover(trades: list[dict]) -> dict:
                 if lot["qty"] <= 1e-12:
                     queue.popleft()
 
-            matched_qty = qty - remaining
-            exit_quote = quote * (matched_qty / qty)
+            exit_quote = quote
             totals[total_key] += entry_quote + exit_quote
             unmatched[unmatched_key] += remaining
         else:
