@@ -46,10 +46,23 @@ async def reconcile_live_runtime(order_service: Any) -> dict[str, Any]:
             "live_order_submission_allowed": False,
         }
     except Exception as exc:
+        latch_persisted = None
+        ledger = getattr(order_service, "risk_ledger", None)
+        set_kill_switch = getattr(ledger, "set_kill_switch", None)
+        if callable(set_kill_switch):
+            try:
+                set_kill_switch(True, "RESTART_RECONCILIATION_INCOMPLETE")
+                latch_persisted = True
+            except Exception:
+                latch_persisted = False
+        failures = [f"LIVE_RECONCILIATION_FAILED:{type(exc).__name__}"]
+        if latch_persisted is False:
+            failures.append("LIVE_RECONCILIATION_KILL_SWITCH_PERSIST_FAILED")
         return {
             "status": "INCOMPLETE",
             "complete": False,
             "attempted": True,
-            "failures": [f"LIVE_RECONCILIATION_FAILED:{type(exc).__name__}"],
+            "failures": failures,
+            "kill_switch_latch_persisted": latch_persisted,
             "live_order_submission_allowed": False,
         }
