@@ -32,6 +32,8 @@ class ExchangeTimerExecutor:
         self._stopping = False
 
     async def _cleanup_sibling_protection(self, row: dict[str, Any]) -> None:
+        if not callable(self.on_position_closed):
+            return
         symbol = str(row["symbol"]).upper()
         close_side = "SELL" if str(row.get("side") or "").upper() == "BUY" else "BUY"
         protective_types = {"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"}
