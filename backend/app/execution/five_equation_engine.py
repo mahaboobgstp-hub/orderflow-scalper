@@ -99,13 +99,27 @@ class FiveEquationEngine:
 
     @staticmethod
     def _markov(data: dict[str, Any]) -> dict[str, float]:
-        # Counts are observed transitions for the current directional regime:
-        # stay in direction vs transition to the opposite direction.
+        # Continuous-time directional survival: estimate the adverse transition
+        # rate from observed flips per second, then project survival over the
+        # explicit forward horizon. A weak Gamma prior (one flip per ten seconds)
+        # prevents a cold/quiet sample from claiming certain survival.
         stay = max(0.0, _number(data.get("markov_stay_count")))
         flip = max(0.0, _number(data.get("markov_flip_count")))
+        exposure_seconds = max(0.0, _number(data.get("markov_exposure_ms"))) / 1000.0
         prior = max(0.0, _number(data.get("markov_prior"), 1.0))
-        survival = (stay + prior) / (stay + flip + 2.0 * prior) if stay + flip + 2 * prior else 0.5
-        return {"survival_probability": _clamp(survival), "transition_observations": stay + flip}
+        prior_exposure_seconds = max(0.001, _number(data.get("markov_prior_exposure_seconds"), 10.0))
+        horizon_seconds = max(0.001, _number(data.get("markov_horizon_seconds"), 2.0))
+        flip_rate = (flip + prior) / (exposure_seconds + prior_exposure_seconds)
+        survival = exp(-flip_rate * horizon_seconds)
+        return {
+            "survival_probability": _clamp(survival),
+            "transition_observations": stay + flip,
+            "stay_count": stay,
+            "flip_count": flip,
+            "observed_exposure_seconds": exposure_seconds,
+            "flip_rate_per_second": flip_rate,
+            "prediction_horizon_seconds": horizon_seconds,
+        }
 
     @staticmethod
     def _hazard(data: dict[str, Any]) -> dict[str, float | None]:
@@ -302,6 +316,7 @@ class FiveEquationFeatureBuilder:
         self.max_history = max(20, int(max_history))
         self._previous: dict[str, dict[str, float]] = {}
         self._directions: dict[str, list[tuple[int, int]]] = {}
+        self._markov_exposure_ms: dict[str, float] = {}
         self._episodes: dict[str, list[int]] = {}
         self._signed_events: dict[str, list[dict[str, Any]]] = {}
         self._impact_history: dict[str, list[tuple[float, float]]] = {}
@@ -348,6 +363,8 @@ class FiveEquationFeatureBuilder:
             transitions = self._directions.setdefault(symbol, [])
             transitions.append((old_direction, direction))
             transitions[:] = transitions[-self.max_history:]
+            if old_direction != 0:
+                self._markov_exposure_ms[symbol] = self._markov_exposure_ms.get(symbol, 0.0) + (now - int(prior["timestamp_ms"]))
         else:
             direction = 1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0
 
@@ -420,7 +437,9 @@ class FiveEquationFeatureBuilder:
             "queue_consumption_rate": consumption_rate,
             "queue_replenishment_rate": replenishment,
             "markov_stay_count": stay, "markov_flip_count": flip,
-            "markov_prior": 1.0,
+            "markov_exposure_ms": self._markov_exposure_ms.get(symbol, 0.0),
+            "markov_horizon_seconds": 2.0,
+            "markov_prior": 1.0, "markov_prior_exposure_seconds": 10.0,
             "directional_episode_durations_ms": list(episodes),
             "reversal_count": len(episodes),
             "directional_exposure_ms": sum(episodes),
