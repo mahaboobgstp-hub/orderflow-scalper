@@ -565,10 +565,13 @@ async def lifespan(app: FastAPI):
     app.state.live_risk_storage_provider = "sqlite_persistent_volume" if live_risk_storage_ready else "sqlite_persistence_unverified"
     app.state.live_risk_storage_ready = live_risk_storage_ready
     app.state.live_risk_storage_diagnostics = live_risk_storage_diagnostics
-    # The current shared Flow entry/exit path is not yet wired end-to-end to
-    # this Live ledger. Keep a code-level interlock so an environment flag alone
-    # can never authorize real order submission.
-    app.state.live_risk_lifecycle_integrated = False
+    # Live Flow entries now pass through the isolated Live order service:
+    # durable reservation -> submission boundary -> authoritative Binance fills
+    # -> fill-based risk rebasing -> registered and independently verified SL/TP.
+    # Momentum/software exits feed the same service's authoritative FIFO exit
+    # fill and commission allocator. Storage and reconciliation gates remain
+    # independent and must still pass before the API can authorize an order.
+    app.state.live_risk_lifecycle_integrated = True
     app.state.live_risk_db_path = live_risk_path
     app.state.live_order_service = live_order_service
     app.state.live_strategy_store = live_strategy_store
