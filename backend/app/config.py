@@ -24,6 +24,21 @@ class Settings:
         os.getenv("MAX_DEMO_ORDER_QUANTITY", "0.001")
     )
 
+    # Live credentials are isolated from Demo credentials. Live execution is
+    # explicitly disabled by default and must be separately enabled only after
+    # environment-specific reconciliation and protection certification.
+    binance_live_api_key: str = os.getenv("BINANCE_LIVE_API_KEY", "")
+    binance_live_api_secret: str = os.getenv("BINANCE_LIVE_API_SECRET", "")
+    binance_live_base_url: str = os.getenv(
+        "BINANCE_LIVE_BASE_URL",
+        "https://fapi.binance.com",
+    )
+    live_execution_enabled: bool = _as_bool(
+        os.getenv("LIVE_EXECUTION_ENABLED"),
+        False,
+    )
+    trading_environment: str = os.getenv("TRADING_ENVIRONMENT", "demo").strip().lower()
+
 
     binance_public_enabled: bool = _as_bool(os.getenv("BINANCE_PUBLIC_WS_ENABLED"), False)
     bybit_public_enabled: bool = _as_bool(os.getenv("BYBIT_PUBLIC_WS_ENABLED"), False)
