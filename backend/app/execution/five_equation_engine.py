@@ -91,11 +91,17 @@ class FiveEquationEngine:
         q = _number(data.get("queue_ahead"))
         mu = _number(data.get("queue_consumption_rate"))
         lam = _number(data.get("queue_replenishment_rate"))
-        if q <= 0 or mu <= lam or mu <= 0:
-            return {"depletion_time_ms": None, "score": 0.0, "net_depletion_rate": mu - lam}
-        seconds = q / (mu - lam)
+        # lambda is a signed net queue-addition rate: positive means
+        # replenishment; negative means net cancellations. Therefore mu-lambda
+        # is the observed net queue-depletion rate and can be positive even
+        # when executed consumption (mu) is zero.
+        net_depletion_rate = mu - lam
+        if q <= 0 or net_depletion_rate <= 0:
+            return {"depletion_time_ms": None, "score": 0.0,
+                    "net_depletion_rate": net_depletion_rate}
+        seconds = q / net_depletion_rate
         return {"depletion_time_ms": seconds * 1000.0,
-                "score": _clamp(1.0 / max(seconds, 0.05)), "net_depletion_rate": mu - lam}
+                "score": _clamp(1.0 / max(seconds, 0.05)), "net_depletion_rate": net_depletion_rate}
 
     @staticmethod
     def _markov(data: dict[str, Any]) -> dict[str, float]:
