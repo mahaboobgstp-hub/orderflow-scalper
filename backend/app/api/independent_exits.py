@@ -63,7 +63,7 @@ async def configure(mechanism: str, payload: dict[str, Any], request: Request,
             executor = getattr(request.app.state, "early_reversal_executor", None)
             if executor is None:
                 raise ValueError("Early Reversal Exit executor is unavailable")
-            result["early_reversal_executor"] = executor.configure(enabled=payload.get("enabled"))
+            return executor.configure(enabled=payload.get("enabled"))
         return result
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
