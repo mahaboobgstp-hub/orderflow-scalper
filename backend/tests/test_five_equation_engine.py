@@ -1,6 +1,6 @@
 import pytest
 
-from app.execution.five_equation_engine import FiveEquationEngine, StrategySelector
+from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder, StrategySelector
 
 
 def snapshot(**overrides):
@@ -236,3 +236,48 @@ def test_exponential_hazard_eta_is_not_reduced_by_current_age():
     young = FiveEquationEngine._hazard(snapshot(current_direction_age_ms=100, current_direction_exposure_valid=False))
     old = FiveEquationEngine._hazard(snapshot(current_direction_age_ms=900, current_direction_exposure_valid=False))
     assert young["reversal_eta_ms"] == pytest.approx(old["reversal_eta_ms"])
+
+def test_hawkes_uses_all_events_in_time_window_without_200_event_cap():
+    events = [{"side": "BUY", "timestamp_ms": 10_000} for _ in range(250)]
+    result = FiveEquationEngine._hawkes({
+        "observed_at_ms": 10_000, "hawkes_baseline": 0.1,
+        "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
+        "hawkes_window_ms": 30_000, "signed_events": events,
+    })
+    assert result["accepted_event_count"] == 250
+    assert result["buy_intensity"] == pytest.approx(125.1)
+
+
+def test_hawkes_rejects_future_stale_and_invalid_events():
+    result = FiveEquationEngine._hawkes({
+        "observed_at_ms": 10_000, "hawkes_baseline": 0.1,
+        "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
+        "hawkes_window_ms": 5_000,
+        "signed_events": [
+            {"side": "BUY", "timestamp_ms": 10_001},
+            {"side": "SELL", "timestamp_ms": -1},
+            {"side": "BUY", "timestamp_ms": 1},
+            {"side": "HOLD", "timestamp_ms": 9_999},
+            {"side": "BUY", "timestamp_ms": 9_000},
+        ],
+    })
+    assert result["accepted_event_count"] == 1
+    assert result["rejected_event_count"] == 4
+    assert result["sell_intensity"] == pytest.approx(0.1)
+
+
+def test_hawkes_same_millisecond_distinct_trade_ids_are_retained_once():
+    builder = FiveEquationFeatureBuilder()
+    base = {
+        "symbol": "BTCUSDT", "captured_at_ms": 10_000,
+        "depth": {"10": {"bid_quantity": 10, "ask_quantity": 10, "imbalance_pct": 0}},
+        "trade_flow_15s": {}, "mid_price": 100,
+        "recent_trades": [
+            {"trade_id": 101, "aggressor": "BUY", "timestamp_ms": 9_999, "price": 100, "quantity": 1},
+            {"trade_id": 102, "aggressor": "BUY", "timestamp_ms": 9_999, "price": 100, "quantity": 2},
+        ],
+    }
+    first = builder.build(base)
+    assert len(first["signed_events"]) == 2
+    repeated = builder.build({**base, "captured_at_ms": 10_100})
+    assert len(repeated["signed_events"]) == 2

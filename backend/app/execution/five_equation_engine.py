@@ -168,28 +168,44 @@ class FiveEquationEngine:
                 "ongoing_exposure_ms": ongoing, "total_exposure_ms": total}
     @staticmethod
     def _hawkes(data: dict[str, Any]) -> dict[str, float]:
-        # Exponential Hawkes intensity: lambda(t)=mu+sum(alpha*exp(-beta*age)).
+        # Exponential event kernel. The input is a timestamp-bounded event
+        # window; never truncate a busy symbol by an arbitrary event count.
         baseline = max(0.0, _number(data.get("hawkes_baseline")))
         alpha = max(0.0, _number(data.get("hawkes_alpha")))
         beta = max(1e-9, _number(data.get("hawkes_beta"), 1.0))
         now = _number(data.get("observed_at_ms"))
+        window_ms = max(1.0, _number(data.get("hawkes_window_ms"), 30000.0))
         events = data.get("signed_events")
         events = events if isinstance(events, list) else []
         buy_intensity = baseline
         sell_intensity = baseline
-        for event in events[-200:]:
+        accepted = 0
+        rejected = 0
+        for event in events:
             if not isinstance(event, dict):
+                rejected += 1
                 continue
-            age_seconds = max(0.0, (now - _number(event.get("timestamp_ms"), now)) / 1000.0)
+            timestamp = _number(event.get("timestamp_ms"), -1.0)
+            side = str(event.get("side", "")).upper()
+            age_ms = now - timestamp
+            if (timestamp <= 0 or timestamp > now or age_ms > window_ms
+                    or side not in {"BUY", "B", "SELL", "S"}):
+                rejected += 1
+                continue
+            age_seconds = age_ms / 1000.0
             contribution = alpha * exp(-beta * age_seconds)
-            if str(event.get("side", "")).upper() in {"BUY", "B"}:
+            if side in {"BUY", "B"}:
                 buy_intensity += contribution
-            elif str(event.get("side", "")).upper() in {"SELL", "S"}:
+            else:
                 sell_intensity += contribution
+            accepted += 1
         total = buy_intensity + sell_intensity
         directional = (buy_intensity - sell_intensity) / total if total > 0 else 0.0
         return {"buy_intensity": buy_intensity, "sell_intensity": sell_intensity,
-                "normalized_direction": directional, "score": abs(directional)}
+                "normalized_direction": directional, "score": abs(directional),
+                "accepted_event_count": float(accepted),
+                "rejected_event_count": float(rejected),
+                "event_window_ms": window_ms}
 
     def evaluate(self, snapshot: dict[str, Any], proposed_side: str | None = None) -> StrategyDecision:
         """Originate direction from Five-Equation OFI; other models confirm it.
@@ -574,17 +590,28 @@ class FiveEquationFeatureBuilder:
             queue_ahead = sum(queue_levels.values())
         events = self._signed_events.setdefault(symbol, [])
         if isinstance(trades, list):
-            known = {(event["side"], event["timestamp_ms"]) for event in events}
+            # Prefer the exchange trade ID when supplied. Otherwise include
+            # price and quantity in the stable signature so distinct prints
+            # sharing a millisecond are not collapsed merely by side/time.
+            known = {event["event_id"] for event in events}
             for trade in trades:
                 if not isinstance(trade, dict):
                     continue
                 side = str(trade.get("aggressor") or "").upper()
                 timestamp = int(_number(trade.get("timestamp_ms")))
-                key = (side, timestamp)
-                if side in {"BUY", "SELL"} and timestamp > 0 and key not in known:
-                    events.append({"side": side, "timestamp_ms": timestamp})
-                    known.add(key)
-        events[:] = [event for event in events if now - event["timestamp_ms"] <= 30000][-200:]
+                price_value = _number(trade.get("price"))
+                quantity = _number(trade.get("quantity"))
+                if side not in {"BUY", "SELL"} or timestamp <= 0 or timestamp > now:
+                    continue
+                exchange_id = trade.get("trade_id", trade.get("id"))
+                identity = (f"id:{exchange_id}" if exchange_id is not None
+                            else f"tape:{side}:{timestamp}:{price_value:.12g}:{quantity:.12g}")
+                if identity not in known:
+                    events.append({"event_id": identity, "side": side,
+                                   "timestamp_ms": timestamp})
+                    known.add(identity)
+        events[:] = [event for event in events
+                     if 0 <= now - event["timestamp_ms"] <= 30000]
 
         self._previous[symbol] = {
             "timestamp_ms": float(now), "direction": float(markov_direction),
@@ -638,6 +665,7 @@ class FiveEquationFeatureBuilder:
             "current_direction_exposure_valid": bool(markov_direction != 0 and 0 < dt_seconds <= 2.0),
             "forecast_horizon_ms": 1000.0,
             "hawkes_baseline": 0.01, "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
+            "hawkes_window_ms": 30000.0,
             "signed_events": list(events),
             "expected_move_bps": expected_move_bps,
         }
