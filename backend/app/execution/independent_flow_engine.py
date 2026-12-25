@@ -683,6 +683,8 @@ class IndependentFlowExecutionEngine:
                             if opened_at:
                                 opened_dt = datetime.fromisoformat(str(opened_at).replace("Z", "+00:00"))
                                 opened_ms = max(0, int(opened_dt.astimezone(timezone.utc).timestamp() * 1000) - 1000)
+                            elif state and state.created_at_ms:
+                                opened_ms = max(0, int(state.created_at_ms) - 1000)
                             fills = await self.client.get_user_trades(
                                 symbol=symbol, start_time_ms=opened_ms or None,
                                 end_time_ms=exit_at_ms, limit=1000)
@@ -737,8 +739,7 @@ class IndependentFlowExecutionEngine:
                             await self.persistence.record_independent_flow_event(
                                 event_id=f"CLOSED:{order_id}", event_type="CLOSED",
                                 symbol=symbol, side=str(owned.get("side") or "BUY"), order_id=order_id,
-                                metadata={"exit_reason": reason, "exit_reason_source": "BINANCE_RECONCILIATION",
-                                          "exit_evidence": evidence})
+                                metadata=exit_metadata)
                     research_trade_id = self.research_trade_ids.pop(symbol, None)
                     if research_trade_id:
                         try:
