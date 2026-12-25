@@ -22,6 +22,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     time:{enabled:false,duration_seconds:10},
     percentage:{enabled:false,target_progress_pct:70},
     momentum:{enabled:false},
+    early_reversal:{enabled:false},
     ledger:{enabled:false}
   });
   const [pluginMessage,setPluginMessage] = useState("");
@@ -242,7 +243,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     let cancelled=false;
     request("/api/independent-exits/status").then(data=>{
       if(cancelled||!data.mechanisms)return;
-      setIndependentPlugins(data.mechanisms);
+      setIndependentPlugins({...data.mechanisms,early_reversal:data.early_reversal_executor||{enabled:false}});
     }).catch(()=>{});
     return()=>{cancelled=true;};
   },[base,controlToken,request]);
@@ -371,6 +372,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           </label>
         </div>
         <span style={{...muted,paddingLeft:26}}>Markov evaluation starts after the selected minimum observations are collected. Normal exit requires the selected number of consecutive fresh observations at or above the threshold. Hazardous Entry remains immediate and unchanged; critical Markov exit remains at 90%.</span>
+        <label style={{display:"grid",gridTemplateColumns:"auto 1fr",gap:8,alignItems:"center",paddingTop:8,borderTop:"1px solid #374151"}}>
+          <input type="checkbox" checked={!!independentPlugins.early_reversal?.enabled} onChange={e=>void configureIndependentPlugin("early_reversal",{enabled:e.target.checked})}/>
+          <b>Early Reversal Exit · independent executor</b>
+        </label>
+        <span style={{...muted,paddingLeft:26}}>Continuously monitors Binance Demo open positions using fresh opposing trade-flow and order-book evidence. It can close profitable or losing positions independently of the entry engine. Disabled means this executor will not initiate closes.</span>
         {pluginMessage&&<span style={{fontSize:12,color:"#93c5fd"}}>{pluginMessage}</span>}
         <span style={{fontSize:11,color:"#fbbf24"}}>The three exit modules are independently configurable. Live exchange execution and market-data integration must pass separate validation before enabling them.</span>
         <div style={{display:"grid",gap:7,borderTop:"1px solid #374151",paddingTop:10}}>
