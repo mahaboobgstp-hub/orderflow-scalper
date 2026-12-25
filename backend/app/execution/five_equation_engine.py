@@ -391,50 +391,79 @@ class FiveEquationFeatureBuilder:
         else:
             direction_started_ms = int(prior["direction_started_ms"]) if prior and prior["direction"] == direction else now
 
-        # Measure one opposing best-price level only; do not mix 10-level depth.
+        # Track a queue band by price identity, not only the single best quote.
+        # A one-tick best-price change therefore does not invalidate the entire
+        # interval when the surrounding displayed levels remain observable.
         queue_direction = direction
-        queue_price = best_ask if queue_direction > 0 else best_bid if queue_direction < 0 else None
-        queue_ahead = best_ask_qty if queue_direction > 0 else best_bid_qty if queue_direction < 0 else None
+        queue_side = "ASK" if queue_direction > 0 else "BID" if queue_direction < 0 else "NONE"
+        raw_levels = snapshot.get("ask_levels" if queue_direction > 0 else "bid_levels", [])
+        queue_levels: dict[float, float] = {}
+        if isinstance(raw_levels, list):
+            for row in raw_levels[:10]:
+                try:
+                    level_price, level_qty = float(row[0]), float(row[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if level_price > 0 and level_qty > 0:
+                    queue_levels[level_price] = level_qty
+        # Compatibility for older snapshot producers and isolated unit tests.
+        if not queue_levels and queue_direction != 0:
+            fallback_price = best_ask if queue_direction > 0 else best_bid
+            fallback_qty = best_ask_qty if queue_direction > 0 else best_bid_qty
+            if fallback_price and fallback_qty and fallback_price > 0 and fallback_qty > 0:
+                queue_levels[float(fallback_price)] = float(fallback_qty)
+        queue_price = min(queue_levels) if queue_direction > 0 and queue_levels else max(queue_levels) if queue_direction < 0 and queue_levels else None
         trades = snapshot.get("recent_trades")
+        prior_levels = prior.get("queue_levels", {}) if prior else {}
+        prior_side = prior.get("queue_side") if prior else None
+        shared_prices = set(queue_levels).intersection(prior_levels) if isinstance(prior_levels, dict) else set()
+        smaller_band_size = min(len(queue_levels), len(prior_levels)) if isinstance(prior_levels, dict) else 0
+        overlap_ratio = len(shared_prices) / smaller_band_size if smaller_band_size else 0.0
+        interval_complete = bool(
+            prior and queue_direction != 0 and prior_side == queue_side
+            and len(shared_prices) >= min(3, smaller_band_size)
+            and overlap_ratio >= 0.5
+            and isinstance(trades, list) and 0 < dt_seconds <= 2.0
+        )
         interval_consumed = 0.0
         interval_trade_count = 0
         interval_first_trade_ms = None
         interval_last_trade_ms = None
-        prior_queue_price = prior.get("queue_price") if prior else None
-        same_queue_price = bool(prior and queue_price is not None and prior_queue_price is not None and abs(float(queue_price) - float(prior_queue_price)) <= 1e-12)
-        interval_complete = bool(
-            prior and queue_direction != 0 and queue_price is not None and queue_price > 0
-            and queue_ahead is not None and queue_ahead > 0
-            and same_queue_price and isinstance(trades, list)
-            and 0 < dt_seconds <= 2.0
-        )
+        queue_delta = None
+        cancellation_residual = 0.0
+        replenishment = 0.0
+        consumption_rate = 0.0
+        queue_ahead = None
         if interval_complete:
-            expected_aggressor = "BUY" if queue_direction >= 0 else "SELL"
+            expected_aggressor = "BUY" if queue_direction > 0 else "SELL"
             for trade in trades:
                 if not isinstance(trade, dict):
                     continue
                 trade_side = str(trade.get("aggressor") or "").upper()
                 trade_ts = int(_number(trade.get("timestamp_ms")))
                 trade_price = _number(trade.get("price"))
-                if trade_side == expected_aggressor and prior["timestamp_ms"] < trade_ts <= now and trade_price > 0 and abs(trade_price - float(queue_price)) <= 1e-12:
+                if (trade_side == expected_aggressor
+                        and prior["timestamp_ms"] < trade_ts <= now
+                        and trade_price in shared_prices):
                     interval_consumed += max(0.0, _number(trade.get("quantity")))
                     interval_trade_count += 1
                     interval_first_trade_ms = trade_ts if interval_first_trade_ms is None else min(interval_first_trade_ms, trade_ts)
                     interval_last_trade_ms = trade_ts if interval_last_trade_ms is None else max(interval_last_trade_ms, trade_ts)
-        queue_delta = None
-        cancellation_residual = 0.0
-        replenishment = 0.0
-        consumption_rate = 0.0
-        if interval_complete and queue_ahead is not None:
-            previous_queue = max(0.0, _number(prior.get("queue_ahead")))
-            queue_delta = float(queue_ahead) - previous_queue
+            previous_queue = sum(max(0.0, _number(prior_levels[p])) for p in shared_prices)
+            current_queue = sum(max(0.0, _number(queue_levels[p])) for p in shared_prices)
+            queue_ahead = current_queue
+            queue_delta = current_queue - previous_queue
             net_additions = queue_delta + interval_consumed
-            # Signed net additions = gross adds minus cancellations.
-            # Signed lambda credits net cancellations as queue depletion.
+            # Positive lambda is net replenishment; negative lambda is net
+            # cancellation. It is deliberately a net estimate because snapshots
+            # cannot distinguish gross adds from cancels independently.
             replenishment = net_additions / dt_seconds
             cancellation_residual = max(0.0, -net_additions) / dt_seconds
             consumption_rate = interval_consumed / dt_seconds
-        # No newly observed tape volume means queue depletion cannot confirm.
+        elif queue_levels:
+            # A fresh baseline is established below. No unobserved gap, side
+            # switch, or non-overlapping price band is interpreted as depletion.
+            queue_ahead = sum(queue_levels.values())
         events = self._signed_events.setdefault(symbol, [])
         if isinstance(trades, list):
             known = {(event["side"], event["timestamp_ms"]) for event in events}
@@ -452,7 +481,7 @@ class FiveEquationFeatureBuilder:
         self._previous[symbol] = {
             "timestamp_ms": float(now), "direction": float(direction),
             "direction_started_ms": float(direction_started_ms),
-            "queue_ahead": float(queue_ahead or 0.0), "queue_price": float(queue_price or 0.0), "ofi": float(raw_ofi), "mid_price": float(price),
+            "queue_ahead": float(queue_ahead or 0.0), "queue_price": float(queue_price or 0.0), "queue_side": queue_side, "queue_levels": {str(k): v for k, v in queue_levels.items()}, "ofi": float(raw_ofi), "mid_price": float(price),
         }
         return {
             "symbol": symbol, "observed_at_ms": now, "now_ms": now,
@@ -461,7 +490,10 @@ class FiveEquationFeatureBuilder:
             "ofi_beta_price_per_unit": beta,
             "queue_ahead": queue_ahead,
             "queue_price": queue_price,
-            "queue_measurement_source": "OPPOSING_BEST_PRICE_LEVEL",
+            "queue_measurement_source": "TOP_10_OPPOSING_PRICE_LEVELS",
+            "queue_level_count": len(queue_levels),
+            "queue_shared_level_count": len(shared_prices),
+            "queue_level_overlap_ratio": overlap_ratio,
             "queue_interval_complete": interval_complete,
             "queue_interval_trade_count": interval_trade_count,
             "queue_interval_first_trade_ms": interval_first_trade_ms,
