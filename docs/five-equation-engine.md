@@ -32,9 +32,7 @@ switch until that adapter is connected.
    may select a diagnostic queue side, but the feature is not eligible to
    authorize an entry until Equation 1 supplies a signed candidate.
 3. **Markov directional survival:** estimates the adverse transition rate from valid, timestamped directional observations and projects `P(survive 5s) = exp(-flip_rate × 5)`. Its state direction is the same signed candidate produced by Equation 1 (`sign(beta × current OFI)`), not raw OFI sign. Neutral/OFI-warm-up observations are excluded from the transition count and do not reset the last valid state; the next valid observation accounts for elapsed time since that state. BUY-to-SELL and SELL-to-BUY transitions are counted as adverse flips, while same-direction observations are stays. A weak prior prevents zero observed flips from being treated as certainty. The candidate direction must meet the configured minimum survival probability across the full five-second forward horizon.
-4. **Reversal hazard:** estimates an exponential event hazard from completed
-   directional episodes and observed exposure. The output is a probability over
-   a configured forecast horizon, not a guaranteed reversal timestamp.
+4. **Reversal hazard:** estimates a constant exponential event hazard as completed directional reversals divided by total observed directional exposure. The current episode is right-censored: its observed age adds to exposure but not to the event count. Ongoing age is included only while the last valid directional observation is within a two-second continuity window; stale gaps are not treated as continuous directional exposure. Without at least one completed reversal and positive completed exposure, the hazard is unavailable and cannot confirm an entry; no arbitrary 50% probability is substituted. The forecast is P(reversal within t) = 1 - exp(-h*t). Under this constant-hazard model, expected residual waiting time is 1/h (memoryless), so current age is not subtracted from ETA. This is a model estimate, not a guaranteed reversal timestamp.
 5. **Hawkes event intensity:** computes exponentially decaying BUY/SELL event
    intensity from timestamped aggressor-side trades.
 
@@ -48,9 +46,7 @@ Independent Flow hint is not allowed to override this model direction. The Flow 
 
 ## Missing data and conservative behaviour
 
-- Stale snapshots, missing reference prices, zero queue consumption, insufficient
-  Markov history, and insufficient reversal observations do not become positive
-  confirmations.
+- Stale snapshots, missing reference prices, zero queue consumption, insufficient Markov history, and insufficient reversal observations do not become positive confirmations. Equation 4 reports INSUFFICIENT_HISTORY and an unavailable probability until completed reversal history and positive exposure exist.
 - Entry is emitted only when all five model checks agree and the estimated
   price movement and confidence exceed configured thresholds.
 - The Five-Equation projected TP is rounded to the symbol tick and cannot be

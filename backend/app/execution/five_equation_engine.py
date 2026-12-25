@@ -144,24 +144,28 @@ class FiveEquationEngine:
         }
 
     @staticmethod
-    def _hazard(data: dict[str, Any]) -> dict[str, float | None]:
-        # Exponential hazard estimate: reversals / total observed directional
-        # exposure. durations are in milliseconds and must be completed episodes.
+    def _hazard(data: dict[str, Any]) -> dict[str, Any]:
+        # Constant exponential hazard; the current episode is right-censored.
         durations = data.get("directional_episode_durations_ms")
         durations = durations if isinstance(durations, list) else []
         valid = [max(1.0, _number(x)) for x in durations if _number(x) > 0]
-        reversal_count = max(0.0, _number(data.get("reversal_count"), float(len(valid))))
-        exposure_ms = max(0.0, _number(data.get("directional_exposure_ms"), sum(valid)))
-        if exposure_ms <= 0 or reversal_count <= 0:
-            return {"hazard_per_ms": None, "reversal_probability": 0.5, "reversal_eta_ms": None}
-        hazard = reversal_count / exposure_ms
-        age = max(0.0, _number(data.get("current_direction_age_ms")))
+        count = max(0.0, _number(data.get("reversal_count"), float(len(valid))))
+        completed = max(0.0, _number(data.get("directional_exposure_ms"), sum(valid)))
+        ongoing = max(0.0, _number(data.get("current_direction_age_ms"))) if data.get("current_direction_exposure_valid", True) else 0.0
+        total = completed + ongoing
+        if completed <= 0 or count <= 0 or total <= 0:
+            return {"hazard_per_ms": None, "reversal_probability": None, "reversal_eta_ms": None,
+                    "hazard_status": "INSUFFICIENT_HISTORY", "reversal_count": count,
+                    "completed_exposure_ms": completed, "ongoing_exposure_ms": ongoing,
+                    "total_exposure_ms": total}
+        hazard = count / total
         horizon = max(1.0, _number(data.get("forecast_horizon_ms"), 1000.0))
         probability = 1.0 - exp(-hazard * horizon)
-        eta = max(0.0, (1.0 / hazard) - age)
+        # Exponential residual waiting time is memoryless; do not subtract age.
         return {"hazard_per_ms": hazard, "reversal_probability": _clamp(probability),
-                "reversal_eta_ms": eta}
-
+                "reversal_eta_ms": 1.0 / hazard, "hazard_status": "ESTIMATED",
+                "reversal_count": count, "completed_exposure_ms": completed,
+                "ongoing_exposure_ms": ongoing, "total_exposure_ms": total}
     @staticmethod
     def _hawkes(data: dict[str, Any]) -> dict[str, float]:
         # Exponential Hawkes intensity: lambda(t)=mu+sum(alpha*exp(-beta*age)).
@@ -250,11 +254,12 @@ class FiveEquationEngine:
         )
         markov_survival = markov["survival_probability"]
         reversal_probability = hazard["reversal_probability"]
+        hazard_available = reversal_probability is not None
         hawkes_aligned = signed_hawkes > 0 if side == "BUY" else signed_hawkes < 0
         ofi_aligned = signed_ofi > 0 if side == "BUY" else signed_ofi < 0
         directional_score = directional_score if side == "BUY" else -directional_score
         model_votes = [ofi_aligned, queue_confirmed, markov_survival >= self.min_survival_probability,
-                       reversal_probability <= self.max_reversal_probability, hawkes_aligned]
+                       hazard_available and reversal_probability <= self.max_reversal_probability, hawkes_aligned]
         vote_names = ["ofi_price_impact", "queue_depletion", "markov_survival",
                       "reversal_hazard", "hawkes_event_intensity"]
         failed_equations = [name for name, passed in zip(vote_names, model_votes) if not passed]
@@ -287,6 +292,7 @@ class FiveEquationEngine:
                                     "expected_move_passed": edge_passed,
                                     "queue_direction_source": "SIGNED_OFI_PRICE_IMPACT",
                                     "queue_direction_matches_candidate": queue_direction_matches,
+                                    "reversal_hazard_available": hazard_available,
                                     "upstream_proposed_side_ignored": True}}
 
         if not all(model_votes):
@@ -311,7 +317,8 @@ class FiveEquationEngine:
             reference_price=price, take_profit_price=tp, stop_loss_price=sl,
             confidence=round(confidence, 4), expected_direction_duration_ms=expected_duration,
             estimated_reversal_eta_ms=int(hazard["reversal_eta_ms"]) if hazard["reversal_eta_ms"] is not None else None,
-            reversal_probability=round(reversal_probability, 4), model_evidence=evidence,
+            reversal_probability=round(reversal_probability, 4) if reversal_probability is not None else 1.0,
+            model_evidence=evidence,
             reason="ALL_FIVE_EQUATIONS_CONFIRMED", observed_at_ms=now,
         )
 
@@ -627,7 +634,8 @@ class FiveEquationFeatureBuilder:
             "directional_episode_durations_ms": list(episodes),
             "reversal_count": len(episodes),
             "directional_exposure_ms": sum(episodes),
-            "current_direction_age_ms": max(0, now - direction_started_ms),
+            "current_direction_age_ms": (max(0, now - direction_started_ms) if markov_direction != 0 and 0 < dt_seconds <= 2.0 else 0),
+            "current_direction_exposure_valid": bool(markov_direction != 0 and 0 < dt_seconds <= 2.0),
             "forecast_horizon_ms": 1000.0,
             "hawkes_baseline": 0.01, "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
             "signed_events": list(events),

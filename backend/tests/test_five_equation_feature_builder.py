@@ -331,3 +331,15 @@ def test_equation_three_does_not_count_ofi_warmup_as_markov_transitions():
     assert second["markov_stay_count"] == 0
     assert second["markov_flip_count"] == 0
     assert second["markov_exposure_ms"] == 0
+
+
+def test_equation_four_excludes_directional_age_during_warmup():
+    builder = FiveEquationFeatureBuilder()
+    base = {"symbol": "ADAUSDT", "mid_price": 1.0, "best_bid": 0.999, "best_ask": 1.001,
+        "best_bid_quantity": 100.0, "best_ask_quantity": 100.0,
+        "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0, "imbalance_pct": 0.0}},
+        "trade_flow_15s": {"aggressive_buy_qty": 10.0, "aggressive_sell_qty": 1.0}, "recent_trades": []}
+    builder.build({**base, "captured_at_ms": 1000})
+    result = builder.build({**base, "captured_at_ms": 1500})
+    assert result["current_direction_exposure_valid"] is False
+    assert result["current_direction_age_ms"] == 0
