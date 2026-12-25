@@ -270,6 +270,11 @@ def test_equation_two_uses_signed_price_impact_not_raw_ofi_for_queue_side():
     assert result["ofi_signed_expected_move_bps"] < 0
     assert result["queue_direction"] == "SELL"
     assert result["queue_direction_source"] == "SIGNED_OFI_PRICE_IMPACT"
+    # Equation 3 must use the same signed candidate, not positive raw OFI.
+    assert result["markov_direction"] == "SELL"
+    assert result["markov_direction_source"] == "SIGNED_OFI_PRICE_IMPACT"
+    assert result["markov_flip_count"] == 0
+    assert result["markov_stay_count"] > 0
 
 
 def test_equation_one_requires_statistically_supported_price_impact():
@@ -304,3 +309,25 @@ def test_equation_one_rejects_insufficient_regression_history():
         })
     assert result["ofi_regression_observations"] < 20
     assert result["ofi_regression_valid"] is False
+
+
+
+def test_equation_three_does_not_count_ofi_warmup_as_markov_transitions():
+    builder = FiveEquationFeatureBuilder()
+    base = {
+        "symbol": "ADAUSDT", "mid_price": 1.0,
+        "best_bid": 0.999, "best_ask": 1.001,
+        "best_bid_quantity": 100.0, "best_ask_quantity": 100.0,
+        "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0,
+                         "imbalance_pct": 0.0}},
+        "trade_flow_15s": {"aggressive_buy_qty": 10.0,
+                           "aggressive_sell_qty": 1.0},
+        "recent_trades": [],
+    }
+    first = builder.build({**base, "captured_at_ms": 1000})
+    second = builder.build({**base, "captured_at_ms": 2000})
+    assert first["markov_direction"] == "NONE"
+    assert second["markov_direction"] == "NONE"
+    assert second["markov_stay_count"] == 0
+    assert second["markov_flip_count"] == 0
+    assert second["markov_exposure_ms"] == 0
