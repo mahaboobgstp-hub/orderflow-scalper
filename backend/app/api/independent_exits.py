@@ -29,6 +29,9 @@ async def status(request: Request, x_control_token: str | None = Header(default=
     timer_executor = getattr(flow_engine, "exchange_timer_executor", None)
     if timer_executor is not None:
         result["exchange_timer_executor"] = timer_executor.status()
+    reversal_executor = getattr(request.app.state, "early_reversal_executor", None)
+    if reversal_executor is not None:
+        result["early_reversal_executor"] = reversal_executor.status()
     return result
 
 
@@ -56,6 +59,11 @@ async def configure(mechanism: str, payload: dict[str, Any], request: Request,
                     duration_seconds=payload.get("duration_seconds"),
                 )
                 result["exchange_timer_executor"] = executor.status()
+        if mechanism == "early_reversal":
+            executor = getattr(request.app.state, "early_reversal_executor", None)
+            if executor is None:
+                raise ValueError("Early Reversal Exit executor is unavailable")
+            result["early_reversal_executor"] = executor.configure(enabled=payload.get("enabled"))
         return result
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
