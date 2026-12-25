@@ -481,7 +481,7 @@ class FiveEquationFeatureBuilder:
         self._previous[symbol] = {
             "timestamp_ms": float(now), "direction": float(direction),
             "direction_started_ms": float(direction_started_ms),
-            "queue_ahead": float(queue_ahead or 0.0), "queue_price": float(queue_price or 0.0), "queue_side": queue_side, "queue_levels": {str(k): v for k, v in queue_levels.items()}, "ofi": float(raw_ofi), "mid_price": float(price),
+            "queue_ahead": float(queue_ahead or 0.0), "queue_price": float(queue_price or 0.0), "queue_side": queue_side, "queue_levels": dict(queue_levels), "ofi": float(raw_ofi), "mid_price": float(price),
         }
         return {
             "symbol": symbol, "observed_at_ms": now, "now_ms": now,
