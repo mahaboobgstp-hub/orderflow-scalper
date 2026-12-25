@@ -148,3 +148,41 @@ def test_engine_originates_direction_from_its_own_ofi_and_ignores_flow_hint():
     ), proposed_side="BUY")
     assert sell.action == "ENTER"
     assert sell.side == "SELL"
+
+
+def test_queue_depletion_accepts_cancellation_driven_net_queue_shrinkage():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        queue_ahead=70,
+        queue_consumption_rate=0,
+        queue_replenishment_rate=-30,
+    ))
+    queue = decision.model_evidence["queue_depletion"]
+    assert queue["net_depletion_rate"] == 30
+    assert queue["depletion_time_ms"] == pytest.approx(70 / 30 * 1000)
+    assert queue["score"] > 0
+    assert decision.model_evidence["model_votes"][1] is True
+
+
+def test_queue_depletion_still_rejects_stable_or_growing_queue():
+    engine = FiveEquationEngine()
+    stable = engine.evaluate(snapshot(
+        queue_ahead=100, queue_consumption_rate=0, queue_replenishment_rate=0,
+    ))
+    growing = engine.evaluate(snapshot(
+        queue_ahead=110, queue_consumption_rate=0, queue_replenishment_rate=10,
+    ))
+    assert stable.model_evidence["queue_depletion"]["depletion_time_ms"] is None
+    assert growing.model_evidence["queue_depletion"]["depletion_time_ms"] is None
+    assert stable.model_evidence["model_votes"][1] is False
+    assert growing.model_evidence["model_votes"][1] is False
+
+
+def test_queue_depletion_uses_combined_executions_and_net_cancellations():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        queue_ahead=80,
+        queue_consumption_rate=20,
+        queue_replenishment_rate=-10,
+    ))
+    queue = decision.model_evidence["queue_depletion"]
+    assert queue["net_depletion_rate"] == 30
+    assert queue["depletion_time_ms"] == pytest.approx(80 / 30 * 1000)
