@@ -60,6 +60,11 @@ import time
 logging.basicConfig(level=os.getenv('LOG_LEVEL','INFO').upper(),format='%(asctime)s %(levelname)s %(name)s %(message)s')
 logger=logging.getLogger('orderflow-scalper')
 
+def _momentum_survival_execution_enabled() -> bool:
+    """Explicit server-side gate for automatic Demo position exits."""
+    return os.getenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 # Read-only report cache: dashboard cards and Excel export share one Binance
 # snapshot instead of independently hitting signed history endpoints.
 _flow_report_cache: dict[tuple, tuple[float, dict]] = {}
@@ -517,6 +522,9 @@ async def lifespan(app: FastAPI):
     # market-data feeder; it never shares or mutates the scanner's subscriptions.
     momentum_client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
     momentum_executor = IndependentMomentumSurvivalExecutor(momentum_client)
+    # The account-wide exit monitor is enabled only by an explicit server-side
+    # Demo configuration. The research-worker proxy is separate and advisory.
+    momentum_executor.configure(enabled=_momentum_survival_execution_enabled())
     momentum_feeder = MultiSymbolOrderBookFeeder(
         on_book=momentum_executor.ingest_book,
         on_trade=momentum_executor.ingest_trade,
