@@ -72,6 +72,26 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     if(!response.ok) throw new Error(body.detail||"Flow engine request failed ("+response.status+")");
     return body;
   },[base,headers]);
+  const [scorecardHours,setScorecardHours] = useState(1);
+  const [scorecards,setScorecards] = useState(null);
+  const [scorecardsError,setScorecardsError] = useState("");
+  const [scorecardsBusy,setScorecardsBusy] = useState(false);
+  const refreshScorecards=useCallback(async()=>{
+    if(!base||!controlToken)return;
+    setScorecardsBusy(true);
+    try{
+      const data=await request("/api/independent-flow/scorecards?hours="+encodeURIComponent(scorecardHours));
+      setScorecards(data);
+      setScorecardsError("");
+    }catch(e){
+      setScorecardsError(e.message||"Flow scorecards unavailable.");
+    }finally{setScorecardsBusy(false);}
+  },[base,controlToken,request,scorecardHours]);
+  useEffect(()=>{
+    void refreshScorecards();
+    const timer=setInterval(()=>{void refreshScorecards();},15000);
+    return()=>clearInterval(timer);
+  },[refreshScorecards]);
 
   const refreshMarketSelection=useCallback(async()=>{
     if(!base||!controlToken)return;
@@ -244,6 +264,39 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <h1 style={{margin:"0 0 4px"}}>Order Flow & Auto Execution</h1>
       <p style={muted}>Independent V1 Demo engine · separate from the nine-layer decision engine.</p>
     </div>
+    <section style={{...card,display:"grid",gap:9}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+        <div><b>Flow performance</b><div style={muted}>Rolling Binance Demo results</div></div>
+        <label style={{...muted,display:"flex",alignItems:"center",gap:6}}>Lookback
+          <select value={scorecardHours} onChange={e=>setScorecardHours(Number(e.target.value))} style={{...field,width:88}}>
+            {[1,3,6,10,24].map(h=><option key={h} value={h}>{h}h</option>)}
+          </select>
+        </label>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8}}>
+        {[
+          ["Executed positions",scorecards?.executed_positions],
+          ["Profit exits",scorecards?.profit_exits],
+          ["Loss exits",scorecards?.loss_exits],
+          ["Profit trade turnover",scorecards?.profit_trade_turnover],
+          ["Loss trade turnover",scorecards?.loss_trade_turnover],
+          ["Gross P&L",scorecards?.gross_pnl],
+          ["Commission",scorecards?.commission],
+          ["Net P&L",scorecards?.net_pnl]
+        ].map(([label,value])=><div key={label} style={{background:"#0b1220",border:"1px solid #263244",borderRadius:9,padding:9,minWidth:0}}>
+          <div style={muted}>{label}</div>
+          <b style={{fontSize:16,color:value==null?"#9ca3af":label==="Loss exits"||label==="Loss trade turnover"||label==="Commission"?"#f87171":label==="Net P&L"?(Number(value)>=0?"#4ade80":"#f87171"):"#4ade80"}}>
+            {value==null?"--":label.toLowerCase().includes("turnover")||label.includes("P&L")||label==="Commission"?Number(value).toFixed(4)+" USDT":value}
+          </b>
+        </div>)}
+      </div>
+      <div style={muted}>
+        {scorecardsBusy&&!scorecards?"Loading scorecards…":scorecardsError||(
+          scorecards?("Source: "+scorecards.source+" · Reconciled exits: "+scorecards.pnl_reconciled_exits+" · Unreconciled exits: "+scorecards.pnl_unreconciled_exits):"Waiting for scorecard data."
+        )}
+      </div>
+      <button style={btn} onClick={()=>void refreshScorecards()} disabled={scorecardsBusy}>Refresh scorecards</button>
+    </section>
     <section style={{...card,display:"grid",gap:10}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
         <b>Currency-pair watchlist</b><span style={muted}>{symbols.length}/30 pairs · monitoring all added pairs</span>
