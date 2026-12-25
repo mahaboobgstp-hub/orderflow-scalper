@@ -206,3 +206,33 @@ def test_queue_depletion_uses_combined_executions_and_net_cancellations():
     queue = decision.model_evidence["queue_depletion"]
     assert queue["net_depletion_rate"] == 30
     assert queue["depletion_time_ms"] == pytest.approx(80 / 30 * 1000)
+
+def test_reversal_hazard_includes_current_right_censored_episode():
+    data = snapshot(directional_episode_durations_ms=[1000, 1200, 900, 1100], reversal_count=4, directional_exposure_ms=4200, current_direction_age_ms=800, forecast_horizon_ms=500)
+    hazard = FiveEquationEngine._hazard(data)
+    rate = 4 / 5000
+    assert hazard["total_exposure_ms"] == 5000
+    assert hazard["hazard_per_ms"] == pytest.approx(rate)
+    assert hazard["reversal_probability"] == pytest.approx(1 - __import__("math").exp(-rate * 500))
+    assert hazard["reversal_eta_ms"] == pytest.approx(1 / rate)
+
+def test_reversal_hazard_is_unavailable_without_completed_history():
+    hazard = FiveEquationEngine._hazard({"directional_episode_durations_ms": [], "reversal_count": 0, "directional_exposure_ms": 0})
+    assert hazard["hazard_status"] == "INSUFFICIENT_HISTORY"
+    assert hazard["reversal_probability"] is None
+    assert hazard["reversal_eta_ms"] is None
+
+def test_engine_waits_when_reversal_hazard_has_no_history():
+    decision = FiveEquationEngine().evaluate(snapshot(directional_episode_durations_ms=[], reversal_count=0, directional_exposure_ms=0))
+    assert decision.action == "WAIT"
+    assert decision.model_evidence["equation_votes"]["reversal_hazard"]["passed"] is False
+
+def test_reversal_probability_increases_with_forecast_horizon():
+    short = FiveEquationEngine._hazard(snapshot(forecast_horizon_ms=250))
+    long = FiveEquationEngine._hazard(snapshot(forecast_horizon_ms=1000))
+    assert long["reversal_probability"] > short["reversal_probability"]
+
+def test_exponential_hazard_eta_is_not_reduced_by_current_age():
+    young = FiveEquationEngine._hazard(snapshot(current_direction_age_ms=100))
+    old = FiveEquationEngine._hazard(snapshot(current_direction_age_ms=900))
+    assert young["reversal_eta_ms"] == pytest.approx(old["reversal_eta_ms"])
