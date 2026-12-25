@@ -285,7 +285,10 @@ class FiveEquationEngine:
                                     "failed_equations": failed_equations,
                                     "confidence_passed": confidence_passed,
                                     "expected_move_passed": edge_passed,
-                                    "queue_direction_source": "SIGNED_OFI_PRICE_IMPACT",
+                                    "queue_direction_source": (
+                "SIGNED_OFI_PRICE_IMPACT" if signed_expected_move_bps != 0
+                else "OFI_WARMUP_ONLY"
+            ),
                                     "queue_direction_matches_candidate": queue_direction_matches,
                                     "upstream_proposed_side_ignored": True}}
 
@@ -470,7 +473,7 @@ class FiveEquationFeatureBuilder:
         queue_direction = (
             1 if signed_expected_move_bps > 0
             else -1 if signed_expected_move_bps < 0
-            else 0
+            else direction  # diagnostic warm-up only; Equation 1 cannot enter yet
         )
         queue_side = "ASK" if queue_direction > 0 else "BID" if queue_direction < 0 else "NONE"
         raw_levels = snapshot.get("ask_levels" if queue_direction > 0 else "bid_levels", [])
