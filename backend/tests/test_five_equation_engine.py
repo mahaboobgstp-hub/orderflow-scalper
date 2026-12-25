@@ -252,7 +252,7 @@ def test_hawkes_rejects_future_stale_and_invalid_events():
     result = FiveEquationEngine._hawkes({
         "observed_at_ms": 10_000, "hawkes_baseline": 0.1,
         "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
-        "hawkes_window_ms": 30_000,
+        "hawkes_window_ms": 5_000,
         "signed_events": [
             {"side": "BUY", "timestamp_ms": 10_001},
             {"side": "SELL", "timestamp_ms": -1},
