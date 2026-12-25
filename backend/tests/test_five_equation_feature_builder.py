@@ -181,3 +181,61 @@ def test_queue_interval_accepts_one_thousand_timestamped_trades():
     assert result["queue_interval_complete"] is True
     assert result["queue_interval_trade_count"] == 1000
     assert abs(result["queue_interval_consumed_quantity"] - 100.0) < 1e-9
+
+
+
+def test_queue_band_survives_best_price_change_when_levels_overlap():
+    builder = FiveEquationFeatureBuilder()
+    base = {
+        "symbol": "BTCUSDT", "mid_price": 100.0,
+        "best_bid": 99.0, "best_ask": 101.0,
+        "best_bid_quantity": 10.0, "best_ask_quantity": 10.0,
+        "bid_levels": [[99.0, 10.0], [98.9, 20.0], [98.8, 30.0], [98.7, 40.0]],
+        "ask_levels": [[101.0, 10.0], [101.1, 20.0], [101.2, 30.0], [101.3, 40.0]],
+        "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0, "imbalance_pct": 5}},
+        "trade_flow_15s": {"aggressive_buy_qty": 20.0, "aggressive_sell_qty": 2.0},
+    }
+    builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
+    result = builder.build({
+        **base, "captured_at_ms": 1500,
+        "best_ask": 101.1,
+        "ask_levels": [[101.1, 18.0], [101.2, 25.0], [101.3, 35.0], [101.4, 12.0]],
+        "recent_trades": [
+            {"aggressor": "BUY", "timestamp_ms": 1200, "price": 101.1, "quantity": 3.0},
+            {"aggressor": "BUY", "timestamp_ms": 1300, "price": 101.2, "quantity": 2.0},
+        ],
+    })
+    assert result["queue_interval_complete"] is True
+    assert result["queue_shared_level_count"] == 3
+    assert result["queue_level_overlap_ratio"] == 0.75
+    assert result["queue_interval_consumed_quantity"] == 5.0
+    assert result["queue_ahead"] == 78.0
+    assert result["queue_measurement_source"] == "TOP_10_OPPOSING_PRICE_LEVELS"
+
+
+def test_queue_band_rejects_direction_switch_and_insufficient_overlap():
+    builder = FiveEquationFeatureBuilder()
+    base = {
+        "symbol": "ETHUSDT", "mid_price": 3000.0,
+        "best_bid": 2999.0, "best_ask": 3001.0,
+        "best_bid_quantity": 10.0, "best_ask_quantity": 10.0,
+        "bid_levels": [[2999.0, 10.0], [2998.0, 20.0], [2997.0, 30.0]],
+        "ask_levels": [[3001.0, 10.0], [3002.0, 20.0], [3003.0, 30.0]],
+        "depth": {"10": {"bid_quantity": 60.0, "ask_quantity": 60.0, "imbalance_pct": 5}},
+        "trade_flow_15s": {"aggressive_buy_qty": 20.0, "aggressive_sell_qty": 2.0},
+    }
+    builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
+    switched = builder.build({
+        **base, "captured_at_ms": 1500,
+        "trade_flow_15s": {"aggressive_buy_qty": 2.0, "aggressive_sell_qty": 20.0},
+        "recent_trades": [],
+    })
+    assert switched["queue_interval_complete"] is False
+    assert switched["queue_consumption_rate"] == 0.0
+    no_overlap = builder.build({
+        **base, "captured_at_ms": 2000,
+        "trade_flow_15s": {"aggressive_buy_qty": 20.0, "aggressive_sell_qty": 2.0},
+        "ask_levels": [[3010.0, 10.0], [3011.0, 20.0], [3012.0, 30.0]],
+        "recent_trades": [],
+    })
+    assert no_overlap["queue_interval_complete"] is False
