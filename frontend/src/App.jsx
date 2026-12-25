@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, useEffect, useMemo, useRef, useState } from "react";
 import FlowTradingWorkspace from "./FlowTradingWorkspace.jsx";
 import PressureScalper from "./PressureScalper.jsx";
 
@@ -42,7 +42,7 @@ const labelEvent = (e) => String(e?.event || e?.type || e?.name || "event").repl
 const value = (v) => v == null ? EMPTY : v;
 const money = (v) => Number.isFinite(Number(v)) ? Number(v).toLocaleString(undefined,{style:"currency",currency:"USD",maximumFractionDigits:2}) : EMPTY;
 
-class FlowTabErrorBoundary extends React.Component {
+class FlowTabErrorBoundary extends Component {
   constructor(props) {
     super(props);
     this.state = { error: null };
