@@ -1723,6 +1723,19 @@ class IndependentFlowExecutionEngine:
             state.take_profit_order_id = str(checks[1].get("orderId"))
             state.pending_take_profit_client_algo_id = None
         if errors:
+            for leg_name, outcome in (("SL", checks[0]), ("TP", checks[1])):
+                if isinstance(outcome, Exception):
+                    error_text = f"{type(outcome).__name__}: {outcome}"
+                    import re
+                    code_match = re.search(r"(?<!\\d)-\\d{3,5}(?!\\d)", error_text)
+                    logger.error(
+                        "FLOW_PROTECTION_LEG_FAILURE symbol=%s leg=%s failure_class=%s "
+                        "binance_error_code=%s error=%s",
+                        symbol, leg_name,
+                        "BINANCE_REJECTED" if code_match else "SUBMISSION_OR_VERIFICATION_UNRESOLVED",
+                        code_match.group(0) if code_match else "NOT_RETURNED",
+                        error_text[:500],
+                    )
             # Repair each leg independently. A verified sibling remains in
             # state and is discovered/verified again; only the missing leg is
             # submitted. Use short bounded retries here, then the 500 ms Flow
@@ -1766,6 +1779,11 @@ class IndependentFlowExecutionEngine:
             state.protection_error = (
                 f"Both exchange legs verified but durable state save failed: "
                 f"{type(persist_error).__name__}: {str(persist_error)[:240]}"
+            )
+            logger.error(
+                "FLOW_PROTECTION_LEG_FAILURE symbol=%s leg=BOTH failure_class=PERSISTENCE_REJECTED "
+                "error=%s",
+                symbol, f"{type(persist_error).__name__}: {str(persist_error)[:500]}",
             )
             await self._persist_exit_state_best_effort(symbol, state)
             raise BinanceDemoError(state.protection_error) from persist_error
