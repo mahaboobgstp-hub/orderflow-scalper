@@ -663,16 +663,83 @@ class IndependentFlowExecutionEngine:
                                 "protection_cleanup_status": "SIBLING_CANCELLATION_UNVERIFIED",
                             })
                     if order_id:
+                        exit_at_ms = int(time.time() * 1000)
+                        exit_metadata = {
+                            "exit_reason": reason,
+                            "exit_reason_source": "BINANCE_RECONCILIATION",
+                            "exit_evidence": evidence,
+                            "exit_at_ms": exit_at_ms,
+                            "exit_trade_fills_reconciled": False,
+                            "exit_trade_fill_count": 0,
+                        }
+                        # Algo-triggered exits do not expose the closing trade order
+                        # ID in the Algo event. Reconcile the symbol's user-trade
+                        # history from this position's open time and accept it only
+                        # when opposite-side fills exactly cover the owned quantity.
+                        try:
+                            from datetime import datetime, timezone
+                            opened_at = owned.get("opened_at")
+                            opened_ms = 0
+                            if opened_at:
+                                opened_dt = datetime.fromisoformat(str(opened_at).replace("Z", "+00:00"))
+                                opened_ms = max(0, int(opened_dt.astimezone(timezone.utc).timestamp() * 1000) - 1000)
+                            elif state and state.created_at_ms:
+                                opened_ms = max(0, int(state.created_at_ms) - 1000)
+                            fills = await self.client.get_user_trades(
+                                symbol=symbol, start_time_ms=opened_ms or None,
+                                end_time_ms=exit_at_ms, limit=1000)
+                            expected_qty = abs(float(owned.get("quantity") or
+                                (state.quantity if state else 0) or 0))
+                            closing_side = "SELL" if str(owned.get("side") or "BUY").upper() == "BUY" else "BUY"
+                            candidates = [
+                                row for row in fills
+                                if str(row.get("side") or ("BUY" if row.get("buyer") else "SELL")).upper() == closing_side
+                                and str(row.get("positionSide") or "BOTH").upper() in {"BOTH", "LONG" if closing_side == "SELL" else "SHORT"}
+                                and int(row.get("time") or 0) >= opened_ms
+                                and int(row.get("time") or 0) <= exit_at_ms
+                            ]
+                            by_order = {}
+                            for fill in candidates:
+                                by_order.setdefault(str(fill.get("orderId") or ""), []).append(fill)
+                            matched = []
+                            for fill_order_id, order_fills in by_order.items():
+                                filled_qty = sum(abs(float(row.get("qty") or 0)) for row in order_fills)
+                                if fill_order_id and expected_qty > 0 and abs(filled_qty - expected_qty) <= max(1e-10, expected_qty * 1e-8):
+                                    matched.append(order_fills)
+                            if len(matched) == 1:
+                                closing_fills = matched[0]
+                                realized = sum(float(row.get("realizedPnl") or 0) for row in closing_fills)
+                                commission_usdt = sum(
+                                    float(row.get("commission") or 0) for row in closing_fills
+                                    if str(row.get("commissionAsset") or "USDT").upper() == "USDT"
+                                )
+                                qty = sum(abs(float(row.get("qty") or 0)) for row in closing_fills)
+                                exit_quote = sum(abs(float(row.get("qty") or 0) * float(row.get("price") or 0)) for row in closing_fills)
+                                exit_metadata.update({
+                                    "exit_order_id": str(closing_fills[0].get("orderId")),
+                                    "exit_price": exit_quote / qty if qty else None,
+                                    "actual_exit_realized_pnl_usdt": realized,
+                                    "actual_exit_commission_usdt": commission_usdt,
+                                    "exit_trade_fill_count": len(closing_fills),
+                                    "exit_trade_fills_reconciled": True,
+                                    "exit_trade_reconciliation_method": "EXACT_QUANTITY_SINGLE_CLOSING_ORDER",
+                                })
+                            else:
+                                exit_metadata["exit_trade_reconciliation_status"] = (
+                                    "AMBIGUOUS_MATCH" if len(matched) > 1 else "NO_EXACT_CLOSING_FILL_MATCH"
+                                )
+                        except Exception as trade_error:
+                            exit_metadata["exit_trade_reconciliation_status"] = "PENDING"
+                            exit_metadata["exit_trade_reconciliation_error"] = type(trade_error).__name__
+                            logger.warning("FLOW_RECONCILED_EXIT_FILL_LOOKUP_PENDING symbol=%s order_id=%s error=%s",
+                                           symbol, order_id, type(trade_error).__name__)
                         persisted = await self.persistence.close_independent_flow_position(
-                            order_id=order_id, reason=reason,
-                            exit_metadata={"exit_reason": reason, "exit_reason_source": "BINANCE_RECONCILIATION",
-                                           "exit_evidence": evidence, "exit_at_ms": int(time.time() * 1000)})
+                            order_id=order_id, reason=reason, exit_metadata=exit_metadata)
                         if persisted:
                             await self.persistence.record_independent_flow_event(
                                 event_id=f"CLOSED:{order_id}", event_type="CLOSED",
                                 symbol=symbol, side=str(owned.get("side") or "BUY"), order_id=order_id,
-                                metadata={"exit_reason": reason, "exit_reason_source": "BINANCE_RECONCILIATION",
-                                          "exit_evidence": evidence})
+                                metadata=exit_metadata)
                     research_trade_id = self.research_trade_ids.pop(symbol, None)
                     if research_trade_id:
                         try:
