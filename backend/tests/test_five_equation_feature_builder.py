@@ -115,3 +115,16 @@ def test_queue_interval_invalid_when_best_price_changes_or_snapshot_gap_is_long(
     assert changed["queue_consumption_rate"] == 0.0
     later = builder.build({**base, "captured_at_ms": 5000, "recent_trades": []})
     assert later["queue_interval_complete"] is False
+
+def test_net_cancellations_reduce_queue_and_are_reflected_in_signed_replenishment():
+    builder = FiveEquationFeatureBuilder()
+    base = {"symbol": "XRPUSDT", "mid_price": 1.0, "best_bid": 0.999,
+            "best_ask": 1.001, "best_bid_quantity": 100.0, "best_ask_quantity": 100.0,
+            "depth": {"10": {"bid_quantity": 500.0, "ask_quantity": 500.0, "imbalance_pct": 10}},
+            "trade_flow_15s": {"aggressive_buy_qty": 20.0, "aggressive_sell_qty": 1.0}}
+    builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
+    result = builder.build({**base, "captured_at_ms": 2000, "best_ask_quantity": 90.0,
+        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1500, "price": 1.001, "quantity": 2.0}]})
+    assert result["queue_consumption_rate"] == 2.0
+    assert result["queue_replenishment_rate"] == -8.0
+    assert result["queue_cancellation_residual_rate"] == 8.0
