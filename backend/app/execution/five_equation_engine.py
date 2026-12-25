@@ -331,6 +331,10 @@ class FiveEquationFeatureBuilder:
         flow = snapshot.get("trade_flow_15s", {})
         bid_qty = _number(depth.get("bid_quantity"))
         ask_qty = _number(depth.get("ask_quantity"))
+        best_bid = _number(snapshot.get("best_bid"))
+        best_ask = _number(snapshot.get("best_ask"))
+        best_bid_qty = _number(snapshot.get("best_bid_quantity"))
+        best_ask_qty = _number(snapshot.get("best_ask_quantity"))
         buy_qty = _number(flow.get("aggressive_buy_qty"))
         sell_qty = _number(flow.get("aggressive_sell_qty"))
         imbalance = _number(depth.get("imbalance_pct")) / 100.0
@@ -381,30 +385,38 @@ class FiveEquationFeatureBuilder:
         else:
             direction_started_ms = int(prior["direction_started_ms"]) if prior and prior["direction"] == direction else now
 
-        # Queue ahead is the opposing best-side depth: BUY consumes asks,
-        # SELL consumes bids. Use only newly observed tape trades since the
-        # previous snapshot; the 15-second rolling aggregate overlaps snapshots
-        # and must never be repeatedly counted as fresh consumption.
-        # Queue direction belongs to Five-Equation: derive it only from this
-        # builder's raw OFI. The legacy proposed_side argument is intentionally
-        # ignored so Flow cannot select the queue being measured.
+        # Measure one opposing best-price level only; do not mix 10-level depth.
         queue_direction = direction
-        queue_ahead = ask_qty if queue_direction >= 0 else bid_qty
+        queue_price = best_ask if queue_direction >= 0 else best_bid
+        queue_ahead = best_ask_qty if queue_direction >= 0 else best_bid_qty
         trades = snapshot.get("recent_trades")
         interval_consumed = 0.0
-        if isinstance(trades, list) and prior:
+        interval_trade_count = 0
+        prior_queue_price = prior.get("queue_price") if prior else None
+        same_queue_price = bool(prior and queue_price is not None and prior_queue_price is not None and abs(float(queue_price) - float(prior_queue_price)) <= 1e-12)
+        interval_complete = bool(prior and same_queue_price and isinstance(trades, list) and dt_seconds <= 2.0)
+        if interval_complete:
+            expected_aggressor = "BUY" if queue_direction >= 0 else "SELL"
             for trade in trades:
                 if not isinstance(trade, dict):
                     continue
                 trade_side = str(trade.get("aggressor") or "").upper()
                 trade_ts = int(_number(trade.get("timestamp_ms")))
-                if trade_side == ("BUY" if queue_direction >= 0 else "SELL") and prior["timestamp_ms"] < trade_ts <= now:
+                trade_price = _number(trade.get("price"))
+                if trade_side == expected_aggressor and prior["timestamp_ms"] < trade_ts <= now and trade_price > 0 and abs(trade_price - float(queue_price)) <= 1e-12:
                     interval_consumed += max(0.0, _number(trade.get("quantity")))
-        consumption_rate = interval_consumed / dt_seconds if prior and dt_seconds > 0 else 0.0
+                    interval_trade_count += 1
+        queue_delta = None
+        cancellation_residual = 0.0
         replenishment = 0.0
-        if prior and dt_seconds > 0:
-            previous_queue = prior["queue_ahead"]
-            replenishment = max(0.0, queue_ahead - previous_queue) / dt_seconds
+        consumption_rate = 0.0
+        if interval_complete and queue_ahead is not None:
+            previous_queue = max(0.0, _number(prior.get("queue_ahead")))
+            queue_delta = float(queue_ahead) - previous_queue
+            net_additions = queue_delta + interval_consumed
+            replenishment = max(0.0, net_additions) / dt_seconds
+            cancellation_residual = max(0.0, -net_additions) / dt_seconds
+            consumption_rate = interval_consumed / dt_seconds
         # No newly observed tape volume means queue depletion cannot confirm.
         events = self._signed_events.setdefault(symbol, [])
         if isinstance(trades, list):
@@ -423,7 +435,7 @@ class FiveEquationFeatureBuilder:
         self._previous[symbol] = {
             "timestamp_ms": float(now), "direction": float(direction),
             "direction_started_ms": float(direction_started_ms),
-            "queue_ahead": float(queue_ahead), "ofi": float(raw_ofi), "mid_price": float(price),
+            "queue_ahead": float(queue_ahead or 0.0), "queue_price": float(queue_price or 0.0), "ofi": float(raw_ofi), "mid_price": float(price),
         }
         return {
             "symbol": symbol, "observed_at_ms": now, "now_ms": now,
@@ -431,11 +443,17 @@ class FiveEquationFeatureBuilder:
             "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),
             "ofi_beta_price_per_unit": beta,
             "queue_ahead": queue_ahead,
+            "queue_price": queue_price,
+            "queue_measurement_source": "OPPOSING_BEST_PRICE_LEVEL",
+            "queue_interval_complete": interval_complete,
+            "queue_interval_trade_count": interval_trade_count,
+            "queue_cancellation_residual_rate": cancellation_residual,
+            "queue_replenishment_rate_is_net_estimate": True,
             "queue_direction": "BUY" if queue_direction > 0 else "SELL" if queue_direction < 0 else "NONE",
             "queue_direction_source": "FIVE_EQUATION_OFI",
             "upstream_proposed_side_ignored": True,
             "queue_interval_consumed_quantity": interval_consumed,
-            "queue_interval_seconds": dt_seconds,
+            "queue_interval_seconds": dt_seconds if interval_complete else 0.0,
             "queue_consumption_rate": consumption_rate,
             "queue_replenishment_rate": replenishment,
             "markov_stay_count": stay, "markov_flip_count": flip,
