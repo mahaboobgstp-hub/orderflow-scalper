@@ -394,6 +394,7 @@ class FiveEquationFeatureBuilder:
 
         price = _number(snapshot.get("mid_price"))
         prior = self._previous.get(symbol)
+        dt_seconds = (now - prior["timestamp_ms"]) / 1000.0 if prior else 0.0
         if prior and now <= prior["timestamp_ms"]:
             raise ValueError("Snapshots must be strictly increasing in time")
         history = self._impact_history.setdefault(symbol, [])
@@ -493,7 +494,7 @@ class FiveEquationFeatureBuilder:
         queue_direction = (
             1 if signed_expected_move_bps > 0
             else -1 if signed_expected_move_bps < 0
-            else direction  # diagnostic warm-up only; Equation 1 cannot enter yet
+            else (1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0)  # queue baseline only during OFI regression warm-up
         )
         queue_side = "ASK" if queue_direction > 0 else "BID" if queue_direction < 0 else "NONE"
         raw_levels = snapshot.get("ask_levels" if queue_direction > 0 else "bid_levels", [])
