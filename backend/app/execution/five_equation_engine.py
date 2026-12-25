@@ -394,6 +394,7 @@ class FiveEquationFeatureBuilder:
 
         price = _number(snapshot.get("mid_price"))
         prior = self._previous.get(symbol)
+        dt_seconds = (now - prior["timestamp_ms"]) / 1000.0 if prior else 0.0
         if prior and now <= prior["timestamp_ms"]:
             raise ValueError("Snapshots must be strictly increasing in time")
         history = self._impact_history.setdefault(symbol, [])
@@ -436,30 +437,53 @@ class FiveEquationFeatureBuilder:
             and abs(beta_t_stat) >= 2.0 and beta != 0.0
             and signed_expected_move_bps != 0.0
         )
-        dt_seconds = max(0.001, (now - prior["timestamp_ms"]) / 1000.0) if prior else 0.0
-        if prior:
-            direction = 1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0
-            old_direction = int(prior["direction"])
-            transitions = self._directions.setdefault(symbol, [])
-            transitions.append((old_direction, direction))
-            transitions[:] = transitions[-self.max_history:]
-            intervals = self._markov_intervals.setdefault(symbol, [])
-            intervals.append((old_direction, direction, now - int(prior["timestamp_ms"])))
-            intervals[:] = intervals[-self.max_history:]
+        # Equation 3 must follow the same signed candidate direction as
+        # Equation 1 (beta × current OFI). Raw OFI sign is not a valid proxy
+        # when the learned price-impact coefficient is negative.
+        direction = (
+            1 if signed_expected_move_bps > 0
+            else -1 if signed_expected_move_bps < 0
+            else 0
+        )
+        prior_markov_direction = int(prior["direction"]) if prior else 0
+        prior_markov_timestamp_ms = int(prior.get("markov_timestamp_ms", prior["timestamp_ms"])) if prior else 0
+        prior_direction_started_ms = int(prior.get("direction_started_ms", now)) if prior else now
+        direction_started_ms = prior_direction_started_ms
+        episodes = self._episodes.get(symbol, [])
+
+        # Neutral/warm-up observations are not transitions and do not reset the
+        # last valid signed state. The next valid observation spans the full
+        # elapsed time since that last valid Markov observation.
+        if direction:
+            if prior_markov_direction:
+                interval_ms = now - prior_markov_timestamp_ms
+                if interval_ms > 0:
+                    transitions = self._directions.setdefault(symbol, [])
+                    transitions.append((prior_markov_direction, direction))
+                    transitions[:] = transitions[-self.max_history:]
+                    intervals = self._markov_intervals.setdefault(symbol, [])
+                    intervals.append((prior_markov_direction, direction, interval_ms))
+                    intervals[:] = intervals[-self.max_history:]
+            if prior_markov_direction and prior_markov_direction != direction:
+                episodes = self._episodes.setdefault(symbol, [])
+                episodes.append(max(1, now - prior_direction_started_ms))
+                episodes[:] = episodes[-self.max_history:]
+                direction_started_ms = now
+            elif not prior_markov_direction:
+                direction_started_ms = now
+            markov_direction = direction
+            markov_timestamp_ms = now
         else:
-            direction = 1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0
+            markov_direction = prior_markov_direction
+            markov_timestamp_ms = prior_markov_timestamp_ms
 
         transitions = self._directions.get(symbol, [])
         stay = sum(1 for old, new in transitions if old == new and old != 0)
         flip = sum(1 for old, new in transitions if old != 0 and new == -old)
-        markov_exposure_ms = sum(dt_ms for old, _new, dt_ms in self._markov_intervals.get(symbol, []) if old != 0)
-        episodes = self._episodes.setdefault(symbol, [])
-        if prior and prior["direction"] and direction and prior["direction"] != direction:
-            episodes.append(max(1, now - int(prior["direction_started_ms"])))
-            episodes[:] = episodes[-self.max_history:]
-            direction_started_ms = now
-        else:
-            direction_started_ms = int(prior["direction_started_ms"]) if prior and prior["direction"] == direction else now
+        markov_exposure_ms = sum(
+            dt_ms for old, _new, dt_ms in self._markov_intervals.get(symbol, [])
+            if old != 0
+        )
 
         # Track a queue band by price identity, not only the single best quote.
         # A one-tick best-price change therefore does not invalidate the entire
@@ -470,7 +494,7 @@ class FiveEquationFeatureBuilder:
         queue_direction = (
             1 if signed_expected_move_bps > 0
             else -1 if signed_expected_move_bps < 0
-            else direction  # diagnostic warm-up only; Equation 1 cannot enter yet
+            else (1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0)  # queue baseline only during OFI regression warm-up
         )
         queue_side = "ASK" if queue_direction > 0 else "BID" if queue_direction < 0 else "NONE"
         raw_levels = snapshot.get("ask_levels" if queue_direction > 0 else "bid_levels", [])
@@ -556,7 +580,8 @@ class FiveEquationFeatureBuilder:
         events[:] = [event for event in events if now - event["timestamp_ms"] <= 30000][-200:]
 
         self._previous[symbol] = {
-            "timestamp_ms": float(now), "direction": float(direction),
+            "timestamp_ms": float(now), "direction": float(markov_direction),
+            "markov_timestamp_ms": float(markov_timestamp_ms),
             "direction_started_ms": float(direction_started_ms),
             "queue_ahead": float(queue_ahead or 0.0), "queue_price": float(queue_price or 0.0), "queue_side": queue_side, "queue_levels": dict(queue_levels), "ofi": float(raw_ofi), "mid_price": float(price),
         }
@@ -595,6 +620,8 @@ class FiveEquationFeatureBuilder:
             "queue_replenishment_rate": replenishment,
             "markov_stay_count": stay, "markov_flip_count": flip,
             "markov_exposure_ms": markov_exposure_ms,
+            "markov_direction": "BUY" if markov_direction > 0 else "SELL" if markov_direction < 0 else "NONE",
+            "markov_direction_source": "SIGNED_OFI_PRICE_IMPACT",
             "markov_horizon_seconds": 5.0,
             "markov_prior": 1.0, "markov_prior_exposure_seconds": 10.0,
             "directional_episode_durations_ms": list(episodes),
