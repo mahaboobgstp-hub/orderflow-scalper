@@ -387,15 +387,17 @@ class FiveEquationFeatureBuilder:
 
         # Measure one opposing best-price level only; do not mix 10-level depth.
         queue_direction = direction
-        queue_price = best_ask if queue_direction >= 0 else best_bid
-        queue_ahead = best_ask_qty if queue_direction >= 0 else best_bid_qty
+        queue_price = best_ask if queue_direction > 0 else best_bid if queue_direction < 0 else None
+        queue_ahead = best_ask_qty if queue_direction > 0 else best_bid_qty if queue_direction < 0 else None
         trades = snapshot.get("recent_trades")
         interval_consumed = 0.0
         interval_trade_count = 0
         prior_queue_price = prior.get("queue_price") if prior else None
         same_queue_price = bool(prior and queue_price is not None and prior_queue_price is not None and abs(float(queue_price) - float(prior_queue_price)) <= 1e-12)
         interval_complete = bool(
-            prior and same_queue_price and isinstance(trades, list)
+            prior and queue_direction != 0 and queue_price is not None and queue_price > 0
+            and queue_ahead is not None and queue_ahead > 0
+            and same_queue_price and isinstance(trades, list)
             and len(trades) < 40 and 0 < dt_seconds <= 2.0
         )
         if interval_complete:
@@ -417,7 +419,9 @@ class FiveEquationFeatureBuilder:
             previous_queue = max(0.0, _number(prior.get("queue_ahead")))
             queue_delta = float(queue_ahead) - previous_queue
             net_additions = queue_delta + interval_consumed
-            replenishment = max(0.0, net_additions) / dt_seconds
+            # Signed net additions = gross adds minus cancellations.
+            # Signed lambda credits net cancellations as queue depletion.
+            replenishment = net_additions / dt_seconds
             cancellation_residual = max(0.0, -net_additions) / dt_seconds
             consumption_rate = interval_consumed / dt_seconds
         # No newly observed tape volume means queue depletion cannot confirm.
