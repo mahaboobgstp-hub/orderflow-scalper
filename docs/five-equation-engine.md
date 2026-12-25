@@ -16,7 +16,13 @@ switch until that adapter is connected.
 ## Five models
 
 1. **OFI price impact:** estimates `beta` by rolling least-squares regression of
-   price changes on OFI changes. Expected movement is `abs(beta * OFI)`.
+   adjacent mid-price changes on adjacent OFI changes. It records observation
+   count, R-squared and the beta t-statistic. A directional result is accepted
+   only with at least 20 observations, R-squared >= 0.10, and absolute beta
+   t-statistic >= 2.0. Direction comes from the signed impact `beta * current
+   OFI`; the absolute expected move is used only for sizing the magnitude after
+   the sign has selected BUY or SELL. Insufficient or contradictory evidence
+   returns WAIT.
 2. **Queue depletion:** estimates `T = Q / (mu - lambda)` only when the
    measured consumption rate exceeds replenishment.
 3. **Markov directional survival:** estimates the observed adverse direction-flip rate per second and projects `P(survive 5s) = exp(-flip_rate × 5)`. A weak prior prevents zero observed flips from being treated as certainty. The candidate direction must meet the configured minimum survival probability across the full five-second forward horizon.
@@ -28,7 +34,11 @@ switch until that adapter is connected.
 
 The feature builder consumes the OrderFlowMonitor snapshot contract, including depth.10 for OFI context, best_bid/best_ask and their displayed quantities for queue-ahead, recent_trades (price, quantity, aggressor, timestamp_ms), mid_price and captured_at_ms. Queue-ahead is measured across the top ten opposing price levels: BUY measures asks; SELL measures bids. Each level retains its price identity across adjacent synchronized snapshots, and aggressive executions are matched to the exact price level. A best-price change does not invalidate an interval when at least three shared levels (or all levels when fewer than three exist) remain and at least half of the smaller band overlaps. Direction changes, insufficient overlap, missing tape, or snapshot gaps above two seconds are classified as insufficient data and never fabricated into depletion. Trade input is now a dynamically sized, timestamp-bounded rolling window (15 seconds exposed to the feature builder; 30 seconds retained internally), with no fixed trade-count cap. The builder filters executions to the exact interval between adjacent snapshots, so a busy symbol producing more than 40 or 1,000 trades does not invalidate the interval. Queue-size change plus matched executions provides a net replenishment/cancellation residual; snapshots cannot independently identify gross adds versus cancels, so the output explicitly labels replenishment as a net estimate. The 15-second aggregate remains OFI context only. Out-of-order snapshots are rejected before rolling state is mutated.
 
-The upstream Independent Flow signal engine remains the sole BUY/SELL direction authority. FiveEquationEngine.evaluate requires proposed_side (or snapshot.proposed_side), validates only that direction, and returns WAIT when model evidence conflicts. It never originates or flips direction. The Flow API exposes an authenticated strategy selector; switching affects new entries only. Existing positions retain their exchange-side protection and lifecycle. The selector defaults to INDEPENDENT_FLOW for backward compatibility.
+When FIVE_EQUATION is selected, the OFI price-impact equation originates the
+BUY/SELL direction from the sign of `beta * current OFI`. The other four
+equations confirm or reject that candidate direction. A weak regression,
+insufficient observations, or missing signed impact returns WAIT. The upstream
+Independent Flow hint is not allowed to override this model direction. The Flow API exposes an authenticated strategy selector; switching affects new entries only. Existing positions retain their exchange-side protection and lifecycle. The selector defaults to INDEPENDENT_FLOW for backward compatibility.
 
 ## Missing data and conservative behaviour
 
