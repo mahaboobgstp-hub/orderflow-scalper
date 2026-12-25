@@ -76,7 +76,7 @@ class FiveEquationEngine:
         self.stop_distance_bps = max(1.0, _number(stop_distance_bps, 12.0))
 
     @staticmethod
-    def _ofi(data: dict[str, Any]) -> dict[str, float]:
+    def _ofi(data: dict[str, Any]) -> dict[str, float | bool]:
         samples = data.get("ofi_samples")
         if isinstance(samples, list) and samples:
             ofi = sum(_number(x) for x in samples[-100:])
@@ -84,7 +84,23 @@ class FiveEquationEngine:
             ofi = _number(data.get("ofi"))
         scale = max(abs(_number(data.get("ofi_scale"), 1.0)), 1e-9)
         normalized = max(-1.0, min(1.0, ofi / scale))
-        return {"raw_ofi": ofi, "normalized": normalized, "score": abs(normalized)}
+        beta = _number(data.get("ofi_beta_price_per_unit"))
+        signed_move_bps = _number(data.get("ofi_signed_expected_move_bps"))
+        observations = int(max(0.0, _number(data.get("ofi_regression_observations"))))
+        r_squared = _clamp(_number(data.get("ofi_regression_r_squared")))
+        t_stat = _number(data.get("ofi_beta_t_stat"))
+        regression_valid = bool(data.get("ofi_regression_valid", False))
+        impact_direction = 1.0 if signed_move_bps > 0 else -1.0 if signed_move_bps < 0 else 0.0
+        return {
+            "raw_ofi": ofi, "normalized": normalized, "score": abs(normalized),
+            "beta_price_per_unit": beta, "signed_expected_move_bps": signed_move_bps,
+            "expected_move_bps": abs(signed_move_bps),
+            "regression_observations": float(observations),
+            "regression_r_squared": r_squared, "beta_t_stat": t_stat,
+            "regression_valid": regression_valid, "impact_direction": impact_direction,
+            "directional_consistency": float(impact_direction != 0 and normalized != 0
+                                             and impact_direction == (1.0 if normalized * beta > 0 else -1.0)),
+        }
 
     @staticmethod
     def _queue(data: dict[str, Any]) -> dict[str, float | None]:
@@ -198,14 +214,27 @@ class FiveEquationEngine:
             return self._wait(symbol, now, "FIVE_EQUATION_OFI_HAS_NO_DIRECTION", {
                 "ofi_price_impact": ofi,
                 "diagnostics": {"failed_equations": ["ofi_price_impact"],
-                                "direction_source": "FIVE_EQUATION_OFI"}})
-        side = "BUY" if ofi["normalized"] > 0 else "SELL"
+                                "direction_source": "OFI_PRICE_IMPACT"}})
+        if not ofi["regression_valid"]:
+            return self._wait(symbol, now, "OFI_PRICE_IMPACT_STATISTICS_INSUFFICIENT", {
+                "ofi_price_impact": ofi,
+                "diagnostics": {"failed_equations": ["ofi_price_impact"],
+                                "required_regression_observations": 20,
+                                "required_r_squared": 0.10,
+                                "required_absolute_beta_t_stat": 2.0}})
+        if ofi["impact_direction"] == 0:
+            return self._wait(symbol, now, "OFI_PRICE_IMPACT_HAS_NO_SIGNED_DIRECTION", {
+                "ofi_price_impact": ofi,
+                "diagnostics": {"failed_equations": ["ofi_price_impact"]}})
+        side = "BUY" if ofi["impact_direction"] > 0 else "SELL"
         queue = self._queue(snapshot)
         markov = self._markov(snapshot)
         hazard = self._hazard(snapshot)
         hawkes = self._hawkes(snapshot)
 
-        signed_ofi = ofi["normalized"]
+        # Direction is determined by the signed historical price impact
+        # (beta × current OFI), not by raw OFI sign alone.
+        signed_ofi = abs(ofi["normalized"]) * ofi["impact_direction"]
         signed_hawkes = hawkes["normalized_direction"]
         directional_score = 0.55 * signed_ofi + 0.45 * signed_hawkes
 
@@ -223,7 +252,7 @@ class FiveEquationEngine:
         confidence = (sum(1.0 for vote in model_votes if vote) / 5.0) * (
             0.5 + 0.5 * abs(directional_score)
         )
-        expected_move_bps = max(0.0, _number(snapshot.get("expected_move_bps")))
+        expected_move_bps = abs(_number(ofi["signed_expected_move_bps"]))
         edge_passed = expected_move_bps >= self.min_expected_move_bps
         confidence_passed = confidence >= self.min_confidence
         evidence = {"ofi_price_impact": ofi, "queue_depletion": queue,
@@ -353,19 +382,43 @@ class FiveEquationFeatureBuilder:
         if prior and now <= prior["timestamp_ms"]:
             raise ValueError("Snapshots must be strictly increasing in time")
         history = self._impact_history.setdefault(symbol, [])
-        if prior and price > 0:
-            history.append((raw_ofi - prior["ofi"], price - prior["mid_price"]))
-            history[:] = history[-self.max_history:]
+        if prior and price > 0 and prior["mid_price"] > 0:
+            # Adjacent, timestamp-ordered changes form the causal regression
+            # observations. Reject non-finite or implausibly empty deltas.
+            x_delta = raw_ofi - prior["ofi"]
+            y_delta = price - prior["mid_price"]
+            if isfinite(x_delta) and isfinite(y_delta):
+                history.append((x_delta, y_delta))
+                history[:] = history[-self.max_history:]
         beta = 0.0
-        if len(history) >= 5:
+        r_squared = 0.0
+        beta_t_stat = 0.0
+        observations = len(history)
+        variance = 0.0
+        if observations >= 3:
             xs = [item[0] for item in history]
             ys = [item[1] for item in history]
-            x_bar = sum(xs) / len(xs)
-            y_bar = sum(ys) / len(ys)
-            variance = sum((x - x_bar) ** 2 for x in xs)
-            if variance > 1e-12:
-                beta = sum((x - x_bar) * (y - y_bar) for x, y in zip(xs, ys)) / variance
-        expected_move_bps = abs(beta * raw_ofi / price * 10000.0) if price > 0 else 0.0
+            x_bar = sum(xs) / observations
+            y_bar = sum(ys) / observations
+            sxx = sum((x - x_bar) ** 2 for x in xs)
+            syy = sum((y - y_bar) ** 2 for y in ys)
+            sxy = sum((x - x_bar) * (y - y_bar) for x, y in zip(xs, ys))
+            variance = sxx
+            if sxx > 1e-12 and syy > 1e-18:
+                beta = sxy / sxx
+                residual_ss = max(0.0, syy - beta * sxy)
+                r_squared = _clamp(1.0 - residual_ss / syy)
+                if observations > 2:
+                    residual_variance = residual_ss / (observations - 2)
+                    beta_se = (residual_variance / sxx) ** 0.5 if residual_variance > 0 else 0.0
+                    beta_t_stat = beta / beta_se if beta_se > 1e-18 else 0.0
+        signed_expected_move_bps = beta * raw_ofi / price * 10000.0 if price > 0 else 0.0
+        expected_move_bps = abs(signed_expected_move_bps)
+        regression_valid = bool(
+            observations >= 20 and variance > 1e-12 and r_squared >= 0.10
+            and abs(beta_t_stat) >= 2.0 and beta != 0.0
+            and signed_expected_move_bps != 0.0
+        )
         dt_seconds = max(0.001, (now - prior["timestamp_ms"]) / 1000.0) if prior else 0.0
         if prior:
             direction = 1 if raw_ofi > 0 else -1 if raw_ofi < 0 else 0
@@ -488,6 +541,11 @@ class FiveEquationFeatureBuilder:
             "mid_price": price,
             "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),
             "ofi_beta_price_per_unit": beta,
+            "ofi_regression_observations": observations,
+            "ofi_regression_r_squared": r_squared,
+            "ofi_beta_t_stat": beta_t_stat,
+            "ofi_signed_expected_move_bps": signed_expected_move_bps,
+            "ofi_regression_valid": regression_valid,
             "queue_ahead": queue_ahead,
             "queue_price": queue_price,
             "queue_measurement_source": "TOP_10_OPPOSING_PRICE_LEVELS",
@@ -519,5 +577,5 @@ class FiveEquationFeatureBuilder:
             "forecast_horizon_ms": 1000.0,
             "hawkes_baseline": 0.01, "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
             "signed_events": list(events),
-            "expected_move_bps": max(0.0, expected_move_bps),
+            "expected_move_bps": expected_move_bps,
         }
