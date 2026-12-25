@@ -394,7 +394,10 @@ class FiveEquationFeatureBuilder:
         interval_trade_count = 0
         prior_queue_price = prior.get("queue_price") if prior else None
         same_queue_price = bool(prior and queue_price is not None and prior_queue_price is not None and abs(float(queue_price) - float(prior_queue_price)) <= 1e-12)
-        interval_complete = bool(prior and same_queue_price and isinstance(trades, list) and dt_seconds <= 2.0)
+        interval_complete = bool(
+            prior and same_queue_price and isinstance(trades, list)
+            and len(trades) < 40 and 0 < dt_seconds <= 2.0
+        )
         if interval_complete:
             expected_aggressor = "BUY" if queue_direction >= 0 else "SELL"
             for trade in trades:
