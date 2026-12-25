@@ -129,6 +129,7 @@ def test_strategy_selector_rejects_unknown_strategy():
 def test_sell_decision_places_tp_below_and_sl_above_reference():
     data = snapshot(
         ofi=-80,
+        ofi_signed_expected_move_bps=-40.0,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     )
     decision = FiveEquationEngine().evaluate(data, proposed_side="SELL")
