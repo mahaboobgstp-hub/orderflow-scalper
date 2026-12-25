@@ -24,7 +24,13 @@ switch until that adapter is connected.
    the sign has selected BUY or SELL. Insufficient or contradictory evidence
    returns WAIT.
 2. **Queue depletion:** estimates `T = Q / (mu - lambda)` only when the
-   measured consumption rate exceeds replenishment.
+   measured net queue-depletion rate is positive. Queue direction is selected
+   from Equation 1's signed price impact (`beta × current OFI`), not raw OFI
+   sign. BUY measures opposing ASK liquidity; SELL measures opposing BID
+   liquidity. The decision engine rejects queue evidence whose declared side
+   does not match the Equation 1 candidate. During Equation 1 warm-up, raw OFI
+   may select a diagnostic queue side, but the feature is not eligible to
+   authorize an entry until Equation 1 supplies a signed candidate.
 3. **Markov directional survival:** estimates the observed adverse direction-flip rate per second and projects `P(survive 5s) = exp(-flip_rate × 5)`. A weak prior prevents zero observed flips from being treated as certainty. The candidate direction must meet the configured minimum survival probability across the full five-second forward horizon.
 4. **Reversal hazard:** estimates an exponential event hazard from completed
    directional episodes and observed exposure. The output is a probability over
