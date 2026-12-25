@@ -111,3 +111,40 @@ async def test_resilient_repository_keeps_flow_metrics_available_in_memory():
     assert metrics["identified"] == 0
     assert metrics["storage"] == "VOLATILE_PROCESS_MEMORY"
     assert adapter.persistence_status == "VOLATILE_MEMORY"
+
+
+@pytest.mark.asyncio
+async def test_flow_scorecard_rows_include_opened_and_closed_records_in_window():
+    from datetime import datetime, timedelta, timezone
+    from app.database.in_memory_strategy_store import InMemoryStrategyStore
+
+    store = InMemoryStrategyStore()
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(hours=1)).isoformat()
+    end = (now + timedelta(seconds=1)).isoformat()
+    await store.persist_independent_flow_fill(
+        order_id="score-open", event_id="event-open", symbol="BTCUSDT",
+        side="BUY", quantity=0.01, entry_price=100000,
+        metadata={"entry_client_order_id": "entry-open"},
+    )
+    await store.persist_independent_flow_fill(
+        order_id="score-closed", event_id="event-closed", symbol="ETHUSDT",
+        side="SELL", quantity=0.1, entry_price=3000,
+        metadata={"entry_client_order_id": "entry-closed"},
+    )
+    await store.close_independent_flow_position(
+        order_id="score-closed", reason="TAKE_PROFIT",
+        exit_metadata={
+            "exit_price": 2950,
+            "actual_exit_realized_pnl_usdt": 5.0,
+            "actual_exit_commission_usdt": 0.15,
+        },
+    )
+
+    rows = await store.independent_flow_scorecard_rows(start, end)
+    assert [row["order_id"] for row in rows["opened"]] == ["score-closed", "score-open"] or {
+        row["order_id"] for row in rows["opened"]
+    } == {"score-open", "score-closed"}
+    assert len(rows["closed"]) == 1
+    assert rows["closed"][0]["metadata"]["actual_exit_realized_pnl_usdt"] == 5.0
+    assert rows["closed"][0]["metadata"]["actual_exit_commission_usdt"] == 0.15
