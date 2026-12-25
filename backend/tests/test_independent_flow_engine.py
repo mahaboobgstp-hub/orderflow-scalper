@@ -356,7 +356,7 @@ async def test_no_protective_stop_mode_fails_closed_without_software_exit(monkey
         {"price": 101, "captured_at_ms": 1234, "trade_flow_15s": {}, "depth": {"10": {}}}, state,
     )
     assert state["protection_mode"] == "PROTECTION_REQUIRED"
-    assert state["entry_blocked"] is True
+    assert state["entry_blocked"] is False
     assert state["exit_status"] == "PROTECTION_REQUIRED_ENGINE_MUST_STOP"
 
 
@@ -1054,3 +1054,21 @@ async def test_external_flow_close_reconciles_exact_binance_closing_fills():
     assert metadata["actual_exit_commission_usdt"] == pytest.approx(0.0495)
     assert metadata["exit_price"] == pytest.approx(99.0)
     assert persistence.events[0]["metadata"] == metadata
+
+
+@pytest.mark.asyncio
+async def test_protection_reconciliation_flag_never_blocks_new_symbol_evaluation():
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
+    state = engine.symbol_state.setdefault("BTCUSDT", {
+        "symbol": "BTCUSDT",
+        "entry_blocked": True,
+        "stale_protective_algo_ids": ["stale-sl"],
+    })
+    monitor = DummyMonitor()
+    engine.monitors["BTCUSDT"] = monitor
+    async def no_entry_block_snapshot(*args, **kwargs):
+        return {"book_ready": False, "feed": {"healthy": False}, "price": 100}
+    monitor.snapshot = no_entry_block_snapshot
+    await engine._evaluate_symbol("BTCUSDT", None)
+    assert state["entry_blocked"] is False
+    assert state["feed_status"] == "SYNCING"
