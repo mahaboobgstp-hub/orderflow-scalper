@@ -511,7 +511,7 @@ class IndependentFlowExecutionEngine:
                         )
                     except Exception as close_error:
                         self.symbol_state.setdefault(symbol, {}).update({
-                            "entry_blocked": True,
+                            "entry_blocked": False,
                             "pair_status": "EMERGENCY_CLOSE_REQUIRED",
                             "exit_status": "EMERGENCY_CLOSE_FAILED",
                             "exit_error": f"{type(close_error).__name__}: {str(close_error)[:300]}",
@@ -658,7 +658,7 @@ class IndependentFlowExecutionEngine:
                             cleanup_failed = True
                         if cleanup_failed and symbol in self.symbol_state:
                             self.symbol_state[symbol].update({
-                                "entry_blocked": True,
+                                "entry_blocked": False,
                                 "stale_protective_algo_ids": sibling_ids,
                                 "protection_cleanup_status": "SIBLING_CANCELLATION_UNVERIFIED",
                             })
@@ -877,21 +877,10 @@ class IndependentFlowExecutionEngine:
         if not monitor:
             return
         state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
-        if state.get("entry_blocked") and not self.shadow_only:
-            try:
-                remaining = await self.client.get_open_algo_orders(symbol=symbol)
-                owned_ids = {str(value) for value in state.get("stale_protective_algo_ids", []) if value}
-                if any(str(row.get("orderId") or "") in owned_ids for row in remaining):
-                    state["signal"] = "WAITING"
-                    state["reason"] = "Entry blocked until stale protective sibling cancellation is verified."
-                    return
-                state["entry_blocked"] = False
-                state["stale_protective_algo_ids"] = []
-                state["protection_cleanup_status"] = "VERIFIED_CLEAR"
-            except Exception as cleanup_error:
-                state["signal"] = "WAITING"
-                state["reason"] = f"Entry blocked; protective-order cleanup lookup unavailable: {type(cleanup_error).__name__}"
-                return
+        # Protection reconciliation is position-scoped and must never set a
+        # global/symbol entry-admission latch. Keep the legacy field false for
+        # UI compatibility; protection failures remain separately visible.
+        state["entry_blocked"] = False
         try:
             data = await monitor.snapshot("demo", symbol)
             data["_strategy_id"] = self.selected_strategy_id
@@ -1464,7 +1453,7 @@ class IndependentFlowExecutionEngine:
             self.symbol_state[symbol].update({
                 "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
                 "protection_status": staged_state.protection_status,
-                "entry_blocked": True,
+                "entry_blocked": False,
             })
             raise BinanceDemoError("Entry filled but post-fill cost-aware SL/TP rebase failed; protection requires reconciliation.") from rebase_error
 
@@ -1561,7 +1550,7 @@ class IndependentFlowExecutionEngine:
                 "protection_status": staged_state.protection_status,
                 "protective_stop_verified": bool(staged_state.protective_order_id),
                 "take_profit_verified": bool(staged_state.take_profit_order_id),
-                "entry_blocked": True,
+                "entry_blocked": False,
             })
             await persist_filled_position()
             raise BinanceDemoError(
@@ -2091,7 +2080,7 @@ class IndependentFlowExecutionEngine:
                     "protective_stop_verified": False,
                     "take_profit_enabled": False,
                     "take_profit_verified": False,
-                    "entry_blocked": True,
+                    "entry_blocked": False,
                     "exit_status": "PROTECTION_REQUIRED_ENGINE_MUST_STOP",
                 })
                 return
@@ -2108,7 +2097,7 @@ class IndependentFlowExecutionEngine:
                         "protective_stop_verified": bool(exit_state.protective_order_id),
                         "take_profit_enabled": True,
                         "take_profit_verified": bool(exit_state.take_profit_order_id),
-                        "entry_blocked": True,
+                        "entry_blocked": False,
                         "protection_recovery": "AUTOMATIC_RETRY_ACTIVE",
                         "exit_error": exit_state.protection_error,
                     })
@@ -2121,7 +2110,7 @@ class IndependentFlowExecutionEngine:
                     "protection_status": exit_state.protection_status,
                     "protective_stop_verified": bool(exit_state.protective_order_id),
                     "take_profit_verified": bool(exit_state.take_profit_order_id),
-                    "entry_blocked": True,
+                    "entry_blocked": False,
                     "exit_error": "Both exchange-side TP and SL must be verified before normal Flow monitoring.",
                 })
                 await self._persist_exit_state(symbol, exit_state)
@@ -2140,7 +2129,7 @@ class IndependentFlowExecutionEngine:
                 "take_profit_verified": bool(exit_state.take_profit_order_id),
                 "take_profit_price": exit_state.take_profit_trigger,
                 "protection_status": exit_state.protection_status,
-                "entry_blocked": exit_state.protection_status != "PROTECTED",
+                "entry_blocked": False,
             })
         except Exception as exc:
             ui_state.update({"exit_status": "ERROR", "exit_error": str(exc)[:180]})
@@ -2203,7 +2192,7 @@ class IndependentFlowExecutionEngine:
         if any(str(row.get("orderId") or "") == str(old_id) for row in open_algos):
             exit_state.protection_status = "SL_REPLACEMENT_CLEANUP_REQUIRED"
             exit_state.protection_error = f"Previous SL {old_id} remains active."
-            self.symbol_state.setdefault(symbol, {}).update({"entry_blocked": True,
+            self.symbol_state.setdefault(symbol, {}).update({"entry_blocked": False,
                 "pair_status": "SL_REPLACEMENT_CLEANUP_REQUIRED"})
             await self._persist_exit_state(symbol, exit_state)
             raise BinanceDemoError(exit_state.protection_error)
@@ -2257,7 +2246,7 @@ class IndependentFlowExecutionEngine:
         if not new_id:
             raise BinanceDemoError("Replacement TP was not assigned a verifiable Algo ID.")
         # The new target is live before the old target is cancelled. If cleanup
-        # cannot be confirmed, retain both IDs and block further entries.
+        # cannot be confirmed, retain both IDs and report the position-scoped issue; do not block new entries.
         try:
             await self.client.cancel_algo_order(symbol=symbol, algo_id=old_id)
         except Exception:
@@ -2266,7 +2255,7 @@ class IndependentFlowExecutionEngine:
         if any(str(row.get("orderId") or "") == str(old_id) for row in open_algos):
             exit_state.protection_status = "TP_REPLACEMENT_CLEANUP_REQUIRED"
             exit_state.protection_error = f"Old TP {old_id} remains active after replacement."
-            self.symbol_state.setdefault(symbol, {}).update({"entry_blocked": True,
+            self.symbol_state.setdefault(symbol, {}).update({"entry_blocked": False,
                 "pair_status": "TP_REPLACEMENT_CLEANUP_REQUIRED"})
             await self._persist_exit_state(symbol, exit_state)
             raise BinanceDemoError(exit_state.protection_error)
