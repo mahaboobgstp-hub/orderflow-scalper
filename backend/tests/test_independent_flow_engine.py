@@ -996,6 +996,7 @@ async def test_flat_position_retains_exit_state_until_late_binance_algo_update()
 
 @pytest.mark.asyncio
 async def test_external_flow_close_reconciles_exact_binance_closing_fills():
+    import time
     from app.execution.momentum_exit import MomentumExitState
 
     class Client(DummyClient):
