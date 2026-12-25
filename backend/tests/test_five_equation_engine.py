@@ -233,6 +233,6 @@ def test_reversal_probability_increases_with_forecast_horizon():
     assert long["reversal_probability"] > short["reversal_probability"]
 
 def test_exponential_hazard_eta_is_not_reduced_by_current_age():
-    young = FiveEquationEngine._hazard(snapshot(current_direction_age_ms=100))
-    old = FiveEquationEngine._hazard(snapshot(current_direction_age_ms=900))
+    young = FiveEquationEngine._hazard(snapshot(current_direction_age_ms=100, current_direction_exposure_valid=False))
+    old = FiveEquationEngine._hazard(snapshot(current_direction_age_ms=900, current_direction_exposure_valid=False))
     assert young["reversal_eta_ms"] == pytest.approx(old["reversal_eta_ms"])
