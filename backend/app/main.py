@@ -11,6 +11,7 @@ from app.database.supabase_client import database
 from app.database.repository import repository
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.execution.binance_percentage_executor import BinancePercentageExecutor
+from app.execution.early_reversal_executor import IndependentEarlyReversalExecutor
 from app.services.exchange_rules_manager import ExchangeRulesManager
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
@@ -540,6 +541,22 @@ async def lifespan(app: FastAPI):
         "MOMENTUM_SURVIVAL_MAIN_API_RUNTIME_STARTED enabled=%s",
         momentum_executor.enabled,
     )
+    # Early Reversal Exit owns a separate Binance client, position reconciliation,
+    # market-data feeder and close lifecycle. It never calls an entry engine.
+    reversal_client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
+    reversal_executor = IndependentEarlyReversalExecutor(reversal_client)
+    reversal_feeder = MultiSymbolOrderBookFeeder(
+        on_book=reversal_executor.ingest_book,
+        on_trade=reversal_executor.ingest_trade,
+        max_symbols=800,
+    )
+    reversal_executor.feeder = reversal_feeder
+    app.state.early_reversal_executor = reversal_executor
+    app.state.early_reversal_executor_feeder = reversal_feeder
+    app.state.early_reversal_executor_client = reversal_client
+    await reversal_feeder.set_symbols([])
+    reversal_executor.start()
+    logger.info("EARLY_REVERSAL_EXECUTOR_RUNTIME_STARTED enabled=%s", reversal_executor.enabled)
     # Read-only operator preview has a dedicated Binance REST pool. Scanner,
     # market-data and order-lifecycle traffic must not consume its connections.
     # It shares credentials/host configuration, but never submits orders.
@@ -865,6 +882,18 @@ async def lifespan(app: FastAPI):
             await app.state.momentum_survival_executor_client.aclose()
         except Exception:
             logger.exception("Momentum Survival Binance client shutdown error")
+        try:
+            await app.state.early_reversal_executor.stop()
+        except Exception:
+            logger.exception("Early Reversal Executor shutdown error")
+        try:
+            await app.state.early_reversal_executor_feeder.stop()
+        except Exception:
+            logger.exception("Early Reversal market-data feeder shutdown error")
+        try:
+            await app.state.early_reversal_executor_client.aclose()
+        except Exception:
+            logger.exception("Early Reversal Binance client shutdown error")
         try: await app.state.independent_flow_engine.exchange_timer_executor.stop()
         except Exception: logger.exception("Independent exchange timer shutdown error")
         try: await app.state.percentage_executor.stop()
