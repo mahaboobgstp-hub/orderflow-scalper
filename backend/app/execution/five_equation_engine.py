@@ -618,6 +618,8 @@ class FiveEquationFeatureBuilder:
             "queue_replenishment_rate": replenishment,
             "markov_stay_count": stay, "markov_flip_count": flip,
             "markov_exposure_ms": markov_exposure_ms,
+            "markov_direction": "BUY" if markov_direction > 0 else "SELL" if markov_direction < 0 else "NONE",
+            "markov_direction_source": "SIGNED_OFI_PRICE_IMPACT",
             "markov_horizon_seconds": 5.0,
             "markov_prior": 1.0, "markov_prior_exposure_seconds": 10.0,
             "directional_episode_durations_ms": list(episodes),
