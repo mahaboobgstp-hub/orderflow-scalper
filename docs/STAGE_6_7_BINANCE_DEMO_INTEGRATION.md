@@ -68,3 +68,20 @@ Stage 6.7 passes only after CI, deployed Demo read-only account/book-ticker chec
 - Infrastructure contract checks: passed on the same commit.
 - Stage 6.1, Phase 6.7 and remaining dependent certification workflows: pending completion at the time of this update.
 - Deployment and authenticated Demo read-only preflight remain pending.
+
+
+## Isolated SQLite execution certification (Supabase unavailable)
+
+This certification lane exercises the existing SQLite risk-ledger implementation and the protected Binance Futures Demo execution coordinator without requiring Supabase credentials or network access to Supabase.
+
+- The test suite uses temporary SQLite files / in-memory SQLite fixtures and mocked Binance Demo responses.
+- It covers risk reservations, idempotency, exposure limits, kill-switch behavior, fill accounting, partial fills, unknown submission outcomes, reconciliation, and independent SL/TP verification.
+- The workflow explicitly runs with Supabase URL and credentials empty. A passing result therefore demonstrates that these isolated execution components can be tested without Supabase.
+- This is **not** a change to production storage selection. Production startup and autonomous execution continue to require the currently configured verified PostgreSQL risk ledger.
+- In-memory SQLite is a test fixture only. It is not durable across process restarts. A production SQLite deployment would require a persistent mounted disk and a separately reviewed startup/backup/restore design.
+- No Five-Equation decision code, decision thresholds, strategy settings, entry sizing policy, or production runtime gates are changed.
+- No live or Demo orders are submitted by this workflow; Binance responses are mocked.
+
+### Certification boundary
+
+A green workflow certifies the isolated SQLite ledger and mocked execution lifecycle tests. It does not certify live exchange connectivity, deployed account preflight, durable Render-volume persistence, or autonomous execution while Supabase is unavailable.
