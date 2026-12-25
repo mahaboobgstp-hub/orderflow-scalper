@@ -232,8 +232,10 @@ def test_queue_band_rejects_direction_switch_and_insufficient_overlap():
     })
     assert switched["queue_interval_complete"] is False
     assert switched["queue_consumption_rate"] == 0.0
+    builder = FiveEquationFeatureBuilder()
+    builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
     no_overlap = builder.build({
-        **base, "captured_at_ms": 2000,
+        **base, "captured_at_ms": 1500,
         "trade_flow_15s": {"aggressive_buy_qty": 20.0, "aggressive_sell_qty": 2.0},
         "ask_levels": [[3010.0, 10.0], [3011.0, 20.0], [3012.0, 30.0]],
         "recent_trades": [],
