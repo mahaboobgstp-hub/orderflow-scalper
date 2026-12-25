@@ -664,7 +664,8 @@ class FiveEquationFeatureBuilder:
             "current_direction_age_ms": (max(0, now - direction_started_ms) if markov_direction != 0 and 0 < dt_seconds <= 2.0 else 0),
             "current_direction_exposure_valid": bool(markov_direction != 0 and 0 < dt_seconds <= 2.0),
             "forecast_horizon_ms": 1000.0,
-            "hawkes_baseline": 0.01, "hawkes_alpha": 0.5, "hawkes_beta": 1.5,\n            "hawkes_window_ms": 30000.0,
+            "hawkes_baseline": 0.01, "hawkes_alpha": 0.5, "hawkes_beta": 1.5,
+            "hawkes_window_ms": 30000.0,
             "signed_events": list(events),
             "expected_move_bps": expected_move_bps,
         }
