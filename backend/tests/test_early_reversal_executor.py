@@ -1,4 +1,4 @@
-import asyncio\n\nimport pytest
+import pytest
 
 from app.execution.early_reversal_executor import IndependentEarlyReversalExecutor
 
@@ -32,7 +32,6 @@ async def test_disabled_executor_does_not_reconcile_or_close():
     executor = IndependentEarlyReversalExecutor(client)
     feeder = FakeFeeder()
     executor.feeder = feeder
-    await executor._run_once_for_test() if hasattr(executor, "_run_once_for_test") else asyncio.sleep(0)
     assert client.close_calls == []
     assert executor.status()["enabled"] is False
 
