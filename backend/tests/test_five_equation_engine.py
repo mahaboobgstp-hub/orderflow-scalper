@@ -258,7 +258,7 @@ def test_hawkes_rejects_future_stale_and_invalid_events():
             {"side": "SELL", "timestamp_ms": -1},
             {"side": "BUY", "timestamp_ms": 1},
             {"side": "HOLD", "timestamp_ms": 9_999},
-            {"side": "SELL", "timestamp_ms": 9_000},
+            {"side": "BUY", "timestamp_ms": 9_000},
         ],
     })
     assert result["accepted_event_count"] == 1
