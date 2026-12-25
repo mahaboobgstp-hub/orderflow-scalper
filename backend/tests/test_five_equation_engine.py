@@ -11,6 +11,12 @@ def snapshot(**overrides):
         "mid_price": 100_000,
         "ofi": 80,
         "ofi_scale": 100,
+        "ofi_beta_price_per_unit": 5.0,
+        "ofi_regression_observations": 30,
+        "ofi_regression_r_squared": 0.80,
+        "ofi_beta_t_stat": 3.0,
+        "ofi_signed_expected_move_bps": 40.0,
+        "ofi_regression_valid": True,
         "queue_ahead": 100,
         "queue_consumption_rate": 50,
         "queue_replenishment_rate": 10,
@@ -123,6 +129,7 @@ def test_strategy_selector_rejects_unknown_strategy():
 def test_sell_decision_places_tp_below_and_sl_above_reference():
     data = snapshot(
         ofi=-80,
+        ofi_signed_expected_move_bps=-40.0,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     )
     decision = FiveEquationEngine().evaluate(data, proposed_side="SELL")
@@ -144,6 +151,7 @@ def test_engine_originates_direction_from_its_own_ofi_and_ignores_flow_hint():
     # originates SELL even if a caller supplies a conflicting BUY hint.
     sell = engine.evaluate(snapshot(
         ofi=-80,
+        ofi_signed_expected_move_bps=-40.0,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     ), proposed_side="BUY")
     assert sell.action == "ENTER"
