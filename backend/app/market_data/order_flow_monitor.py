@@ -189,6 +189,8 @@ class OrderFlowMonitor:
             "feed": status, "book_ready": True, "read_only": True, "execution_enabled": False,
             "price": recent[-1]["price"] if recent else mid, "mid_price": mid,
             "best_bid": best_bid, "best_ask": best_ask,
+            "best_bid_quantity": float(bids[0][1]) if bids else None,
+            "best_ask_quantity": float(asks[0][1]) if asks else None,
             "spread": (best_ask - best_bid) if best_bid is not None and best_ask is not None else None,
             "spread_bps": ((best_ask - best_bid) / mid * 10000) if mid else None,
             "depth": {str(n): self._depth_metrics(book, n) for n in (10, 100, 1000)},

@@ -9,6 +9,8 @@ def test_feature_builder_estimates_ofi_price_impact_from_sequential_snapshots():
             "symbol": "BTCUSDT",
             "captured_at_ms": 1000 + index * 1000,
             "mid_price": 100.0 + (index ** 2) * 0.001,
+            "best_bid": 99.99, "best_ask": 100.01,
+            "best_bid_quantity": 100.0, "best_ask_quantity": 80.0,
             "depth": {"10": {
                 "bid_quantity": 100 + index,
                 "ask_quantity": 80,
@@ -19,7 +21,7 @@ def test_feature_builder_estimates_ofi_price_impact_from_sequential_snapshots():
                 "aggressive_sell_qty": 5,
             },
             "recent_trades": [
-                {"aggressor": "BUY", "timestamp_ms": 1000 + index * 1000, "quantity": 10}
+                {"aggressor": "BUY", "timestamp_ms": 1000 + index * 1000, "price": 100.01, "quantity": 10}
             ],
         })
     assert result is not None
@@ -59,7 +61,8 @@ def test_feature_builder_ignores_upstream_side_and_uses_its_own_ofi_for_queue():
     builder = FiveEquationFeatureBuilder()
     base = {
         "symbol": "SOLUSDT",
-        "mid_price": 150.0,
+        "mid_price": 150.0, "best_bid": 149.99, "best_ask": 150.01,
+        "best_bid_quantity": 120.0, "best_ask_quantity": 80.0,
         "depth": {"10": {"bid_quantity": 120, "ask_quantity": 80, "imbalance_pct": 2}},
         "trade_flow_15s": {"aggressive_buy_qty": 18, "aggressive_sell_qty": 2},
     }
@@ -68,10 +71,60 @@ def test_feature_builder_ignores_upstream_side_and_uses_its_own_ofi_for_queue():
     builder.build({**base, "captured_at_ms": 1000}, proposed_side="SELL")
     result = builder.build({
         **base, "captured_at_ms": 2000,
-        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1500, "quantity": 30}],
+        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1500, "price": 150.01, "quantity": 30}],
     }, proposed_side="SELL")
     assert result["queue_ahead"] == 80
     assert result["queue_direction"] == "BUY"
     assert result["queue_direction_source"] == "FIVE_EQUATION_OFI"
     assert result["upstream_proposed_side_ignored"] is True
     assert result["queue_consumption_rate"] == 30
+
+
+def test_queue_uses_opposing_best_price_and_same_price_executions_only():
+    builder = FiveEquationFeatureBuilder()
+    common = {
+        "symbol": "BTCUSDT", "mid_price": 100.0,
+        "best_bid": 99.0, "best_ask": 101.0,
+        "best_bid_quantity": 500.0, "best_ask_quantity": 12.0,
+        "depth": {"10": {"bid_quantity": 900.0, "ask_quantity": 800.0, "imbalance_pct": 5}},
+        "trade_flow_15s": {"aggressive_buy_qty": 50.0, "aggressive_sell_qty": 5.0},
+    }
+    builder.build({**common, "captured_at_ms": 1000, "recent_trades": []})
+    result = builder.build({**common, "captured_at_ms": 2000, "best_ask_quantity": 15.0, "recent_trades": [
+        {"aggressor": "BUY", "timestamp_ms": 1500, "price": 101.0, "quantity": 2.0},
+        {"aggressor": "BUY", "timestamp_ms": 1600, "price": 102.0, "quantity": 9.0},
+    ]})
+    assert result["queue_ahead"] == 15.0
+    assert result["queue_price"] == 101.0
+    assert result["queue_interval_complete"] is True
+    assert result["queue_interval_consumed_quantity"] == 2.0
+    assert result["queue_consumption_rate"] == 2.0
+    assert result["queue_replenishment_rate"] == 5.0
+    assert result["queue_cancellation_residual_rate"] == 0.0
+
+
+def test_queue_interval_invalid_when_best_price_changes_or_snapshot_gap_is_long():
+    builder = FiveEquationFeatureBuilder()
+    base = {"symbol": "ETHUSDT", "mid_price": 3000.0, "best_bid": 2999.0, "best_ask": 3001.0,
+            "best_bid_quantity": 10.0, "best_ask_quantity": 12.0,
+            "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 90.0}}, "trade_flow_15s": {}}
+    builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
+    changed = builder.build({**base, "captured_at_ms": 2000, "best_ask": 3001.5,
+        "recent_trades": [{"aggressor":"BUY","timestamp_ms":1500,"price":3001.0,"quantity":5.0}]})
+    assert changed["queue_interval_complete"] is False
+    assert changed["queue_consumption_rate"] == 0.0
+    later = builder.build({**base, "captured_at_ms": 5000, "recent_trades": []})
+    assert later["queue_interval_complete"] is False
+
+def test_net_cancellations_reduce_queue_and_are_reflected_in_signed_replenishment():
+    builder = FiveEquationFeatureBuilder()
+    base = {"symbol": "XRPUSDT", "mid_price": 1.0, "best_bid": 0.999,
+            "best_ask": 1.001, "best_bid_quantity": 100.0, "best_ask_quantity": 100.0,
+            "depth": {"10": {"bid_quantity": 500.0, "ask_quantity": 500.0, "imbalance_pct": 10}},
+            "trade_flow_15s": {"aggressive_buy_qty": 20.0, "aggressive_sell_qty": 1.0}}
+    builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
+    result = builder.build({**base, "captured_at_ms": 2000, "best_ask_quantity": 90.0,
+        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1500, "price": 1.001, "quantity": 2.0}]})
+    assert result["queue_consumption_rate"] == 2.0
+    assert result["queue_replenishment_rate"] == -8.0
+    assert result["queue_cancellation_residual_rate"] == 8.0
