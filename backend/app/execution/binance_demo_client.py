@@ -46,6 +46,13 @@ class BinanceDemoClient:
         self._exchange_info_cache_ttl_seconds = 86400.0
         self._exchange_info_lock = asyncio.Lock()
         self._exchange_rules_refresh_callback = None
+        # Position mode is account-wide and normally stable. Cache it briefly so
+        # protective placement does not pay a serial signed REST round trip per
+        # entry; explicit refresh remains available after an account-mode change.
+        self._position_mode_cache: dict | None = None
+        self._position_mode_cached_at = 0.0
+        self._position_mode_cache_ttl_seconds = 30.0
+        self._position_mode_lock = asyncio.Lock()
         # Reuse keep-alive connections across the multi-request order lifecycle.
         # The client is lazy so unit tests and read-only construction do not
         # allocate sockets until the first HTTP request.
@@ -756,11 +763,22 @@ class BinanceDemoClient:
             except BinanceDemoError:
                 raise ordinary_error
 
-    async def get_position_mode(self) -> dict:
-        result = await self._signed_request("GET", "/fapi/v1/positionSide/dual", {}, request_timeout_seconds=1.5, retry_read_errors=False)
-        if not isinstance(result, dict) or "dualSidePosition" not in result:
-            raise BinanceDemoError("Position-mode response is invalid; protective order placement fails closed.")
-        return result
+    async def get_position_mode(self, *, force_refresh: bool = False) -> dict:
+        now = time.monotonic()
+        cached = self._position_mode_cache
+        if not force_refresh and cached is not None and now - self._position_mode_cached_at < self._position_mode_cache_ttl_seconds:
+            return dict(cached)
+        async with self._position_mode_lock:
+            now = time.monotonic()
+            cached = self._position_mode_cache
+            if not force_refresh and cached is not None and now - self._position_mode_cached_at < self._position_mode_cache_ttl_seconds:
+                return dict(cached)
+            result = await self._signed_request("GET", "/fapi/v1/positionSide/dual", {}, request_timeout_seconds=1.5, retry_read_errors=False)
+            if not isinstance(result, dict) or "dualSidePosition" not in result:
+                raise BinanceDemoError("Position-mode response is invalid; protective order placement fails closed.")
+            self._position_mode_cache = dict(result)
+            self._position_mode_cached_at = time.monotonic()
+            return dict(result)
 
     async def get_leverage_bracket_for_notional(self, *, symbol: str, notional: float) -> dict:
         """Fetch the symbol's signed Binance Futures leverage brackets and resolve the tier for notional."""
