@@ -262,6 +262,16 @@ def _build_signed_impact_series(price_sign=1.0):
     return result
 
 
+def test_equation_two_uses_signed_price_impact_not_raw_ofi_for_queue_side():
+    # Raw OFI remains positive, but the measured price impact is negative.
+    # Queue depletion must therefore track BID liquidity for the SELL candidate.
+    result = _build_signed_impact_series(-1.0)
+    assert result["ofi"] > 0
+    assert result["ofi_signed_expected_move_bps"] < 0
+    assert result["queue_direction"] == "SELL"
+    assert result["queue_direction_source"] == "SIGNED_OFI_PRICE_IMPACT"
+
+
 def test_equation_one_requires_statistically_supported_price_impact():
     positive = _build_signed_impact_series(1.0)
     assert positive["ofi_regression_observations"] >= 20
