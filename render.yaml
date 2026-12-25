@@ -16,7 +16,7 @@ services:
       - key: DEMO_EXECUTION_ENABLED
         value: "false"
       - key: MOMENTUM_SURVIVAL_EXECUTION_ENABLED
-        value: "false"
+        value: "true"
       - key: MOMENTUM_SURVIVAL_MAX_SYMBOLS
         value: "800"
 
