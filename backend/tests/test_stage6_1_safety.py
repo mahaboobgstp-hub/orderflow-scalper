@@ -170,13 +170,19 @@ async def test_protective_orders_validate_position_side_and_one_way_mode(monkeyp
         return {"algoId":99,"clientAlgoId":params["clientAlgoId"],"algoStatus":"NEW","orderType":params["type"],"triggerPrice":params["triggerPrice"]}
     monkeypatch.setattr(client, "get_position_mode", fake_mode)
     monkeypatch.setattr(client, "_signed_request", fake_signed)
+    async def fake_normalize(*, symbol, side, order_type, stop_price):
+        return str(stop_price)
+    async def fake_mark(symbol):
+        return 100000.0
+    monkeypatch.setattr(client, "normalize_protective_trigger", fake_normalize)
+    monkeypatch.setattr(client, "get_mark_price", fake_mark)
     stop = await client.place_stop_loss(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=95000, client_order_id="stop_001")
     take = await client.place_take_profit(symbol="BTCUSDT", side="SELL", position_side="LONG", entry_price=100000, stop_price=105000, client_order_id="tp_001")
     assert stop["status"] == take["status"] == "NEW"
     assert calls[0][2]["type"] == "STOP_MARKET"
     assert calls[0][1] == calls[1][1] == "/fapi/v1/algoOrder"
     assert calls[0][2]["algoType"] == "CONDITIONAL"
-    assert calls[0][2]["triggerPrice"] == 95000
+    assert float(calls[0][2]["triggerPrice"]) == 95000
     assert calls[0][2]["closePosition"] == "true"
     assert calls[0][2]["workingType"] == "MARK_PRICE"
     assert calls[1][2]["type"] == "TAKE_PROFIT_MARKET"
@@ -228,6 +234,12 @@ async def test_market_close_rejects_wrong_side_invalid_quantity_and_hedge_mode(m
         return {"dualSidePosition": True}
 
     monkeypatch.setattr(client, "get_position_mode", one_way)
+    async def fake_normalize(*, symbol, side, order_type, stop_price):
+        return str(stop_price)
+    async def fake_mark(symbol):
+        return 100000.0
+    monkeypatch.setattr(client, "normalize_protective_trigger", fake_normalize)
+    monkeypatch.setattr(client, "get_mark_price", fake_mark)
     with pytest.raises(BinanceDemoError, match="opposite"):
         await client.close_position_market_order(
             symbol="BTCUSDT", position_side="LONG", side="BUY",
@@ -254,6 +266,12 @@ async def test_protective_orders_reject_wrong_side_price_and_hedge_mode(monkeypa
     async def hedge():
         return {"dualSidePosition":True}
     monkeypatch.setattr(client, "get_position_mode", one_way)
+    async def fake_normalize(*, symbol, side, order_type, stop_price):
+        return str(stop_price)
+    async def fake_mark(symbol):
+        return 100000.0
+    monkeypatch.setattr(client, "normalize_protective_trigger", fake_normalize)
+    monkeypatch.setattr(client, "get_mark_price", fake_mark)
     with pytest.raises(BinanceDemoError, match="opposite"):
         await client.place_stop_loss(symbol="BTCUSDT", side="BUY", position_side="LONG", entry_price=100000, stop_price=95000, client_order_id="bad_side")
     with pytest.raises(BinanceDemoError, match="below entry"):
@@ -636,6 +654,12 @@ async def test_protective_orders_use_binance_algo_service_after_migration(monkey
 
     monkeypatch.setattr(client, "get_position_mode", one_way)
     monkeypatch.setattr(client, "_signed_request", signed)
+    async def fake_normalize(*, symbol, side, order_type, stop_price):
+        return str(stop_price)
+    async def fake_mark(symbol):
+        return 412.0
+    monkeypatch.setattr(client, "normalize_protective_trigger", fake_normalize)
+    monkeypatch.setattr(client, "get_mark_price", fake_mark)
     stop = await client.place_stop_loss(symbol="BNBUSDT", side="BUY", position_side="SHORT", entry_price=412, stop_price=417, client_order_id="protect_stop")
     take = await client.place_take_profit(symbol="BNBUSDT", side="BUY", position_side="SHORT", entry_price=412, stop_price=405, client_order_id="protect_take")
     assert stop["orderId"] == take["orderId"] == 987
