@@ -1619,9 +1619,8 @@ class IndependentFlowExecutionEngine:
         # normalize both triggers concurrently against Binance's live tick.
         # The two Algo POSTs and their independent verification remain concurrent.
         preflight_started_ns = time.perf_counter_ns()
-        mode, mark_price, stop_text, tp_text = await asyncio.gather(
+        mode, stop_text, tp_text = await asyncio.gather(
             self.client.get_position_mode(),
-            self.client.get_mark_price(symbol),
             self.client.normalize_protective_trigger(
                 symbol=symbol, side=close_side, order_type="STOP_MARKET", stop_price=stop_trigger),
             self.client.normalize_protective_trigger(
@@ -1631,18 +1630,12 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
         stop_trigger = float(stop_text)
         tp_trigger = float(tp_text)
-        # Binance Algo conditional orders are triggered from MARK_PRICE here.
-        # Reject only if the trigger is already crossed at shared preflight time.
-        stop_market_valid = stop_trigger < mark_price if close_side == "SELL" else stop_trigger > mark_price
-        tp_market_valid = tp_trigger > mark_price if close_side == "SELL" else tp_trigger < mark_price
-        if not stop_market_valid or not tp_market_valid:
-            raise BinanceDemoError(
-                f"Protective pair already crossed at shared MARK_PRICE preflight: "
-                f"SL_valid={stop_market_valid}, TP_valid={tp_market_valid}, mark={mark_price}."
-            )
+        # Do not fetch MARK_PRICE here: that REST read adds latency and is stale
+        # by the time Binance receives the conditional orders. Binance performs
+        # the authoritative immediate-trigger check at acceptance (-2021).
         logger.info(
-            "FLOW_PROTECTION_SHARED_PREFLIGHT symbol=%s elapsed_ms=%.3f mark_price=%s",
-            symbol, (time.perf_counter_ns()-preflight_started_ns)/1_000_000, mark_price,
+            "FLOW_PROTECTION_SHARED_PREFLIGHT symbol=%s elapsed_ms=%.3f mark_price_check=exchange_authoritative",
+            symbol, (time.perf_counter_ns()-preflight_started_ns)/1_000_000,
         )
         self.client.validate_protective_order_params(
             symbol=symbol, side=close_side, position_side=position_side,
@@ -1696,8 +1689,12 @@ class IndependentFlowExecutionEngine:
                     raise
             if not algo_id:
                 raise BinanceDemoError(f"{kind} submission has no resolvable Binance algo ID.")
+            # Stable clientAlgoId is the primary lookup key. Binance Demo
+            # has returned -2013 for valid Algo IDs while the same order was
+            # immediately retrievable by clientAlgoId; avoid that extra failed
+            # request and verify the exchange-returned ID from the client lookup.
             verified = await self.client.verify_protective_algo_order(
-                symbol=symbol, algo_id=algo_id, client_algo_id=client_id,
+                symbol=symbol, client_algo_id=client_id,
                 expected_side=close_side, expected_type=kind, expected_trigger=trigger)
             total_leg_ms = (time.perf_counter_ns() - leg_started_ns) / 1_000_000
             logger.info(
