@@ -73,7 +73,9 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     return body;
   },[base,headers]);
   const [scorecardHours,setScorecardHours] = useState(1);
-  const [scorecards,setScorecards] = useState(null);
+  const [scorecards,setScorecards] = useState(()=>{
+    try{return JSON.parse(localStorage.getItem("flow-scorecards-v1:1")||"null");}catch{return null;}
+  });
   const [scorecardsError,setScorecardsError] = useState("");
   const [scorecardsBusy,setScorecardsBusy] = useState(false);
   const refreshScorecards=useCallback(async()=>{
@@ -82,12 +84,14 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     try{
       const data=await request("/api/independent-flow/scorecards?hours="+encodeURIComponent(scorecardHours));
       setScorecards(data);
+      try{localStorage.setItem("flow-scorecards-v1:"+scorecardHours,JSON.stringify({...data,_cached_at:new Date().toISOString()}));}catch(e){console.warn("Could not persist Flow scorecard snapshot on this device",e);}
       setScorecardsError("");
     }catch(e){
       setScorecardsError(e.message||"Flow scorecards unavailable.");
     }finally{setScorecardsBusy(false);}
   },[base,controlToken,request,scorecardHours]);
   useEffect(()=>{
+    try{const cached=JSON.parse(localStorage.getItem("flow-scorecards-v1:"+scorecardHours)||"null");if(cached)setScorecards(cached);}catch{}
     void refreshScorecards();
     const timer=setInterval(()=>{void refreshScorecards();},15000);
     return()=>clearInterval(timer);
@@ -282,10 +286,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           ["Loss trade turnover",scorecards?.loss_trade_turnover],
           ["Gross P&L",scorecards?.gross_pnl],
           ["Commission",scorecards?.commission],
-          ["Net P&L",scorecards?.net_pnl]
+          ["Net P&L",scorecards?.net_pnl],
+          ["Open positions",activePositions.length]
         ].map(([label,value])=><div key={label} style={{background:"#0b1220",border:"1px solid #263244",borderRadius:9,padding:9,minWidth:0}}>
           <div style={muted}>{label}</div>
-          <b style={{fontSize:16,color:value==null?"#9ca3af":label==="Loss exits"||label==="Loss trade turnover"||label==="Commission"?"#f87171":label==="Net P&L"?(Number(value)>=0?"#4ade80":"#f87171"):"#4ade80"}}>
+          <b style={{fontSize:16,color:value==null?"#9ca3af":label==="Gross P&L"||label==="Net P&L"?(Number(value)>=0?"#4ade80":"#f87171"):label==="Loss exits"||label==="Loss trade turnover"||label==="Commission"?"#f87171":"#4ade80"}}>
             {value==null?"--":label.toLowerCase().includes("turnover")||label.includes("P&L")||label==="Commission"?Number(value).toFixed(4)+" USDT":value}
           </b>
         </div>)}
@@ -294,6 +299,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         {scorecardsBusy&&!scorecards?"Loading scorecards…":scorecardsError||(
           scorecards?("Source: "+scorecards.source+" · Reconciled exits: "+scorecards.pnl_reconciled_exits+" · Unreconciled exits: "+scorecards.pnl_unreconciled_exits):"Waiting for scorecard data."
         )}
+        {scorecards?(" · "+(scorecards._cached_at?"Device snapshot saved "+new Date(scorecards._cached_at).toLocaleString():"Live data")):""}
       </div>
       <button style={btn} onClick={()=>void refreshScorecards()} disabled={scorecardsBusy}>Refresh scorecards</button>
     </section>
