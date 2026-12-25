@@ -42,6 +42,30 @@ const labelEvent = (e) => String(e?.event || e?.type || e?.name || "event").repl
 const value = (v) => v == null ? EMPTY : v;
 const money = (v) => Number.isFinite(Number(v)) ? Number(v).toLocaleString(undefined,{style:"currency",currency:"USD",maximumFractionDigits:2}) : EMPTY;
 
+class FlowTabErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidCatch(error, info) {
+    console.error("Flow tab render failure", error, info?.componentStack || "");
+  }
+  render() {
+    if (this.state.error) {
+      return <section className="panel" role="alert">
+        <h2>Flow tab could not render</h2>
+        <p className="subtle">The Flow screen encountered a display error. Other tabs remain available.</p>
+        <pre className="diagnostic">{String(this.state.error?.message || this.state.error)}</pre>
+        <button className="btn secondary wide" onClick={() => this.setState({ error: null })}>Retry Flow screen</button>
+      </section>;
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [page, setPage] = useState("dashboard");
   const [apiBase, setApiBase] = useState(localStorage.getItem("ofs_api") || "");
@@ -786,6 +810,6 @@ export default function App() {
     </>;
   }
 
-  const pages={dashboard:renderDashboard,marketdata:renderMarketData,orderflow:()=> <FlowTradingWorkspace apiBase={apiBase} controlToken={token} />,pressure:()=> <PressureScalper api={api}/>,test:renderTestCenter,activity:renderActivity,positions:renderPositions,watchlist:renderWatchlist,controls:renderControls};
+  const pages={dashboard:renderDashboard,marketdata:renderMarketData,orderflow:()=> <FlowTabErrorBoundary><FlowTradingWorkspace apiBase={apiBase} controlToken={token} /></FlowTabErrorBoundary>,pressure:()=> <PressureScalper api={api}/>,test:renderTestCenter,activity:renderActivity,positions:renderPositions,watchlist:renderWatchlist,controls:renderControls};
   return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Demo execution · Demo + Live public market data</footer></main><nav className="mobile-nav">{NAV.filter(n=>["dashboard","marketdata","orderflow","pressure","test","activity","positions","controls"].includes(n.key)).map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span>{n.icon}</span><small>{n.key==="marketdata"?"Feed":n.key==="orderflow"?"Flow":n.key==="pressure"?"Pressure":n.key==="test"?"Test":n.key==="activity"?"Live":n.key==="positions"?"Positions":n.key==="controls"?"Control":"Dashboard"}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
 }
