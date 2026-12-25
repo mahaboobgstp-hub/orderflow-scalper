@@ -40,7 +40,7 @@ async def configure(mechanism: str, payload: dict[str, Any], request: Request,
                     x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
     try:
-        result = suite.configure(mechanism, payload)
+        result = {} if mechanism == "early_reversal" else suite.configure(mechanism, payload)
         if mechanism == "percentage":
             executor = getattr(request.app.state, "percentage_executor", None)
             if executor is not None:
