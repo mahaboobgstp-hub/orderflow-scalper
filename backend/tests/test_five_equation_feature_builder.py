@@ -9,6 +9,8 @@ def test_feature_builder_estimates_ofi_price_impact_from_sequential_snapshots():
             "symbol": "BTCUSDT",
             "captured_at_ms": 1000 + index * 1000,
             "mid_price": 100.0 + (index ** 2) * 0.001,
+            "best_bid": 99.99, "best_ask": 100.01,
+            "best_bid_quantity": 100.0, "best_ask_quantity": 80.0,
             "depth": {"10": {
                 "bid_quantity": 100 + index,
                 "ask_quantity": 80,
@@ -19,7 +21,7 @@ def test_feature_builder_estimates_ofi_price_impact_from_sequential_snapshots():
                 "aggressive_sell_qty": 5,
             },
             "recent_trades": [
-                {"aggressor": "BUY", "timestamp_ms": 1000 + index * 1000, "quantity": 10}
+                {"aggressor": "BUY", "timestamp_ms": 1000 + index * 1000, "price": 100.01, "quantity": 10}
             ],
         })
     assert result is not None
@@ -59,7 +61,8 @@ def test_feature_builder_ignores_upstream_side_and_uses_its_own_ofi_for_queue():
     builder = FiveEquationFeatureBuilder()
     base = {
         "symbol": "SOLUSDT",
-        "mid_price": 150.0,
+        "mid_price": 150.0, "best_bid": 149.99, "best_ask": 150.01,
+        "best_bid_quantity": 120.0, "best_ask_quantity": 80.0,
         "depth": {"10": {"bid_quantity": 120, "ask_quantity": 80, "imbalance_pct": 2}},
         "trade_flow_15s": {"aggressive_buy_qty": 18, "aggressive_sell_qty": 2},
     }
@@ -68,7 +71,7 @@ def test_feature_builder_ignores_upstream_side_and_uses_its_own_ofi_for_queue():
     builder.build({**base, "captured_at_ms": 1000}, proposed_side="SELL")
     result = builder.build({
         **base, "captured_at_ms": 2000,
-        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1500, "quantity": 30}],
+        "recent_trades": [{"aggressor": "BUY", "timestamp_ms": 1500, "price": 150.01, "quantity": 30}],
     }, proposed_side="SELL")
     assert result["queue_ahead"] == 80
     assert result["queue_direction"] == "BUY"
