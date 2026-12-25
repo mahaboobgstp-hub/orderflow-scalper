@@ -238,7 +238,16 @@ class FiveEquationEngine:
         signed_hawkes = hawkes["normalized_direction"]
         directional_score = 0.55 * signed_ofi + 0.45 * signed_hawkes
 
-        queue_confirmed = queue["depletion_time_ms"] is not None and queue["score"] >= 0.005
+        # Queue evidence is valid only for the opposing side selected by the
+        # signed OFI price-impact direction. Missing or mismatched side metadata
+        # must never confirm depletion for a different candidate direction.
+        measured_queue_direction = str(snapshot.get("queue_direction") or "").upper()
+        queue_direction_matches = measured_queue_direction == side
+        queue_confirmed = (
+            queue_direction_matches
+            and queue["depletion_time_ms"] is not None
+            and queue["score"] >= 0.005
+        )
         markov_survival = markov["survival_probability"]
         reversal_probability = hazard["reversal_probability"]
         hawkes_aligned = signed_hawkes > 0 if side == "BUY" else signed_hawkes < 0
@@ -256,6 +265,11 @@ class FiveEquationEngine:
         edge_passed = expected_move_bps >= self.min_expected_move_bps
         confidence_passed = confidence >= self.min_confidence
         evidence = {"ofi_price_impact": ofi, "queue_depletion": queue,
+                    "queue_direction_validation": {
+                        "candidate_side": side,
+                        "measured_queue_direction": measured_queue_direction or None,
+                        "matches_candidate": queue_direction_matches,
+                    },
                     "markov_survival": markov, "reversal_hazard": hazard,
                     "hawkes_event_intensity": hawkes, "model_votes": model_votes,
                     "equation_votes": {name: {"passed": passed}
@@ -271,7 +285,8 @@ class FiveEquationEngine:
                                     "failed_equations": failed_equations,
                                     "confidence_passed": confidence_passed,
                                     "expected_move_passed": edge_passed,
-                                    "queue_direction_source": "FIVE_EQUATION_OFI",
+                                    "queue_direction_source": "SIGNED_OFI_PRICE_IMPACT",
+                                    "queue_direction_matches_candidate": queue_direction_matches,
                                     "upstream_proposed_side_ignored": True}}
 
         if not all(model_votes):
@@ -449,7 +464,14 @@ class FiveEquationFeatureBuilder:
         # Track a queue band by price identity, not only the single best quote.
         # A one-tick best-price change therefore does not invalidate the entire
         # interval when the surrounding displayed levels remain observable.
-        queue_direction = direction
+        # Equation 2 must inspect the opposing book selected by Equation 1's
+        # signed price-impact direction (beta × current OFI), not raw OFI sign.
+        # If no signed impact is available, do not manufacture a queue side.
+        queue_direction = (
+            1 if signed_expected_move_bps > 0
+            else -1 if signed_expected_move_bps < 0
+            else 0
+        )
         queue_side = "ASK" if queue_direction > 0 else "BID" if queue_direction < 0 else "NONE"
         raw_levels = snapshot.get("ask_levels" if queue_direction > 0 else "bid_levels", [])
         queue_levels: dict[float, float] = {}
@@ -562,7 +584,7 @@ class FiveEquationFeatureBuilder:
             "queue_cancellation_residual_rate": cancellation_residual,
             "queue_replenishment_rate_is_net_estimate": True,
             "queue_direction": "BUY" if queue_direction > 0 else "SELL" if queue_direction < 0 else "NONE",
-            "queue_direction_source": "FIVE_EQUATION_OFI",
+            "queue_direction_source": "SIGNED_OFI_PRICE_IMPACT",
             "upstream_proposed_side_ignored": True,
             "queue_interval_consumed_quantity": interval_consumed,
             "queue_interval_seconds": dt_seconds if interval_complete else 0.0,
