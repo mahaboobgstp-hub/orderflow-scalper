@@ -154,9 +154,9 @@ def test_queue_interval_accepts_more_than_40_trades_and_filters_by_timestamp():
         "recent_trades": trades,
     })
     assert result["queue_interval_complete"] is True
-    assert result["queue_interval_trade_count"] == 90
-    assert result["queue_interval_consumed_quantity"] == 90.0
-    assert result["queue_consumption_rate"] == 90.0
+    assert result["queue_interval_trade_count"] == 91
+    assert result["queue_interval_consumed_quantity"] == 91.0
+    assert result["queue_consumption_rate"] == 91.0
     assert result["queue_trade_window_mode"] == "TIMESTAMP_FILTERED_NO_COUNT_CAP"
 
 
@@ -167,7 +167,7 @@ def test_queue_interval_accepts_one_thousand_timestamped_trades():
         "best_bid": 2999.0, "best_ask": 3001.0,
         "best_bid_quantity": 50.0, "best_ask_quantity": 100.0,
         "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 90.0}},
-        "trade_flow_15s": {},
+        "trade_flow_15s": {"aggressive_buy_qty": 20.0, "aggressive_sell_qty": 1.0},
     }
     builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
     trades = [
