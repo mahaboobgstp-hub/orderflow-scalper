@@ -31,7 +31,7 @@ switch until that adapter is connected.
    does not match the Equation 1 candidate. During Equation 1 warm-up, raw OFI
    may select a diagnostic queue side, but the feature is not eligible to
    authorize an entry until Equation 1 supplies a signed candidate.
-3. **Markov directional survival:** estimates the observed adverse direction-flip rate per second and projects `P(survive 5s) = exp(-flip_rate × 5)`. A weak prior prevents zero observed flips from being treated as certainty. The candidate direction must meet the configured minimum survival probability across the full five-second forward horizon.
+3. **Markov directional survival:** estimates the adverse transition rate from valid, timestamped directional observations and projects `P(survive 5s) = exp(-flip_rate × 5)`. Its state direction is the same signed candidate produced by Equation 1 (`sign(beta × current OFI)`), not raw OFI sign. Neutral/OFI-warm-up observations are excluded from the transition count and do not reset the last valid state; the next valid observation accounts for elapsed time since that state. BUY-to-SELL and SELL-to-BUY transitions are counted as adverse flips, while same-direction observations are stays. A weak prior prevents zero observed flips from being treated as certainty. The candidate direction must meet the configured minimum survival probability across the full five-second forward horizon.
 4. **Reversal hazard:** estimates an exponential event hazard from completed
    directional episodes and observed exposure. The output is a probability over
    a configured forecast horizon, not a guaranteed reversal timestamp.
