@@ -1064,11 +1064,10 @@ async def test_protection_reconciliation_flag_never_blocks_new_symbol_evaluation
         "entry_blocked": True,
         "stale_protective_algo_ids": ["stale-sl"],
     })
-    monitor = DummyMonitor()
-    engine.monitors["BTCUSDT"] = monitor
-    async def no_entry_block_snapshot(*args, **kwargs):
-        return {"book_ready": False, "feed": {"healthy": False}, "price": 100}
-    monitor.snapshot = no_entry_block_snapshot
+    class Monitor:
+        async def snapshot(self, *args, **kwargs):
+            return {"book_ready": False, "feed": {"healthy": False}, "price": 100}
+    engine.monitors["BTCUSDT"] = Monitor()
     await engine._evaluate_symbol("BTCUSDT", None)
     assert state["entry_blocked"] is False
     assert state["feed_status"] == "SYNCING"
