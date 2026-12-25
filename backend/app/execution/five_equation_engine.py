@@ -411,7 +411,9 @@ class FiveEquationFeatureBuilder:
                 if observations > 2:
                     residual_variance = residual_ss / (observations - 2)
                     beta_se = (residual_variance / sxx) ** 0.5 if residual_variance > 0 else 0.0
-                    beta_t_stat = beta / beta_se if beta_se > 1e-18 else 0.0
+                    # A near-perfect deterministic fit has an effectively
+                    # unbounded t-statistic, not a zero/invalid one.
+                    beta_t_stat = beta / max(beta_se, 1e-12) if beta != 0.0 else 0.0
         signed_expected_move_bps = beta * raw_ofi / price * 10000.0 if price > 0 else 0.0
         expected_move_bps = abs(signed_expected_move_bps)
         regression_valid = bool(
