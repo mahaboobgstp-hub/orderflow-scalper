@@ -392,13 +392,15 @@ class FiveEquationFeatureBuilder:
         trades = snapshot.get("recent_trades")
         interval_consumed = 0.0
         interval_trade_count = 0
+        interval_first_trade_ms = None
+        interval_last_trade_ms = None
         prior_queue_price = prior.get("queue_price") if prior else None
         same_queue_price = bool(prior and queue_price is not None and prior_queue_price is not None and abs(float(queue_price) - float(prior_queue_price)) <= 1e-12)
         interval_complete = bool(
             prior and queue_direction != 0 and queue_price is not None and queue_price > 0
             and queue_ahead is not None and queue_ahead > 0
             and same_queue_price and isinstance(trades, list)
-            and len(trades) < 40 and 0 < dt_seconds <= 2.0
+            and 0 < dt_seconds <= 2.0
         )
         if interval_complete:
             expected_aggressor = "BUY" if queue_direction >= 0 else "SELL"
@@ -411,6 +413,8 @@ class FiveEquationFeatureBuilder:
                 if trade_side == expected_aggressor and prior["timestamp_ms"] < trade_ts <= now and trade_price > 0 and abs(trade_price - float(queue_price)) <= 1e-12:
                     interval_consumed += max(0.0, _number(trade.get("quantity")))
                     interval_trade_count += 1
+                    interval_first_trade_ms = trade_ts if interval_first_trade_ms is None else min(interval_first_trade_ms, trade_ts)
+                    interval_last_trade_ms = trade_ts if interval_last_trade_ms is None else max(interval_last_trade_ms, trade_ts)
         queue_delta = None
         cancellation_residual = 0.0
         replenishment = 0.0
@@ -454,6 +458,9 @@ class FiveEquationFeatureBuilder:
             "queue_measurement_source": "OPPOSING_BEST_PRICE_LEVEL",
             "queue_interval_complete": interval_complete,
             "queue_interval_trade_count": interval_trade_count,
+            "queue_interval_first_trade_ms": interval_first_trade_ms,
+            "queue_interval_last_trade_ms": interval_last_trade_ms,
+            "queue_trade_window_mode": "TIMESTAMP_FILTERED_NO_COUNT_CAP",
             "queue_cancellation_residual_rate": cancellation_residual,
             "queue_replenishment_rate_is_net_estimate": True,
             "queue_direction": "BUY" if queue_direction > 0 else "SELL" if queue_direction < 0 else "NONE",

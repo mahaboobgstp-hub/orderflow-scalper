@@ -128,3 +128,56 @@ def test_net_cancellations_reduce_queue_and_are_reflected_in_signed_replenishmen
     assert result["queue_consumption_rate"] == 2.0
     assert result["queue_replenishment_rate"] == -8.0
     assert result["queue_cancellation_residual_rate"] == 8.0
+
+
+def test_queue_interval_accepts_more_than_40_trades_and_filters_by_timestamp():
+    builder = FiveEquationFeatureBuilder()
+    base = {
+        "symbol": "BTCUSDT", "mid_price": 100.0,
+        "best_bid": 99.0, "best_ask": 101.0,
+        "best_bid_quantity": 500.0, "best_ask_quantity": 100.0,
+        "depth": {"10": {"bid_quantity": 900.0, "ask_quantity": 800.0, "imbalance_pct": 5}},
+        "trade_flow_15s": {"aggressive_buy_qty": 500.0, "aggressive_sell_qty": 5.0},
+    }
+    builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
+    trades = [
+        {"aggressor": "BUY", "timestamp_ms": 1100 + index * 10,
+         "price": 101.0, "quantity": 1.0}
+        for index in range(100)
+    ]
+    trades.extend([
+        {"aggressor": "BUY", "timestamp_ms": 999, "price": 101.0, "quantity": 500.0},
+        {"aggressor": "BUY", "timestamp_ms": 1500, "price": 102.0, "quantity": 500.0},
+    ])
+    result = builder.build({
+        **base, "captured_at_ms": 2000, "best_ask_quantity": 100.0,
+        "recent_trades": trades,
+    })
+    assert result["queue_interval_complete"] is True
+    assert result["queue_interval_trade_count"] == 91
+    assert result["queue_interval_consumed_quantity"] == 91.0
+    assert result["queue_consumption_rate"] == 91.0
+    assert result["queue_trade_window_mode"] == "TIMESTAMP_FILTERED_NO_COUNT_CAP"
+
+
+def test_queue_interval_accepts_one_thousand_timestamped_trades():
+    builder = FiveEquationFeatureBuilder()
+    base = {
+        "symbol": "ETHUSDT", "mid_price": 3000.0,
+        "best_bid": 2999.0, "best_ask": 3001.0,
+        "best_bid_quantity": 50.0, "best_ask_quantity": 100.0,
+        "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 90.0}},
+        "trade_flow_15s": {"aggressive_buy_qty": 20.0, "aggressive_sell_qty": 1.0},
+    }
+    builder.build({**base, "captured_at_ms": 1000, "recent_trades": []})
+    trades = [
+        {"aggressor": "BUY", "timestamp_ms": 1001 + index,
+         "price": 3001.0, "quantity": 0.1}
+        for index in range(1000)
+    ]
+    result = builder.build({
+        **base, "captured_at_ms": 2000, "recent_trades": trades,
+    })
+    assert result["queue_interval_complete"] is True
+    assert result["queue_interval_trade_count"] == 1000
+    assert abs(result["queue_interval_consumed_quantity"] - 100.0) < 1e-9
