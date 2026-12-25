@@ -151,6 +151,7 @@ def test_engine_originates_direction_from_its_own_ofi_and_ignores_flow_hint():
     # originates SELL even if a caller supplies a conflicting BUY hint.
     sell = engine.evaluate(snapshot(
         ofi=-80,
+        ofi_signed_expected_move_bps=-40.0,
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     ), proposed_side="BUY")
     assert sell.action == "ENTER"
