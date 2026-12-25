@@ -992,3 +992,64 @@ async def test_flat_position_retains_exit_state_until_late_binance_algo_update()
     assert "BTCUSDT" not in engine.owned_positions
     assert "BTCUSDT" not in engine.exit_states
     assert persistence.closed[0]["reason"] == "TAKE_PROFIT"
+
+
+@pytest.mark.asyncio
+async def test_external_flow_close_reconciles_exact_binance_closing_fills():
+    from app.execution.momentum_exit import MomentumExitState
+
+    class Client(DummyClient):
+        async def get_position_risk(self):
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
+        async def get_algo_order(self, **kwargs):
+            return {"orderId": "sl-1", "type": "STOP_MARKET", "status": "TRIGGERED", "stopPrice": "99"}
+        async def get_user_trades(self, **kwargs):
+            return [
+                {"id": 1, "orderId": 100, "qty": "1", "price": "100", "buyer": True,
+                 "positionSide": "BOTH", "realizedPnl": "0", "commission": "0.05",
+                 "commissionAsset": "USDT", "time": 2000},
+                {"id": 2, "orderId": 200, "qty": "1", "price": "99", "buyer": False,
+                 "positionSide": "BOTH", "realizedPnl": "-1.00", "commission": "0.0495",
+                 "commissionAsset": "USDT", "time": 3000},
+            ]
+        async def cancel_algo_order(self, **kwargs):
+            return {"status": "CANCELED"}
+        async def get_open_algo_orders(self, **kwargs):
+            return []
+
+    class Persistence:
+        def __init__(self):
+            self.closed = []
+            self.events = []
+        async def close_independent_flow_position(self, **kwargs):
+            self.closed.append(kwargs)
+            return True
+        async def record_independent_flow_event(self, **kwargs):
+            self.events.append(kwargs)
+
+    client, persistence = Client(), Persistence()
+    engine = IndependentFlowExecutionEngine(client, DummyOrderService(), persistence=persistence)
+    state = MomentumExitState(
+        symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
+        peak_price=100, trough_price=100, created_at_ms=1000,
+        protective_order_id="sl-1", protective_trigger=99,
+        take_profit_order_id="tp-1", take_profit_trigger=101,
+        protection_status="PROTECTED",
+    )
+    engine.exit_states["BTCUSDT"] = state
+    engine.open_positions["BTCUSDT"] = {"symbol": "BTCUSDT", "quantity": 1}
+    engine.owned_positions["BTCUSDT"] = {
+        "symbol": "BTCUSDT", "order_id": "entry-1", "side": "BUY",
+        "quantity": 1, "opened_at": "1970-01-01T00:00:01+00:00",
+    }
+    engine._flat_since_monotonic["BTCUSDT"] = time.monotonic() - 2
+
+    await engine.reconcile_exchange_positions()
+
+    metadata = persistence.closed[0]["exit_metadata"]
+    assert metadata["exit_trade_fills_reconciled"] is True
+    assert metadata["exit_order_id"] == "200"
+    assert metadata["actual_exit_realized_pnl_usdt"] == pytest.approx(-1.0)
+    assert metadata["actual_exit_commission_usdt"] == pytest.approx(0.0495)
+    assert metadata["exit_price"] == pytest.approx(99.0)
+    assert persistence.events[0]["metadata"] == metadata
