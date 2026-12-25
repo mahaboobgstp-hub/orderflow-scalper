@@ -1,6 +1,6 @@
 import pytest
 
-from app.execution.five_equation_engine import FiveEquationEngine, StrategySelector
+from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder, StrategySelector
 
 
 def snapshot(**overrides):
