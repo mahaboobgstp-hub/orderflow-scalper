@@ -75,7 +75,7 @@ def test_feature_builder_ignores_upstream_side_and_uses_its_own_ofi_for_queue():
     }, proposed_side="SELL")
     assert result["queue_ahead"] == 80
     assert result["queue_direction"] == "BUY"
-    assert result["queue_direction_source"] == "FIVE_EQUATION_OFI"
+    assert result["queue_direction_source"] == "OFI_WARMUP_ONLY"
     assert result["upstream_proposed_side_ignored"] is True
     assert result["queue_consumption_rate"] == 30
 
@@ -260,6 +260,16 @@ def _build_signed_impact_series(price_sign=1.0):
             "recent_trades": [],
         })
     return result
+
+
+def test_equation_two_uses_signed_price_impact_not_raw_ofi_for_queue_side():
+    # Raw OFI remains positive, but the measured price impact is negative.
+    # Queue depletion must therefore track BID liquidity for the SELL candidate.
+    result = _build_signed_impact_series(-1.0)
+    assert result["ofi"] > 0
+    assert result["ofi_signed_expected_move_bps"] < 0
+    assert result["queue_direction"] == "SELL"
+    assert result["queue_direction_source"] == "SIGNED_OFI_PRICE_IMPACT"
 
 
 def test_equation_one_requires_statistically_supported_price_impact():

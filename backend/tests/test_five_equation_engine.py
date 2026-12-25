@@ -17,6 +17,7 @@ def snapshot(**overrides):
         "ofi_beta_t_stat": 3.0,
         "ofi_signed_expected_move_bps": 40.0,
         "ofi_regression_valid": True,
+        "queue_direction": "BUY",
         "queue_ahead": 100,
         "queue_consumption_rate": 50,
         "queue_replenishment_rate": 10,
@@ -130,6 +131,7 @@ def test_sell_decision_places_tp_below_and_sl_above_reference():
     data = snapshot(
         ofi=-80,
         ofi_signed_expected_move_bps=-40.0,
+        queue_direction="SELL",
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     )
     decision = FiveEquationEngine().evaluate(data, proposed_side="SELL")
@@ -152,10 +154,20 @@ def test_engine_originates_direction_from_its_own_ofi_and_ignores_flow_hint():
     sell = engine.evaluate(snapshot(
         ofi=-80,
         ofi_signed_expected_move_bps=-40.0,
+        queue_direction="SELL",
         signed_events=[{"side": "SELL", "timestamp_ms": 10000}],
     ), proposed_side="BUY")
     assert sell.action == "ENTER"
     assert sell.side == "SELL"
+
+
+def test_queue_depletion_rejects_queue_measured_on_wrong_side():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        queue_direction="SELL",
+    ))
+    assert decision.action == "WAIT"
+    assert decision.model_evidence["queue_direction_validation"]["matches_candidate"] is False
+    assert decision.model_evidence["model_votes"][1] is False
 
 
 def test_queue_depletion_accepts_cancellation_driven_net_queue_shrinkage():
