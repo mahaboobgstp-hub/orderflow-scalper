@@ -43,7 +43,8 @@ class OrderFlowMonitor:
                 return await self.status(env)
             if current:
                 await current.stop()
-            tape = deque(maxlen=2000)
+            # Time-bounded rolling tape: do not truncate busy symbols by event count.
+            tape = deque()
             cfg = ENVIRONMENTS[env]
 
             def on_trade(event):
@@ -60,6 +61,9 @@ class OrderFlowMonitor:
                         "aggressor": aggressor, "timestamp_ms": timestamp,
                         "trade_id": event.get("a"),
                     })
+                    cutoff_ms = timestamp - 30000
+                    while tape and int(tape[0].get("timestamp_ms") or 0) < cutoff_ms:
+                        tape.popleft()
                 except (KeyError, TypeError, ValueError, OverflowError):
                     return
 
@@ -165,6 +169,9 @@ class OrderFlowMonitor:
 
         tape = list(self._trades.get(env, []))
         now_ms = int(time.time() * 1000)
+        # Retain a time window, not a fixed number of trades.
+        tape = [t for t in tape if 0 <= now_ms - int(t["timestamp_ms"]) <= 30000]
+        tape.sort(key=lambda item: int(item["timestamp_ms"]))
         recent = [t for t in tape if now_ms - t["timestamp_ms"] <= 15000]
         buys = sum(t["quantity"] for t in recent if t["aggressor"] == "BUY")
         sells = sum(t["quantity"] for t in recent if t["aggressor"] == "SELL")
@@ -200,7 +207,11 @@ class OrderFlowMonitor:
                                "trade_count": len(recent)},
             "cvd_quantity": cvd, "absorption_watch": absorption,
             "liquidity_wall_changes": wall_changes,
-            "recent_trades": list(reversed(tape))[:40],
+            "recent_trades": recent,
+            "trade_window_start_ms": now_ms - 15000,
+            "trade_window_end_ms": now_ms,
+            "trade_window_retention_ms": 30000,
+            "trade_window_mode": "TIME_BOUNDED_DYNAMIC_COUNT",
             "captured_at_ms": now_ms,
             "notes": ["Order-book quantities are displayed resting liquidity, not executed volume.",
                       "Absorption is a heuristic watch, not a confirmed signal.",
