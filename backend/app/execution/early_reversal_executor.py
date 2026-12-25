@@ -78,6 +78,7 @@ class IndependentEarlyReversalExecutor:
         self.enabled = enabled
         if not enabled:
             self.confirmations.clear()
+            self.positions.clear()
         logger.info("EARLY_REVERSAL_EXECUTOR_CONFIGURED enabled=%s", enabled)
         return self.status()
 
@@ -168,18 +169,23 @@ class IndependentEarlyReversalExecutor:
     async def _run(self) -> None:
         while not self._stopping:
             try:
+                if not self.enabled:
+                    if self.feeder is not None:
+                        await self.feeder.set_symbols([])
+                    self.positions.clear()
+                    await asyncio.sleep(self.interval_seconds)
+                    continue
                 await self._reconcile_positions()
-                if self.enabled:
-                    now = int(time.time() * 1000)
-                    for symbol, position in list(self.positions.items()):
-                        confirmed, evidence = self._opposing_evidence(symbol, position["side"], now)
-                        self._evaluation_count += 1
-                        self.confirmations[symbol] = self.confirmations[symbol] + 1 if confirmed else 0
-                        if self.confirmations[symbol] >= 2:
-                            started = time.perf_counter_ns()
-                            await self._close(symbol, evidence)
-                            self._last_latency_ms = (time.perf_counter_ns() - started) / 1_000_000
-                            self.confirmations[symbol] = 0
+                now = int(time.time() * 1000)
+                for symbol, position in list(self.positions.items()):
+                    confirmed, evidence = self._opposing_evidence(symbol, position["side"], now)
+                    self._evaluation_count += 1
+                    self.confirmations[symbol] = self.confirmations[symbol] + 1 if confirmed else 0
+                    if self.confirmations[symbol] >= 2:
+                        started = time.perf_counter_ns()
+                        await self._close(symbol, evidence)
+                        self._last_latency_ms = (time.perf_counter_ns() - started) / 1_000_000
+                        self.confirmations[symbol] = 0
                 self._last_error = None
             except asyncio.CancelledError:
                 raise
