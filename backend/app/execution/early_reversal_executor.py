@@ -18,11 +18,11 @@ logger = logging.getLogger("early-reversal-executor")
 class IndependentEarlyReversalExecutor:
     """Account-wide exit monitor; independent of entry engines and other executors."""
 
-    def __init__(self, client: Any, *, interval_seconds: float = 0.25,
+    def __init__(self, client: Any, *, interval_seconds: float = 1.0,
                  max_book_age_ms: int = 1500, max_trade_age_ms: int = 1500):
         self.client = client
         self.feeder: MultiSymbolOrderBookFeeder | None = None
-        self.interval_seconds = max(0.1, float(interval_seconds))
+        self.interval_seconds = max(0.5, float(interval_seconds))
         self.max_book_age_ms = max(250, int(max_book_age_ms))
         self.max_trade_age_ms = max(250, int(max_trade_age_ms))
         self.enabled = False
