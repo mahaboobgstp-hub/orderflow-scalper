@@ -78,6 +78,28 @@ async def test_flow_protection_does_not_adopt_unrelated_exchange_stop():
     assert state.protective_order_id == "flow-stop-1"
     assert state.protection_status == "PROTECTED"
 
+@pytest.mark.asyncio
+async def test_binance_position_mode_is_cached_for_protective_order_burst(monkeypatch):
+    from app.execution.binance_demo_client import BinanceDemoClient
+
+    client = BinanceDemoClient()
+    calls = 0
+
+    async def signed_request(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return {"dualSidePosition": False}
+
+    monkeypatch.setattr(client, "_signed_request", signed_request)
+    first = await client.get_position_mode()
+    second = await client.get_position_mode()
+    assert first["dualSidePosition"] is False
+    assert second["dualSidePosition"] is False
+    assert calls == 1
+    await client.get_position_mode(force_refresh=True)
+    assert calls == 2
+
+
 def test_watchlist_normalizes_and_deduplicates_symbols():
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService())
     assert engine.normalize_symbols([" btcusdt ", "ETHUSDT", "BTCUSDT"]) == ["BTCUSDT", "ETHUSDT"]
