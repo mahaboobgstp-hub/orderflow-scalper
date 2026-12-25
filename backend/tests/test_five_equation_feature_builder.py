@@ -75,7 +75,7 @@ def test_feature_builder_ignores_upstream_side_and_uses_its_own_ofi_for_queue():
     }, proposed_side="SELL")
     assert result["queue_ahead"] == 80
     assert result["queue_direction"] == "BUY"
-    assert result["queue_direction_source"] == "FIVE_EQUATION_OFI"
+    assert result["queue_direction_source"] == "SIGNED_OFI_PRICE_IMPACT"
     assert result["upstream_proposed_side_ignored"] is True
     assert result["queue_consumption_rate"] == 30
 
