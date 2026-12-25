@@ -285,10 +285,7 @@ class FiveEquationEngine:
                                     "failed_equations": failed_equations,
                                     "confidence_passed": confidence_passed,
                                     "expected_move_passed": edge_passed,
-                                    "queue_direction_source": (
-                "SIGNED_OFI_PRICE_IMPACT" if signed_expected_move_bps != 0
-                else "OFI_WARMUP_ONLY"
-            ),
+                                    "queue_direction_source": "SIGNED_OFI_PRICE_IMPACT",
                                     "queue_direction_matches_candidate": queue_direction_matches,
                                     "upstream_proposed_side_ignored": True}}
 
@@ -587,7 +584,10 @@ class FiveEquationFeatureBuilder:
             "queue_cancellation_residual_rate": cancellation_residual,
             "queue_replenishment_rate_is_net_estimate": True,
             "queue_direction": "BUY" if queue_direction > 0 else "SELL" if queue_direction < 0 else "NONE",
-            "queue_direction_source": "SIGNED_OFI_PRICE_IMPACT",
+            "queue_direction_source": (
+                "SIGNED_OFI_PRICE_IMPACT" if signed_expected_move_bps != 0
+                else "OFI_WARMUP_ONLY"
+            ),
             "upstream_proposed_side_ignored": True,
             "queue_interval_consumed_quantity": interval_consumed,
             "queue_interval_seconds": dt_seconds if interval_complete else 0.0,
