@@ -55,7 +55,7 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
 
         async def verify_protective_algo_order(self, **kwargs):
             calls.append("verify_" + kwargs["expected_type"])
-            return {"orderId": kwargs["algo_id"], "status": "NEW", "verified": True}
+            return {"orderId": kwargs.get("algo_id") or ("sl-1" if kwargs["expected_type"] == "STOP_MARKET" else "tp-1"), "status": "NEW", "verified": True}
 
     class Filters:
         def __init__(self):
