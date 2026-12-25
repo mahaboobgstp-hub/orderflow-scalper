@@ -241,3 +241,56 @@ def test_queue_band_rejects_direction_switch_and_insufficient_overlap():
         "recent_trades": [],
     })
     assert no_overlap["queue_interval_complete"] is False
+
+
+def _build_signed_impact_series(price_sign=1.0):
+    builder = FiveEquationFeatureBuilder()
+    result = None
+    for index in range(30):
+        ofi = float(index * index + 10)
+        price = 100.0 + price_sign * 0.00001 * (index * index)
+        result = builder.build({
+            "symbol": "BTCUSDT", "captured_at_ms": 1000 + index * 1000,
+            "mid_price": price, "best_bid": price - 0.01, "best_ask": price + 0.01,
+            "best_bid_quantity": 100.0, "best_ask_quantity": 100.0,
+            "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0,
+                             "imbalance_pct": 0.0}},
+            "trade_flow_15s": {"aggressive_buy_qty": ofi + 1.0,
+                               "aggressive_sell_qty": 1.0},
+            "recent_trades": [],
+        })
+    return result
+
+
+def test_equation_one_requires_statistically_supported_price_impact():
+    positive = _build_signed_impact_series(1.0)
+    assert positive["ofi_regression_observations"] >= 20
+    assert positive["ofi_regression_valid"] is True
+    assert positive["ofi_regression_r_squared"] >= 0.10
+    assert positive["ofi_beta_t_stat"] >= 2.0
+    assert positive["ofi_signed_expected_move_bps"] > 0
+
+
+def test_equation_one_preserves_negative_price_impact_direction():
+    negative = _build_signed_impact_series(-1.0)
+    assert negative["ofi_regression_valid"] is True
+    assert negative["ofi_beta_price_per_unit"] < 0
+    assert negative["ofi_signed_expected_move_bps"] < 0
+    assert negative["expected_move_bps"] > 0
+
+
+def test_equation_one_rejects_insufficient_regression_history():
+    builder = FiveEquationFeatureBuilder()
+    result = None
+    for index in range(8):
+        result = builder.build({
+            "symbol": "BTCUSDT", "captured_at_ms": 1000 + index * 1000,
+            "mid_price": 100.0 + index * 0.001,
+            "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0,
+                             "imbalance_pct": 0.0}},
+            "trade_flow_15s": {"aggressive_buy_qty": float(index * index + 1),
+                               "aggressive_sell_qty": 1.0},
+            "recent_trades": [],
+        })
+    assert result["ofi_regression_observations"] < 20
+    assert result["ofi_regression_valid"] is False
