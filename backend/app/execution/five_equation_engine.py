@@ -448,6 +448,7 @@ class FiveEquationFeatureBuilder:
         prior_markov_timestamp_ms = int(prior.get("markov_timestamp_ms", prior["timestamp_ms"])) if prior else 0
         prior_direction_started_ms = int(prior.get("direction_started_ms", now)) if prior else now
         direction_started_ms = prior_direction_started_ms
+        episodes = self._episodes.get(symbol, [])
 
         # Neutral/warm-up observations are not transitions and do not reset the
         # last valid signed state. The next valid observation spans the full
