@@ -477,7 +477,6 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         // Health is component/function health, not a trading decision. Keep
         // the last reported component state visible while the execution loop
         // is stopped; WAIT/ENTER and failed votes are never health signals.
-        const fiveSelected=(flowHealth?.selected_strategy_id||strategyId)==="FIVE_EQUATION";
         const decisionRows=symbols.map(x=>({
           symbol:x.symbol,
           decision:x.strategy_decision||x.strategy_decision_payload||null,
