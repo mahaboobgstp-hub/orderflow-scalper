@@ -19,6 +19,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [strategyId,setStrategyId] = useState("INDEPENDENT_FLOW");
   const [status,setStatus] = useState(null);
   const [healthSnapshot,setHealthSnapshot] = useState({flow:null,exits:null,momentum:null,checkedAt:0,error:""});
+  const [renderRuntime,setRenderRuntime] = useState({data:null,checkedAt:0,lastSuccessAt:0,failures:0,error:""});
   const [independentPlugins,setIndependentPlugins] = useState({
     time:{enabled:false,duration_seconds:10},
     percentage:{enabled:false,target_progress_pct:70},
@@ -274,6 +275,20 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     setHealthSnapshot({flow,exits,momentum,checkedAt:Date.now(),error:errors.join(" · ")});
   },[base,controlToken,request]);
   useEffect(()=>{void healthRequest();const timer=setInterval(()=>void healthRequest(),3000);return()=>clearInterval(timer);},[healthRequest]);
+  const refreshRenderRuntime=useCallback(async()=>{
+    if(!base||!controlToken){
+      setRenderRuntime(current=>({...current,checkedAt:Date.now(),failures:current.failures+1,error:"Backend credentials unavailable"}));
+      return;
+    }
+    try{
+      const data=await request("/api/runtime/resource-status");
+      setRenderRuntime({data,checkedAt:Date.now(),lastSuccessAt:Date.now(),failures:0,error:""});
+    }catch(e){
+      setRenderRuntime(current=>({...current,checkedAt:Date.now(),failures:current.failures+1,error:e.message||"Render runtime endpoint unavailable"}));
+    }
+  },[base,controlToken,request]);
+  useEffect(()=>{void refreshRenderRuntime();const timer=setInterval(()=>void refreshRenderRuntime(),3000);return()=>clearInterval(timer);},[refreshRenderRuntime]);
+
 
   const symbolStates=status?.symbols||[];
   const activePositions=status?.open_positions||[];
@@ -482,6 +497,23 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           </div>
           <small style={muted}>A WAIT decision is not a health failure. Green requires positive runtime evidence; grey means not verified yet.</small>
           {healthSnapshot.error&&<small style={{color:"#fbbf24"}}>Health API: {healthSnapshot.error}</small>}
+        </div>;
+      })()}
+      {(() => {
+        const data=renderRuntime.data;
+        const down=renderRuntime.failures>=2;
+        const state=down?"SPINNING DOWN / UNREACHABLE":data?"RUNNING":"CONNECTING";
+        const used=Number(data?.memory_used_mib),limit=Number(data?.memory_limit_mib),pct=Number(data?.memory_percent);
+        const barColor=pct>=90?"#ef4444":pct>=75?"#f59e0b":"#22c55e";
+        const stateColor=down?"#f87171":data?"#4ade80":"#9ca3af";
+        return <div style={{border:"1px solid #374151",borderRadius:9,padding:10,display:"grid",gap:8}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><b>RENDER MEMORY & INSTANCE STATUS</b><span style={{fontSize:11,fontWeight:900,color:stateColor}}>{state}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap",alignItems:"baseline"}}><span style={muted}>Memory consumed</span><b style={{fontSize:18}}>{Number.isFinite(used)?used.toFixed(1)+" MiB":"--"} <span style={{fontSize:12,color:"#9ca3af"}}>/ {Number.isFinite(limit)?limit.toFixed(0)+" MiB":"--"}</span></b></div>
+          <div style={{height:10,background:"#263244",borderRadius:99,overflow:"hidden"}}><div style={{height:"100%",width:Number.isFinite(pct)?Math.max(0,Math.min(100,pct))+"%":"0%",background:barColor,transition:"width .5s ease"}}/></div>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><small style={muted}>{Number.isFinite(pct)?pct.toFixed(1)+"% of memory limit":"Memory sample unavailable"}</small><small style={muted}>Auto-refresh every 3 seconds</small></div>
+          <small style={muted}>Last successful sample: {renderRuntime.lastSuccessAt?new Date(renderRuntime.lastSuccessAt).toLocaleTimeString():"Not yet received"}{data?.instance_id?" · Instance "+String(data.instance_id).slice(0,12):""}</small>
+          {down&&<small style={{color:"#fca5a5"}}>Consecutive runtime checks failed. The instance may be spinning down, restarting or deploying. Status returns to RUNNING when it responds again.</small>}
+          {!down&&renderRuntime.error&&<small style={{color:"#fbbf24"}}>{renderRuntime.error}</small>}
         </div>;
       })()}
       <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
