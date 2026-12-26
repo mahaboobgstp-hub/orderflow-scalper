@@ -2838,6 +2838,52 @@ app.include_router(operator_control_router)
 app.include_router(pressure_scalper_router)
 app.include_router(independent_exits_router)
 
+# Read-only container resource telemetry for the Flow control panel.
+@app.get("/api/runtime/resource-status")
+async def runtime_resource_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+
+    def read_int(path: str):
+        try:
+            value = open(path, "r", encoding="utf-8").read().strip()
+            return None if value == "max" else int(value)
+        except (OSError, ValueError):
+            return None
+
+    used_bytes = read_int("/sys/fs/cgroup/memory.current")
+    limit_bytes = read_int("/sys/fs/cgroup/memory.max")
+    source = "cgroup_v2"
+    if used_bytes is None:
+        used_bytes = read_int("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+        limit_bytes = read_int("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+        source = "cgroup_v1"
+    if used_bytes is None:
+        try:
+            with open("/proc/self/status", "r", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("VmRSS:"):
+                        used_bytes = int(line.split()[1]) * 1024
+                        break
+        except (OSError, ValueError, IndexError):
+            pass
+        source = "process_rss"
+    if limit_bytes is None or limit_bytes <= 0 or limit_bytes > (1 << 60):
+        limit_bytes = 512 * 1024 * 1024
+        source += "_512mib_fallback"
+
+    used_mib = used_bytes / (1024 * 1024) if used_bytes is not None else None
+    limit_mib = limit_bytes / (1024 * 1024)
+    return {
+        "status": "RUNNING",
+        "memory_used_mib": round(used_mib, 2) if used_mib is not None else None,
+        "memory_limit_mib": round(limit_mib, 2),
+        "memory_percent": round((used_bytes / limit_bytes) * 100, 2) if used_bytes is not None else None,
+        "memory_source": source,
+        "instance_id": os.getenv("RENDER_INSTANCE_ID", "unknown"),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 # Infrastructure readiness summary. This endpoint is diagnostic and never enables execution.
 @app.get("/api/infrastructure/status")
 async def infrastructure_status():
