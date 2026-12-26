@@ -304,8 +304,9 @@ def test_queue_diagnostics_are_carried_into_final_decision_evidence():
     assert queue["level_overlap_ratio"] == pytest.approx(0.1)
     assert queue["trade_count"] == 0
     assert queue["net_depletion_rate"] > 0
-    # Diagnostics must not silently override the existing depletion gate.
-    assert decision.model_evidence["model_votes"][1] is True
+    # A positive-looking rate from an explicitly incomplete interval must
+    # never confirm depletion; raw metrics remain visible for diagnosis.
+    assert decision.model_evidence["model_votes"][1] is False
 
 
 def test_incomplete_queue_interval_with_zero_net_depletion_remains_rejected():
