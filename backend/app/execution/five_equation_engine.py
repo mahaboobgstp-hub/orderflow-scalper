@@ -85,6 +85,7 @@ class FiveEquationEngine:
         scale = max(abs(_number(data.get("ofi_scale"), 1.0)), 1e-9)
         normalized = max(-1.0, min(1.0, ofi / scale))
         beta = _number(data.get("ofi_beta_price_per_unit"))
+        ofi_innovation = _number(data.get("ofi_innovation"))
         signed_move_bps = _number(data.get("ofi_signed_expected_move_bps"))
         observations = int(max(0.0, _number(data.get("ofi_regression_observations"))))
         r_squared = _clamp(_number(data.get("ofi_regression_r_squared")))
@@ -93,7 +94,8 @@ class FiveEquationEngine:
         impact_direction = 1.0 if signed_move_bps > 0 else -1.0 if signed_move_bps < 0 else 0.0
         return {
             "raw_ofi": ofi, "normalized": normalized, "score": abs(normalized),
-            "beta_price_per_unit": beta, "signed_expected_move_bps": signed_move_bps,
+            "beta_price_per_unit": beta, "ofi_innovation": ofi_innovation,
+            "signed_expected_move_bps": signed_move_bps,
             "expected_move_bps": abs(signed_move_bps),
             "regression_observations": float(observations),
             "regression_r_squared": r_squared, "beta_t_stat": t_stat,
@@ -457,6 +459,7 @@ class FiveEquationFeatureBuilder:
                 history.append((x_delta, y_delta))
                 history[:] = history[-self.max_history:]
         beta = 0.0
+        ofi_innovation = raw_ofi - prior["ofi"] if prior else 0.0
         r_squared = 0.0
         beta_t_stat = 0.0
         observations = len(history)
@@ -485,7 +488,10 @@ class FiveEquationFeatureBuilder:
                     # Preserve sign for directional diagnostics. A perfect fit
                     # is represented by a large finite statistic for JSON safety.
                     beta_t_stat = (1.0 if beta > 0 else -1.0 if beta < 0 else 0.0) * min(magnitude, 1e12)
-        signed_expected_move_bps = beta * raw_ofi / price * 10000.0 if price > 0 else 0.0
+        # The regression is trained on adjacent OFI innovations (delta OFI),
+        # so the live prediction must use that same innovation, never the raw
+        # OFI level. This keeps the fitted input and prediction input identical.
+        signed_expected_move_bps = beta * ofi_innovation / price * 10000.0 if price > 0 else 0.0
         expected_move_bps = abs(signed_expected_move_bps)
         regression_valid = bool(
             observations >= 20 and variance > 0.0 and isfinite(variance) and r_squared >= 0.10
@@ -667,6 +673,7 @@ class FiveEquationFeatureBuilder:
             "symbol": symbol, "observed_at_ms": now, "now_ms": now,
             "mid_price": price,
             "ofi": raw_ofi, "ofi_scale": max(abs(total_flow), 1e-9),
+            "ofi_innovation": ofi_innovation,
             "ofi_beta_price_per_unit": beta,
             "ofi_regression_observations": observations,
             "ofi_regression_r_squared": r_squared,
