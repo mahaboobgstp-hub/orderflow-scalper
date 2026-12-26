@@ -96,3 +96,32 @@ async def test_already_flat_position_is_not_submitted_again():
     await executor.reconcile()
     assert executor.status()["active_positions"] == 0
     assert client.close_calls == []
+
+
+
+@pytest.mark.asyncio
+async def test_unchecking_percentage_during_position_read_blocks_close():
+    import asyncio
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class DelayedBinance(FakeBinance):
+        async def get_position_risk(self, *, symbol=None):
+            if symbol is not None:
+                entered.set()
+                await release.wait()
+            return await super().get_position_risk(symbol=symbol)
+
+    client = DelayedBinance(bid="10.70")
+    executor = BinancePercentageExecutor(client)
+    executor.configure(enabled=True, target_progress_pct=70)
+    await executor.reconcile()
+    task = asyncio.create_task(executor.evaluate_position("BTCUSDT:BUY"))
+    await entered.wait()
+    executor.configure(enabled=False)
+    release.set()
+    result = await task
+
+    assert result["status"] == "MONITORING"
+    assert client.close_calls == []

@@ -115,3 +115,32 @@ async def test_disabling_timer_disarms_pending_deadlines_even_after_reenable():
     result = await executor.execute_due("entry-1", now_ms=12000)
     assert result["status"] == "DISARMED"
     assert client.close_calls == []
+
+
+
+@pytest.mark.asyncio
+async def test_unchecking_timer_during_binance_read_blocks_close():
+    import asyncio
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class DelayedBinance(FakeBinance):
+        async def get_position_risk(self, *, symbol):
+            entered.set()
+            await release.wait()
+            return await super().get_position_risk(symbol=symbol)
+
+    client = DelayedBinance()
+    executor = ExchangeTimerExecutor(client)
+    executor.configure(enabled=True, duration_seconds=1)
+    registered(executor)
+    task = asyncio.create_task(executor.execute_due("entry-1", now_ms=2000))
+    await entered.wait()
+    executor.configure(enabled=False)
+    release.set()
+    result = await task
+
+    assert result["status"] == "DISARMED"
+    assert result["disarm_reason"] == "EXECUTOR_DISABLED_BEFORE_SUBMISSION"
+    assert client.close_calls == []

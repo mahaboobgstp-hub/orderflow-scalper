@@ -131,6 +131,11 @@ class IndependentEarlyReversalExecutor:
             if not self.enabled:
                 return {"status": "DISABLED"}
             current = await self.client.get_position_risk(symbol=symbol)
+            # The operator may uncheck this executor while the Binance read is
+            # in flight. Revoke authority again after that await and directly
+            # before any close-order preparation/submission.
+            if not self.enabled:
+                return {"status": "DISABLED", "reason": "EXECUTOR_DISABLED_BEFORE_SUBMISSION"}
             matches = [r for r in current if str(r.get("symbol") or "").upper() == symbol]
             amount = float(matches[0].get("positionAmt") or 0) if matches else 0.0
             if abs(amount) <= 1e-12:

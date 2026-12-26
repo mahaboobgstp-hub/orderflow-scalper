@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 
 from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
@@ -311,3 +312,41 @@ def test_executor_configure_endpoint_no_longer_rejects_enablement():
         assert result["enabled"] is True
     finally:
         module.app = original
+
+
+
+@pytest.mark.asyncio
+async def test_unchecking_momentum_during_position_read_blocks_close():
+    import asyncio
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class DelayedBinance:
+        def __init__(self):
+            self.close_calls = []
+
+        async def get_position_risk(self, *, symbol=None):
+            entered.set()
+            await release.wait()
+            return [{"symbol": "BTCUSDT", "positionAmt": "1", "entryPrice": "100"}]
+
+        async def close_position_market_order(self, **kwargs):
+            self.close_calls.append(kwargs)
+            return {"orderId": "should-not-submit"}
+
+    client = DelayedBinance()
+    executor = IndependentMomentumSurvivalExecutor(client)
+    executor.configure(enabled=True)
+    task = asyncio.create_task(executor._close(
+        {"symbol": "BTCUSDT", "side": "BUY", "entry_price": 100},
+        {"reason": "race-test"},
+    ))
+    await entered.wait()
+    executor.configure(enabled=False)
+    release.set()
+    result = await task
+
+    assert result["status"] == "BLOCKED"
+    assert result["reason"] == "EXECUTOR_DISABLED"
+    assert client.close_calls == []
