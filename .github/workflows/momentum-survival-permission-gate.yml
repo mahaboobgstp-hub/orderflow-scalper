@@ -1,0 +1,29 @@
+name: Momentum Survival Permission Gate
+
+on:
+  push:
+    branches:
+      - deploy/momentum-survival-render-v2
+  pull_request:
+    branches:
+      - deploy/momentum-survival-render-v2
+
+permissions:
+  contents: read
+
+jobs:
+  momentum-permission-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend and test dependencies
+        run: python -m pip install -r backend/requirements.txt pytest pytest-asyncio
+      - name: Run deployed Momentum Survival permission tests
+        env:
+          PYTHONPATH: backend
+        run: python -m pytest -q backend/tests/test_momentum_survival_deployed_permission_gate.py
