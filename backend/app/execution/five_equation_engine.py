@@ -8,7 +8,7 @@ filters, TP/SL submission and verification, recovery, and reconciliation.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from math import exp, isfinite
+from math import exp, isfinite, sqrt
 from typing import Any, Literal
 
 Side = Literal["BUY", "SELL"]
@@ -103,7 +103,7 @@ class FiveEquationEngine:
         }
 
     @staticmethod
-    def _queue(data: dict[str, Any]) -> dict[str, float | None]:
+    def _queue(data: dict[str, Any]) -> dict[str, Any]:
         q = _number(data.get("queue_ahead"))
         mu = _number(data.get("queue_consumption_rate"))
         lam = _number(data.get("queue_replenishment_rate"))
@@ -112,12 +112,38 @@ class FiveEquationEngine:
         # is the observed net queue-depletion rate and can be positive even
         # when executed consumption (mu) is zero.
         net_depletion_rate = mu - lam
+        interval_complete = data.get("queue_interval_complete")
+        if interval_complete is False:
+            interval_status = str(data.get("queue_interval_missing_reason") or "INTERVAL_INCOMPLETE")
+        elif interval_complete is True:
+            interval_status = "COMPLETE"
+        else:
+            interval_status = "LEGACY_OR_UNSPECIFIED"
         if q <= 0 or net_depletion_rate <= 0:
-            return {"depletion_time_ms": None, "score": 0.0,
-                    "net_depletion_rate": net_depletion_rate}
-        seconds = q / net_depletion_rate
-        return {"depletion_time_ms": seconds * 1000.0,
-                "score": _clamp(1.0 / max(seconds, 0.05)), "net_depletion_rate": net_depletion_rate}
+            depletion_time_ms = None
+            score = 0.0
+        else:
+            seconds = q / net_depletion_rate
+            depletion_time_ms = seconds * 1000.0
+            score = _clamp(1.0 / max(seconds, 0.05))
+        return {
+            "depletion_time_ms": depletion_time_ms,
+            "score": score,
+            "net_depletion_rate": net_depletion_rate,
+            "queue_ahead": q,
+            "consumption_rate": mu,
+            "replenishment_rate": lam,
+            "interval_complete": interval_complete,
+            "interval_status": interval_status,
+            "level_count": int(_number(data.get("queue_level_count"))),
+            "shared_level_count": int(_number(data.get("queue_shared_level_count"))),
+            "level_overlap_ratio": _number(data.get("queue_level_overlap_ratio")),
+            "interval_seconds": _number(data.get("queue_interval_seconds")),
+            "trade_count": int(_number(data.get("queue_interval_trade_count"))),
+            "consumed_quantity": _number(data.get("queue_interval_consumed_quantity")),
+            "cancellation_residual_rate": _number(data.get("queue_cancellation_residual_rate")),
+            "measurement_source": data.get("queue_measurement_source"),
+        }
 
     @staticmethod
     def _markov(data: dict[str, Any]) -> dict[str, float]:
@@ -265,6 +291,7 @@ class FiveEquationEngine:
         queue_direction_matches = measured_queue_direction == side
         queue_confirmed = (
             queue_direction_matches
+            and queue.get("interval_complete") is not False
             and queue["depletion_time_ms"] is not None
             and queue["score"] >= 0.005
         )
@@ -443,20 +470,25 @@ class FiveEquationFeatureBuilder:
             syy = sum((y - y_bar) ** 2 for y in ys)
             sxy = sum((x - x_bar) * (y - y_bar) for x, y in zip(xs, ys))
             variance = sxx
-            if sxx > 1e-12 and syy > 1e-18:
+            # Regression validity must not depend on the units/magnitude of OFI
+            # or price. Absolute Sxx/Syy floors and a fixed beta-SE epsilon
+            # incorrectly reject otherwise identical regressions after rescaling.
+            # Correlation-based OLS significance is dimensionless and stable:
+            # t = r * sqrt((n-2)/(1-r^2)).
+            if sxx > 0.0 and syy > 0.0 and isfinite(sxx) and isfinite(syy):
                 beta = sxy / sxx
-                residual_ss = max(0.0, syy - beta * sxy)
-                r_squared = _clamp(1.0 - residual_ss / syy)
-                if observations > 2:
-                    residual_variance = residual_ss / (observations - 2)
-                    beta_se = (residual_variance / sxx) ** 0.5 if residual_variance > 0 else 0.0
-                    # A near-perfect deterministic fit has an effectively
-                    # unbounded t-statistic, not a zero/invalid one.
-                    beta_t_stat = beta / max(beta_se, 1e-12) if beta != 0.0 else 0.0
+                correlation = sxy / (sqrt(sxx) * sqrt(syy))
+                r_squared = _clamp(correlation * correlation)
+                if observations > 2 and isfinite(beta) and isfinite(r_squared):
+                    denominator = max(1.0 - r_squared, 1e-15)
+                    magnitude = sqrt(r_squared * (observations - 2) / denominator)
+                    # Preserve sign for directional diagnostics. A perfect fit
+                    # is represented by a large finite statistic for JSON safety.
+                    beta_t_stat = (1.0 if beta > 0 else -1.0 if beta < 0 else 0.0) * min(magnitude, 1e12)
         signed_expected_move_bps = beta * raw_ofi / price * 10000.0 if price > 0 else 0.0
         expected_move_bps = abs(signed_expected_move_bps)
         regression_valid = bool(
-            observations >= 20 and variance > 1e-12 and r_squared >= 0.10
+            observations >= 20 and variance > 0.0 and isfinite(variance) and r_squared >= 0.10
             and abs(beta_t_stat) >= 2.0 and beta != 0.0
             and signed_expected_move_bps != 0.0
         )
@@ -543,12 +575,24 @@ class FiveEquationFeatureBuilder:
         shared_prices = set(queue_levels).intersection(prior_levels) if isinstance(prior_levels, dict) else set()
         smaller_band_size = min(len(queue_levels), len(prior_levels)) if isinstance(prior_levels, dict) else 0
         overlap_ratio = len(shared_prices) / smaller_band_size if smaller_band_size else 0.0
-        interval_complete = bool(
-            prior and queue_direction != 0 and prior_side == queue_side
-            and len(shared_prices) >= min(3, smaller_band_size)
-            and overlap_ratio >= 0.5
-            and isinstance(trades, list) and 0 < dt_seconds <= 2.0
-        )
+        # Preserve a machine-readable reason for every invalid interval.
+        if not prior:
+            interval_missing_reason = "NO_PREVIOUS_SNAPSHOT"
+        elif queue_direction == 0:
+            interval_missing_reason = "QUEUE_DIRECTION_UNAVAILABLE"
+        elif prior_side != queue_side:
+            interval_missing_reason = "QUEUE_SIDE_CHANGED"
+        elif len(shared_prices) < min(3, smaller_band_size):
+            interval_missing_reason = "INSUFFICIENT_SHARED_PRICE_LEVELS"
+        elif overlap_ratio < 0.5:
+            interval_missing_reason = "INSUFFICIENT_PRICE_LEVEL_OVERLAP"
+        elif not isinstance(trades, list):
+            interval_missing_reason = "TRADE_TAPE_UNAVAILABLE"
+        elif not (0 < dt_seconds <= 2.0):
+            interval_missing_reason = "INVALID_SNAPSHOT_INTERVAL"
+        else:
+            interval_missing_reason = None
+        interval_complete = interval_missing_reason is None
         interval_consumed = 0.0
         interval_trade_count = 0
         interval_first_trade_ms = None
@@ -636,6 +680,7 @@ class FiveEquationFeatureBuilder:
             "queue_shared_level_count": len(shared_prices),
             "queue_level_overlap_ratio": overlap_ratio,
             "queue_interval_complete": interval_complete,
+            "queue_interval_missing_reason": interval_missing_reason,
             "queue_interval_trade_count": interval_trade_count,
             "queue_interval_first_trade_ms": interval_first_trade_ms,
             "queue_interval_last_trade_ms": interval_last_trade_ms,
