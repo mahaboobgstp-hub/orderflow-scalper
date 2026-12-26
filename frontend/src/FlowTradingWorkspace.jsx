@@ -246,7 +246,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     let cancelled=false;
     request("/api/independent-exits/status").then(data=>{
       if(cancelled||!data.mechanisms)return;
-      setIndependentPlugins({...data.mechanisms,early_reversal:data.early_reversal_executor||{enabled:false}});
+      setIndependentPlugins({...data.mechanisms,momentum:{...(data.mechanisms?.momentum||{}),enabled:data.momentum_survival_executor?.enabled===true},early_reversal:data.early_reversal_executor||{enabled:false}});
     }).catch(()=>{});
     return()=>{cancelled=true;};
   },[base,controlToken,request]);
