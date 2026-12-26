@@ -380,3 +380,58 @@ def test_ofi_regression_significance_is_invariant_to_input_scale():
     assert huge["ofi_beta_t_stat"] == __import__("pytest").approx(normal["ofi_beta_t_stat"])
     assert tiny["ofi_signed_expected_move_bps"] == __import__("pytest").approx(normal["ofi_signed_expected_move_bps"])
     assert huge["ofi_signed_expected_move_bps"] == __import__("pytest").approx(normal["ofi_signed_expected_move_bps"])
+
+
+def test_ofi_prediction_uses_same_delta_input_as_fitted_regression():
+    builder = FiveEquationFeatureBuilder()
+    result = None
+    prior_ofi = None
+    for index in range(30):
+        raw_ofi = float(index * index + 10)
+        price = 100.0 + 0.00001 * (index * index)
+        result = builder.build({
+            "symbol": "BTCUSDT", "captured_at_ms": 1000 + index * 1000,
+            "mid_price": price, "best_bid": price - 0.01, "best_ask": price + 0.01,
+            "best_bid_quantity": 100.0, "best_ask_quantity": 100.0,
+            "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0,
+                             "imbalance_pct": 0.0}},
+            "trade_flow_15s": {"aggressive_buy_qty": raw_ofi + 1.0,
+                               "aggressive_sell_qty": 1.0},
+            "recent_trades": [],
+        })
+        if prior_ofi is not None:
+            assert result["ofi_innovation"] == pytest.approx(raw_ofi - prior_ofi)
+        prior_ofi = raw_ofi
+
+    expected = (
+        result["ofi_beta_price_per_unit"] * result["ofi_innovation"]
+        / result["mid_price"] * 10000.0
+    )
+    assert result["ofi_regression_valid"] is True
+    assert result["ofi_signed_expected_move_bps"] == pytest.approx(expected)
+
+
+def test_ofi_prediction_is_invariant_to_absolute_ofi_level_offset():
+    def build_with_offset(offset):
+        builder = FiveEquationFeatureBuilder()
+        result = None
+        for index in range(30):
+            raw_ofi = float(index * index + 10)
+            price = 100.0 + 0.00001 * (index * index)
+            result = builder.build({
+                "symbol": "BTCUSDT", "captured_at_ms": 1000 + index * 1000,
+                "mid_price": price, "best_bid": price - 0.01, "best_ask": price + 0.01,
+                "best_bid_quantity": 100.0, "best_ask_quantity": 100.0,
+                "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0,
+                                 "imbalance_pct": 0.0}},
+                "trade_flow_15s": {"aggressive_buy_qty": raw_ofi + offset,
+                                   "aggressive_sell_qty": 1.0},
+                "recent_trades": [],
+            })
+        return result
+
+    base = build_with_offset(0.0)
+    shifted = build_with_offset(10000.0)
+    assert shifted["ofi_innovation"] == pytest.approx(base["ofi_innovation"])
+    assert shifted["ofi_beta_price_per_unit"] == pytest.approx(base["ofi_beta_price_per_unit"])
+    assert shifted["ofi_signed_expected_move_bps"] == pytest.approx(base["ofi_signed_expected_move_bps"])
