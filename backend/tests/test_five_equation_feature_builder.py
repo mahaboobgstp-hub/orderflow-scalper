@@ -1,3 +1,5 @@
+import pytest
+
 from app.execution.five_equation_engine import FiveEquationFeatureBuilder
 
 
