@@ -177,8 +177,20 @@ class IndependentMomentumSurvivalExecutor:
 
     async def _close(self, position: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
         symbol, side = position["symbol"], position["side"]
+        if not self.enabled:
+            logger.info("MOMENTUM_SURVIVAL_CLOSE_BLOCKED reason=EXECUTOR_DISABLED symbol=%s", symbol)
+            return {"status": "BLOCKED", "reason": "EXECUTOR_DISABLED", "verified_flat": False}
         async with self._locks[symbol]:
+            # A checkbox revocation may race a pending decision or another close.
+            if not self.enabled:
+                logger.info("MOMENTUM_SURVIVAL_CLOSE_BLOCKED reason=EXECUTOR_DISABLED symbol=%s", symbol)
+                return {"status": "BLOCKED", "reason": "EXECUTOR_DISABLED", "verified_flat": False}
             fresh = await self.client.get_position_risk(symbol=symbol)
+            # Revoke permission after the awaited Binance read, immediately
+            # before any close-order construction or submission.
+            if not self.enabled:
+                logger.info("MOMENTUM_SURVIVAL_CLOSE_BLOCKED reason=EXECUTOR_DISABLED_BEFORE_SUBMISSION symbol=%s", symbol)
+                return {"status": "BLOCKED", "reason": "EXECUTOR_DISABLED_BEFORE_SUBMISSION", "verified_flat": False}
             matches = [r for r in fresh if str(r.get("symbol", "")).upper() == symbol]
             if len(matches) != 1:
                 raise BinanceDemoError("Cannot uniquely identify position before close")
