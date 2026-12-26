@@ -505,9 +505,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         const timer=exitHealth?.exchange_timer_executor;
         const early=exitHealth?.early_reversal_executor;
         const ms=momentumHealth||exitHealth?.momentum_survival_executor;
-        const workerState=(obj,kind)=>!obj?"UNKNOWN":obj.last_error?"UNHEALTHY":kind==="momentum"?(obj.worker_running&&obj.monitor_healthy&&obj.account_stream_connected?"HEALTHY":obj.worker_running?"UNHEALTHY":"UNKNOWN"):obj.worker_running?"HEALTHY":"UNKNOWN";
+        const momentumPositions=Array.isArray(ms?.open_positions)?ms.open_positions:[];
+        const momentumHasPositions=momentumPositions.length>0;
+        const momentumState=!ms?"UNKNOWN":ms.last_error?"UNHEALTHY":!ms.worker_running?"UNKNOWN":!ms.account_stream_connected?"UNHEALTHY":!momentumHasPositions?"HEALTHY":ms.monitor_healthy?"HEALTHY":"UNHEALTHY";
+        const momentumDetail=!ms?"Status unavailable":ms.last_error||(!ms.worker_running?"Worker not running":!ms.account_stream_connected?"Binance account stream disconnected":!momentumHasPositions?"Ready · no open positions; market monitor idle":ms.monitor_healthy?"Monitoring open positions · market monitor healthy":"Open positions exist but market monitor is not healthy");
+        const workerState=(obj,kind)=>!obj?"UNKNOWN":obj.last_error?"UNHEALTHY":obj.worker_running?"HEALTHY":"UNKNOWN";
         const exitRows=[
-          {label:"Momentum Survival Executor",state:workerState(ms,"momentum"),detail:ms?.last_error||(!ms?"Status unavailable":ms.monitor_healthy&&ms.account_stream_connected?"Worker, monitor and account stream healthy":ms.worker_running?"Worker running but monitor/stream check failed":"Worker not running")},
+          {label:"Momentum Survival Executor",state:momentumState,detail:momentumDetail},
           {label:"Time Survival Executor",state:workerState(timer,"timer"),detail:timer?.last_error||(timer?.worker_running?"Timer worker running":"Timer worker not running")},
           {label:"Early Entry Exit Executor",state:workerState(early,"early"),detail:early?.last_error||(early?.worker_running?"Early-exit worker running":"Early-exit worker not running")}
         ];
