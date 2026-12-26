@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 
 from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
