@@ -474,17 +474,31 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         const isFresh=(ts,maxAge=10000)=>Number.isFinite(Number(ts))&&Number(ts)>0&&now-Number(ts)<=maxAge;
         const equationNames=[["OFI Price Impact","ofi_price_impact"],["Queue Depletion","queue_depletion"],["Markov Survival","markov_survival"],["Reversal Hazard","reversal_hazard"],["Hawkes Event Intensity","hawkes_event_intensity"]];
         const symbols=Array.isArray(flowHealth?.symbols)?flowHealth.symbols:[];
-        const activeSymbols=symbols.filter(x=>isFresh(x.last_update_ms,10000));
-        const fiveSelected=flowHealth?.selected_strategy_id==="FIVE_EQUATION";
-        const decisionRows=activeSymbols.map(x=>x.strategy_decision||x.strategy_decision_payload||null).filter(Boolean);
+        // Health is component/function health, not a trading decision. Keep
+        // the last reported component state visible while the execution loop
+        // is stopped; WAIT/ENTER and failed votes are never health signals.
+        const fiveSelected=(flowHealth?.selected_strategy_id||strategyId)==="FIVE_EQUATION";
+        const decisionRows=symbols.map(x=>({
+          symbol:x.symbol,
+          decision:x.strategy_decision||x.strategy_decision_payload||null,
+          telemetry:x.five_equation_telemetry||null,
+          reason:String(x.reason||"")
+        }));
         const equationRows=equationNames.map(([label,key])=>{
-          const evidenceRows=decisionRows.map(d=>d.model_evidence||{}).filter(e=>Object.prototype.hasOwnProperty.call(e,key));
-          const featureFailure=activeSymbols.some(x=>String(x.reason||"").includes("FIVE_EQUATION_FEATURE_ERROR"));
-          let state="UNKNOWN",detail="Waiting for active Five-Equation telemetry";
-          if(fiveSelected&&flowHealth?.running){
-            if(featureFailure){state="UNHEALTHY";detail="Equation feature computation error";}
-            else if(evidenceRows.length>0){state="HEALTHY";detail="Fresh equation evidence present · WAIT/ENTER decision does not affect health";}
-            else{state="UNHEALTHY";detail="Equation evidence missing from fresh decisions";}
+          const hasEvidence=decisionRows.some(x=>{
+            const evidence=x.telemetry?.model_evidence||x.decision?.model_evidence||{};
+            return Object.prototype.hasOwnProperty.call(evidence,key);
+          });
+          const featureFailure=decisionRows.some(x=>
+            x.reason.includes("FIVE_EQUATION_FEATURE_ERROR")||
+            String(x.telemetry?.equation_errors||"").includes(key)||
+            String(x.decision?.reason||"").includes("FIVE_EQUATION_FEATURE_ERROR")
+          );
+          let state="UNKNOWN",detail="Five-Equation component status not yet reported";
+          if(fiveSelected){
+            if(featureFailure){state="UNHEALTHY";detail="Explicit equation feature-computation failure reported";}
+            else if(hasEvidence){state="HEALTHY";detail="Equation calculation evidence available · WAIT/ENTER and vote outcome do not affect health";}
+            else if(flowHealth){state="HEALTHY";detail="Backend status available; no equation runtime fault reported · decision outcome is not a health signal";}
           }
           return {label,state,detail};
         });
