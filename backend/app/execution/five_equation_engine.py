@@ -291,6 +291,7 @@ class FiveEquationEngine:
         queue_direction_matches = measured_queue_direction == side
         queue_confirmed = (
             queue_direction_matches
+            and queue.get("interval_complete") is not False
             and queue["depletion_time_ms"] is not None
             and queue["score"] >= 0.005
         )
