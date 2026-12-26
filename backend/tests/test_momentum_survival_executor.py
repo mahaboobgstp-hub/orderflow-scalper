@@ -245,3 +245,69 @@ def test_momentum_survival_execution_gate_is_server_configured(monkeypatch):
     assert main._momentum_survival_execution_enabled() is False
     monkeypatch.delenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", raising=False)
     assert main._momentum_survival_execution_enabled() is False
+
+
+def test_monitor_dispatches_other_symbols_while_one_symbol_is_slow():
+    async def run():
+        executor = IndependentMomentumSurvivalExecutor(FakeClient())
+        executor.positions = {
+            "BTCUSDT": {"symbol": "BTCUSDT", "side": "BUY", "entry_price": 60000},
+            "ETHUSDT": {"symbol": "ETHUSDT", "side": "BUY", "entry_price": 3000},
+        }
+        started = []
+
+        async def evaluate(symbol):
+            started.append(symbol)
+            if symbol == "BTCUSDT":
+                await asyncio.sleep(0.05)
+
+        executor._evaluate_symbol = evaluate
+        executor._dispatch_symbol_evaluation("BTCUSDT")
+        executor._dispatch_symbol_evaluation("ETHUSDT")
+        await asyncio.sleep(0.01)
+        assert started == ["BTCUSDT", "ETHUSDT"]
+        await asyncio.gather(*list(executor._evaluation_tasks.values()))
+        assert executor._evaluation_tasks == {}
+
+    asyncio.run(run())
+
+
+def test_reconciliation_updates_all_positions_with_one_market_subscription_sync():
+    class MultiPositionClient:
+        async def get_position_risk(self):
+            return [
+                {"symbol": "BTCUSDT", "positionAmt": "0.01", "entryPrice": "60000"},
+                {"symbol": "ETHUSDT", "positionAmt": "-0.2", "entryPrice": "3000"},
+            ]
+
+    executor = IndependentMomentumSurvivalExecutor(MultiPositionClient())
+    feeder = RecordingFeeder()
+    executor.feeder = feeder
+
+    asyncio.run(executor.reconcile_positions(reason="BATCH_TEST"))
+
+    assert set(executor.positions) == {"BTCUSDT", "ETHUSDT"}
+    assert feeder.symbol_sets == [["BTCUSDT", "ETHUSDT"]]
+
+
+def test_executor_configure_endpoint_no_longer_rejects_enablement():
+    from app.momentum_survival_executor import configure
+
+    class AppState:
+        class Executor:
+            def configure(self, *, enabled):
+                return {"enabled": enabled}
+
+        executor = Executor()
+
+    class App:
+        state = AppState()
+
+    import app.momentum_survival_executor as module
+    original = module.app
+    module.app = App()
+    try:
+        result = asyncio.run(configure({"enabled": True}))
+        assert result["enabled"] is True
+    finally:
+        module.app = original

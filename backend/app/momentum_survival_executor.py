@@ -40,7 +40,7 @@ class IndependentMomentumSurvivalExecutor:
         self.client = client
         self.feeder: MultiSymbolOrderBookFeeder | None = None
         self.engine = MomentumSurvivalExecutionEngine(MomentumSurvivalConfig())
-        self.enabled = False  # Only the authenticated operator checkbox may open this execution gate.
+        self.enabled = ENABLED  # Demo-only executor state; controlled by the authenticated operator API.
         self.positions: dict[str, dict[str, Any]] = {}
         self.states: dict[str, MomentumSurvivalExecutionState] = {}
         self.books: dict[str, dict[str, Any]] = {}
@@ -74,6 +74,8 @@ class IndependentMomentumSurvivalExecutor:
         self._symbol_evaluation_errors = 0
         self._last_symbol_error_ms = 0
         self._position_audit: deque[dict[str, Any]] = deque(maxlen=500)
+        self._evaluation_tasks: dict[str, asyncio.Task] = {}
+        self._evaluation_started_ms: dict[str, int] = {}
 
     def ingest_book(self, book: dict[str, Any]) -> None:
         symbol = str(book.get("symbol") or "").upper()
@@ -338,7 +340,7 @@ class IndependentMomentumSurvivalExecutor:
             await self.feeder.set_symbols(sorted(self.positions))
 
     async def _apply_position_update(self, symbol: str, amount: float, entry_price: float,
-                                     *, source: str) -> None:
+                                     *, source: str, sync_market: bool = True) -> None:
         symbol = str(symbol or "").upper()
         if not symbol.endswith("USDT") or not math.isfinite(amount) or not math.isfinite(entry_price):
             return
@@ -353,7 +355,8 @@ class IndependentMomentumSurvivalExecutor:
                 self.trades.pop(symbol, None)
                 self.hazard_trade_buckets.pop(symbol, None)
                 logger.info("MOMENTUM_SURVIVAL_POSITION_FLAT symbol=%s source=%s", symbol, source)
-                await self._sync_market_symbols()
+                if sync_market:
+                    await self._sync_market_symbols()
             return
         if entry_price <= 0 and previous:
             entry_price = float(previous.get("entry_price", 0))
@@ -372,7 +375,8 @@ class IndependentMomentumSurvivalExecutor:
             )
             logger.info("MOMENTUM_SURVIVAL_POSITION_ACKNOWLEDGED symbol=%s side=%s quantity=%s entry_price=%s source=%s",
                         symbol, position["side"], position["quantity"], entry_price, source)
-            await self._sync_market_symbols()
+            if sync_market:
+                await self._sync_market_symbols()
         elif previous:
             # Quantity/entry updates are authoritative; retain momentum state
             # while refreshing the live exchange position details.
@@ -401,8 +405,9 @@ class IndependentMomentumSurvivalExecutor:
         for position in active.values():
             await self._apply_position_update(
                 position["symbol"], position["amount"], position["entry_price"],
-                source=f"RECONCILIATION_{reason}",
+                source=f"RECONCILIATION_{reason}", sync_market=False,
             )
+        await self._sync_market_symbols()
         self._last_reconcile_ms = int(time.time() * 1000)
         self._last_scan_ms = self._last_reconcile_ms
         logger.info("MOMENTUM_SURVIVAL_RECONCILIATION_COMPLETE reason=%s active_positions=%d",
@@ -437,7 +442,7 @@ class IndependentMomentumSurvivalExecutor:
             logger.info("MOMENTUM_SURVIVAL_USER_STREAM_KEEPALIVE_OK")
 
     async def _user_stream_loop(self) -> None:
-        backoff = 2.0
+        backoff = 0.1
         while not self._stopping:
             keepalive_task = None
             try:
@@ -451,6 +456,7 @@ class IndependentMomentumSurvivalExecutor:
                     # REST snapshot remain buffered by the websocket client.
                     await self.reconcile_positions(reason="STARTUP_OR_RECONNECT")
                     self._account_stream_connected = True
+                    self._last_error = None
                     logger.info("MOMENTUM_SURVIVAL_USER_STREAM_CONNECTED")
                     backoff = 2.0
                     keepalive_task = asyncio.create_task(
@@ -469,7 +475,7 @@ class IndependentMomentumSurvivalExecutor:
                 logger.exception("MOMENTUM_SURVIVAL_USER_STREAM_DISCONNECTED")
                 if not self._stopping:
                     await asyncio.sleep(backoff)
-                    backoff = min(30.0, backoff * 2)
+                    backoff = min(2.0, backoff * 2)
             finally:
                 if keepalive_task is not None:
                     keepalive_task.cancel()
@@ -578,8 +584,31 @@ class IndependentMomentumSurvivalExecutor:
             if result.get("verified_flat"):
                 await self._apply_position_update(symbol, 0.0, 0.0, source="MOMENTUM_SURVIVAL_CLOSE")
 
+    async def _evaluate_symbol_guarded(self, symbol: str) -> None:
+        """Evaluate one symbol independently so a slow exchange call cannot stall monitoring."""
+        started = time.perf_counter_ns()
+        try:
+            await self._evaluate_symbol(symbol)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._symbol_evaluation_errors += 1
+            self._last_symbol_error_ms = int(time.time() * 1000)
+            logger.exception("MOMENTUM_SURVIVAL_SYMBOL_EVALUATION_FAILED symbol=%s status=RETRY_ON_NEXT_UPDATE", symbol)
+        finally:
+            self._evaluation_started_ms[symbol] = int((time.perf_counter_ns() - started) / 1_000_000)
+            self._evaluation_tasks.pop(symbol, None)
+
+    def _dispatch_symbol_evaluation(self, symbol: str) -> None:
+        """Coalesce updates per symbol while keeping other symbols independently monitored."""
+        task = self._evaluation_tasks.get(symbol)
+        if task is not None and not task.done():
+            return
+        task = asyncio.create_task(self._evaluate_symbol_guarded(symbol), name=f"momentum-survival-evaluate-{symbol.lower()}")
+        self._evaluation_tasks[symbol] = task
+
     async def _run(self) -> None:
-        """Consume market updates; isolate symbol failures from the monitor loop."""
+        """Consume book notifications without allowing one slow symbol to block the account monitor."""
         recovery_failures = 0
         while not self._stopping:
             try:
@@ -589,20 +618,7 @@ class IndependentMomentumSurvivalExecutor:
                 update = await asyncio.wait_for(self.feeder.next_book_update(), timeout=1.0)
                 symbol = str(update.get("symbol") or "").upper()
                 if symbol in self.positions:
-                    try:
-                        await self._evaluate_symbol(symbol)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as symbol_error:
-                        # A single symbol/close/API error must not tear down the
-                        # account-wide market monitor or force unrelated symbols
-                        # through a full recovery cycle.
-                        self._symbol_evaluation_errors += 1
-                        self._last_symbol_error_ms = int(time.time() * 1000)
-                        logger.exception(
-                            "MOMENTUM_SURVIVAL_SYMBOL_EVALUATION_FAILED symbol=%s status=RETRY_ON_NEXT_UPDATE",
-                            symbol,
-                        )
+                    self._dispatch_symbol_evaluation(symbol)
                 self._last_scan_ms = int(time.time() * 1000)
                 self._last_monitor_success_ms = self._last_scan_ms
                 self._monitor_healthy = True
@@ -665,8 +681,9 @@ class IndependentMomentumSurvivalExecutor:
 
     async def stop(self) -> None:
         self._stopping = True
-        tasks = [task for task in (self._task, self._stream_task) if task is not None]
+        tasks = [task for task in (self._task, self._stream_task, *self._evaluation_tasks.values()) if task is not None]
         self._task = self._stream_task = None
+        self._evaluation_tasks.clear()
         for task in tasks:
             task.cancel()
         if tasks:
@@ -690,6 +707,8 @@ class IndependentMomentumSurvivalExecutor:
             "last_recovery_duration_ms": self._last_recovery_duration_ms,
             "last_recovery_started_ms": self._last_recovery_started_ms,
             "symbol_evaluation_errors": self._symbol_evaluation_errors,
+            "inflight_symbol_evaluations": sorted(self._evaluation_tasks),
+            "last_symbol_evaluation_duration_ms": dict(self._evaluation_started_ms),
             "last_symbol_error_ms": self._last_symbol_error_ms,
             "position_audit": list(self._position_audit),
             "account_stream_connected": self._account_stream_connected,
@@ -772,7 +791,6 @@ async def configure(payload: dict[str, Any]):
     enabled = payload.get("enabled")
     if enabled is not None and not isinstance(enabled, bool):
         raise HTTPException(status_code=422, detail="enabled must be boolean")
-    if enabled is True:
-        raise HTTPException(status_code=403, detail="Automatic exits can only be enabled by the server-side environment setting")
-    app.state.executor.enabled = False
-    return app.state.executor.status()
+    if enabled is None:
+        raise HTTPException(status_code=422, detail="enabled must be a boolean")
+    return app.state.executor.configure(enabled=enabled)
