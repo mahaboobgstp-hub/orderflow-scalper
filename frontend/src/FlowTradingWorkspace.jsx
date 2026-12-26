@@ -18,6 +18,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [leverage,setLeverage] = useState("5");
   const [strategyId,setStrategyId] = useState("INDEPENDENT_FLOW");
   const [status,setStatus] = useState(null);
+  const [healthSnapshot,setHealthSnapshot] = useState({flow:null,exits:null,momentum:null,checkedAt:0,error:""});
   const [independentPlugins,setIndependentPlugins] = useState({
     time:{enabled:false,duration_seconds:10},
     percentage:{enabled:false,target_progress_pct:70},
@@ -261,6 +262,19 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     }).catch(()=>{});
     return()=>{cancelled=true;};
   },[base,controlToken,request]);
+  const healthRequest=useCallback(async()=>{
+    if(!base||!controlToken){setHealthSnapshot({flow:null,exits:null,momentum:null,checkedAt:Date.now(),error:"Backend credentials unavailable"});return;}
+    const results=await Promise.allSettled([
+      request("/api/independent-flow/status"),
+      request("/api/independent-exits/status"),
+      request("/api/momentum-survival-executor/status")
+    ]);
+    const [flow,exits,momentum]=results.map(x=>x.status==="fulfilled"?x.value:null);
+    const errors=results.map((x,i)=>x.status==="rejected"?["Flow","Exit","Momentum"][i]+": "+(x.reason?.message||"status unavailable"):null).filter(Boolean);
+    setHealthSnapshot({flow,exits,momentum,checkedAt:Date.now(),error:errors.join(" · ")});
+  },[base,controlToken,request]);
+  useEffect(()=>{void healthRequest();const timer=setInterval(()=>void healthRequest(),3000);return()=>clearInterval(timer);},[healthRequest]);
+
   const symbolStates=status?.symbols||[];
   const activePositions=status?.open_positions||[];
   const selectedState=symbolStates.find(x=>x.symbol===selected);
@@ -426,6 +440,50 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <button onClick={toggle} disabled={busy||!base||!controlToken||(!status?.running&&symbols.length===0)} style={{padding:15,borderRadius:10,border:0,background:status?.running?"#991b1b":"#15803d",color:"#fff",fontWeight:900,fontSize:16}}>
         {busy?"PLEASE WAIT…":status?.running?"STOP ENGINE":"START ENGINE"}
       </button>
+      {(() => {
+        const flowHealth=healthSnapshot.flow;
+        const exitHealth=healthSnapshot.exits;
+        const momentumHealth=healthSnapshot.momentum;
+        const now=Date.now();
+        const isFresh=(ts,maxAge=10000)=>Number.isFinite(Number(ts))&&Number(ts)>0&&now-Number(ts)<=maxAge;
+        const equationNames=[
+          ["OFI Price Impact","ofi_price_impact"],
+          ["Queue Depletion","queue_depletion"],
+          ["Markov Survival","markov_survival"],
+          ["Reversal Hazard","reversal_hazard"],
+          ["Hawkes Event Intensity","hawkes_event_intensity"]
+        ];
+        const symbols=Array.isArray(flowHealth?.symbols)?flowHealth.symbols:[];
+        const activeSymbols=symbols.filter(x=>isFresh(x.last_update_ms,10000));
+        const fiveSelected=flowHealth?.selected_strategy_id==="FIVE_EQUATION";
+        const decisionRows=activeSymbols.map(x=>x.strategy_decision||x.strategy_decision_payload||null).filter(Boolean);
+        const equationRows=equationNames.map(([label,key])=>{
+          const evidence=decisionRows.map(d=>d.model_evidence||{}).find(e=>Object.prototype.hasOwnProperty.call(e,key));
+          const featureFailure=activeSymbols.some(x=>String(x.reason||"").includes("FIVE_EQUATION_FEATURE_ERROR"));
+          const state=fiveSelected&&featureFailure?"UNHEALTHY":!fiveSelected||!flowHealth?"UNKNOWN":evidence?"HEALTHY":"UNKNOWN";
+          return {label,state,detail:state==="UNHEALTHY"?"Equation feature computation error":state==="HEALTHY"?"Computation evidence present · WAIT/ENTER decision does not affect health":"Awaiting fresh equation telemetry"};
+        });
+        const executionState=!flowHealth?"UNKNOWN":flowHealth.last_error?"UNHEALTHY":flowHealth.running&&flowHealth.position_stream_connected&&flowHealth.exchange_protective_exit_enabled&&flowHealth.stop_loss_enabled?"HEALTHY":flowHealth.running?"UNHEALTHY":"UNKNOWN";
+        const timer=exitHealth?.exchange_timer_executor;
+        const early=exitHealth?.early_reversal_executor;
+        const ms=momentumHealth||exitHealth?.momentum_survival_executor;
+        const workerState=(obj,kind)=>!obj?"UNKNOWN":obj.last_error?"UNHEALTHY":kind==="momentum"?(obj.worker_running&&obj.monitor_healthy&&obj.account_stream_connected?"HEALTHY":obj.worker_running?"UNHEALTHY":"UNKNOWN"):obj.worker_running?"HEALTHY":"UNHEALTHY";
+        const rows=[...equationRows,
+          {label:"Execution Engine",state:executionState,detail:executionState==="HEALTHY"?"Running · private stream connected · protective exits enabled":executionState==="UNHEALTHY"?flowHealth?.last_error||"Execution/stream/protection check failed":"Not running or not verified"},
+          {label:"Momentum Survival Executor",state:workerState(ms,"momentum"),detail:ms?.last_error||(!ms?"Status unavailable":ms.monitor_healthy?"Monitor healthy · account stream connected":"Worker/monitor/stream not fully healthy")},
+          {label:"Time Survival Executor",state:workerState(timer,"timer"),detail:timer?.worker_running?"Timer worker running":"Timer worker unavailable or not started"},
+          {label:"Early Entry Exit Executor",state:workerState(early,"early"),detail:early?.last_error||(early?.worker_running?"Early-exit worker running":"Early-exit worker unavailable or not started")}
+        ];
+        const styleFor=state=>state==="HEALTHY"?{color:"#4ade80",dot:"#22c55e"}:state==="UNHEALTHY"?{color:"#f87171",dot:"#ef4444"}:{color:"#9ca3af",dot:"#6b7280"};
+        return <div style={{border:"1px solid #374151",borderRadius:9,padding:10,display:"grid",gap:8}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><b>LIVE ENGINE HEALTH</b><small style={muted}>Auto-check every 3 seconds · {healthSnapshot.checkedAt?new Date(healthSnapshot.checkedAt).toLocaleTimeString():"Checking…"}</small></div>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
+            {rows.map(row=>{const st=styleFor(row.state);return <div key={row.label} style={{border:"1px solid #263244",borderRadius:7,padding:8,minWidth:0}}><div style={{display:"flex",alignItems:"center",gap:7}}><span aria-label={row.state} style={{width:11,height:11,borderRadius:"50%",background:st.dot,boxShadow:"0 0 0 2px #111827",flex:"0 0 auto"}}/><b style={{fontSize:12}}>{row.label}</b></div><div style={{fontSize:11,fontWeight:800,color:st.color,marginTop:4}}>{row.state}</div><div style={{...muted,fontSize:10,marginTop:3,overflowWrap:"anywhere"}}>{row.detail}</div></div>;})}
+          </div>
+          <small style={muted}>A WAIT decision is not a health failure. Green requires positive runtime evidence; grey means not verified yet.</small>
+          {healthSnapshot.error&&<small style={{color:"#fbbf24"}}>Health API: {healthSnapshot.error}</small>}
+        </div>;
+      })()}
       <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
         <span style={{fontWeight:800,color:status?.running?"#4ade80":"#fbbf24"}}>{status?.running?"ENGINE RUNNING":"ENGINE STOPPED"}</span>
         <span style={muted}>BINANCE FUTURES DEMO · ONE-WAY MODE</span>
