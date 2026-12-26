@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from app.execution.early_reversal_executor import IndependentEarlyReversalExecutor
@@ -81,3 +83,28 @@ async def test_close_uses_reduce_only_client_and_verifies_flat():
     assert len(client.close_calls) == 1
     assert client.close_calls[0]["side"] == "SELL"
     assert client.close_calls[0]["quantity"] == 1
+
+
+@pytest.mark.asyncio
+async def test_unchecking_early_reversal_during_binance_read_blocks_close():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class DelayedBinance(FakeBinance):
+        async def get_position_risk(self, *, symbol=None):
+            entered.set()
+            await release.wait()
+            return await super().get_position_risk(symbol=symbol)
+
+    client = DelayedBinance()
+    executor = IndependentEarlyReversalExecutor(client)
+    executor.configure(enabled=True)
+    task = asyncio.create_task(executor._close("BTCUSDT", {"reason": "race-test"}))
+    await entered.wait()
+    executor.configure(enabled=False)
+    release.set()
+    result = await task
+
+    assert result["status"] == "DISABLED"
+    assert result["reason"] == "EXECUTOR_DISABLED_BEFORE_SUBMISSION"
+    assert client.close_calls == []
