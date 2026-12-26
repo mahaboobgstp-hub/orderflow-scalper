@@ -477,7 +477,6 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         // Health is component/function health, not a trading decision. Keep
         // the last reported component state visible while the execution loop
         // is stopped; WAIT/ENTER and failed votes are never health signals.
-        const fiveSelected=(flowHealth?.selected_strategy_id||strategyId)==="FIVE_EQUATION";
         const decisionRows=symbols.map(x=>({
           symbol:x.symbol,
           decision:x.strategy_decision||x.strategy_decision_payload||null,
@@ -494,12 +493,11 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
             String(x.telemetry?.equation_errors||"").includes(key)||
             String(x.decision?.reason||"").includes("FIVE_EQUATION_FEATURE_ERROR")
           );
-          let state="UNKNOWN",detail="Five-Equation component status not yet reported";
-          if(fiveSelected){
-            if(featureFailure){state="UNHEALTHY";detail="Explicit equation feature-computation failure reported";}
-            else if(hasEvidence){state="HEALTHY";detail="Equation calculation evidence available · WAIT/ENTER and vote outcome do not affect health";}
-            else if(flowHealth){state="HEALTHY";detail="Backend status available; no equation runtime fault reported · decision outcome is not a health signal";}
-          }
+          let state="UNKNOWN",detail="Backend component status not yet available";
+          if(featureFailure){state="UNHEALTHY";detail="Explicit equation feature-computation failure reported";}
+          else if(hasEvidence){state="HEALTHY";detail="Equation calculation evidence available · WAIT/ENTER and vote outcome do not affect health";}
+          else if(flowHealth){state="HEALTHY";detail="Backend status available; no equation runtime fault reported · health is independent of engine selection/start and trading decisions";}
+
           return {label,state,detail};
         });
         const overall=rows=>rows.some(x=>x.state==="UNHEALTHY")?"UNHEALTHY":rows.length&&rows.every(x=>x.state==="HEALTHY")?"HEALTHY":"UNKNOWN";
