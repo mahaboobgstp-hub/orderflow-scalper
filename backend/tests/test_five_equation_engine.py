@@ -281,3 +281,43 @@ def test_hawkes_same_millisecond_distinct_trade_ids_are_retained_once():
     assert len(first["signed_events"]) == 2
     repeated = builder.build({**base, "captured_at_ms": 10_100})
     assert len(repeated["signed_events"]) == 2
+
+
+def test_queue_diagnostics_are_carried_into_final_decision_evidence():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        queue_interval_complete=False,
+        queue_interval_missing_reason="INSUFFICIENT_SHARED_PRICE_LEVELS",
+        queue_level_count=10,
+        queue_shared_level_count=1,
+        queue_level_overlap_ratio=0.1,
+        queue_interval_seconds=0.5,
+        queue_interval_trade_count=0,
+        queue_interval_consumed_quantity=0.0,
+        queue_cancellation_residual_rate=0.0,
+        queue_measurement_source="TOP_10_OPPOSING_PRICE_LEVELS",
+    ))
+    queue = decision.model_evidence["queue_depletion"]
+    assert queue["interval_complete"] is False
+    assert queue["interval_status"] == "INSUFFICIENT_SHARED_PRICE_LEVELS"
+    assert queue["level_count"] == 10
+    assert queue["shared_level_count"] == 1
+    assert queue["level_overlap_ratio"] == pytest.approx(0.1)
+    assert queue["trade_count"] == 0
+    assert queue["net_depletion_rate"] > 0
+    # Diagnostics must not silently override the existing depletion gate.
+    assert decision.model_evidence["model_votes"][1] is True
+
+
+def test_incomplete_queue_interval_with_zero_net_depletion_remains_rejected():
+    decision = FiveEquationEngine().evaluate(snapshot(
+        queue_ahead=100,
+        queue_consumption_rate=0,
+        queue_replenishment_rate=0,
+        queue_interval_complete=False,
+        queue_interval_missing_reason="TRADE_TAPE_UNAVAILABLE",
+    ))
+    queue = decision.model_evidence["queue_depletion"]
+    assert queue["interval_status"] == "TRADE_TAPE_UNAVAILABLE"
+    assert queue["net_depletion_rate"] == 0
+    assert queue["depletion_time_ms"] is None
+    assert decision.model_evidence["model_votes"][1] is False
