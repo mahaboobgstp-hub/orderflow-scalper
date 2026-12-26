@@ -11,6 +11,7 @@ const NAV = [
   { key: "activity", label: "Live Trading", icon: "◷" },
   { key: "positions", label: "Positions & Trades", icon: "▤" },
   { key: "watchlist", label: "Watchlist", icon: "☆" },
+  { key: "alerts", label: "Market Alerts", icon: "◉" },
   { key: "controls", label: "Controls & Settings", icon: "⚙" },
 ];
 const CONFIG_FIELDS = [
@@ -87,6 +88,9 @@ export default function App() {
   const [control, setControl] = useState(null);
   const [events, setEvents] = useState([]);
   const [scanner, setScanner] = useState(null);
+  const [marketAlert, setMarketAlert] = useState(null);
+  const [marketAlertBusy, setMarketAlertBusy] = useState(false);
+  const [marketAlertError, setMarketAlertError] = useState("");
   const [imbalanceSymbol, setImbalanceSymbol] = useState("BTCUSDT");
   const [imbalanceAnalysis, setImbalanceAnalysis] = useState(null);
   const [imbalanceLoading, setImbalanceLoading] = useState(false);
@@ -235,6 +239,34 @@ export default function App() {
     catch { setScanner(null); }
   }
 
+  async function checkMarketSuitability() {
+    if (!base || marketAlertBusy) return;
+    setMarketAlertBusy(true); setMarketAlertError("");
+    try {
+      const result = await api("/api/market-alerts/check");
+      setMarketAlert(result);
+      if (result.notify && typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+        new Notification("ORDERFLOW SCALPER — SCALPING SUITABLE", {
+          body: "Market Suitability Score: " + result.score + "/100 · " + result.regime.replaceAll("_", " "),
+          tag: "orderflow-scalping-suitability-" + result.scanned_at_ms,
+          renotify: true
+        });
+      }
+    } catch (error) {
+      setMarketAlertError(error?.message || "Market suitability check failed.");
+    } finally { setMarketAlertBusy(false); }
+  }
+
+  async function enableMarketNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setMarketAlertError("This browser does not support desktop notifications.");
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    setMarketAlertError(permission === "granted" ? "" : "Browser notification permission was not granted.");
+    if (permission === "granted") setNotice("OrderFlow Scalper market notifications enabled on this device.");
+  }
+
   async function refreshPhaseCScanner() {
     if (!base) return;
     try { setPhaseCScanner(await api("/api/scanner/opportunities?min_score=0&min_volume_usdt=5000000&max_spread_pct=0.12&include_filtered=false")); }
@@ -251,6 +283,15 @@ export default function App() {
     const scanTimer = setInterval(refreshScanner, 45000);
     const phaseCTimer = setInterval(refreshPhaseCScanner, 45000);
     return () => { clearInterval(timer); clearInterval(scanTimer); clearInterval(phaseCTimer); };
+  }, [apiBase, token]);
+
+  // Read-only market suitability monitor. It runs every 30 minutes while
+  // the web app is open and never interacts with trading/execution controls.
+  useEffect(() => {
+    if (!base || !token) return;
+    void checkMarketSuitability();
+    const alertTimer = setInterval(() => { void checkMarketSuitability(); }, 30 * 60 * 1000);
+    return () => clearInterval(alertTimer);
   }, [apiBase, token]);
 
   // Live Activity gets a lightweight runtime-status poll so completed scans
@@ -789,6 +830,36 @@ export default function App() {
     const list=control?.watchlist||[];
     return <>{header("Watchlist","Symbols the operator has added to the control list")}<div className="panel"><div className="panel-title"><h2>Tracked Symbols</h2><span className="subtle">{list.length} listed</span></div><div className="add-symbol"><input placeholder="Enter symbol e.g. XRPUSDT" value={symbolInput} onChange={e=>setSymbolInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addCoin()}/><button className="btn primary" onClick={addCoin} disabled={busy||!connected}>Add Symbol</button></div>{list.length===0?<div className="empty-state">Watchlist empty.</div>:list.map(s=><div className="list-row" key={s}><div><b>{s}</b><small>Operator watchlist · does not authorize a trade</small></div><button className="btn danger-outline small" onClick={()=>removeCoin(s)} disabled={busy||!connected}>Remove</button></div>)}</div><div className="notice">Watchlist changes currently update the backend control service's in-memory list. Scanner/strategy integration and persistence are not yet connected.</div></>;
   }
+  function renderMarketAlerts() {
+    const permission = typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported";
+    return <>
+      {header("Market Suitability Alerts", "Read-only Binance Futures market monitor · checks every 30 minutes while this app is open")}
+      <div className="panel">
+        <div className="panel-title"><h2>Scalping Conditions</h2><span className={"status-chip " + (marketAlert?.notify ? "good" : "negative")}>{marketAlert?.notify ? "ALERT THRESHOLD MET" : "WAIT / NO ALERT"}</span></div>
+        {marketAlert ? <>
+          <div className="stats-grid">
+            {stat("Suitability Score", marketAlert.score + "/100", "Notification threshold: 60")}
+            {stat("Market Regime", marketAlert.regime.replaceAll("_"," "), "15-minute market evidence")}
+            {stat("Symbols Evaluated", marketAlert.sample_size, "Fresh 1-minute candle histories")}
+          </div>
+          <h3 className="subsection-title">Score Components</h3>
+          {Object.entries(marketAlert.components || {}).map(([key,val])=><div className="list-row" key={key}><b>{key.replaceAll("_"," ")}</b><strong>{val} points</strong></div>)}
+          <p className="subtle">Last checked: {new Date(marketAlert.scanned_at).toLocaleString()} · Fee assumption: {marketAlert.diagnostics?.round_trip_fee_pct_assumption}% round trip; estimated slippage: {marketAlert.diagnostics?.round_trip_slippage_pct_assumption}%.</p>
+          <p className="notice warning">{marketAlert.score_note}</p>
+          {marketAlert.notify && <div className="notice">SCALPING CONDITIONS SUITABLE — SCORE {marketAlert.score}/100. This is a market-condition alert, not a trade instruction.</div>}
+          <h3 className="subsection-title">Most Active Symbols</h3>
+          {(marketAlert.leaders || []).map(row=><div className="list-row" key={row.symbol}><b>{row.symbol}</b><span>{row.net_move_15m_pct}% move · {row.range_15m_pct}% range</span></div>)}
+        </> : <div className="empty-state">No market check has completed yet.</div>}
+        {marketAlertError && <p className="notice warning">{marketAlertError}</p>}
+        <div className="control-buttons">
+          <button className="btn primary" onClick={checkMarketSuitability} disabled={marketAlertBusy || !connected || !token}>{marketAlertBusy ? "CHECKING MARKET…" : "CHECK NOW"}</button>
+          <button className="btn secondary" onClick={enableMarketNotifications}>Enable Device Notifications</button>
+        </div>
+        <p className="subtle">Device permission: {permission}. Checks run every 30 minutes only while this web app is open and connected. For background or closed-app push alerts, a push service worker and push subscription still need to be configured.</p>
+      </div>
+    </>;
+  }
+
   function renderControls() {
     const cfg=control?.config||configDraft;
     const riskHalt=control?.runtime?.risk_kill_switch||{};
@@ -810,6 +881,6 @@ export default function App() {
     </>;
   }
 
-  const pages={dashboard:renderDashboard,marketdata:renderMarketData,orderflow:()=> <FlowTabErrorBoundary><FlowTradingWorkspace apiBase={apiBase} controlToken={token} /></FlowTabErrorBoundary>,pressure:()=> <PressureScalper api={api}/>,test:renderTestCenter,activity:renderActivity,positions:renderPositions,watchlist:renderWatchlist,controls:renderControls};
-  return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Demo execution · Demo + Live public market data</footer></main><nav className="mobile-nav">{NAV.filter(n=>["dashboard","marketdata","orderflow","pressure","test","activity","positions","controls"].includes(n.key)).map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span>{n.icon}</span><small>{n.key==="marketdata"?"Feed":n.key==="orderflow"?"Flow":n.key==="pressure"?"Pressure":n.key==="test"?"Test":n.key==="activity"?"Live":n.key==="positions"?"Positions":n.key==="controls"?"Control":"Dashboard"}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
+  const pages={dashboard:renderDashboard,marketdata:renderMarketData,orderflow:()=> <FlowTabErrorBoundary><FlowTradingWorkspace apiBase={apiBase} controlToken={token} /></FlowTabErrorBoundary>,pressure:()=> <PressureScalper api={api}/>,test:renderTestCenter,activity:renderActivity,positions:renderPositions,watchlist:renderWatchlist,alerts:renderMarketAlerts,controls:renderControls};
+  return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Demo execution · Demo + Live public market data</footer></main><nav className="mobile-nav">{NAV.filter(n=>["dashboard","marketdata","orderflow","pressure","test","activity","positions","alerts","controls"].includes(n.key)).map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span>{n.icon}</span><small>{n.key==="marketdata"?"Feed":n.key==="orderflow"?"Flow":n.key==="pressure"?"Pressure":n.key==="test"?"Test":n.key==="activity"?"Live":n.key==="positions"?"Positions":n.key==="alerts"?"Alerts":n.key==="controls"?"Control":"Dashboard"}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
 }
