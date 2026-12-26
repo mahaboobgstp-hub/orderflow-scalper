@@ -343,3 +343,40 @@ def test_equation_four_excludes_directional_age_during_warmup():
     result = builder.build({**base, "captured_at_ms": 1500})
     assert result["current_direction_exposure_valid"] is False
     assert result["current_direction_age_ms"] == 0
+
+
+def _build_rescaled_ofi_series(ofi_scale):
+    builder = FiveEquationFeatureBuilder()
+    result = None
+    for index in range(30):
+        ofi = float(index * index + 10) * ofi_scale
+        price = 100.0 + 0.00001 * (index * index)
+        result = builder.build({
+            "symbol": "BTCUSDT", "captured_at_ms": 1000 + index * 1000,
+            "mid_price": price, "best_bid": price - 0.01, "best_ask": price + 0.01,
+            "best_bid_quantity": 100.0, "best_ask_quantity": 100.0,
+            "depth": {"10": {"bid_quantity": 100.0, "ask_quantity": 100.0,
+                             "imbalance_pct": 0.0}},
+            "trade_flow_15s": {"aggressive_buy_qty": ofi + ofi_scale,
+                               "aggressive_sell_qty": ofi_scale},
+            "recent_trades": [],
+        })
+    return result
+
+
+def test_ofi_regression_significance_is_invariant_to_input_scale():
+    tiny = _build_rescaled_ofi_series(1e-12)
+    normal = _build_rescaled_ofi_series(1.0)
+    huge = _build_rescaled_ofi_series(1e12)
+    for result in (tiny, normal, huge):
+        assert result["ofi_regression_observations"] == 29
+        assert result["ofi_regression_valid"] is True
+        assert result["ofi_regression_r_squared"] >= 0.10
+        assert result["ofi_beta_t_stat"] >= 2.0
+        assert result["ofi_signed_expected_move_bps"] > 0
+    assert tiny["ofi_regression_r_squared"] == __import__("pytest").approx(normal["ofi_regression_r_squared"])
+    assert huge["ofi_regression_r_squared"] == __import__("pytest").approx(normal["ofi_regression_r_squared"])
+    assert tiny["ofi_beta_t_stat"] == __import__("pytest").approx(normal["ofi_beta_t_stat"])
+    assert huge["ofi_beta_t_stat"] == __import__("pytest").approx(normal["ofi_beta_t_stat"])
+    assert tiny["ofi_signed_expected_move_bps"] == __import__("pytest").approx(normal["ofi_signed_expected_move_bps"])
+    assert huge["ofi_signed_expected_move_bps"] == __import__("pytest").approx(normal["ofi_signed_expected_move_bps"])
