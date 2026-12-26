@@ -477,7 +477,7 @@ class FiveEquationFeatureBuilder:
             # t = r * sqrt((n-2)/(1-r^2)).
             if sxx > 0.0 and syy > 0.0 and isfinite(sxx) and isfinite(syy):
                 beta = sxy / sxx
-                correlation = sxy / sqrt(sxx * syy)
+                correlation = sxy / (sqrt(sxx) * sqrt(syy))
                 r_squared = _clamp(correlation * correlation)
                 if observations > 2 and isfinite(beta) and isfinite(r_squared):
                     denominator = max(1.0 - r_squared, 1e-15)
@@ -488,7 +488,7 @@ class FiveEquationFeatureBuilder:
         signed_expected_move_bps = beta * raw_ofi / price * 10000.0 if price > 0 else 0.0
         expected_move_bps = abs(signed_expected_move_bps)
         regression_valid = bool(
-            observations >= 20 and variance > 1e-12 and r_squared >= 0.10
+            observations >= 20 and variance > 0.0 and isfinite(variance) and r_squared >= 0.10
             and abs(beta_t_stat) >= 2.0 and beta != 0.0
             and signed_expected_move_bps != 0.0
         )
