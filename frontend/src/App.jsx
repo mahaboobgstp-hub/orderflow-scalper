@@ -843,7 +843,7 @@ export default function App() {
             {stat("Symbols Evaluated", marketAlert.sample_size, "Fresh 1-minute candle histories")}
           </div>
           <h3 className="subsection-title">Score Components</h3>
-          {Object.entries(marketAlert.components || {}).map(([key,val])=><div className="list-row" key={key}><b>{key.replaceAll("_"," ")}</b><strong>{val}/25</strong></div>)}
+          {Object.entries(marketAlert.components || {}).map(([key,val])=><div className="list-row" key={key}><b>{key.replaceAll("_"," ")}</b><strong>{val} points</strong></div>)}
           <p className="subtle">Last checked: {new Date(marketAlert.scanned_at).toLocaleString()} · Fee assumption: {marketAlert.diagnostics?.round_trip_fee_pct_assumption}% round trip; estimated slippage: {marketAlert.diagnostics?.round_trip_slippage_pct_assumption}%.</p>
           <p className="notice warning">{marketAlert.score_note}</p>
           {marketAlert.notify && <div className="notice">SCALPING CONDITIONS SUITABLE — SCORE {marketAlert.score}/100. This is a market-condition alert, not a trade instruction.</div>}
