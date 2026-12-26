@@ -26,10 +26,14 @@ def test_market_score_notifies_only_at_or_above_threshold():
 
 
 def test_market_score_suppresses_low_movement_choppy_conditions():
-    scan = {"markets": [_market(f"COIN{i}USDT", drift=0.0, volume=10.0) for i in range(8)]}
+    markets = [_market(f"COIN{i}USDT", drift=0.0, volume=0.0) for i in range(8)]
+    for row in markets:
+        row["spread_pct"] = 1.0
+    scan = {"markets": markets}
     result = calculate_market_score(scan)
     assert result["score"] < 60
     assert result["notify"] is False
+    assert result["regime"] == "LOW_MOVEMENT_OR_FEE_DOMINATED"
 
 
 def test_market_score_rejects_insufficient_symbol_history():
