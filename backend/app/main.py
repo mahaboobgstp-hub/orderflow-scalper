@@ -63,8 +63,8 @@ logging.basicConfig(level=os.getenv('LOG_LEVEL','INFO').upper(),format='%(asctim
 logger=logging.getLogger('orderflow-scalper')
 
 def _momentum_survival_execution_enabled() -> bool:
-    """Explicit server-side gate for automatic Demo position exits."""
-    return os.getenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    """Legacy environment flags must never grant account-wide exit authority."""
+    return False
 
 
 # Read-only report cache: dashboard cards and Excel export share one Binance
@@ -524,9 +524,9 @@ async def lifespan(app: FastAPI):
     # market-data feeder; it never shares or mutates the scanner's subscriptions.
     momentum_client = BinanceDemoClient(base_url="https://demo-fapi.binance.com")
     momentum_executor = IndependentMomentumSurvivalExecutor(momentum_client)
-    # The account-wide exit monitor is enabled only by an explicit server-side
-    # Demo configuration. The research-worker proxy is separate and advisory.
-    momentum_executor.configure(enabled=_momentum_survival_execution_enabled())
+    # Fail closed on every API process start. Only the authenticated Flow-tab
+    # checkbox may grant authority, and only while the Flow engine is running.
+    momentum_executor.configure(enabled=False)
     momentum_feeder = MultiSymbolOrderBookFeeder(
         on_book=momentum_executor.ingest_book,
         on_trade=momentum_executor.ingest_trade,
@@ -537,10 +537,12 @@ async def lifespan(app: FastAPI):
     app.state.momentum_survival_executor_feeder = momentum_feeder
     app.state.momentum_survival_executor_client = momentum_client
     await momentum_feeder.set_symbols([])
-    momentum_executor.start()
+    # Do not start the account monitor at API startup. It is started on explicit
+    # opt-in during an active Flow session and stopped when permission is revoked.
     logger.info(
-        "MOMENTUM_SURVIVAL_MAIN_API_RUNTIME_STARTED enabled=%s",
+        "MOMENTUM_SURVIVAL_MAIN_API_RUNTIME_READY enabled=%s worker_running=%s",
         momentum_executor.enabled,
+        momentum_executor.status()["worker_running"],
     )
     # Early Reversal Exit owns a separate Binance client, position reconciliation,
     # market-data feeder and close lifecycle. It never calls an entry engine.
@@ -1489,6 +1491,8 @@ async def independent_flow_start(request: IndependentFlowStartRequest, x_control
     if not settings.execution_enabled:
         raise HTTPException(status_code=423, detail="Server Binance Demo execution is disabled.")
     try:
+        # Momentum Survival remains opt-in; starting Flow does not silently
+        # grant any independent exit executor permission.
         return await app.state.independent_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -1499,6 +1503,12 @@ async def independent_flow_start(request: IndependentFlowStartRequest, x_control
 @app.post("/api/independent-flow/stop")
 async def independent_flow_stop(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
+    # Revoke Momentum Survival permission before stopping Flow. This blocks
+    # both Markov and hazardous-entry paths before any further Binance close.
+    momentum_executor = getattr(app.state, "momentum_survival_executor", None)
+    if momentum_executor is not None:
+        momentum_executor.configure(enabled=False)
+        await momentum_executor.stop()
     result = await app.state.independent_flow_engine.stop()
     # Finalize an explicitly opted-in research run on every API-driven engine stop,
     # including stops initiated outside the Flow workspace UI.
