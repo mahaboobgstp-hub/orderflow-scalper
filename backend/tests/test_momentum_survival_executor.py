@@ -237,11 +237,11 @@ def test_monitor_exception_recovery_restarts_feeder_and_reconciles_immediately()
     asyncio.run(run())
 
 
-def test_momentum_survival_execution_gate_is_server_configured(monkeypatch):
+def test_environment_variable_cannot_grant_momentum_survival_execution(monkeypatch):
     from app import main
 
     monkeypatch.setenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", "true")
-    assert main._momentum_survival_execution_enabled() is True
+    assert main._momentum_survival_execution_enabled() is False
     monkeypatch.setenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", "false")
     assert main._momentum_survival_execution_enabled() is False
     monkeypatch.delenv("MOMENTUM_SURVIVAL_EXECUTION_ENABLED", raising=False)
