@@ -40,6 +40,10 @@ async def configure(mechanism: str, payload: dict[str, Any], request: Request,
                     x_control_token: str | None = Header(default=None)):
     _auth(x_control_token)
     try:
+        if mechanism == "momentum" and payload.get("enabled") is True:
+            flow_engine = getattr(request.app.state, "independent_flow_engine", None)
+            if flow_engine is None or flow_engine.status().get("running") is not True:
+                raise ValueError("Momentum Survival can only be enabled while the Flow engine is running.")
         result = {} if mechanism == "early_reversal" else suite.configure(mechanism, payload)
         if mechanism == "percentage":
             executor = getattr(request.app.state, "percentage_executor", None)
@@ -50,7 +54,15 @@ async def configure(mechanism: str, payload: dict[str, Any], request: Request,
         if mechanism == "momentum":
             executor = getattr(request.app.state, "momentum_survival_executor", None)
             if executor is not None and "enabled" in payload:
-                result["momentum_survival_executor"] = executor.configure(enabled=payload["enabled"])
+                enabled = payload["enabled"]
+                if not isinstance(enabled, bool):
+                    raise ValueError("enabled must be boolean")
+                result["momentum_survival_executor"] = executor.configure(enabled=enabled)
+                if enabled:
+                    executor.start()
+                else:
+                    await executor.stop()
+                result["momentum_survival_executor"] = executor.status()
         if mechanism == "time":
             executor = getattr(request.app.state.independent_flow_engine, "exchange_timer_executor", None)
             if executor is not None:
