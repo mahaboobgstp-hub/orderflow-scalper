@@ -679,6 +679,7 @@ class BinanceDemoClient:
             "symbol": str(row.get("symbol", "")).upper() == sym,
             "side": str(row.get("side", "")).upper() == str(expected_side).upper(),
             "type": str(row.get("type", "")).upper() == str(expected_type).upper(),
+            "close_position": str(row.get("closePosition", "")).lower() in {"true", "1"},
             "trigger_price": math.isfinite(actual_trigger) and math.isclose(actual_trigger, expected, rel_tol=1e-9, abs_tol=1e-10),
             "status": status in {"NEW", "ACTIVE", "WORKING"},
         }
