@@ -883,9 +883,8 @@ async def lifespan(app: FastAPI):
         unknown_protection_task=asyncio.create_task(run_unknown_protection_recovery())
         cooldown_watchdog_task=asyncio.create_task(run_consecutive_loss_cooldown_watchdog())
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
-        app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO','supabase_connected':database.connected})
-        await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='running',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
-        await repository.system_log('INFO','Backend startup completed','lifecycle',{'database_connected':database.connected,'mode':'BINANCE_FUTURES_DEMO_ONLY'})
+        app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO'})
+        logger.info('BACKEND_STARTUP_COMPLETED mode=BINANCE_FUTURES_DEMO_ONLY operational_store=RENDER_LOGS')
         yield
     except Exception as exc:
         app.state.monitoring_service.record('ERROR','startup_or_runtime_error',{'error_type':type(exc).__name__})
@@ -936,12 +935,7 @@ async def lifespan(app: FastAPI):
             except asyncio.CancelledError: pass
         try: await persistence_worker.stop()
         except Exception: logger.exception('Paper persistence worker shutdown error')
-        try: await repository.engine_state(mode='BINANCE_FUTURES_DEMO_ONLY',status='stopped',execution_enabled=bool(settings.execution_enabled),state={'server_demo_execution_enabled':bool(settings.execution_enabled),'operator_demo_auto_execution_enabled':bool(operator_control_state['config'].get('demo_auto_execution_enabled') is True and operator_control_state['config'].get('entry_mode') == 'AUTONOMOUS_DEMO'),'live_execution_enabled':False})
-        except Exception: logger.exception('Supabase engine-state shutdown update error')
-        try: await repository.system_log('INFO','Backend shutdown initiated','lifecycle',{'mode':'BINANCE_FUTURES_DEMO_ONLY'})
-        except Exception: logger.exception('Supabase shutdown log error')
-        try: await database.write_heartbeat('offline', {'shutdown': True})
-        except Exception: logger.exception('Supabase shutdown heartbeat error')
+        logger.info('BACKEND_SHUTDOWN_INITIATED mode=BINANCE_FUTURES_DEMO_ONLY operational_store=RENDER_LOGS')
         try:
             if hasattr(app.state.demo_risk_ledger,"close"):
                 app.state.demo_risk_ledger.close()
@@ -980,13 +974,13 @@ async def request_monitoring(request, call_next):
             app.state.monitoring_service.record("ERROR" if response.status_code>=500 else "INFO","http_request",{"method":request.method,"path":request.url.path,"status_code":response.status_code,"duration_ms":round(duration_ms,2)})
         if response.status_code>=500:
             logger.error("HTTP %s %s returned %s",request.method,request.url.path,response.status_code)
-            await repository.system_log("ERROR","HTTP request returned server error","http",{"method":request.method,"path":request.url.path,"status_code":response.status_code,"duration_ms":round(duration_ms,2)})
+
         return response
     except Exception as exc:
         if hasattr(app.state,"monitoring_service"):
             app.state.monitoring_service.record("ERROR","request_exception",{"method":request.method,"path":request.url.path,"error_type":type(exc).__name__})
         logger.exception("Unhandled request exception")
-        await repository.system_log("ERROR","Unhandled request exception","http",{"method":request.method,"path":request.url.path,"error_type":type(exc).__name__})
+
         raise
 
 
