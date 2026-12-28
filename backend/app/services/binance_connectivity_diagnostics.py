@@ -12,6 +12,11 @@ import httpx
 import websockets
 
 
+def _approved_base(base: str, expected: str, label: str):
+    if base.rstrip("/") != expected:
+        raise ValueError(f"Live diagnostics rejected an unapproved Binance {label} URL.")
+
+
 async def _public_probe(base: str, path: str, params=None):
     async with httpx.AsyncClient(timeout=8) as client:
         response = await client.get(base + path, params=params or {})
@@ -75,7 +80,6 @@ def _sign_payload(payload: str, auth_type: str, secret: str = "", private_key_pe
                 if not isinstance(private_key, Ed25519PrivateKey):
                     raise ValueError("Configured key is not an Ed25519 private key.")
                 signature = private_key.sign(payload.encode("ascii"))
-            # Binance expects the signature bytes encoded as standard Base64.
             return base64.b64encode(signature).decode("ascii")
         except ImportError as exc:
             raise RuntimeError("RSA/Ed25519 signing requires the cryptography package.") from exc
@@ -86,10 +90,15 @@ def _sign_payload(payload: str, auth_type: str, secret: str = "", private_key_pe
     raise ValueError("Unsupported auth type. Configure HMAC, RSA, or Ed25519.")
 
 
+def _signed_query(auth_type, secret, private_key_pem, private_key_path, server_time):
+    query = urlencode({"timestamp": server_time, "recvWindow": 10000})
+    signature = _sign_payload(query, auth_type, secret, private_key_pem, private_key_path)
+    return f"{query}&signature={quote(signature, safe='')}"
+
+
 async def _signed_account_probe(base: str, key: str, auth_type: str, secret: str = "", private_key_pem: str = "", private_key_path: str = ""):
-    # Restrict signed diagnostics to the official Binance USD-M Futures host.
-    if base.rstrip("/") != "https://fapi.binance.com":
-        raise ValueError("Live diagnostics rejected an unapproved Binance base URL.")
+    """Probe Futures account access; returned flags describe the Futures account, not API-key restrictions."""
+    _approved_base(base, "https://fapi.binance.com", "USD-M Futures")
     async with httpx.AsyncClient(timeout=8) as client:
         t0 = int(time.time() * 1000)
         server = await client.get(base + "/fapi/v1/time")
@@ -97,28 +106,92 @@ async def _signed_account_probe(base: str, key: str, auth_type: str, secret: str
         server_time = int(server.json()["serverTime"])
         t1 = int(time.time() * 1000)
         offset_ms = server_time - ((t0 + t1) // 2)
-        query = urlencode({"timestamp": int(time.time() * 1000) + offset_ms, "recvWindow": 10000})
-        signature = _sign_payload(query, auth_type, secret, private_key_pem, private_key_path)
+        signed_query = _signed_query(auth_type, secret, private_key_pem, private_key_path, int(time.time() * 1000) + offset_ms)
         response = await client.get(
-            f"{base}/fapi/v2/account?{query}&signature={quote(signature, safe='')}",
+            f"{base}/fapi/v2/account?{signed_query}",
             headers={"X-MBX-APIKEY": key},
         )
         if response.is_error:
             raise RuntimeError(str(_binance_error(response)))
         data = response.json()
-    # Return metadata only: never expose balances, asset names, IDs or credentials.
     return {
         "status": "connected",
         "auth_type": auth_type,
         "server_time_sync_used": True,
         "local_server_clock_offset_ms": -offset_ms,
-        "can_trade_flag": data.get("canTrade"),
-        "can_withdraw_flag": data.get("canWithdraw"),
-        "can_deposit_flag": data.get("canDeposit"),
+        "futures_account_can_trade": data.get("canTrade"),
+        "futures_account_can_withdraw": data.get("canWithdraw"),
+        "futures_account_can_deposit": data.get("canDeposit"),
         "asset_count": len(data.get("assets", [])),
         "position_count": len(data.get("positions", [])),
-        "read_only": True,
+        "scope": "futures_account",
     }
+
+
+def _normalize_api_key_permissions(data):
+    """Normalize Binance SAPI API-key restriction response without inferring from account flags."""
+    fields = (
+        "enableReading",
+        "enableWithdrawals",
+        "enableInternalTransfer",
+        "enableMargin",
+        "enableFutures",
+        "permitsUniversalTransfer",
+        "enableVanillaOptions",
+        "enableFixApiTrade",
+        "enableFixReadOnly",
+        "enableSpotAndMarginTrading",
+        "enablePortfolioMarginTrading",
+        "ipRestrict",
+    )
+    permissions = {field: data.get(field) for field in fields}
+    write_capable_fields = (
+        "enableWithdrawals",
+        "enableInternalTransfer",
+        "enableMargin",
+        "enableFutures",
+        "permitsUniversalTransfer",
+        "enableVanillaOptions",
+        "enableFixApiTrade",
+        "enableSpotAndMarginTrading",
+        "enablePortfolioMarginTrading",
+    )
+    if permissions["enableReading"] is True and all(permissions[field] is False for field in write_capable_fields):
+        read_only = True
+    elif any(permissions[field] is True for field in write_capable_fields):
+        read_only = False
+    else:
+        read_only = None
+    return {
+        "status": "connected",
+        "scope": "api_key",
+        "permissions": permissions,
+        "read_only": read_only,
+    }
+
+
+async def _signed_api_key_permissions_probe(api_base: str, key: str, auth_type: str, secret: str = "", private_key_pem: str = "", private_key_path: str = ""):
+    """Read the exact API key restrictions from Binance SAPI; this is a signed GET only."""
+    _approved_base(api_base, "https://api.binance.com", "SAPI")
+    async with httpx.AsyncClient(timeout=8) as client:
+        t0 = int(time.time() * 1000)
+        server = await client.get(api_base + "/api/v3/time")
+        server.raise_for_status()
+        server_time = int(server.json()["serverTime"])
+        t1 = int(time.time() * 1000)
+        offset_ms = server_time - ((t0 + t1) // 2)
+        signed_query = _signed_query(auth_type, secret, private_key_pem, private_key_path, int(time.time() * 1000) + offset_ms)
+        response = await client.get(
+            f"{api_base}/sapi/v1/account/apiRestrictions?{signed_query}",
+            headers={"X-MBX-APIKEY": key},
+        )
+        if response.is_error:
+            raise RuntimeError(str(_binance_error(response)))
+        data = response.json()
+    result = _normalize_api_key_permissions(data)
+    result["server_time_sync_used"] = True
+    result["local_server_clock_offset_ms"] = -offset_ms
+    return result
 
 
 async def _auth_probe_for_env(base: str, key_env: str, secret_env: str, auth_type_env: str, private_key_env: str):
@@ -179,9 +252,35 @@ async def run_binance_diagnostics():
         result["live_public"] = {"status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:240]}"}
 
     if live_enabled:
-        result["live_authenticated"] = await _auth_probe_for_env(
+        live_auth = await _auth_probe_for_env(
             live_base, "BINANCE_LIVE_API_KEY", "BINANCE_LIVE_API_SECRET",
             "BINANCE_LIVE_AUTH_TYPE", "BINANCE_LIVE_PRIVATE_KEY",
         )
-    result["live_authenticated"]["read_only"] = True
+        result["live_authenticated"] = live_auth
+        if live_auth.get("status") == "connected":
+            try:
+                result["live_authenticated"]["api_key_permissions"] = await _signed_api_key_permissions_probe(
+                    "https://api.binance.com",
+                    os.getenv("BINANCE_LIVE_API_KEY", "").strip(),
+                    os.getenv("BINANCE_LIVE_AUTH_TYPE", "hmac").strip().lower(),
+                    os.getenv("BINANCE_LIVE_API_SECRET", "").strip(),
+                    os.getenv("BINANCE_LIVE_PRIVATE_KEY", ""),
+                    os.getenv("BINANCE_LIVE_PRIVATE_KEY_PATH", ""),
+                )
+                result["live_authenticated"]["read_only"] = result["live_authenticated"]["api_key_permissions"]["read_only"]
+            except Exception as exc:
+                result["live_authenticated"]["api_key_permissions"] = {
+                    "status": "failed",
+                    "scope": "api_key",
+                    "error": str(exc)[:240],
+                    "read_only": None,
+                }
+                result["live_authenticated"]["read_only"] = None
+        else:
+            result["live_authenticated"]["api_key_permissions"] = {
+                "status": "not_checked",
+                "scope": "api_key",
+                "read_only": None,
+            }
+            result["live_authenticated"]["read_only"] = None
     return result
