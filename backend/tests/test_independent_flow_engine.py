@@ -919,9 +919,9 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
                 return [{"symbol": "BTCUSDT", "positionAmt": "1"}]
             return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
         async def cancel_algo_order(self, **kwargs):
-            return {"status": "CANCELED"}
+            raise AssertionError("flat-position reconciliation must not cancel Binance closePosition Algo orders")
         async def get_open_algo_orders(self, **kwargs):
-            return []
+            raise AssertionError("flat-position reconciliation must not poll for sibling cancellation")
         async def close_position_market_order(self, **kwargs):
             self.close_calls += 1
             return {"orderId": "close-1", "status": "FILLED"}
@@ -1069,6 +1069,7 @@ async def test_external_flow_close_reconciles_exact_binance_closing_fills():
     assert persistence.events == []
     assert "BTCUSDT" not in engine.owned_positions
     assert engine.symbol_state["BTCUSDT"]["exit_reason_source"] == "BINANCE_RECONCILIATION"
+    assert engine.symbol_state["BTCUSDT"]["protection_cleanup_status"] == "EXCHANGE_MANAGED_POSITION_FLAT"
 
 
 @pytest.mark.asyncio

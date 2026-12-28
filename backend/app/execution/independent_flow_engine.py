@@ -438,7 +438,8 @@ class IndependentFlowExecutionEngine:
             logger.info(
                 "FLOW_ALGO_UPDATE symbol=%s client_algo_id=%s algo_id=%s status=%s type=%s trigger=%s",
                 symbol, client_algo_id, algo_id, event_status,
-                payload.get("o") or payload.get("orderType"), payload.get("sp") or payload.get("triggerPrice"),
+                payload.get("o") or payload.get("orderType"),
+                payload.get("tp") or payload.get("sp") or payload.get("triggerPrice") or payload.get("trigger_price"),
             )
             # TRIGGERING is an in-flight exchange execution state, not a
             # missing protective leg. Reconcile the actual position first; never
@@ -796,28 +797,22 @@ class IndependentFlowExecutionEngine:
                     reason, evidence = await self._classify_exchange_flattened_position(symbol, owned)
                     state = self.exit_states.get(symbol)
                     if state:
+                        # Both Flow protections are Binance closePosition=True Algo
+                        # orders. Once Binance confirms the position is flat, Binance
+                        # owns their terminal lifecycle and expires/cancels the sibling.
+                        # Do not issue a redundant DELETE: it races exchange-side
+                        # cleanup and commonly returns -2011 for an already-terminal ID.
                         triggered_id = str(evidence.get("algo_order_id") or "")
                         sibling_ids = [str(value) for value in
                                        (state.protective_order_id, state.take_profit_order_id)
                                        if value and str(value) != triggered_id]
-                        cleanup_failed = False
-                        for sibling_id in sibling_ids:
-                            try:
-                                await self.client.cancel_algo_order(symbol=symbol, algo_id=sibling_id)
-                            except Exception:
-                                cleanup_failed = True
-                        try:
-                            remaining_algos = await self.client.get_open_algo_orders(symbol=symbol)
-                            stale = [row for row in remaining_algos
-                                     if str(row.get("orderId") or "") in sibling_ids]
-                            cleanup_failed = cleanup_failed or bool(stale)
-                        except Exception:
-                            cleanup_failed = True
-                        if cleanup_failed and symbol in self.symbol_state:
+                        if symbol in self.symbol_state:
                             self.symbol_state[symbol].update({
                                 "entry_blocked": False,
-                                "stale_protective_algo_ids": sibling_ids,
-                                "protection_cleanup_status": "SIBLING_CANCELLATION_UNVERIFIED",
+                                "stale_protective_algo_ids": [],
+                                "protection_cleanup_status": "EXCHANGE_MANAGED_POSITION_FLAT",
+                                "protection_cleanup_triggered_algo_id": triggered_id or None,
+                                "protection_cleanup_sibling_ids": sibling_ids,
                             })
                     if order_id:
                         exit_at_ms = int(time.time() * 1000)
