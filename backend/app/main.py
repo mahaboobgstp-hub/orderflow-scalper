@@ -2940,6 +2940,31 @@ async def binance_connectivity_diagnostics():
     """Backend-origin Binance connectivity checks; read-only, never places orders."""
     return await run_binance_diagnostics()
 
+@app.get("/api/connectivity/binance/live-capital")
+async def binance_live_capital(x_control_token: str | None = Header(default=None)):
+    """Authenticated, read-only Live USD-M Futures wallet snapshot. Never places orders."""
+    control_auth(x_control_token)
+    if os.getenv("BINANCE_LIVE_DIAGNOSTICS_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise HTTPException(status_code=423, detail="Live read-only account access is disabled by configuration.")
+    from app.services.binance_connectivity_diagnostics import _auth_probe_for_env
+    base = os.getenv("BINANCE_LIVE_BASE_URL", "https://fapi.binance.com").rstrip("/")
+    account = await _auth_probe_for_env(
+        base, "BINANCE_LIVE_API_KEY", "BINANCE_LIVE_API_SECRET",
+        "BINANCE_LIVE_AUTH_TYPE", "BINANCE_LIVE_PRIVATE_KEY",
+    )
+    if account.get("status") != "connected":
+        raise HTTPException(status_code=503, detail="Binance Live account balance is unavailable: " + str(account.get("error", account.get("status", "unknown"))))
+    return {
+        "status": "connected",
+        "scope": "binance_live_usdm_futures",
+        "currency": "USDT",
+        "total_wallet_balance": account.get("total_wallet_balance"),
+        "available_balance": account.get("available_balance"),
+        "total_unrealized_profit": account.get("total_unrealized_profit"),
+        "read_only": True,
+        "order_placement_attempted": False,
+    }
+
 # Phase D — deterministic trade-management evaluation (advisory; paper-only)
 @app.get("/api/trade-management/status")
 async def trade_management_status():
