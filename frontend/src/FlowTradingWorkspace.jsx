@@ -415,9 +415,10 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
         <b>Currency-pair watchlist</b><span style={muted}>{symbols.length}/30 pairs · monitoring all added pairs</span>
       </div>
-      <div style={{display:"flex",gap:7}}>
-        <input value={draft} onChange={e=>setDraft(e.target.value.toUpperCase())} onKeyDown={e=>{if(e.key==="Enter")addSymbol();}} placeholder="Add pair e.g. SOLUSDT" aria-label="Add currency pair" style={{...field,flex:1}} disabled={status?.running}/>
+      <div style={{display:"flex",gap:7,alignItems:"stretch"}}>
+        <input value={draft} onChange={e=>setDraft(e.target.value.toUpperCase())} onKeyDown={e=>{if(e.key==="Enter")addSymbol();}} placeholder="Add pair e.g. SOLUSDT" aria-label="Add currency pair" style={{...field,flex:1,minWidth:0}} disabled={status?.running}/>
         <button style={{...btn,background:"#2563eb",border:0}} onClick={addSymbol} disabled={busy||status?.running||symbols.length>=30}>ADD</button>
+        <button style={{...btn,background:"#7f1d1d",border:"1px solid #991b1b",whiteSpace:"nowrap"}} onClick={()=>{if(status?.running){setError("Stop the engine before resetting its watchlist.");return;}void (async()=>{await saveSymbols([]);setSelected("");setDraft("");setSymbolNotice("Watchlist cleared. Select pairs afresh.");})();}} disabled={busy||status?.running||symbols.length===0}>RESET</button>
       </div>
       {symbolNotice&&<div style={{fontSize:12,color:symbolNotice.includes("not tradable")?"#fca5a5":"#86efac"}}>{symbolNotice}</div>}
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
