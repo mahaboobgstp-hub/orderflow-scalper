@@ -99,56 +99,11 @@ class IndependentFlowExecutionEngine:
         self.leverage = 0
         logger.info("FLOW_STARTUP_CONFIG source=APP_SELECTION_REQUIRED; no hard-coded trading defaults applied.")
 
-        # Position/audit persistence is a separate concern. A Supabase outage
-        # must not prevent the lightweight environment-based configuration
-        # from loading or Binance-primary position recovery from running.
-        try:
-            active = await self.persistence.load_independent_flow_active_positions()
-            self.owned_positions = {str(row["symbol"]): dict(row) for row in active if row.get("symbol")}
-            from collections import deque
-            for row in active:
-                metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-                saved = metadata.get("flow_exit_state") if isinstance(metadata, dict) else None
-                if not isinstance(saved, dict) or not row.get("symbol"):
-                    continue
-                try:
-                    restored = MomentumExitState(
-                        symbol=str(row["symbol"]).upper(),
-                        side=str(saved.get("side") or row.get("side") or "").upper(),
-                        entry_price=float(saved.get("entry_price") or row.get("entry_price") or 0),
-                        quantity=float(saved.get("quantity") or row.get("quantity") or 0),
-                        peak_price=float(saved.get("peak_price") or row.get("entry_price") or 0),
-                        trough_price=float(saved.get("trough_price") or row.get("entry_price") or 0),
-                        target_price=float(saved["target_price"]) if saved.get("target_price") is not None else None,
-                        trailing_armed=bool(saved.get("trailing_armed")),
-                        protective_order_id=str(saved["protective_order_id"]) if saved.get("protective_order_id") else None,
-                        protective_trigger=float(saved["protective_trigger"]) if saved.get("protective_trigger") is not None else None,
-                        pending_client_algo_id=str(saved["pending_client_algo_id"]) if saved.get("pending_client_algo_id") else None,
-                        take_profit_order_id=str(saved["take_profit_order_id"]) if saved.get("take_profit_order_id") else None,
-                        take_profit_trigger=float(saved["take_profit_trigger"]) if saved.get("take_profit_trigger") is not None else None,
-                        pending_take_profit_client_algo_id=str(saved["pending_take_profit_client_algo_id"]) if saved.get("pending_take_profit_client_algo_id") else None,
-                        protection_status=str(saved.get("protection_status") or "UNPROTECTED"),
-                        protection_error=str(saved["protection_error"]) if saved.get("protection_error") else None,
-                        pending_close_client_order_id=str(saved["pending_close_client_order_id"]) if saved.get("pending_close_client_order_id") else None,
-                        created_at_ms=int(saved.get("created_at_ms") or 0),
-                        slippage_bps_per_side=float(saved.get("slippage_bps_per_side") or 2.0),
-                        expected_funding_cost_usdt=float(saved.get("expected_funding_cost_usdt") or 0.0),
-                        strategy_id=str(saved.get("strategy_id") or metadata.get("strategy_id") or "INDEPENDENT_FLOW"),
-                    )
-                    restored.samples = deque([(int(item[0]), float(item[1])) for item in (saved.get("samples") or [])[-40:]], maxlen=40)
-                    if restored.side in {"BUY", "SELL"} and restored.entry_price > 0 and restored.quantity > 0:
-                        self.exit_states[restored.symbol] = restored
-                except (TypeError, ValueError, KeyError):
-                    logger.exception("Ignoring invalid persisted Flow exit state symbol=%s", row.get("symbol"))
-        except Exception as exc:
-            self.persistence_error = f"{type(exc).__name__}: {str(exc)[:180]}"
-            logger.warning("Independent Flow persisted position restore unavailable; Binance recovery remains authoritative: %s", self.persistence_error)
-
-        try:
-            await self.refresh_persisted_metrics(force=True)
-        except Exception as exc:
-            self.persistence_error = f"{type(exc).__name__}: {str(exc)[:180]}"
-            logger.warning("Independent Flow startup metrics unavailable: %s", self.persistence_error)
+        # Independent Flow state is exchange-primary. Do not restore active
+        # positions, exit protection, fills, or metrics from Supabase. Binance
+        # positionRisk + open Algo orders reconstruct exchange-owned state below.
+        # Volatile strategy-only fields (peak/trough/samples) intentionally reset
+        # after restart; no new entries are allowed until exchange recovery passes.
         await self._restore_local_five_equation_positions()
 
     async def _restore_local_five_equation_positions(self):
@@ -198,19 +153,19 @@ class IndependentFlowExecutionEngine:
 
 
     async def refresh_persisted_metrics(self, *, force: bool = False):
+        """Refresh cheap process-local counters; historical results come from Binance APIs."""
         now = time.monotonic()
-        if not force and now - self._metrics_refreshed_at < 5:
+        if not force and now - self._metrics_refreshed_at < 1:
             return dict(self.metrics_24h)
-        try:
-            self.metrics_24h = await self.persistence.independent_flow_metrics_24h()
-            self.metrics_24h["active"] = len(self.owned_positions)
-            self.persistence_error = None
-            self._metrics_refreshed_at = now
-        except Exception as exc:
-            # Preserve last known values during DB outages; never let metrics storage
-            # break exchange position reconciliation or the trading lifecycle.
-            self.persistence_error = f"{type(exc).__name__}: {str(exc)[:180]}"
-            logger.warning("Independent Flow metrics refresh unavailable: %s", self.persistence_error)
+        self.metrics_24h = {
+            "identified": len(self._last_identified_bucket),
+            "taken": int(self.positions_taken_today),
+            "closed": int(self.positions_closed_today),
+            "active": len(self.open_positions),
+            "window": "process-local",
+            "source": "LOCAL_RUNTIME_COUNTERS",
+        }
+        self._metrics_refreshed_at = now
         return dict(self.metrics_24h)
 
     async def _persist_exit_state_best_effort(self, symbol: str, state: MomentumExitState) -> bool:
@@ -261,25 +216,11 @@ class IndependentFlowExecutionEngine:
             )
             logger.info("FIVE_EQUATION_SQLITE_CHECKPOINT symbol=%s order_id=%s path=%s", symbol, order_id, self.execution_ledger.path)
             return
-        try:
-            saved = await self.persistence.save_independent_flow_exit_state(order_id=order_id, exit_state=payload)
-            if not saved:
-                raise RuntimeError("persistence returned no saved state")
-        except Exception as exc:
-            # Five-Equation's exchange-side paired orders are independently
-            # authoritative. Keep the full exit/protection state in this
-            # process and recover order IDs/triggers from Binance Algo orders.
-            # Supabase outage must not downgrade verified exchange protection.
-            if getattr(state, "strategy_id", "INDEPENDENT_FLOW") == "FIVE_EQUATION":
-                logger.warning(
-                    "FIVE_EQUATION_EXIT_STATE_MEMORY_ONLY symbol=%s order_id=%s error=%s",
-                    symbol, order_id, f"{type(exc).__name__}: {str(exc)[:180]}",
-                )
-                return
-            raise BinanceDemoError(
-                f"Flow protection state could not be durably saved for {symbol}; "
-                "exchange protection must remain unresolved until persistence succeeds."
-            ) from exc
+        # Independent Flow's strategy-only exit state is volatile and rebuilt
+        # from current Binance position + active Algo orders after a restart.
+        # Exchange orders, not this cache, prove that protection exists.
+        logger.debug("FLOW_EXIT_STATE_MEMORY_ONLY symbol=%s order_id=%s", symbol, order_id)
+        return
 
     @staticmethod
     def normalize_symbols(symbols: list[str]) -> list[str]:
@@ -848,13 +789,8 @@ class IndependentFlowExecutionEngine:
                             exit_metadata["exit_trade_reconciliation_error"] = type(trade_error).__name__
                             logger.warning("FLOW_RECONCILED_EXIT_FILL_LOOKUP_PENDING symbol=%s order_id=%s error=%s",
                                            symbol, order_id, type(trade_error).__name__)
-                        persisted = await self.persistence.close_independent_flow_position(
-                            order_id=order_id, reason=reason, exit_metadata=exit_metadata)
-                        if persisted:
-                            await self.persistence.record_independent_flow_event(
-                                event_id=f"CLOSED:{order_id}", event_type="CLOSED",
-                                symbol=symbol, side=str(owned.get("side") or "BUY"), order_id=order_id,
-                                metadata=exit_metadata)
+                        # Closing fills and realized P&L are exchange records.
+                        # No Supabase close/event write is performed by Flow.
                     research_trade_id = self.research_trade_ids.pop(symbol, None)
                     if research_trade_id:
                         try:
@@ -895,13 +831,14 @@ class IndependentFlowExecutionEngine:
         reason: str, metadata: dict[str, Any] | None = None,
         order_id: str | None = None,
     ):
-        """Persist one terminal outcome against the minute-bucket opportunity."""
+        """Keep terminal opportunity telemetry in memory; fills remain Binance-owned."""
         details = dict(metadata or {})
         details["outcome_reason"] = reason[:240]
-        await self.persistence.record_independent_flow_event(
-            event_id=f"OUTCOME:{event_id}", event_type=event_type,
-            symbol=symbol, side=side, order_id=order_id, metadata=details,
-        )
+        self.symbol_state.setdefault(symbol, {}).setdefault("recent_outcomes", []).append({
+            "event_id": event_id, "event_type": event_type, "side": side,
+            "order_id": order_id, "metadata": details, "recorded_at_ms": int(time.time() * 1000),
+        })
+        self.symbol_state[symbol]["recent_outcomes"] = self.symbol_state[symbol]["recent_outcomes"][-100:]
 
     @staticmethod
     def _round_flow_trigger_to_tick(trigger: float, tick: float, *, side: str, order_type: str) -> float:
@@ -1594,9 +1531,8 @@ class IndependentFlowExecutionEngine:
             "execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_PENDING",
             "protection_status": "PENDING",
         })
-        # Retain the full pair intent before either Binance POST. Supabase is
-        # best-effort for Five-Equation; the live process state and stable client
-        # Algo IDs remain available to the 500 ms exchange reconciliation loop.
+        # Retain strategy-only pair intent in process memory. Binance Algo IDs
+        # and open orders remain the recovery authority after any restart.
         await self._persist_exit_state_best_effort(symbol, staged_state)
         logger.info(
             "FLOW_PROTECTION_INTENT_CHECKPOINT symbol=%s sl_client_id=%s tp_client_id=%s sl=%s tp=%s",
@@ -1608,49 +1544,12 @@ class IndependentFlowExecutionEngine:
         # refresh latency. Submit both legs concurrently immediately after the
         # confirmed fill and local post-fill tick-aligned bracket calculation.
         async def persist_filled_position():
-            try:
-                await self.persistence.persist_independent_flow_fill(
-                    order_id=str(response.get("orderId") or entry_client_id),
-                    event_id=f"OUTCOME:{opportunity_id}",
-                    symbol=symbol, side=side, quantity=executed_quantity,
-                    entry_price=entry_price,
-                    metadata={
-                        "opportunity_id": opportunity_id, "quantity": executed_quantity,
-                        "entry_price": entry_price, "client_order_id": entry_client_id,
-                        "outcome_reason": "BINANCE_DEMO_FILL_CONFIRMED",
-                        "strategy_id": entry_strategy_id,
-                        "strategy_decision": five_decision,
-                        "pair_status": ("ENTRY_AND_PROTECTION_VERIFIED" if staged_state.protection_status == "PROTECTED" else "POST_FILL_PAIR_RECONCILIATION_REQUIRED"),
-                        "protective_order_id": staged_state.protective_order_id,
-                        "protective_trigger": staged_state.protective_trigger,
-                        "take_profit_order_id": staged_state.take_profit_order_id,
-                        "take_profit_trigger": staged_state.take_profit_trigger,
-                        "protection_status": staged_state.protection_status,
-                        "flow_exit_state": {
-                            "side": staged_state.side, "entry_price": staged_state.entry_price,
-                            "quantity": staged_state.quantity,
-                            "protective_trigger": staged_state.protective_trigger,
-                            "protective_order_id": staged_state.protective_order_id,
-                            "pending_client_algo_id": staged_state.pending_client_algo_id,
-                            "take_profit_trigger": staged_state.take_profit_trigger,
-                            "take_profit_order_id": staged_state.take_profit_order_id,
-                            "pending_take_profit_client_algo_id": staged_state.pending_take_profit_client_algo_id,
-                            "protection_status": staged_state.protection_status,
-                            "protection_error": staged_state.protection_error,
-                            "created_at_ms": staged_state.created_at_ms,
-                            "slippage_bps_per_side": staged_state.slippage_bps_per_side,
-                            "expected_funding_cost_usdt": staged_state.expected_funding_cost_usdt,
-                        },
-                    },
-                )
-            except Exception as ledger_error:
-                logger.exception(
-                    "FLOW_CONFIRMED_FILL_LEDGER_PENDING symbol=%s order_id=%s; exchange protection remains primary",
-                    symbol, str(response.get("orderId") or entry_client_id),
-                )
-                self.symbol_state[symbol]["execution_persistence_error"] = (
-                    f"{type(ledger_error).__name__}: {str(ledger_error)[:180]}"
-                )
+            # The Independent Flow execution ledger is Binance userTrades,
+            # order history and income history. No database write is required.
+            # Keep the legacy Five-Equation ledger path isolated from this change.
+            if entry_strategy_id != "INDEPENDENT_FLOW":
+                return
+            self.symbol_state[symbol].pop("execution_persistence_error", None)
 
         # Binance requires a live position for closePosition conditional orders.
         # Submit SL and TP separately, then independently verify both.
@@ -2595,13 +2494,8 @@ class IndependentFlowExecutionEngine:
             "peak_price": float(exit_state.peak_price),
             "trough_price": float(exit_state.trough_price),
         }
-        if order_id:
-            persisted = await self.persistence.close_independent_flow_position(
-                order_id=order_id, reason=reason, exit_metadata=exit_metadata)
-            if persisted:
-                await self.persistence.record_independent_flow_event(
-                    event_id=f"CLOSED:{order_id}", event_type="CLOSED",
-                    symbol=symbol, side=side, order_id=order_id, metadata=exit_metadata)
+        # Exit fill details above are fetched directly from Binance userTrades.
+        # Historical reporting reads Binance fills and income history.
         was_open = symbol in self.open_positions
         self.open_positions.pop(symbol, None)
         self.exit_count += 1
