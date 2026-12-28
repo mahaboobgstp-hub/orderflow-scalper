@@ -431,3 +431,16 @@ async def test_flow_startup_ignores_legacy_render_environment_trading_defaults(m
     assert engine.watchlist == []
     assert engine.margin_usdt == 0
     assert engine.leverage == 0
+
+
+@pytest.mark.asyncio
+async def test_flow_watchlist_configuration_never_calls_supabase_even_when_legacy_persist_flag_is_true():
+    class ForbiddenPersistence:
+        async def save_independent_flow_config(self, **kwargs):
+            raise AssertionError("Flow watchlist configuration must not write Supabase")
+
+    engine = IndependentFlowExecutionEngine(object(), object(), persistence=ForbiddenPersistence())
+    result = await engine.configure_watchlist(["BTCUSDT"], persist=True)
+
+    assert engine.watchlist == ["BTCUSDT"]
+    assert result["watchlist"] == ["BTCUSDT"]
