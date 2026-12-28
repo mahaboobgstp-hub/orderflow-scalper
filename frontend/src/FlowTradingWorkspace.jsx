@@ -16,6 +16,8 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [selected,setSelected] = useState("BTCUSDT");
   const [margin,setMargin] = useState("10");
   const [leverage,setLeverage] = useState("5");
+  const [selectedPlatform,setSelectedPlatform] = useState("DEMO");
+  const [platformMessage,setPlatformMessage] = useState("");
   const [strategyId,setStrategyId] = useState("INDEPENDENT_FLOW");
   const [status,setStatus] = useState(null);
   const [healthSnapshot,setHealthSnapshot] = useState({flow:null,exits:null,momentum:null,checkedAt:0,error:""});
@@ -194,6 +196,18 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     void (async()=>{try{const check=await request("/api/independent-flow/symbol-check?symbol="+encodeURIComponent(s));if(!check.tradable){setSymbolNotice(s+" is not tradable on Binance Futures Demo.");return;}await saveSymbols([...symbols,s]);setSelected(s);setDraft("");setSymbolNotice(s+" added · Demo tradable.");}catch(e){setSymbolNotice(e.message||"Demo availability check failed.");}})();
   };
   const removeSymbol=(s)=>{if(status?.running){setError("Stop the engine before changing its watchlist.");return;}void saveSymbols(symbols.filter(x=>x!==s));};
+  const selectPlatform=(next)=>{
+    if(status?.running){
+      setPlatformMessage("Stop the engine first before changing Demo or Live.");
+      return;
+    }
+    if(next==="LIVE"){
+      setPlatformMessage("Live platform selection is not available yet. The shared execution adapter is currently Demo-only; Live must remain unavailable until its execution and protection path is certified.");
+      return;
+    }
+    setSelectedPlatform(next);
+    setPlatformMessage(next==="DEMO"?"Demo platform selected.":"");
+  };
   const toggle=async()=>{
     setBusy(true);setError("");
     try{
@@ -203,6 +217,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         setRecordLedgerThisRun(false);
         await refreshLedgerRuns();
       } else {
+        if(selectedPlatform!=="DEMO") throw new Error("Live execution is not enabled. Select Demo until Live execution certification is complete.");
         if(recordLedgerThisRun) await request("/api/independent-exits/ledger/run/start",{method:"POST"});
         try {
           await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage)})});
@@ -307,8 +322,25 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   return <div style={{display:"grid",gap:12,color:"#f3f4f6"}}>
     <div>
       <h1 style={{margin:"0 0 4px"}}>Order Flow & Auto Execution</h1>
-      <p style={muted}>Independent V1 Demo engine · separate from the nine-layer decision engine.</p>
+      <p style={muted}>Shared execution workspace · Demo and Live platform selection.</p>
     </div>
+    <section style={{...card,display:"grid",gap:10}}>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
+        <button type="button" aria-pressed={selectedPlatform==="DEMO"} onClick={()=>selectPlatform("DEMO")} style={{display:"grid",gap:5,textAlign:"left",padding:13,borderRadius:10,border:"2px solid "+(selectedPlatform==="DEMO"?"#22c55e":"#374151"),background:selectedPlatform==="DEMO"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
+          <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900}}>DEMO <span style={{fontSize:11,color:selectedPlatform==="DEMO"?"#86efac":"#9ca3af"}}>{selectedPlatform==="DEMO"?"● ON":"○ OFF"}</span></span>
+          <span style={{fontSize:12,color:"#cbd5e1"}}>Demo capital</span>
+          <b style={{fontSize:15}}>{Number.isFinite(Number(status?.demo_capital_usdt))?Number(status.demo_capital_usdt).toFixed(2)+" USDT":"Account balance unavailable"}</b>
+        </button>
+        <button type="button" aria-pressed={selectedPlatform==="LIVE"} onClick={()=>selectPlatform("LIVE")} style={{display:"grid",gap:5,textAlign:"left",padding:13,borderRadius:10,border:"2px solid "+(selectedPlatform==="LIVE"?"#22c55e":"#374151"),background:selectedPlatform==="LIVE"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
+          <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900}}>LIVE <span style={{fontSize:11,color:selectedPlatform==="LIVE"?"#86efac":"#9ca3af"}}>{selectedPlatform==="LIVE"?"● ON":"○ OFF"}</span></span>
+          <span style={{fontSize:12,color:"#cbd5e1"}}>Live capital</span>
+          <b style={{fontSize:15}}>Not connected</b>
+        </button>
+      </div>
+      {platformMessage&&<div role="status" style={{fontSize:12,color:"#fbbf24"}}>{platformMessage}</div>}
+      {status?.running&&<div style={{fontSize:12,color:"#fbbf24"}}>Engine is running. Stop the engine first before changing platform.</div>}
+      <div style={{fontSize:11,color:"#9ca3af"}}>Only one platform can be active. Live selection and Live execution remain unavailable until the Live execution adapter and protective-order lifecycle are certified.</div>
+    </section>
     <section style={{...card,display:"grid",gap:9}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
         <div><b>Flow performance</b><div style={muted}>Rolling Binance Demo results</div></div>
