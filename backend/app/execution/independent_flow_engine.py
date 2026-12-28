@@ -1877,11 +1877,15 @@ class IndependentFlowExecutionEngine:
         )
 
     async def _verify_exchange_paired_protection(self, state: MomentumExitState):
-        """Read-only Binance verification; never submit, replace, or retry protection."""
+        """Verify both live protections from one authoritative Binance open-Algo snapshot.
+
+        Local IDs are preferred, but are not mandatory: after restart or a lost
+        acknowledgement, a unique exact semantic match (symbol, close side,
+        order type, MARK_PRICE trigger, closePosition and trigger value) can
+        safely re-associate the exchange order with this position.
+        """
         symbol, side = state.symbol, state.side
         close_side = "SELL" if side == "BUY" else "BUY"
-        # Exchange position and active Algo orders are read once. This method is
-        # called by the private stream and periodic manager only as a verifier.
         positions, open_rows = await asyncio.gather(
             self.client.get_position_risk(symbol=symbol),
             self.client.get_open_algo_orders(symbol=symbol),
@@ -1906,66 +1910,93 @@ class IndependentFlowExecutionEngine:
             state.protection_error = "Binance position direction differs from the managed position."
             raise BinanceDemoError(state.protection_error)
 
-        async def verify_leg(kind: str, order_id: str | None, client_id: str | None,
-                             expected_trigger: float | None):
+        def truthy(value):
+            return value is True or str(value).strip().lower() in {"true", "1"}
+
+        def identify_leg(kind: str, order_id, client_id, expected_trigger):
             if expected_trigger is None:
                 return None
-            expected_type = kind
-            matches = []
+            expected = float(expected_trigger)
+            if not math.isfinite(expected) or expected <= 0:
+                return None
+            semantic = []
             for row in open_rows:
                 row_symbol = str(row.get("symbol") or "").upper()
+                row_type = str(row.get("type") or row.get("orderType") or "").upper()
+                row_side = str(row.get("side") or "").upper()
+                row_status = str(row.get("status") or row.get("algoStatus") or "").upper()
+                row_working = str(row.get("workingType") or "").upper()
                 row_id = str(row.get("orderId") or row.get("algoId") or "")
                 row_client = str(row.get("clientOrderId") or row.get("clientAlgoId") or "")
-                row_type = str(row.get("type") or row.get("orderType") or "").upper()
-                if row_symbol != symbol.upper() or row_type != expected_type:
+                try:
+                    trigger = float(row.get("stopPrice", row.get("triggerPrice", row.get("tp"))))
+                except (TypeError, ValueError, OverflowError):
                     continue
-                if ((order_id and row_id == str(order_id)) or
-                    (client_id and row_client == str(client_id))):
-                    matches.append(row)
-            if len(matches) != 1:
-                return None
-            row = matches[0]
-            if str(row.get("side") or "").upper() != close_side:
-                return None
-            verified = await self.client.verify_protective_algo_order(
-                symbol=symbol,
-                algo_id=row.get("orderId") or row.get("algoId"),
-                client_algo_id=(row.get("clientAlgoId") or row.get("clientOrderId") or client_id),
-                expected_side=close_side,
-                expected_type=expected_type,
-                expected_trigger=expected_trigger,
-            )
-            return str(verified.get("orderId") or "") or None
+                if not math.isfinite(trigger):
+                    continue
+                if not (
+                    row_symbol == symbol.upper()
+                    and row_type == kind
+                    and row_side == close_side
+                    and row_status in {"NEW", "ACTIVE", "WORKING"}
+                    and row_working == "MARK_PRICE"
+                    and truthy(row.get("closePosition"))
+                    and math.isclose(trigger, expected, rel_tol=1e-9, abs_tol=1e-10)
+                ):
+                    continue
+                semantic.append((row, row_id, row_client))
 
-        sl_id, tp_id = await asyncio.gather(
-            verify_leg("STOP_MARKET", state.protective_order_id,
-                       state.pending_client_algo_id, state.protective_trigger),
-            verify_leg("TAKE_PROFIT_MARKET", state.take_profit_order_id,
-                       state.pending_take_profit_client_algo_id, state.take_profit_trigger),
-        )
-        if sl_id:
-            state.protective_order_id = sl_id
-        if tp_id:
-            state.take_profit_order_id = tp_id
+            wanted_id = str(order_id) if order_id is not None else ""
+            wanted_client = str(client_id) if client_id else ""
+            identity_matches = [
+                item for item in semantic
+                if (wanted_id and item[1] == wanted_id)
+                or (wanted_client and item[2] == wanted_client)
+            ]
+            # A stale/missing local identifier must not hide a uniquely
+            # identifiable live Binance order. Ambiguity is never guessed.
+            candidates = identity_matches if identity_matches else semantic
+            if len(candidates) != 1:
+                return None
+            row, exchange_id, exchange_client_id = candidates[0]
+            if not exchange_id or not exchange_client_id:
+                return None
+            return row, exchange_id, exchange_client_id
+
+        sl = identify_leg("STOP_MARKET", state.protective_order_id,
+                          state.pending_client_algo_id, state.protective_trigger)
+        tp = identify_leg("TAKE_PROFIT_MARKET", state.take_profit_order_id,
+                          state.pending_take_profit_client_algo_id, state.take_profit_trigger)
+        sl_id = sl[1] if sl else None
+        tp_id = tp[1] if tp else None
+        if sl:
+            state.protective_order_id = sl[1]
+            state.pending_client_algo_id = sl[2]
+        if tp:
+            state.take_profit_order_id = tp[1]
+            state.pending_take_profit_client_algo_id = tp[2]
+
         if sl_id and tp_id:
             state.protection_status = "PROTECTED"
             state.protection_error = None
             status = "PROTECTED"
+            logger.info(
+                "FLOW_PROTECTION_REASSOCIATED_FROM_EXCHANGE symbol=%s sl_algo_id=%s sl_client_algo_id=%s "
+                "tp_algo_id=%s tp_client_algo_id=%s source=openAlgoOrders",
+                symbol, sl_id, sl[2], tp_id, tp[2],
+            )
         else:
             missing = []
             if not sl_id:
                 missing.append("SL")
             if not tp_id:
                 missing.append("TP")
-            previous = str(state.protection_status or "")
-            state.protection_status = (
-                "FIRST_ATTEMPT_PROTECTION_FAILED" if previous in {"PAIR_SUBMISSION_PENDING", "PENDING"}
-                else "EXCHANGE_PROTECTION_MISSING"
-            )
-            state.protection_error = "Binance open Algo verification missing: " + ",".join(missing)
+            state.protection_status = "EXCHANGE_PROTECTION_MISSING"
+            state.protection_error = "Binance open Algo snapshot has no unique exact match for: " + ",".join(missing)
             status = state.protection_status
             logger.critical(
-                "FLOW_PROTECTION_MISSING_NO_RETRY symbol=%s missing=%s; verifier will not submit replacements",
+                "FLOW_PROTECTION_MISSING_NO_RETRY symbol=%s missing=%s; exchange snapshot did not contain "
+                "a unique exact active MARK_PRICE closePosition order",
                 symbol, ",".join(missing),
             )
         self.symbol_state.setdefault(symbol, {}).update({
@@ -1975,7 +2006,7 @@ class IndependentFlowExecutionEngine:
             "take_profit_verified": bool(tp_id),
             "protection_recovery": "DISABLED_BY_FIRST_ATTEMPT_POLICY",
             "entry_blocked": False,
-            "reason": state.protection_error or "Both Binance Algo protection legs verified.",
+            "reason": state.protection_error or "Both Binance Algo protection legs verified from one exchange snapshot.",
         })
         await self._persist_exit_state_best_effort(symbol, state)
 
