@@ -2647,6 +2647,7 @@ class IndependentFlowExecutionEngine:
             "metrics_window": "24h",
             "position_stream_connected": bool(self.user_stream and self.user_stream.connected),
             "persistence_error": self.persistence_error,
+            "exchange_recovery": dict(self.exchange_recovery_status),
             "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True,
             "exchange_protective_exit_enabled": not self.no_protective_stops_test,
             "stop_loss_enabled": not self.no_protective_stops_test,
