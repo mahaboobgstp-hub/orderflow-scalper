@@ -2940,6 +2940,27 @@ async def binance_connectivity_diagnostics():
     """Backend-origin Binance connectivity checks; read-only, never places orders."""
     return await run_binance_diagnostics()
 
+@app.get("/api/connectivity/binance/demo-capital")
+async def binance_demo_capital(x_control_token: str | None = Header(default=None)):
+    """Authenticated, read-only Demo USD-M Futures wallet snapshot. Never places orders."""
+    control_auth(x_control_token)
+    try:
+        account = await app.state.independent_flow_engine.client.get_account()
+    except Exception as exc:
+        logger.warning("Binance Demo capital read failed: %s", str(exc)[:160])
+        raise HTTPException(status_code=503, detail="Binance Demo account balance is unavailable.")
+    return {
+        "status": "connected",
+        "scope": "binance_demo_usdm_futures",
+        "currency": "USDT",
+        "total_wallet_balance": account.get("totalWalletBalance"),
+        "available_balance": account.get("availableBalance"),
+        "total_unrealized_profit": account.get("totalUnrealizedProfit"),
+        "read_only": True,
+        "order_placement_attempted": False,
+    }
+
+
 @app.get("/api/connectivity/binance/live-capital")
 async def binance_live_capital(x_control_token: str | None = Header(default=None)):
     """Authenticated, read-only Live USD-M Futures wallet snapshot. Never places orders."""

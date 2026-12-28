@@ -18,7 +18,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [leverage,setLeverage] = useState("5");
   const [selectedPlatform,setSelectedPlatform] = useState("DEMO");
   const [platformMessage,setPlatformMessage] = useState("");
-  const [liveCapital,setLiveCapital] = useState({status:"idle",data:null,error:"",checkedAt:0});
+  const [platformCapital,setPlatformCapital] = useState({status:"idle",data:null,error:"",checkedAt:0});
   const [strategyId,setStrategyId] = useState("INDEPENDENT_FLOW");
   const [status,setStatus] = useState(null);
   const [healthSnapshot,setHealthSnapshot] = useState({flow:null,exits:null,momentum:null,checkedAt:0,error:""});
@@ -197,22 +197,22 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     void (async()=>{try{const check=await request("/api/independent-flow/symbol-check?symbol="+encodeURIComponent(s));if(!check.tradable){setSymbolNotice(s+" is not tradable on Binance Futures Demo.");return;}await saveSymbols([...symbols,s]);setSelected(s);setDraft("");setSymbolNotice(s+" added · Demo tradable.");}catch(e){setSymbolNotice(e.message||"Demo availability check failed.");}})();
   };
   const removeSymbol=(s)=>{if(status?.running){setError("Stop the engine before changing its watchlist.");return;}void saveSymbols(symbols.filter(x=>x!==s));};
-  const refreshLiveCapital=useCallback(async()=>{
-    if(selectedPlatform!=="LIVE")return;
-    setLiveCapital(current=>({...current,status:current.data?"refreshing":"loading",error:""}));
+  const refreshPlatformCapital=useCallback(async()=>{
+    const platform=selectedPlatform;
+    setPlatformCapital(current=>({...current,status:current.data?"refreshing":"loading",error:""}));
     try{
-      const data=await request("/api/connectivity/binance/live-capital");
-      setLiveCapital({status:"connected",data,error:"",checkedAt:Date.now()});
+      const path=platform==="LIVE"?"/api/connectivity/binance/live-capital":"/api/connectivity/binance/demo-capital";
+      const data=await request(path);
+      setPlatformCapital({status:"connected",data,error:"",checkedAt:Date.now()});
     }catch(e){
-      setLiveCapital(current=>({...current,status:"failed",error:e.message||"Live capital unavailable",checkedAt:Date.now()}));
+      setPlatformCapital(current=>({...current,status:"failed",error:e.message||"Capital unavailable",checkedAt:Date.now()}));
     }
   },[selectedPlatform,request]);
   useEffect(()=>{
-    if(selectedPlatform!=="LIVE")return;
-    void refreshLiveCapital();
-    const timer=setInterval(()=>void refreshLiveCapital(),30000);
+    void refreshPlatformCapital();
+    const timer=setInterval(()=>void refreshPlatformCapital(),30000);
     return()=>clearInterval(timer);
-  },[selectedPlatform,refreshLiveCapital]);
+  },[refreshPlatformCapital]);
   const selectPlatform=(next)=>{
     if(status?.running){
       setPlatformMessage("Stop the engine first before changing Demo or Live.");
@@ -339,31 +339,19 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <h1 style={{margin:"0 0 4px"}}>Order Flow & Auto Execution</h1>
       <p style={muted}>Shared execution workspace · Demo and Live platform selection.</p>
     </div>
-    <section style={{...card,display:"grid",gap:10}}>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
-        <button type="button" aria-pressed={selectedPlatform==="DEMO"} onClick={()=>selectPlatform("DEMO")} style={{display:"grid",gap:5,textAlign:"left",padding:13,borderRadius:10,border:"2px solid "+(selectedPlatform==="DEMO"?"#22c55e":"#374151"),background:selectedPlatform==="DEMO"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
-          <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900}}>DEMO <span style={{fontSize:11,color:selectedPlatform==="DEMO"?"#86efac":"#9ca3af"}}>{selectedPlatform==="DEMO"?"● ON":"○ OFF"}</span></span>
-          {selectedPlatform==="DEMO"?<>
-            <span style={{fontSize:12,color:"#cbd5e1"}}>Configured Demo capital / trade</span>
-            <b style={{fontSize:15}}>{Number(margin||0).toFixed(2)} USDT</b>
-          </>:<span style={{fontSize:12,color:"#9ca3af"}}>Demo capital hidden while Live is selected</span>}
+    <section style={{...card,display:"grid",gap:8,padding:9}}>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
+        <button type="button" aria-pressed={selectedPlatform==="DEMO"} onClick={()=>selectPlatform("DEMO")} style={{display:"flex",flexDirection:"column",justifyContent:"center",gap:5,textAlign:"left",padding:"9px 10px",minHeight:82,borderRadius:9,border:"2px solid "+(selectedPlatform==="DEMO"?"#22c55e":"#374151"),background:selectedPlatform==="DEMO"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
+          <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900,fontSize:14}}>DEMO <span style={{fontSize:11,color:selectedPlatform==="DEMO"?"#86efac":"#9ca3af"}}>{selectedPlatform==="DEMO"?"● ON":"○ OFF"}</span></span>
+          {selectedPlatform==="DEMO"&&<b style={{fontSize:15}}>{platformCapital.data?Number(platformCapital.data.total_wallet_balance||0).toFixed(4)+" USDT":platformCapital.status==="failed"?"Unavailable": "Loading…"}</b>}
         </button>
-        <button type="button" aria-pressed={selectedPlatform==="LIVE"} onClick={()=>selectPlatform("LIVE")} style={{display:"grid",gap:5,textAlign:"left",padding:13,borderRadius:10,border:"2px solid "+(selectedPlatform==="LIVE"?"#22c55e":"#374151"),background:selectedPlatform==="LIVE"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
-          <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900}}>LIVE <span style={{fontSize:11,color:selectedPlatform==="LIVE"?"#86efac":"#9ca3af"}}>{selectedPlatform==="LIVE"?"● ON":"○ OFF"}</span></span>
-          {selectedPlatform==="LIVE"?<>
-            <span style={{fontSize:12,color:"#cbd5e1"}}>Live Futures wallet balance</span>
-            {liveCapital.data?<>
-              <b style={{fontSize:15}}>{Number(liveCapital.data.total_wallet_balance||0).toFixed(4)} USDT</b>
-              <span style={{fontSize:12,color:"#cbd5e1"}}>Available: {Number(liveCapital.data.available_balance||0).toFixed(4)} USDT</span>
-              <span style={{fontSize:11,color:"#9ca3af"}}>Unrealized P&amp;L: {Number(liveCapital.data.total_unrealized_profit||0).toFixed(4)} USDT</span>
-            </>:<b style={{fontSize:13,color:liveCapital.status==="failed"?"#fca5a5":"#cbd5e1"}}>{liveCapital.status==="failed"?liveCapital.error:"Loading authenticated Live balance…"}</b>}
-            <span style={{fontSize:10,color:"#9ca3af"}}>{liveCapital.checkedAt?"Updated "+new Date(liveCapital.checkedAt).toLocaleTimeString():"Read-only account data"}</span>
-          </>:<span style={{fontSize:12,color:"#9ca3af"}}>Live capital hidden while Demo is selected</span>}
+        <button type="button" aria-pressed={selectedPlatform==="LIVE"} onClick={()=>selectPlatform("LIVE")} style={{display:"flex",flexDirection:"column",justifyContent:"center",gap:5,textAlign:"left",padding:"9px 10px",minHeight:82,borderRadius:9,border:"2px solid "+(selectedPlatform==="LIVE"?"#22c55e":"#374151"),background:selectedPlatform==="LIVE"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
+          <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900,fontSize:14}}>LIVE <span style={{fontSize:11,color:selectedPlatform==="LIVE"?"#86efac":"#9ca3af"}}>{selectedPlatform==="LIVE"?"● ON":"○ OFF"}</span></span>
+          {selectedPlatform==="LIVE"&&<b style={{fontSize:15}}>{platformCapital.data?Number(platformCapital.data.total_wallet_balance||0).toFixed(4)+" USDT":platformCapital.status==="failed"?"Unavailable":"Loading…"}</b>}
         </button>
       </div>
-      {platformMessage&&<div role="status" style={{fontSize:12,color:"#fbbf24"}}>{platformMessage}</div>}
-      {status?.running&&<div style={{fontSize:12,color:"#fbbf24"}}>Engine is running. Stop the engine first before changing platform.</div>}
-      <div style={{fontSize:11,color:"#9ca3af"}}>Only one platform is selected at a time. Live capital is read-only account information; selecting Live does not enable order execution. Live engine start remains locked until the execution adapter and safety lifecycle are certified.</div>
+      {status?.running&&<div style={{fontSize:11,color:"#fbbf24"}}>Stop the engine first before changing platform.</div>}
+      {platformCapital.status==="failed"&&<div style={{fontSize:11,color:"#fca5a5"}}>{platformCapital.error}</div>}
     </section>
     <section style={{...card,display:"grid",gap:9}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
