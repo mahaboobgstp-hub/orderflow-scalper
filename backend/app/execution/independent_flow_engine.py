@@ -50,6 +50,7 @@ class IndependentFlowExecutionEngine:
         self._last_identified_bucket: dict[str, int] = {}
         self._metrics_refreshed_at = 0.0
         self.persistence_error: str | None = None
+        self.config_source = "DEFAULTS"
         self.monitors: dict[str, OrderFlowMonitor] = {}
         self.watchlist: list[str] = []
         self.margin_usdt = 10.0
@@ -91,16 +92,41 @@ class IndependentFlowExecutionEngine:
         return self.status()
 
     async def initialize_persistence(self):
+        """Initialize Flow from Render environment configuration, not Supabase.
+
+        These three small startup settings are deployment configuration. They
+        are read once per process and held in memory for the lifetime of the
+        Render instance. Supabase remains available for separate trade/audit
+        persistence, but is not consulted for the Flow watchlist, margin or
+        leverage.
+        """
+        raw_watchlist = os.getenv("FLOW_WATCHLIST", "BTCUSDT")
+        watchlist = [item.strip().upper() for item in raw_watchlist.split(",") if item.strip()]
+        if not watchlist:
+            raise ValueError("FLOW_WATCHLIST must contain at least one symbol.")
         try:
-            config = await self.persistence.load_independent_flow_config()
-            if config:
-                self.margin_usdt = float(config.get("margin_usdt") or 10)
-                self.leverage = int(config.get("leverage") or 5)
-                await self.configure_watchlist(config.get("watchlist") or [], persist=False)
-            else:
-                await self.configure_watchlist(["BTCUSDT"], persist=False)
-                await self.persistence.save_independent_flow_config(
-                    watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
+            margin = float(os.getenv("FLOW_MARGIN_USDT", "10"))
+            leverage_raw = os.getenv("FLOW_LEVERAGE", "5")
+            leverage = int(leverage_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("FLOW_MARGIN_USDT and FLOW_LEVERAGE must be valid numeric values.") from exc
+        if not math.isfinite(margin) or margin <= 0:
+            raise ValueError("FLOW_MARGIN_USDT must be a positive finite number.")
+        if not 1 <= leverage <= 20:
+            raise ValueError("FLOW_LEVERAGE must be between 1 and 20.")
+        self.margin_usdt = margin
+        self.leverage = leverage
+        await self.configure_watchlist(watchlist, persist=False)
+        self.config_source = "RENDER_ENV"
+        logger.info(
+            "FLOW_STARTUP_CONFIG_LOADED source=RENDER_ENV symbols=%s margin_usdt=%s leverage=%s",
+            self.watchlist, self.margin_usdt, self.leverage,
+        )
+
+        # Position/audit persistence is a separate concern. A Supabase outage
+        # must not prevent the lightweight environment-based configuration
+        # from loading or Binance-primary position recovery from running.
+        try:
             active = await self.persistence.load_independent_flow_active_positions()
             self.owned_positions = {str(row["symbol"]): dict(row) for row in active if row.get("symbol")}
             from collections import deque
@@ -138,15 +164,15 @@ class IndependentFlowExecutionEngine:
                         self.exit_states[restored.symbol] = restored
                 except (TypeError, ValueError, KeyError):
                     logger.exception("Ignoring invalid persisted Flow exit state symbol=%s", row.get("symbol"))
-            await self.refresh_persisted_metrics(force=True)
-            self.persistence_error = None
         except Exception as exc:
-            # Keep the API process available during a transient database outage.
-            # Durable metrics/watchlist remain explicitly unavailable until storage recovers.
             self.persistence_error = f"{type(exc).__name__}: {str(exc)[:180]}"
-            logger.exception("Independent Flow persistence initialization failed")
-            if not self.watchlist:
-                await self.configure_watchlist(["BTCUSDT"], persist=False)
+            logger.warning("Independent Flow persisted position restore unavailable; Binance recovery remains authoritative: %s", self.persistence_error)
+
+        try:
+            await self.refresh_persisted_metrics(force=True)
+        except Exception as exc:
+            self.persistence_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+            logger.warning("Independent Flow startup metrics unavailable: %s", self.persistence_error)
         await self._restore_local_five_equation_positions()
 
     async def _restore_local_five_equation_positions(self):
