@@ -861,9 +861,16 @@ class BinanceDemoClient:
     async def get_flow_cost_inputs(self, symbol: str) -> dict:
         """Return account taker commission and current funding inputs for Flow pricing."""
         sym = self._validate_symbol(symbol)
-        commission = await self._signed_request(
-            "GET", "/fapi/v1/commissionRate", {"symbol": sym},
-            request_timeout_seconds=3.0, retry_read_errors=False,
+        # Commission and funding are independent reads; fetch concurrently so
+        # Flow does not pay two sequential network round trips before entry.
+        commission, funding = await asyncio.gather(
+            self._signed_request(
+                "GET", "/fapi/v1/commissionRate", {"symbol": sym},
+                request_timeout_seconds=3.0, retry_read_errors=False,
+            ),
+            self._public_get(
+                "/fapi/v1/premiumIndex", {"symbol": sym}, timeout_seconds=3.0,
+            ),
         )
         try:
             taker_rate = float(commission.get("takerCommissionRate"))
@@ -871,9 +878,6 @@ class BinanceDemoClient:
             raise BinanceDemoError("Binance account taker commission response is invalid.") from exc
         if not math.isfinite(taker_rate) or taker_rate < 0 or taker_rate >= 1:
             raise BinanceDemoError("Binance account taker commission rate is invalid.")
-        funding = await self._public_get(
-            "/fapi/v1/premiumIndex", {"symbol": sym}, timeout_seconds=3.0,
-        )
         try:
             funding_rate = float(funding.get("lastFundingRate"))
             next_funding_time = int(funding.get("nextFundingTime"))
