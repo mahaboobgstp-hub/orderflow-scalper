@@ -628,18 +628,47 @@ class BinanceDemoClient:
         sym = self._validate_symbol(symbol)
         if algo_id is None and client_algo_id is None:
             raise BinanceDemoError("Protective verification requires an algo_id or client_algo_id.")
-        try:
-            row = await self.get_algo_order(symbol=sym, algo_id=algo_id) if algo_id is not None else await self.get_algo_order(symbol=sym, client_algo_id=client_algo_id)
-        except BinanceDemoError as algo_lookup_error:
-            if client_algo_id is None or algo_id is None:
-                raise
-            try:
-                row = await self.get_algo_order(symbol=sym, client_algo_id=client_algo_id)
-            except BinanceDemoError as client_lookup_error:
+        # Binance Demo has intermittently returned -2013 from the single-order
+        # Algo endpoint for orders that are simultaneously present in
+        # openAlgoOrders. Reconcile against the exchange's authoritative open
+        # list first, matching both identifiers when available. This avoids
+        # treating an endpoint-specific lookup miss as an absent live order.
+        open_rows = await self.get_open_algo_orders(symbol=sym)
+        wanted_id = str(algo_id) if algo_id is not None else None
+        wanted_client = str(client_algo_id) if client_algo_id is not None else None
+        matches = [
+            item for item in open_rows
+            if (
+                (wanted_id is not None and str(item.get("orderId") or "") == wanted_id)
+                or
+                (wanted_client is not None and str(item.get("clientOrderId") or "") == wanted_client)
+            )
+        ]
+        if len(matches) > 1:
+            raise BinanceDemoError("Multiple open Binance Algo orders matched one protective identity; refusing ambiguous verification.")
+        if matches:
+            row = matches[0]
+        else:
+            # Only fall back to the individual Algo lookup when the open list
+            # does not contain the order. Preserve real transport/auth failures.
+            lookup_errors = []
+            row = None
+            for lookup in (
+                ({"client_algo_id": client_algo_id} if client_algo_id is not None else None),
+                ({"algo_id": algo_id} if algo_id is not None else None),
+            ):
+                if lookup is None:
+                    continue
+                try:
+                    row = await self.get_algo_order(symbol=sym, **lookup)
+                    break
+                except BinanceDemoError as exc:
+                    lookup_errors.append(str(exc))
+            if row is None:
                 raise BinanceDemoError(
-                    "Binance protective Algo order lookup failed by algoId and clientAlgoId: "
-                    f"{client_lookup_error}"
-                ) from algo_lookup_error
+                    "Protective Algo order not found in openAlgoOrders or individual lookup: "
+                    + " | ".join(lookup_errors)
+                )
         status = str(row.get("status", "")).upper()
         try:
             actual_trigger = float(row.get("stopPrice"))
