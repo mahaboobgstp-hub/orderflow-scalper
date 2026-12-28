@@ -21,7 +21,6 @@ from app.market_data.order_flow_monitor import OrderFlowMonitor
 from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, calculate_momentum_bracket, DEFAULT_TAKER_FEE_RATE
 from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
-from app.database.repository import repository
 from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
 from app.execution.five_equation_execution_ledger import FiveEquationExecutionLedger
 from app.execution.exchange_timer_executor import ExchangeTimerExecutor
@@ -34,11 +33,12 @@ class _FlowPositionFlatDuringProtectionRecovery(Exception):
 
 
 class IndependentFlowExecutionEngine:
-    def __init__(self, client: BinanceDemoClient, order_service: Any, persistence: Any = repository):
+    def __init__(self, client: BinanceDemoClient, order_service: Any, persistence: Any = None):
         self.client = client
         self.order_service = order_service
         self.exchange_timer_executor = ExchangeTimerExecutor(client)
-        self.persistence = persistence
+        # `persistence` is accepted only for backward-compatible test/caller construction.
+        # Flow lifecycle/configuration never reads or writes Supabase.
         self.research_ledger = FiveEquationResearchLedger()
         self.execution_ledger = FiveEquationExecutionLedger()
         self.research_trade_ids: dict[str, str] = {}
@@ -246,9 +246,8 @@ class IndependentFlowExecutionEngine:
             blocked = removed.intersection(self.owned_positions)
             if blocked:
                 raise ValueError("Cannot remove a pair while its Flow-managed Demo position is still open: " + ", ".join(sorted(blocked)))
-            if persist:
-                await self.persistence.save_independent_flow_config(
-                    watchlist=normalized, margin_usdt=self.margin_usdt, leverage=self.leverage)
+            # Flow configuration is operator-selected and process-local; Binance
+            # remains authoritative for all exchange execution state.
             added = set(normalized) - set(self.watchlist)
             for symbol in removed:
                 monitor = self.monitors.pop(symbol, None)
