@@ -911,17 +911,7 @@ class IndependentFlowExecutionEngine:
                 "FIVE_EQUATION_SQLITE_DECISION_CHECKPOINT_FAILED symbol=%s error=%s",
                 symbol, type(sqlite_exc).__name__,
             )
-        try:
-            await self.persistence.record_independent_flow_event(
-                event_id=f"FIVE_EQUATION_DECISION:{symbol}:{timestamp_ms}",
-                event_type="FIVE_EQUATION_DECISION",
-                symbol=symbol,
-                side=side or "NONE",
-                metadata=telemetry,
-            )
-        except Exception as exc:
-            self.symbol_state[symbol]["five_equation_telemetry_persistence_error"] = type(exc).__name__
-            logger.warning("FIVE_EQUATION_DECISION_PERSISTENCE_FAILED symbol=%s error=%s", symbol, type(exc).__name__)
+        # Five-Equation decision telemetry is retained in its SQLite journal only.
 
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
@@ -1039,13 +1029,7 @@ class IndependentFlowExecutionEngine:
             opportunity_id = f"{symbol}:{side}:{bucket}"
             opportunity_key = f"{symbol}:{side}"
             if self._last_identified_bucket.get(opportunity_key) != bucket:
-                await self.persistence.record_independent_flow_event(
-                    event_id=f"IDENTIFIED:{opportunity_id}", event_type="IDENTIFIED",
-                    symbol=symbol, side=side,
-                    metadata={"opportunity_id": opportunity_id, "spread_bps": spread_bps,
-                              "delta_share_pct": round(delta_share * 100, 2),
-                              "strategy_id": self.selected_strategy_id,
-                              "strategy_decision": strategy_decision.to_dict() if strategy_decision else None})
+                # Opportunity identification is process-local; no Supabase write.
                 self._last_identified_bucket[opportunity_key] = bucket
         if position_row is not None:
             await self._manage_open_position(symbol, position_row, data, state)
