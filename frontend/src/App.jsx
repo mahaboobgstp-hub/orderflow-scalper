@@ -165,6 +165,22 @@ export default function App() {
     } finally { setLiquidityLoading(false); }
   }
 
+  const positionsRefreshInFlight = useRef(false);
+
+  async function refreshPositions() {
+    if (!base || positionsRefreshInFlight.current) return;
+    positionsRefreshInFlight.current = true;
+    try {
+      const result = await api("/api/phase6-demo/positions");
+      setDemoAccount(result);
+      setHistory(result);
+    } catch {
+      // Preserve the last confirmed snapshot; the next short poll retries.
+    } finally {
+      positionsRefreshInFlight.current = false;
+    }
+  }
+
   async function refreshAll() {
     if (!base) {
       setConnected(false);
@@ -177,15 +193,15 @@ export default function App() {
     try {
       const results = await Promise.allSettled([
         api("/health"), api("/api/monitoring/diagnostics"), api("/api/exchanges/status"),
-        api("/api/phase6-demo/positions"), api("/api/control/status"), api("/api/control/events"),
-        api("/api/phase6-demo/positions"), api("/api/monitoring/events?limit=100"),
+        api("/api/control/status"), api("/api/control/events"),
+        api("/api/monitoring/events?limit=100"),
         api("/api/decision-engine/status"), api("/api/phase6-recovery/status"), api("/api/risk/status"), api("/api/market-data/observability"), api("/api/phase6-demo/status?symbol=BTCUSDT")
       ]);
-      const [h,d,x,p,controlStatus,controlLog,tradeHistory,monitorLog,decision,persist,risk,feed,demo] = results;
+      const [h,d,x,controlStatus,controlLog,monitorLog,decision,persist,risk,feed,demo] = results;
       if (h.status === "fulfilled") { setHealth(h.value); setConnected(true); } else { setHealth(null); setConnected(false); }
       setDiagnostics(d.status==="fulfilled" ? d.value : null);
       setExchanges(x.status==="fulfilled" ? x.value : null);
-      setDemoAccount(p.status==="fulfilled" ? p.value : null);
+      // Positions are refreshed by the dedicated 2-second lightweight poll.
       if (controlStatus.status==="fulfilled") { setControl(controlStatus.value); setConfigDraft(prev => Object.keys(prev).length ? prev : (controlStatus.value.config || {})); }
       // Status and event-log endpoints are public. Use a dedicated authenticated, read-only probe.
       let authProbe;
@@ -198,7 +214,7 @@ export default function App() {
       const controlEvents=controlLog.status==="fulfilled" ? controlLog.value.events || [] : [];
       const monitoringEvents=monitorLog.status==="fulfilled" ? (monitorLog.value.events || []).filter(evt=>evt.event!=="http_request") : [];
       setEvents([...controlEvents,...monitoringEvents].sort((a,b)=>(b.timestamp||0)-(a.timestamp||0)).slice(0,100));
-      setHistory(tradeHistory.status==="fulfilled" ? tradeHistory.value : null);
+      // Keep the last confirmed trade-history snapshot; position polling is independent.
       setDecisionStatus(decision.status==="fulfilled" ? decision.value : null);
       setPersistenceStatus(persist.status==="fulfilled" ? persist.value : null);
       setRiskStatus(risk.status==="fulfilled" ? risk.value : null);
@@ -277,12 +293,14 @@ export default function App() {
     localStorage.setItem("ofs_api", apiBase);
     localStorage.setItem("ofs_token", token);
     refreshAll();
+    refreshPositions();
+    const positionsTimer = setInterval(() => { void refreshPositions(); }, 2000);
     refreshScanner();
     refreshPhaseCScanner();
     const timer = setInterval(refreshAll, 10000);
     const scanTimer = setInterval(refreshScanner, 45000);
     const phaseCTimer = setInterval(refreshPhaseCScanner, 45000);
-    return () => { clearInterval(timer); clearInterval(scanTimer); clearInterval(phaseCTimer); };
+    return () => { clearInterval(timer); clearInterval(positionsTimer); clearInterval(scanTimer); clearInterval(phaseCTimer); };
   }, [apiBase, token]);
 
   // Read-only market suitability monitor. It runs every 30 minutes while
