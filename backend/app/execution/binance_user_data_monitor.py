@@ -52,10 +52,35 @@ class BinanceDemoUserDataMonitor:
         )
         if event_type == "ORDER_TRADE_UPDATE" and self.on_event is not None:
             await self.on_event(event)
-        elif event_type == "ALGO_UPDATE" and self.on_algo_event is not None:
-            # Keep conditional Algo events on a dedicated, symbol-scoped path.
-            # Do not route them through the account-wide reservation processor.
-            await self.on_algo_event(event)
+        elif event_type == "ALGO_UPDATE":
+            # Binance USD-M Futures documents Algo details under "ao". Keep
+            # compatibility with older "o" payloads, and log only an explicit
+            # allowlist: never dump the complete private-stream event.
+            algo = event.get("ao") if isinstance(event.get("ao"), dict) else (
+                event.get("o") if isinstance(event.get("o"), dict) else {}
+            )
+            def safe_text(value, limit=240):
+                return str(value if value is not None else "").replace("\\r", " ").replace("\\n", " ")[:limit]
+            logger.info(
+                "BINANCE_ALGO_UPDATE_DIAGNOSTICS symbol=%s client_algo_id=%s algo_id=%s "
+                "algo_type=%s order_type=%s status=%s side=%s position_side=%s "
+                "trigger_price=%s order_price=%s working_type=%s close_position=%s "
+                "reduce_only=%s actual_order_id=%s avg_price=%s executed_qty=%s "
+                "actual_order_type=%s trigger_time=%s failure_reason=%s "
+                "event_time=%s transaction_time=%s futures_segment=%s activated=%s",
+                safe_text(algo.get("s")), safe_text(algo.get("caid")), safe_text(algo.get("aid")),
+                safe_text(algo.get("at")), safe_text(algo.get("o")), safe_text(algo.get("X")),
+                safe_text(algo.get("S")), safe_text(algo.get("ps")), safe_text(algo.get("tp") or algo.get("sp")),
+                safe_text(algo.get("p")), safe_text(algo.get("wt")), safe_text(algo.get("cp")),
+                safe_text(algo.get("R")), safe_text(algo.get("ai")), safe_text(algo.get("ap")),
+                safe_text(algo.get("aq")), safe_text(algo.get("act")), safe_text(algo.get("tt")),
+                safe_text(algo.get("rm")), safe_text(event.get("E")), safe_text(event.get("T")),
+                safe_text(event.get("fs")), safe_text(algo.get("ia")),
+            )
+            if self.on_algo_event is not None:
+                # Keep conditional Algo events on a dedicated, symbol-scoped path.
+                # Do not route them through the account-wide reservation processor.
+                await self.on_algo_event(event)
 
     async def _notify_disconnect(self):
         if self.on_disconnect is not None:

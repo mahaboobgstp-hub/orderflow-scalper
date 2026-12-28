@@ -767,10 +767,27 @@ class BinanceDemoClient:
             params["algoId"] = str(algo_id)
         else:
             params["clientAlgoId"] = self._validate_client_order_id(client_algo_id)
-        result = await self._signed_request("DELETE", "/fapi/v1/algoOrder", params)
+        logger.info(
+            "BINANCE_ALGO_CANCEL_REQUEST symbol=%s algo_id=%s client_algo_id=%s",
+            sym, params.get("algoId", ""), params.get("clientAlgoId", ""),
+        )
+        try:
+            result = await self._signed_request("DELETE", "/fapi/v1/algoOrder", params)
+        except Exception as exc:
+            logger.warning(
+                "BINANCE_ALGO_CANCEL_ERROR symbol=%s algo_id=%s client_algo_id=%s error_type=%s",
+                sym, params.get("algoId", ""), params.get("clientAlgoId", ""), type(exc).__name__,
+            )
+            raise
         if not isinstance(result, dict):
             raise BinanceDemoError("Unexpected Binance Demo algo-cancel response.")
-        return self._normalize_algo_order(result)
+        normalized = self._normalize_algo_order(result)
+        logger.info(
+            "BINANCE_ALGO_CANCEL_RESPONSE symbol=%s algo_id=%s client_algo_id=%s status=%s",
+            sym, normalized.get("orderId", ""), normalized.get("clientOrderId", ""),
+            normalized.get("status", ""),
+        )
+        return normalized
 
     async def cancel_order(self, *, symbol: str, order_id: str | int | None = None, client_order_id: str | None = None) -> dict:
         sym = self._validate_symbol(symbol)
