@@ -489,7 +489,7 @@ class IndependentFlowExecutionEngine:
                 return
             # Re-query both independently from Binance's Algo Service. The event
             # is a prompt, not sole proof that an order remains open.
-            await self._ensure_exchange_paired_protection(state)
+            await self._verify_exchange_paired_protection(state)
             await self._persist_exit_state(symbol, state)
         except Exception:
             logger.exception("Flow symbol-scoped Algo protection reconciliation failed")
@@ -1839,8 +1839,8 @@ class IndependentFlowExecutionEngine:
                         error_text[:500],
                     )
             # First-attempt-only policy: never resubmit a protective Algo order.
-            # A lost acknowledgement is resolved by the stable clientAlgoId lookup
-            # above; a confirmed rejection is recorded for the 100-trade audit.
+            # The stable clientAlgoId lookup above resolves an uncertain ACK;
+            # confirmed failures are recorded for the 100-trade audit.
             state.protection_status = "FIRST_ATTEMPT_PROTECTION_FAILED"
             state.protection_error = " | ".join(errors)[:400]
             await self._persist_exit_state_best_effort(symbol, state)
@@ -1881,7 +1881,7 @@ class IndependentFlowExecutionEngine:
             "SAVED" if persisted else "PENDING",
         )
 
-    async def _ensure_exchange_paired_protection(self, state: MomentumExitState):
+    async def _verify_exchange_paired_protection(self, state: MomentumExitState):
         """Read-only Binance verification; never submit, replace, or retry protection."""
         symbol, side = state.symbol, state.side
         close_side = "SELL" if side == "BUY" else "BUY"
@@ -1984,6 +1984,326 @@ class IndependentFlowExecutionEngine:
         })
         await self._persist_exit_state_best_effort(symbol, state)
 
+    async def _ensure_exchange_paired_protection(self, state: MomentumExitState):
+        """Reconcile SL and TP independently; preserve verified legs and repair only missing legs."""
+        symbol, side, entry = state.symbol, state.side, state.entry_price
+        close_side = "SELL" if side == "BUY" else "BUY"
+        position_side = "LONG" if side == "BUY" else "SHORT"
+
+        async def position_is_open() -> bool:
+            # Binance positionRisk is authoritative for whether closePosition
+            # protection still has a live position to protect. API uncertainty
+            # must fail closed: never submit a replacement based on stale memory.
+            rows = await self.client.get_position_risk(symbol=symbol)
+            row = next((item for item in rows
+                        if str(item.get("symbol", "")).upper() == symbol.upper()), None)
+            try:
+                amount = float((row or {}).get("positionAmt", 0) or 0)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise BinanceDemoError(
+                    f"Cannot determine Binance position quantity for {symbol}; protection repair withheld."
+                ) from exc
+            if not math.isfinite(amount):
+                raise BinanceDemoError(
+                    f"Binance returned an invalid position quantity for {symbol}; protection repair withheld."
+                )
+            if amount == 0:
+                return False
+            if (amount > 0) != (side == "BUY"):
+                raise BinanceDemoError(
+                    f"Binance position direction changed for {symbol}; refusing stale protection repair."
+                )
+            return True
+
+        # This also covers ALGO_UPDATE arriving after the sibling order has
+        # already closed the position. In that case no replacement leg is valid.
+        if not await position_is_open():
+            state.protection_status = "POSITION_FLAT_NO_PROTECTION_REPAIR"
+            state.protection_error = None
+            self.symbol_state.setdefault(symbol, {}).update({
+                "protection_status": state.protection_status,
+                "protective_stop_verified": False,
+                "take_profit_verified": False,
+                "reason": "Binance position is flat; skipped protection recreation and awaiting exit reconciliation.",
+            })
+            logger.info("FLOW_PROTECTION_REPAIR_SKIPPED_POSITION_FLAT symbol=%s", symbol)
+            await self._persist_exit_state_best_effort(symbol, state)
+            return
+
+        filters = await self.order_service.get_symbol_filters(symbol)
+        tick = float(filters.get("price_tick", 0) or 0)
+        if tick <= 0:
+            raise BinanceDemoError("Cannot reconcile paired protection without a valid Binance price tick.")
+        if not state.protective_trigger:
+            state.protective_trigger = calculate_emergency_stop(
+                side=side, entry_price=entry,
+                recent_prices=[float(item[1]) for item in state.samples] or [entry],
+                price_tick=tick)
+        # A legacy position may have a live TP whose trigger was not persisted.
+        # Never invent a replacement target: it could be below round-trip fees,
+        # spread and slippage. Resolve an existing order by its stable identifiers
+        # first; if none exists and no saved trigger is available, fail closed.
+
+        async def ensure_leg(kind: str, trigger: float | None, order_id: str | None,
+                             pending_id: str | None):
+            is_stop = kind == "STOP_MARKET"
+            client_id = pending_id or (
+                f"flowxsl{symbol[:8]}{int(time.time()*1000)%1000000000}" if is_stop
+                else f"flowxtp{symbol[:8]}{int(time.time()*1000)%1000000000}")
+            # Quantize persisted and expected values to the exact exchange tick.
+            # A missing TP remains missing; recovery must not invent a target.
+            if trigger is not None:
+                trigger = self._round_flow_trigger_to_tick(
+                    trigger, tick, side=close_side, order_type=kind)
+                if is_stop:
+                    state.protective_trigger = trigger
+                else:
+                    state.take_profit_trigger = trigger
+            # Persist the stable clientAlgoId before any POST so a lost ACK is resolvable.
+            if is_stop:
+                state.pending_client_algo_id = client_id
+            else:
+                state.pending_take_profit_client_algo_id = client_id
+            # Do not put a database round-trip in front of an exchange protection
+            # repair. The stable clientAlgoId is already held in memory; persist
+            # the resulting pair state once both independent leg checks finish.
+            # Discover live exchange-hosted Flow orders before considering a replacement.
+            # This recovers orders whose Binance acknowledgement was received but whose
+            # IDs were not durably persisted. Never infer ownership from symbol alone.
+            candidate = None
+            open_rows = await self.client.get_open_algo_orders(symbol=symbol)
+            expected_prefix = "flowxsl" if is_stop else "flowxtp"
+            expected_type = kind
+            discovered = []
+            for row in open_rows:
+                row_id = str(row.get("orderId") or row.get("algoId") or "")
+                row_client_id = str(row.get("clientOrderId") or row.get("clientAlgoId") or "")
+                exact_saved_id = bool(order_id) and row_id == str(order_id)
+                exact_pending_id = bool(pending_id) and row_client_id == str(pending_id)
+                flow_owned = row_client_id.startswith(expected_prefix)
+                # Binance -4130 means a closePosition conditional already exists
+                # for this symbol/direction. It may have an older clientAlgoId
+                # (including one created before a restart). Adopt it only when
+                # the exchange confirms the exact symbol, close side, order type,
+                # closePosition flag, and a valid trigger. Never create a second
+                # competing stop/target merely because our locally staged ID differs.
+                same_exchange_protection = (
+                    str(row.get("symbol") or "").upper() == symbol.upper()
+                    and str(row.get("side") or "").upper() == close_side
+                    and str(row.get("type") or "").upper() == expected_type
+                    and str(row.get("closePosition", "")).lower() in {"true", "1"}
+                )
+                same_flow_identity = (
+                    flow_owned
+                    and str(row.get("symbol") or "").upper() == symbol.upper()
+                    and str(row.get("side") or "").upper() == close_side
+                    and str(row.get("type") or "").upper() == expected_type
+                )
+                if not (exact_saved_id or exact_pending_id or same_flow_identity or same_exchange_protection):
+                    continue
+                if not (same_flow_identity or same_exchange_protection or exact_saved_id or exact_pending_id):
+                    continue
+                discovered.append(row)
+            # Deduplicate rows returned under equivalent exchange/client identifiers.
+            unique = {}
+            for row in discovered:
+                key = str(row.get("orderId") or row.get("algoId") or row.get("clientOrderId") or row.get("clientAlgoId") or "")
+                if key:
+                    unique[key] = row
+            if len(unique) > 1:
+                raise BinanceDemoError(
+                    f"{kind} has multiple possible live Flow orders; refusing to choose or duplicate protection."
+                )
+            discovered_orphan = False
+            if unique:
+                candidate = next(iter(unique.values()))
+                discovered_client_id = str(candidate.get("clientOrderId") or candidate.get("clientAlgoId") or "")
+                discovered_orphan = not order_id and not pending_id and discovered_client_id.startswith(expected_prefix)
+                if discovered_orphan:
+                    try:
+                        recovered_trigger = float(candidate.get("stopPrice") or candidate.get("triggerPrice"))
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise BinanceDemoError(f"{kind} discovered but its live trigger is invalid.") from exc
+                    if not math.isfinite(recovered_trigger) or recovered_trigger <= 0:
+                        raise BinanceDemoError(f"{kind} discovered but its live trigger is invalid.")
+                    trigger = recovered_trigger
+                    if is_stop:
+                        state.protective_trigger = recovered_trigger
+                    else:
+                        state.take_profit_trigger = recovered_trigger
+                    if discovered_client_id:
+                        client_id = discovered_client_id
+                        if is_stop:
+                            state.pending_client_algo_id = client_id
+                        else:
+                            state.pending_take_profit_client_algo_id = client_id
+            # A matching openAlgoOrders row is already authoritative discovery.
+            # Do not overwrite it with a stale stored-ID lookup: that can discard
+            # a live sibling and cause an unnecessary duplicate submission.
+            if candidate is None and order_id:
+                try:
+                    candidate = await self.client.get_algo_order(symbol=symbol, algo_id=order_id)
+                except Exception as exc:
+                    if "-2013" not in str(exc) and "Order does not exist" not in str(exc):
+                        raise BinanceDemoError(f"{kind} ID lookup uncertain; refusing replacement.") from exc
+            if candidate is None:
+                try:
+                    candidate = await self.client.get_algo_order(symbol=symbol, client_algo_id=client_id)
+                except Exception as exc:
+                    if "-2013" not in str(exc) and "Order does not exist" not in str(exc):
+                        raise BinanceDemoError(f"{kind} client ID lookup uncertain; refusing duplicate.") from exc
+            if candidate is not None:
+                candidate_status = str(candidate.get("status") or candidate.get("algoStatus") or "").upper()
+                if candidate_status in {"TRIGGERING", "TRIGGERED"}:
+                    raise BinanceDemoError(
+                        f"{kind} is {candidate_status} on Binance; waiting for position/exit reconciliation "
+                        "instead of placing a competing protective order."
+                    )
+                if candidate_status in {"FINISHED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}:
+                    # The old order is authoritatively terminal. Only now may
+                    # recovery rotate the clientAlgoId and submit a replacement.
+                    old_client_id = client_id
+                    client_id = (
+                        f"flowx{'sl' if is_stop else 'tp'}{symbol[:8]}"
+                        f"{int(time.time()*1000)%1000000000}"
+                    )
+                    if is_stop:
+                        state.pending_client_algo_id = client_id
+                        state.protective_order_id = None
+                    else:
+                        state.pending_take_profit_client_algo_id = client_id
+                        state.take_profit_order_id = None
+                    logger.warning(
+                        "FLOW_PROTECTION_TERMINAL_REPLACEMENT symbol=%s type=%s old_client_algo_id=%s "
+                        "new_client_algo_id=%s terminal_status=%s",
+                        symbol, kind, old_client_id, client_id, candidate_status,
+                    )
+                    candidate = None
+            if candidate is None:
+                if trigger is None:
+                    raise BinanceDemoError(
+                        "Saved TP trigger is unavailable and no existing TP was found; "
+                        "refusing to invent a potentially fee-negative recovery target."
+                    )
+                # Recheck immediately before the exchange POST. Binance may
+                # have filled the sibling conditional since the initial check.
+                if not await position_is_open():
+                    raise _FlowPositionFlatDuringProtectionRecovery(
+                        f"{symbol} became flat before {kind} recovery submission."
+                    )
+                self.client.validate_protective_order_params(
+                    symbol=symbol, side=close_side, position_side=position_side,
+                    order_type=kind, entry_price=entry, stop_price=trigger,
+                    client_order_id=client_id)
+                try:
+                    if is_stop:
+                        candidate = await self.client.place_stop_loss(
+                            symbol=symbol, side=close_side, position_side=position_side,
+                            entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                    else:
+                        candidate = await self.client.place_take_profit(
+                            symbol=symbol, side=close_side, position_side=position_side,
+                            entry_price=entry, stop_price=trigger, client_order_id=client_id)
+                except Exception as submit_error:
+                    # A lost ACK or Binance -4116 duplicate clientAlgoId is not
+                    # permission to rotate the ID or submit a sibling duplicate.
+                    # Resolve the exact stable clientAlgoId (single lookup itself
+                    # falls back to bounded Binance Algo history) before retrying.
+                    try:
+                        candidate = await self.client.get_algo_order(
+                            symbol=symbol, client_algo_id=client_id)
+                    except Exception as lookup_error:
+                        raise BinanceDemoError(
+                            f"{kind} submit outcome is uncertain for clientAlgoId={client_id}; "
+                            f"submit={type(submit_error).__name__}: {str(submit_error)[:180]}; "
+                            f"lookup={type(lookup_error).__name__}: {str(lookup_error)[:180]}. "
+                            "Stable ID retained; no replacement ID was generated."
+                        ) from submit_error
+            if trigger is None:
+                try:
+                    trigger = float(candidate.get("stopPrice"))
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise BinanceDemoError(
+                        f"{kind} exists but its trigger price is unavailable; refusing to mark it verified."
+                    ) from exc
+                if not math.isfinite(trigger) or trigger <= 0:
+                    raise BinanceDemoError(f"{kind} has an invalid recovered trigger price.")
+                if is_stop:
+                    state.protective_trigger = trigger
+                else:
+                    state.take_profit_trigger = trigger
+            verified = await self.client.verify_protective_algo_order(
+                symbol=symbol, algo_id=candidate.get("orderId"),
+                client_algo_id=(candidate.get("clientAlgoId") or candidate.get("clientOrderId") or client_id),
+                expected_side=close_side, expected_type=kind, expected_trigger=trigger)
+            verified_id = str(verified.get("orderId") or "")
+            if not verified_id:
+                raise BinanceDemoError(f"{kind} did not return a verified Binance Algo ID.")
+            return verified_id
+
+        state.protection_status = "PAIR_RECONCILIATION_IN_PROGRESS"
+        state.protection_error = None
+
+        # SL and TP recovery must run concurrently. Sequential repair allowed a
+        # fast WOOUSDT position to hit its stop before the SL request was sent,
+        # while the TP request waited behind the SL lookup/verification path.
+        sl_result, tp_result = await asyncio.gather(
+            ensure_leg(
+                "STOP_MARKET", float(state.protective_trigger),
+                state.protective_order_id, state.pending_client_algo_id),
+            ensure_leg(
+                "TAKE_PROFIT_MARKET",
+                (float(state.take_profit_trigger) if state.take_profit_trigger is not None else None),
+                state.take_profit_order_id, state.pending_take_profit_client_algo_id),
+            return_exceptions=True,
+        )
+        # A flat-position result is not a protection failure and must not
+        # enter the bounded retry loop. Binance position reconciliation owns
+        # exit attribution and sibling-order cleanup from this point.
+        flat_result = next((result for result in (sl_result, tp_result)
+                            if isinstance(result, _FlowPositionFlatDuringProtectionRecovery)), None)
+        if flat_result is not None:
+            state.protection_status = "POSITION_FLAT_NO_PROTECTION_REPAIR"
+            state.protection_error = None
+            self.symbol_state.setdefault(symbol, {}).update({
+                "protection_status": state.protection_status,
+                "reason": "Position became flat during recovery; no further protection legs will be submitted.",
+            })
+            logger.info("FLOW_PROTECTION_REPAIR_ABORTED_POSITION_FLAT symbol=%s detail=%s",
+                        symbol, str(flat_result)[:160])
+            await self._persist_exit_state_best_effort(symbol, state)
+            return
+
+        errors = []
+        if isinstance(sl_result, Exception):
+            errors.append(f"SL: {type(sl_result).__name__}: {str(sl_result)[:160]}")
+        else:
+            state.protective_order_id = str(sl_result)
+            state.pending_client_algo_id = None
+        if isinstance(tp_result, Exception):
+            errors.append(f"TP: {type(tp_result).__name__}: {str(tp_result)[:160]}")
+        else:
+            state.take_profit_order_id = str(tp_result)
+            state.pending_take_profit_client_algo_id = None
+        if errors:
+            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+            state.protection_error = " | ".join(errors)[:400]
+            await self._persist_exit_state_best_effort(symbol, state)
+            raise BinanceDemoError(state.protection_error)
+        state.protection_status = "PROTECTED"
+        state.protection_error = None
+        await self._persist_exit_state(symbol, state)
+        self.symbol_state.setdefault(symbol, {}).update({
+            "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
+            "protection_status": "PROTECTED",
+            "protective_stop_verified": True,
+            "take_profit_verified": True,
+            "entry_blocked": False,
+            "reason": "Both Binance protective Algo orders verified after reconciliation.",
+        })
+        logger.info("FLOW_PAIRED_PROTECTION_RECONCILED symbol=%s sl=%s tp=%s",
+                    symbol, state.protective_order_id, state.take_profit_order_id)
+
     async def _manage_open_position(self, symbol: str, position_row: dict, data: dict, ui_state: dict):
         """Manage an open Demo position independently from entry-signal evaluation."""
         try:
@@ -2019,7 +2339,7 @@ class IndependentFlowExecutionEngine:
             else:
                 try:
                     # Always reconcile both legs. A valid SL must not hide a missing TP.
-                    await self._ensure_exchange_paired_protection(exit_state)
+                    await self._verify_exchange_paired_protection(exit_state)
                 except Exception as protection_error:
                     exit_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:320]}"
                     ui_state.update({
