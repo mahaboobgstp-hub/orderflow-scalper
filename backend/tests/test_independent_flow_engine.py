@@ -993,6 +993,7 @@ async def test_flat_position_retains_exit_state_until_late_binance_algo_update()
     engine.owned_positions["BTCUSDT"] = {
         "symbol": "BTCUSDT", "order_id": "entry-1", "side": "BUY"
     }
+    engine.symbol_state["BTCUSDT"] = {}
 
     await engine.reconcile_exchange_positions()
     assert "BTCUSDT" in engine.owned_positions
@@ -1060,6 +1061,7 @@ async def test_external_flow_close_reconciles_exact_binance_closing_fills():
         "quantity": 1, "opened_at": "1970-01-01T00:00:01+00:00",
     }
     engine._flat_since_monotonic["BTCUSDT"] = time.monotonic() - 2
+    engine.symbol_state["BTCUSDT"] = {}
 
     await engine.reconcile_exchange_positions()
 
