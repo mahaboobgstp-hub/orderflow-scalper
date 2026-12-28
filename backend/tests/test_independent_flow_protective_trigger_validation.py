@@ -185,7 +185,7 @@ def test_flow_protection_uses_one_initial_submission_and_no_runtime_repair_loops
 @pytest.mark.asyncio
 async def test_flow_verifier_reassociates_exact_binance_algo_response_fields(monkeypatch):
     from types import SimpleNamespace
-    from app.execution.independent_flow_engine import IndependentFlowEngine
+    from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
     from app.execution.binance_demo_client import BinanceDemoClient
 
     client = BinanceDemoClient()
@@ -230,7 +230,7 @@ async def test_flow_verifier_reassociates_exact_binance_algo_response_fields(mon
     monkeypatch.setattr(client, "_signed_request", signed)
     monkeypatch.setattr(client, "get_position_risk", position_risk)
 
-    engine = object.__new__(IndependentFlowEngine)
+    engine = object.__new__(IndependentFlowExecutionEngine)
     engine.client = client
     engine.symbol_state = {}
     async def persist(_symbol, _state):
@@ -263,7 +263,7 @@ async def test_flow_verifier_reassociates_exact_binance_algo_response_fields(mon
 @pytest.mark.asyncio
 async def test_flow_verifier_refuses_ambiguous_semantic_algo_matches(monkeypatch):
     from types import SimpleNamespace
-    from app.execution.independent_flow_engine import IndependentFlowEngine
+    from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
     from app.execution.binance_demo_client import BinanceDemoClient
 
     client = BinanceDemoClient()
@@ -291,7 +291,7 @@ async def test_flow_verifier_refuses_ambiguous_semantic_algo_matches(monkeypatch
     monkeypatch.setattr(client, "_signed_request", signed)
     monkeypatch.setattr(client, "get_position_risk", position_risk)
 
-    engine = object.__new__(IndependentFlowEngine)
+    engine = object.__new__(IndependentFlowExecutionEngine)
     engine.client = client
     engine.symbol_state = {}
     async def persist(_symbol, _state):
