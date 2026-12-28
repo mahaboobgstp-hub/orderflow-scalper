@@ -1332,7 +1332,7 @@ async def independent_flow_metrics(
         report = await collect_demo_report(engine.client, sorted(symbols), start_ms, end_ms)
         flow_trades = [row for row in report.get("trades", []) if row.get("Trade Source") == "FLOW"]
         flow_orders = [row for row in report.get("orders", [])
-                       if str(row.get("clientOrderId") or "").startswith(("flowv1", "flow"))]
+                       if str(row.get("clientOrderId") or "").startswith("flowv1")]
         closing = [row for row in flow_trades if float(row.get("Realized P&L (USDT)") or 0) != 0]
         profit = sum(float(row.get("Realized P&L (USDT)") or 0) for row in closing if float(row.get("Realized P&L (USDT)") or 0) > 0)
         loss = sum(float(row.get("Realized P&L (USDT)") or 0) for row in closing if float(row.get("Realized P&L (USDT)") or 0) < 0)
@@ -1396,7 +1396,7 @@ async def independent_flow_scorecards(
         report = await collect_demo_report(engine.client, sorted(symbols), start_ms, end_ms)
         flow_trades = [row for row in report.get("trades", []) if row.get("Trade Source") == "FLOW"]
         flow_orders = [row for row in report.get("orders", [])
-                       if str(row.get("clientOrderId") or "").startswith(("flowv1", "flow"))]
+                       if str(row.get("clientOrderId") or "").startswith("flowv1")]
         closing = [row for row in flow_trades if float(row.get("Realized P&L (USDT)") or 0) != 0]
         profit_rows = [row for row in closing if float(row.get("Realized P&L (USDT)") or 0) > 0]
         loss_rows = [row for row in closing if float(row.get("Realized P&L (USDT)") or 0) < 0]
