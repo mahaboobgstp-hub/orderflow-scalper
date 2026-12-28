@@ -386,3 +386,42 @@ async def test_binance_primary_recovery_blocks_position_without_complete_protect
         await engine.recover_primary_state_from_exchange()
     assert engine.exchange_recovery_status["ready"] is False
     assert engine.exchange_recovery_status["blocked_positions"][0]["missing_or_ambiguous"] == ["TP"]
+
+
+@pytest.mark.asyncio
+async def test_flow_startup_config_comes_from_environment_without_supabase_config_calls(monkeypatch):
+    class Persistence:
+        async def load_independent_flow_config(self):
+            raise AssertionError("Supabase config must not be read")
+
+        async def save_independent_flow_config(self, **kwargs):
+            raise AssertionError("Supabase config must not be written")
+
+        async def load_independent_flow_active_positions(self):
+            return []
+
+        async def independent_flow_metrics_24h(self):
+            return {"identified": 0, "taken": 0, "closed": 0, "active": 0, "window": "24h"}
+
+    monkeypatch.setenv("FLOW_WATCHLIST", "BTCUSDT, ETHUSDT, homeusdt")
+    monkeypatch.setenv("FLOW_MARGIN_USDT", "12.5")
+    monkeypatch.setenv("FLOW_LEVERAGE", "4")
+    engine = IndependentFlowExecutionEngine(object(), object(), persistence=Persistence())
+
+    await engine.initialize_persistence()
+
+    assert engine.watchlist == ["BTCUSDT", "ETHUSDT", "HOMEUSDT"]
+    assert engine.margin_usdt == 12.5
+    assert engine.leverage == 4
+    assert engine.config_source == "RENDER_ENV"
+
+
+@pytest.mark.asyncio
+async def test_flow_startup_config_rejects_invalid_environment_values(monkeypatch):
+    monkeypatch.setenv("FLOW_WATCHLIST", "BTCUSDT")
+    monkeypatch.setenv("FLOW_MARGIN_USDT", "-1")
+    monkeypatch.setenv("FLOW_LEVERAGE", "5")
+    engine = IndependentFlowExecutionEngine(object(), object(), persistence=object())
+
+    with pytest.raises(ValueError, match="FLOW_MARGIN_USDT"):
+        await engine.initialize_persistence()
