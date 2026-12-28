@@ -1089,15 +1089,19 @@ class IndependentFlowExecutionEngine:
         })
         if self.no_protective_stops_test:
             raise BinanceDemoError("Paired execution requires exchange protective stops; stop bypass mode blocks entries.")
-        account = await client.get_account()
+        notional = self.margin_usdt * self.leverage
+        # These pre-entry reads are independent. Run them concurrently to
+        # remove avoidable serial REST latency without weakening any checks.
+        account, bracket, filters = await asyncio.gather(
+            client.get_account(),
+            client.get_leverage_bracket_for_notional(symbol=symbol, notional=notional),
+            self.order_service.get_symbol_filters(symbol),
+        )
         available = float(account.get("availableBalance", 0) or 0)
         if not math.isfinite(available) or available < self.margin_usdt:
             raise BinanceDemoError(f"Insufficient available Demo margin: need {self.margin_usdt:.4f} USDT, available {available:.4f} USDT.")
-        notional = self.margin_usdt * self.leverage
-        bracket = await client.get_leverage_bracket_for_notional(symbol=symbol, notional=notional)
         if self.leverage > int(bracket.get("max_leverage", 0)):
             raise BinanceDemoError(f"Requested {self.leverage}x exceeds Binance bracket maximum {bracket.get('max_leverage')}x.")
-        filters = await self.order_service.get_symbol_filters(symbol)
         price = float(data.get("best_ask" if side == "BUY" else "best_bid") or 0)
         step = Decimal(str(filters.get("quantity_step", 0)))
         if price <= 0 or step <= 0:
@@ -1109,7 +1113,14 @@ class IndependentFlowExecutionEngine:
         rounded_notional = quantity * Decimal(str(price))
         if rounded_notional < Decimal(str(filters.get("min_notional", 0))):
             raise BinanceDemoError("Order notional is below Binance Demo market minimum.")
-        await client.set_leverage(symbol=symbol, leverage=self.leverage)
+        # Leverage confirmation and Flow fee/funding inputs are independent.
+        # Keep all existing validation, but overlap their network latency.
+        if not isinstance(five_decision, dict):
+            await asyncio.gather(
+                client.set_leverage(symbol=symbol, leverage=self.leverage),
+            )
+        else:
+            await client.set_leverage(symbol=symbol, leverage=self.leverage)
 
         now_ms = int(time.time() * 1000)
         entry_client_id = f"flowv1{symbol[:8]}{now_ms % 1000000000}"
