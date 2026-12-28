@@ -692,7 +692,7 @@ async def test_binance_algo_order_is_independently_verified(monkeypatch):
         assert str(algo_id) == "777"
         return {
             "orderId": "777", "symbol": "BTCUSDT", "side": "SELL",
-            "type": "STOP_MARKET", "stopPrice": "95000",
+            "type": "STOP_MARKET", "closePosition": True, "stopPrice": "95000",
             "status": "NEW",
         }
     monkeypatch.setattr(client, "get_algo_order", lookup)
@@ -722,7 +722,7 @@ async def test_binance_algo_verification_falls_back_to_client_algo_id(monkeypatc
         return {
             "orderId": "987", "clientOrderId": "protect_take",
             "symbol": "ETHUSDT", "side": "SELL",
-            "type": "TAKE_PROFIT_MARKET", "stopPrice": "1441.45",
+            "type": "TAKE_PROFIT_MARKET", "closePosition": True, "stopPrice": "1441.45",
             "status": "NEW",
         }
 
@@ -745,7 +745,7 @@ async def test_binance_algo_verification_prefers_open_list_when_single_order_loo
     async def open_orders(*, symbol=None):
         return [{
             "orderId": "555", "clientOrderId": "flowxslABC123",
-            "symbol": "HOMEUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "symbol": "HOMEUSDT", "side": "SELL", "type": "STOP_MARKET", "closePosition": True,
             "stopPrice": "0.0091", "status": "NEW",
         }]
     async def forbidden_single_lookup(**kwargs):
