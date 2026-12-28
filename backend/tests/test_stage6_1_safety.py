@@ -696,6 +696,12 @@ async def test_binance_algo_order_is_independently_verified(monkeypatch):
             "status": "NEW",
         }
     monkeypatch.setattr(client, "get_algo_order", lookup)
+    async def open_orders(*, symbol=None):
+        return [{
+            "orderId": "777", "symbol": "BTCUSDT", "side": "SELL",
+            "type": "STOP_MARKET", "stopPrice": "95000", "status": "NEW",
+        }]
+    monkeypatch.setattr(client, "get_open_algo_orders", open_orders)
     verified = await client.verify_protective_algo_order(
         symbol="BTCUSDT", algo_id="777", expected_side="SELL",
         expected_type="STOP_MARKET", expected_trigger=95000,
@@ -721,13 +727,37 @@ async def test_binance_algo_verification_falls_back_to_client_algo_id(monkeypatc
         }
 
     monkeypatch.setattr(client, "get_algo_order", lookup)
+    async def no_open_orders(*, symbol=None):
+        return []
+    monkeypatch.setattr(client, "get_open_algo_orders", no_open_orders)
     verified = await client.verify_protective_algo_order(
         symbol="ETHUSDT", algo_id="987", client_algo_id="protect_take",
         expected_side="SELL", expected_type="TAKE_PROFIT_MARKET",
         expected_trigger=1441.45,
     )
     assert verified["verified"] is True
-    assert lookups == [("987", None), (None, "protect_take")]
+    assert lookups == [(None, "protect_take")]
+
+
+@pytest.mark.asyncio
+async def test_binance_algo_verification_prefers_open_list_when_single_order_lookup_returns_2013(monkeypatch):
+    client = BinanceDemoClient()
+    async def open_orders(*, symbol=None):
+        return [{
+            "orderId": "555", "clientOrderId": "flowxslABC123",
+            "symbol": "HOMEUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "stopPrice": "0.0091", "status": "NEW",
+        }]
+    async def forbidden_single_lookup(**kwargs):
+        raise BinanceDemoError("Binance Demo API error for /fapi/v1/algoOrder (400): {'code': -2013, 'msg': 'Order does not exist.'}")
+    monkeypatch.setattr(client, "get_open_algo_orders", open_orders)
+    monkeypatch.setattr(client, "get_algo_order", forbidden_single_lookup)
+    verified = await client.verify_protective_algo_order(
+        symbol="HOMEUSDT", algo_id="555", client_algo_id="flowxslABC123",
+        expected_side="SELL", expected_type="STOP_MARKET", expected_trigger=0.0091,
+    )
+    assert verified["verified"] is True
+    assert verified["orderId"] == "555"
 
 
 @pytest.mark.asyncio
