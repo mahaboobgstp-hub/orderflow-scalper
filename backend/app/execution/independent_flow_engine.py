@@ -72,6 +72,12 @@ class IndependentFlowExecutionEngine:
         self._positions_initialized = False
         self.exchange_recovery_status: dict[str, Any] = {"source": "BINANCE_DEMO", "ready": False, "recovered_symbols": [], "blocked_positions": []}
         self.reconciliation_lock = asyncio.Lock()
+        # Concurrent loop/private-stream requests share one Binance snapshot.
+        # Requests arriving during a snapshot mark one trailing refresh as needed.
+        self._reconciliation_task: asyncio.Task | None = None
+        self._reconciliation_requested = False
+        self._reconciliation_request_sources: set[str] = set()
+        self._reconciliation_coalesced_requests = 0
         # Keep the ownership/exit state briefly after Binance first reports flat.
         # Binance emits the closing ORDER_TRADE_UPDATE/ACCOUNT_UPDATE before the
         # corresponding ALGO_UPDATE, so immediate cleanup loses TP/SL attribution.
@@ -347,7 +353,7 @@ class IndependentFlowExecutionEngine:
             try:
                 # One account-position read reconciles all symbols, including manual
                 # closes made directly on Binance Demo.
-                exchange_positions = {} if self.shadow_only else await self.reconcile_exchange_positions()
+                exchange_positions = {} if self.shadow_only else await self.reconcile_exchange_positions(source="periodic_loop")
                 for symbol in list(self.watchlist):
                     if not self.running:
                         break
@@ -397,7 +403,7 @@ class IndependentFlowExecutionEngine:
                 order.get("s"), order.get("c"), order.get("i"), order.get("X"), order.get("x"),
             )
         try:
-            await self.reconcile_exchange_positions()
+            await self.reconcile_exchange_positions(source="private_order_event")
         except Exception:
             logger.exception("Flow private-stream position reconciliation failed")
 
@@ -655,8 +661,68 @@ class IndependentFlowExecutionEngine:
             )
         return dict(self.exchange_recovery_status)
 
-    async def reconcile_exchange_positions(self):
-        """Refresh watched open positions from Binance; count only confirmed flat transitions."""
+    async def reconcile_exchange_positions(self, *, source: str = "unspecified"):
+        """Coalesce concurrent callers into one snapshot plus at most one trailing refresh."""
+        normalized_source = str(source or "unspecified")[:48]
+        task = self._reconciliation_task
+        if task is not None and not task.done():
+            self._reconciliation_requested = True
+            self._reconciliation_request_sources.add(normalized_source)
+            self._reconciliation_coalesced_requests += 1
+            logger.debug(
+                "FLOW_RECONCILIATION_REQUEST_COALESCED source=%s coalesced_total=%s",
+                normalized_source, self._reconciliation_coalesced_requests,
+            )
+            return await asyncio.shield(task)
+
+        self._reconciliation_requested = False
+        self._reconciliation_request_sources = {normalized_source}
+        task = asyncio.create_task(
+            self._run_coalesced_position_reconciliation(normalized_source),
+            name="flow-binance-position-reconciliation",
+        )
+        self._reconciliation_task = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done() and self._reconciliation_task is task:
+                self._reconciliation_task = None
+
+    async def _run_coalesced_position_reconciliation(self, initial_source: str):
+        started = time.perf_counter()
+        refreshes = 0
+        result = {}
+        try:
+            while True:
+                self._reconciliation_requested = False
+                sources = sorted(self._reconciliation_request_sources)
+                self._reconciliation_request_sources.clear()
+                snapshot_started = time.perf_counter()
+                result = await self._reconcile_exchange_positions_snapshot()
+                refreshes += 1
+                snapshot_ms = (time.perf_counter() - snapshot_started) * 1000
+                logger.info(
+                    "FLOW_RECONCILIATION_SNAPSHOT source=%s refresh=%s snapshot_ms=%.1f "
+                    "positions=%s symbols=%s coalesced_requests=%s",
+                    ",".join(sources) or initial_source, refreshes, snapshot_ms,
+                    len(result), len(result),
+                    self._reconciliation_coalesced_requests,
+                )
+                if not self._reconciliation_requested:
+                    break
+            logger.info(
+                "FLOW_RECONCILIATION_BATCH_COMPLETED source=%s refreshes=%s total_ms=%.1f "
+                "coalesced_requests=%s",
+                initial_source, refreshes, (time.perf_counter() - started) * 1000,
+                self._reconciliation_coalesced_requests,
+            )
+            return result
+        finally:
+            self._reconciliation_requested = False
+            self._reconciliation_request_sources.clear()
+
+    async def _reconcile_exchange_positions_snapshot(self):
+        """Refresh watched open positions from one Binance snapshot; count confirmed flat transitions."""
         async with self.reconciliation_lock:
             self._roll_metrics_day()
             rows = await self.client.get_position_risk()
