@@ -1313,6 +1313,7 @@ async def independent_flow_metrics(
     end_date: str = Query(..., description="End date in YYYY-MM-DD (India time)"),
     x_control_token: str | None = Header(default=None),
 ):
+    """Exchange-derived Flow metrics; skipped opportunity telemetry is not held by Binance."""
     control_auth(x_control_token)
     from datetime import date, datetime, time as day_time, timedelta, timezone
     from zoneinfo import ZoneInfo
@@ -1322,25 +1323,59 @@ async def independent_flow_metrics(
         if end_day < start_day or (end_day - start_day).days > 89:
             raise ValueError("Choose a valid date range of up to 90 days.")
         ist = ZoneInfo("Asia/Kolkata")
-        start_at = datetime.combine(start_day, day_time.min, tzinfo=ist).astimezone(timezone.utc)
-        end_at = datetime.combine(end_day + timedelta(days=1), day_time.min, tzinfo=ist).astimezone(timezone.utc)
-        metrics = await repository.independent_flow_metrics(start_at.isoformat(), end_at.isoformat())
-        outcomes = await repository.independent_flow_opportunity_outcomes(
-            start_at.isoformat(), end_at.isoformat(), limit=50)
-        exit_reasons = await repository.independent_flow_exit_reason_breakdown(
-            start_at.isoformat(), end_at.isoformat())
+        start_at = datetime.combine(start_day, day_time.min, tzinfo=ist)
+        end_at = datetime.combine(end_day + timedelta(days=1), day_time.min, tzinfo=ist)
+        start_ms = int(start_at.astimezone(timezone.utc).timestamp() * 1000)
+        end_ms = int(end_at.astimezone(timezone.utc).timestamp() * 1000) - 1
         engine = app.state.independent_flow_engine
+        symbols = set(engine.watchlist) | set(engine.open_positions)
+        report = await collect_demo_report(engine.client, sorted(symbols), start_ms, end_ms)
+        flow_trades = [row for row in report.get("trades", []) if row.get("Trade Source") == "FLOW"]
+        flow_orders = [row for row in report.get("orders", [])
+                       if str(row.get("clientOrderId") or "").startswith(("flowv1", "flow"))]
+        closing = [row for row in flow_trades if float(row.get("Realized P&L (USDT)") or 0) != 0]
+        profit = sum(float(row.get("Realized P&L (USDT)") or 0) for row in closing if float(row.get("Realized P&L (USDT)") or 0) > 0)
+        loss = sum(float(row.get("Realized P&L (USDT)") or 0) for row in closing if float(row.get("Realized P&L (USDT)") or 0) < 0)
+        commission = sum(float(row.get("Commission (USDT)") or 0) for row in flow_trades
+                         if str(row.get("Commission Asset") or "").upper() == "USDT")
+        outcomes = [{
+            "event_id": f"BINANCE:{row.get('Symbol')}:{row.get('Trade ID')}",
+            "symbol": row.get("Symbol"), "side": row.get("Side"),
+            "outcome_reason": "BINANCE_REALIZED_PNL",
+            "realized_pnl_usdt": row.get("Realized P&L (USDT)"),
+            "execution_time": row.get("Execution Time (UTC)"),
+        } for row in sorted(closing, key=lambda item: item.get("Execution Time (UTC)", ""), reverse=True)[:50]]
         return {
-            **metrics, "outcomes": outcomes, "exit_reason_breakdown": exit_reasons,
-            "active": len(engine.owned_positions),
+            "identified": None,
+            "taken": len({str(row.get("orderId")) for row in flow_orders if row.get("orderId")}),
+            "closed": len({str(row.get("Order ID")) for row in closing if row.get("Order ID")}),
+            "active": len(engine.open_positions),
+            "skipped": None, "rejected": None, "execution_event_gaps": None,
+            "gross_realized_pnl_usdt": round(profit + loss, 8),
+            "commission_usdt": round(commission, 8),
+            "net_realized_pnl_before_funding_usdt": round(profit + loss - commission, 8),
+            "funding_attribution": "NOT_AVAILABLE_PER_STRATEGY_FROM_BINANCE_ACCOUNT_INCOME",
+            "outcomes": outcomes,
+            "exit_reason_breakdown": [],
+            "data_limitations": [
+                "Binance does not record unexecuted opportunities, skipped signals, or rejected strategy decisions.",
+                "Funding income is account-wide and cannot be attributed to Flow when other/manual positions share the account.",
+                "Exit reason attribution is strategy telemetry, not an exchange execution field."
+            ],
             "start_date": start_day.isoformat(), "end_date": end_day.isoformat(),
-            "timezone": "Asia/Kolkata", "persistence_status": "AVAILABLE",
+            "timezone": "Asia/Kolkata", "persistence_status": "BINANCE_EXCHANGE",
+            "source": "BINANCE_FUTURES_DEMO_USER_TRADES_AND_ORDER_HISTORY",
+            "exchange_execution_count": len(flow_trades),
+            "profit_closing_fills": sum(1 for row in closing if float(row.get("Realized P&L (USDT)") or 0) > 0),
+            "loss_closing_fills": sum(1 for row in closing if float(row.get("Realized P&L (USDT)") or 0) < 0),
         }
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=f"Binance Demo Flow metrics unavailable: {exc}") from exc
     except Exception as exc:
-        logger.exception("Independent Flow date-filtered metrics unavailable")
-        raise HTTPException(status_code=503, detail="Flow metrics are temporarily unavailable; no zero values were substituted.") from exc
+        logger.exception("Binance-derived Independent Flow metrics unavailable")
+        raise HTTPException(status_code=503, detail="Binance Flow metrics are temporarily unavailable; unavailable values were not replaced with zero.") from exc
 
 
 @app.get("/api/independent-flow/scorecards")
@@ -1348,86 +1383,57 @@ async def independent_flow_scorecards(
     hours: int = Query(default=10, ge=1, le=720),
     x_control_token: str | None = Header(default=None),
 ):
-    """Ledger-backed Flow scorecards for the requested rolling window."""
+    """Historical Flow scorecards reconstructed from Binance exchange records."""
     control_auth(x_control_token)
     from datetime import datetime, timedelta, timezone
-
     end_at = datetime.now(timezone.utc)
     start_at = end_at - timedelta(hours=hours)
-    start_iso = start_at.isoformat()
-    end_iso = end_at.isoformat()
+    start_ms = int(start_at.timestamp() * 1000)
+    end_ms = int(end_at.timestamp() * 1000)
     try:
-        ledger_rows = await repository.independent_flow_scorecard_rows(start_iso, end_iso)
-        opened = ledger_rows.get("opened") or []
-        closed = ledger_rows.get("closed") or []
-        def numeric(value):
-            try:
-                result = float(value)
-                return result if math.isfinite(result) else None
-            except (TypeError, ValueError, OverflowError):
-                return None
-
-        executed_turnover = 0.0
-        for row in opened or []:
-            quantity = numeric(row.get("quantity"))
-            price = numeric(row.get("entry_price"))
-            if quantity is not None and price is not None:
-                executed_turnover += abs(quantity * price)
-
-        profit_exits = 0
-        loss_exits = 0
-        gross_values = []
-        commission_values = []
-        profit_turnover = 0.0
-        loss_turnover = 0.0
-        pnl_reconciled = 0
-        for row in closed or []:
-            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-            pnl = numeric(metadata.get("actual_exit_realized_pnl_usdt"))
-            fee = numeric(metadata.get("actual_exit_commission_usdt"))
-            exit_price = numeric(metadata.get("exit_price"))
-            quantity = numeric(row.get("quantity"))
-            if pnl is not None:
-                gross_values.append(pnl)
-                pnl_reconciled += 1
-                if pnl > 0:
-                    profit_exits += 1
-                elif pnl < 0:
-                    loss_exits += 1
-            if fee is not None:
-                commission_values.append(fee)
-            if pnl is not None and exit_price is not None and quantity is not None:
-                if pnl > 0:
-                    profit_turnover += abs(exit_price * quantity)
-                elif pnl < 0:
-                    loss_turnover += abs(exit_price * quantity)
-
-        gross_pnl = round(sum(gross_values), 8) if gross_values else None
-        commission = round(sum(commission_values), 8) if commission_values else None
-        net_pnl = round(gross_pnl - commission, 8) if gross_pnl is not None and commission is not None else None
+        engine = app.state.independent_flow_engine
+        symbols = set(engine.watchlist) | set(engine.open_positions)
+        report = await collect_demo_report(engine.client, sorted(symbols), start_ms, end_ms)
+        flow_trades = [row for row in report.get("trades", []) if row.get("Trade Source") == "FLOW"]
+        flow_orders = [row for row in report.get("orders", [])
+                       if str(row.get("clientOrderId") or "").startswith(("flowv1", "flow"))]
+        closing = [row for row in flow_trades if float(row.get("Realized P&L (USDT)") or 0) != 0]
+        profit_rows = [row for row in closing if float(row.get("Realized P&L (USDT)") or 0) > 0]
+        loss_rows = [row for row in closing if float(row.get("Realized P&L (USDT)") or 0) < 0]
+        gross_pnl = sum(float(row.get("Realized P&L (USDT)") or 0) for row in closing)
+        commission = sum(float(row.get("Commission (USDT)") or 0) for row in flow_trades
+                         if str(row.get("Commission Asset") or "").upper() == "USDT")
+        def turnover(rows):
+            return sum(abs(float(row.get("Quote Quantity (USDT)") or 0)) for row in rows)
+        closed_order_ids = {str(row.get("Order ID")) for row in closing if row.get("Order ID")}
         return {
             "status": "AVAILABLE",
-            "source": "INDEPENDENT_FLOW_POSITION_LEDGER",
+            "source": "BINANCE_FUTURES_DEMO_USER_TRADES_AND_ORDER_HISTORY",
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "hours": hours,
-            "start_at": start_iso,
-            "end_at": end_iso,
-            "executed_positions": len(opened or []),
-            "closed_positions": len(closed or []),
-            "profit_exits": profit_exits,
-            "loss_exits": loss_exits,
-            "profit_trade_turnover": round(profit_turnover, 8) if pnl_reconciled else None,
-            "loss_trade_turnover": round(loss_turnover, 8) if pnl_reconciled else None,
-            "executed_trade_turnover": round(executed_turnover, 8),
-            "gross_pnl": gross_pnl,
-            "commission": commission,
-            "net_pnl": net_pnl,
-            "pnl_reconciled_exits": pnl_reconciled,
-            "pnl_unreconciled_exits": max(0, len(closed or []) - pnl_reconciled),
+            "start_at": start_at.isoformat(),
+            "end_at": end_at.isoformat(),
+            "executed_positions": len({str(row.get("orderId")) for row in flow_orders if row.get("orderId")}),
+            "closed_positions": len(closed_order_ids),
+            "profit_exits": len(profit_rows),
+            "loss_exits": len(loss_rows),
+            "profit_trade_turnover": round(turnover(profit_rows), 8),
+            "loss_trade_turnover": round(turnover(loss_rows), 8),
+            "executed_trade_turnover": round(turnover(flow_trades), 8),
+            "gross_pnl": round(gross_pnl, 8),
+            "commission": round(commission, 8),
+            "net_pnl": round(gross_pnl - commission, 8),
+            "pnl_reconciled_exits": len(closing),
+            "pnl_unreconciled_exits": None,
+            "funding_attribution": "NOT_AVAILABLE_PER_STRATEGY_FROM_BINANCE_ACCOUNT_INCOME",
+            "active_positions": len(engine.open_positions),
+            "note": "Closing fills are exchange-derived; fill counts can exceed completed position counts. Funding and exit-reason attribution are not reliably separable by strategy when the account also has manual trades."
         }
+    except BinanceDemoError as exc:
+        raise HTTPException(status_code=502, detail=f"Binance Demo Flow scorecards unavailable: {exc}") from exc
     except Exception as exc:
-        logger.exception("Independent Flow ledger scorecards unavailable")
-        raise HTTPException(status_code=503, detail="Flow scorecards are temporarily unavailable; ledger values were not replaced with zero.") from exc
+        logger.exception("Binance-derived Independent Flow scorecards unavailable")
+        raise HTTPException(status_code=503, detail="Binance Flow scorecards are temporarily unavailable; unavailable values were not replaced with zero.") from exc
 
 
 @app.get("/api/independent-flow/status")
