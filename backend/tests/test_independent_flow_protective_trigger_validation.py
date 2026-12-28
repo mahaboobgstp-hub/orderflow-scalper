@@ -180,3 +180,134 @@ def test_flow_protection_uses_one_initial_submission_and_no_runtime_repair_loops
     assert "place_stop_loss" not in verifier
     assert "place_take_profit" not in verifier
     assert "cancel_algo_order" not in verifier
+
+
+@pytest.mark.asyncio
+async def test_flow_verifier_reassociates_exact_binance_algo_response_fields(monkeypatch):
+    from types import SimpleNamespace
+    from app.execution.independent_flow_engine import IndependentFlowEngine
+    from app.execution.binance_demo_client import BinanceDemoClient
+
+    client = BinanceDemoClient()
+    raw_algo_rows = [
+        {
+            "algoId": 1000000348519198,
+            "clientAlgoId": "flowxslHOMEUSDT475594705",
+            "algoType": "CONDITIONAL",
+            "orderType": "STOP_MARKET",
+            "symbol": "HOMEUSDT",
+            "side": "BUY",
+            "algoStatus": "NEW",
+            "triggerPrice": "0.0153890",
+            "workingType": "MARK_PRICE",
+            "closePosition": "true",
+            "reduceOnly": "false",
+        },
+        {
+            "algoId": 1000000348519199,
+            "clientAlgoId": "flowxtpHOMEUSDT475594705",
+            "algoType": "CONDITIONAL",
+            "orderType": "TAKE_PROFIT_MARKET",
+            "symbol": "HOMEUSDT",
+            "side": "BUY",
+            "algoStatus": "NEW",
+            "triggerPrice": "0.0154720",
+            "workingType": "MARK_PRICE",
+            "closePosition": "true",
+            "reduceOnly": "false",
+        },
+    ]
+
+    async def signed(method, path, params):
+        assert method == "GET"
+        assert path == "/fapi/v1/openAlgoOrders"
+        assert params == {"symbol": "HOMEUSDT"}
+        return raw_algo_rows
+
+    async def position_risk(*, symbol):
+        return [{"symbol": symbol, "positionAmt": "129000"}]
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    monkeypatch.setattr(client, "get_position_risk", position_risk)
+
+    engine = object.__new__(IndependentFlowEngine)
+    engine.client = client
+    engine.symbol_state = {}
+    async def persist(_symbol, _state):
+        return True
+    engine._persist_exit_state_best_effort = persist
+
+    # Deliberately stale/missing local IDs: exact exchange identity must recover
+    # them without issuing another request or submitting/cancelling an order.
+    state = SimpleNamespace(
+        symbol="HOMEUSDT", side="BUY",
+        protective_order_id=None, pending_client_algo_id="old-stop-client-id",
+        protective_trigger=0.0153890,
+        take_profit_order_id="stale-tp-id", pending_take_profit_client_algo_id=None,
+        take_profit_trigger=0.0154720,
+        protection_status="EXCHANGE_PROTECTION_MISSING", protection_error="stale",
+    )
+
+    await engine._verify_exchange_paired_protection(state)
+
+    assert state.protection_status == "PROTECTED"
+    assert state.protection_error is None
+    assert state.protective_order_id == "1000000348519198"
+    assert state.pending_client_algo_id == "flowxslHOMEUSDT475594705"
+    assert state.take_profit_order_id == "1000000348519199"
+    assert state.pending_take_profit_client_algo_id == "flowxtpHOMEUSDT475594705"
+    assert engine.symbol_state["HOMEUSDT"]["protective_stop_verified"] is True
+    assert engine.symbol_state["HOMEUSDT"]["take_profit_verified"] is True
+
+
+@pytest.mark.asyncio
+async def test_flow_verifier_refuses_ambiguous_semantic_algo_matches(monkeypatch):
+    from types import SimpleNamespace
+    from app.execution.independent_flow_engine import IndependentFlowEngine
+    from app.execution.binance_demo_client import BinanceDemoClient
+
+    client = BinanceDemoClient()
+    base = {
+        "algoType": "CONDITIONAL", "orderType": "STOP_MARKET",
+        "symbol": "HOMEUSDT", "side": "BUY", "algoStatus": "NEW",
+        "triggerPrice": "0.0153890", "workingType": "MARK_PRICE",
+        "closePosition": "true",
+    }
+    rows = [
+        {**base, "algoId": 101, "clientAlgoId": "stop-a"},
+        {**base, "algoId": 102, "clientAlgoId": "stop-b"},
+        {
+            "algoId": 103, "clientAlgoId": "tp",
+            "algoType": "CONDITIONAL", "orderType": "TAKE_PROFIT_MARKET",
+            "symbol": "HOMEUSDT", "side": "BUY", "algoStatus": "NEW",
+            "triggerPrice": "0.0154720", "workingType": "MARK_PRICE",
+            "closePosition": "true",
+        },
+    ]
+    async def signed(method, path, params):
+        return rows
+    async def position_risk(*, symbol):
+        return [{"symbol": symbol, "positionAmt": "129000"}]
+    monkeypatch.setattr(client, "_signed_request", signed)
+    monkeypatch.setattr(client, "get_position_risk", position_risk)
+
+    engine = object.__new__(IndependentFlowEngine)
+    engine.client = client
+    engine.symbol_state = {}
+    async def persist(_symbol, _state):
+        return True
+    engine._persist_exit_state_best_effort = persist
+    state = SimpleNamespace(
+        symbol="HOMEUSDT", side="BUY", protective_order_id=None,
+        pending_client_algo_id=None, protective_trigger=0.0153890,
+        take_profit_order_id=None, pending_take_profit_client_algo_id=None,
+        take_profit_trigger=0.0154720, protection_status="PENDING", protection_error=None,
+    )
+
+    await engine._verify_exchange_paired_protection(state)
+
+    assert state.protection_status == "EXCHANGE_PROTECTION_MISSING"
+    assert state.protective_order_id is None
+    assert state.take_profit_order_id == "103"
+    assert engine.symbol_state["HOMEUSDT"]["protective_stop_verified"] is False
+    assert engine.symbol_state["HOMEUSDT"]["take_profit_verified"] is True
