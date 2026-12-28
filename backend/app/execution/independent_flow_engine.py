@@ -698,6 +698,10 @@ class IndependentFlowExecutionEngine:
                 # after task creation but before this coroutine first runs.
                 sources = sorted(self._reconciliation_request_sources)
                 self._reconciliation_request_sources.clear()
+                # Consume all requests queued before this snapshot starts. Any
+                # caller arriving while the Binance read is in flight sets the
+                # flag again and is served by exactly one trailing refresh.
+                self._reconciliation_requested = False
                 snapshot_started = time.perf_counter()
                 result = await self._reconcile_exchange_positions_snapshot()
                 refreshes += 1
