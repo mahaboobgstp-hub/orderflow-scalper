@@ -308,3 +308,19 @@ def test_exchange_verified_pair_is_not_downgraded_by_persistence_failure():
     assert "await self._persist_exit_state_best_effort(symbol, state)" in verified_block
     assert 'state.protection_status = "PAIR_RECONCILIATION_REQUIRED"' not in verified_block
     assert '"durable_state=%s"' in verified_block
+
+
+def test_recovery_rotates_client_algo_id_only_after_terminal_exchange_status():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index("async def _ensure_exchange_paired_protection")
+    end = source.index("async def _manage_open_position", start)
+    recovery = source[start:end]
+
+    terminal = recovery.index('candidate_status in {"FINISHED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}')
+    rotate = recovery.index("client_id = (", terminal)
+    submit = recovery.index("await self.client.place_stop_loss(", rotate)
+    assert terminal < rotate < submit
+    assert 'candidate_status in {"TRIGGERING", "TRIGGERED"}' in recovery
+    assert "waiting for position/exit reconciliation" in recovery
