@@ -2639,6 +2639,7 @@ class IndependentFlowExecutionEngine:
             "position_stream_connected": bool(self.user_stream and self.user_stream.connected),
             "persistence_error": self.persistence_error,
             "config_source": self.config_source,
+            "config_source": self.config_source,
             "exchange_recovery": dict(self.exchange_recovery_status),
             "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True,
             "exchange_protective_exit_enabled": not self.no_protective_stops_test,
