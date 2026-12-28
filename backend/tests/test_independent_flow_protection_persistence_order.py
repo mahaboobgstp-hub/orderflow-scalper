@@ -282,7 +282,7 @@ async def test_recovery_adopts_existing_binance_close_position_legs_with_legacy_
     engine.owned_positions["ABCUSDT"] = {"order_id": "entry-1"}
     state = SimpleNamespace(
         symbol="ABCUSDT", side="BUY", entry_price=100.0, quantity=2.0,
-        samples=[], peak_price=100.0, target_price=102.0, trailing_armed=False,
+        samples=[], peak_price=100.0, trough_price=100.0, target_price=102.0, trailing_armed=False,
         pending_close_client_order_id=None, created_at_ms=0,
         slippage_bps_per_side=2.0, expected_funding_cost_usdt=0.0,
         protective_trigger=99.0, take_profit_trigger=102.0,
