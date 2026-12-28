@@ -327,3 +327,62 @@ def test_recovery_rotates_client_algo_id_only_after_terminal_exchange_status():
     assert terminal < rotate < submit
     assert 'candidate_status in {"TRIGGERING", "TRIGGERED"}' in recovery
     assert "waiting for position/exit reconciliation" in recovery
+
+
+@pytest.mark.asyncio
+async def test_binance_primary_recovery_rebuilds_flow_position_and_both_protective_legs():
+    class Client:
+        base_url = "https://demo-fapi.binance.com"
+
+        async def get_position_risk(self):
+            return [{
+                "symbol": "HOMEUSDT", "positionAmt": "1200",
+                "entryPrice": "0.0080", "markPrice": "0.0079",
+                "updateTime": 1760000000000,
+            }]
+
+        async def get_open_algo_orders(self):
+            return [
+                {"symbol": "HOMEUSDT", "side": "SELL", "type": "STOP_MARKET",
+                 "closePosition": True, "stopPrice": "0.0078",
+                 "orderId": "sl-1", "clientOrderId": "flowxslHOME123", "status": "NEW"},
+                {"symbol": "HOMEUSDT", "side": "SELL", "type": "TAKE_PROFIT_MARKET",
+                 "closePosition": True, "stopPrice": "0.0085",
+                 "orderId": "tp-1", "clientOrderId": "flowxtpHOME123", "status": "NEW"},
+            ]
+
+    engine = IndependentFlowExecutionEngine(Client(), object(), persistence=object())
+    engine.watchlist = ["HOMEUSDT"]
+    result = await engine.recover_primary_state_from_exchange()
+
+    assert result["ready"] is True
+    assert result["recovered_symbols"] == ["HOMEUSDT"]
+    assert engine.owned_positions["HOMEUSDT"]["recovered_from_exchange"] is True
+    state = engine.exit_states["HOMEUSDT"]
+    assert state.protection_status == "PROTECTED_FROM_EXCHANGE"
+    assert state.protective_order_id == "sl-1"
+    assert state.take_profit_order_id == "tp-1"
+    assert engine.open_positions["HOMEUSDT"]["quantity"] == 1200.0
+
+
+@pytest.mark.asyncio
+async def test_binance_primary_recovery_blocks_position_without_complete_protection_pair():
+    class Client:
+        base_url = "https://demo-fapi.binance.com"
+
+        async def get_position_risk(self):
+            return [{"symbol": "HOMEUSDT", "positionAmt": "-100", "entryPrice": "0.01"}]
+
+        async def get_open_algo_orders(self):
+            return [{
+                "symbol": "HOMEUSDT", "side": "BUY", "type": "STOP_MARKET",
+                "closePosition": True, "stopPrice": "0.011",
+                "orderId": "sl-1", "clientOrderId": "flowxslHOME123", "status": "NEW",
+            }]
+
+    engine = IndependentFlowExecutionEngine(Client(), object(), persistence=object())
+    engine.watchlist = ["HOMEUSDT"]
+    with pytest.raises(Exception, match="Exchange recovery blocked"):
+        await engine.recover_primary_state_from_exchange()
+    assert engine.exchange_recovery_status["ready"] is False
+    assert engine.exchange_recovery_status["blocked_positions"][0]["missing_or_ambiguous"] == ["TP"]
