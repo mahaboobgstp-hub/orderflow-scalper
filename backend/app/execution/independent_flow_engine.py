@@ -1113,15 +1113,6 @@ class IndependentFlowExecutionEngine:
         rounded_notional = quantity * Decimal(str(price))
         if rounded_notional < Decimal(str(filters.get("min_notional", 0))):
             raise BinanceDemoError("Order notional is below Binance Demo market minimum.")
-        # Leverage confirmation and Flow fee/funding inputs are independent.
-        # Keep all existing validation, but overlap their network latency.
-        if not isinstance(five_decision, dict):
-            await asyncio.gather(
-                client.set_leverage(symbol=symbol, leverage=self.leverage),
-            )
-        else:
-            await client.set_leverage(symbol=symbol, leverage=self.leverage)
-
         now_ms = int(time.time() * 1000)
         entry_client_id = f"flowv1{symbol[:8]}{now_ms % 1000000000}"
         staged_state = MomentumExitState(
@@ -1147,11 +1138,15 @@ class IndependentFlowExecutionEngine:
             # Independent Flow retains its fee/funding-aware momentum bracket.
             # Five-Equation deliberately does not use price-awareness costs to
             # widen targets, reject signals, or shape its protective distances.
-            cost_inputs = await client.get_flow_cost_inputs(symbol)
+            cost_inputs, _ = await asyncio.gather(
+                client.get_flow_cost_inputs(symbol),
+                client.set_leverage(symbol=symbol, leverage=self.leverage),
+            )
             expected_hold_minutes = max(0.0, float(os.getenv("INDEPENDENT_FLOW_EXPECTED_HOLD_MINUTES", "15")))
             funding_events = 1.0 if int(cost_inputs["next_funding_time_ms"]) <= now_ms + int(expected_hold_minutes * 60000) else 0.0
             slippage_bps_per_side = max(2.0, float(os.getenv("INDEPENDENT_FLOW_SLIPPAGE_BPS_PER_SIDE", "2")))
         if isinstance(five_decision, dict):
+            await client.set_leverage(symbol=symbol, leverage=self.leverage)
             # Five-Equation owns BOTH protective distances. Rebase its own
             # equation-derived distances to the indicative entry, then round
             # conservatively to the symbol tick. No Flow bracket is consulted.
