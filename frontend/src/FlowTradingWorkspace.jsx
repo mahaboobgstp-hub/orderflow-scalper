@@ -662,7 +662,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Rejected · reason recorded</div><b style={{fontSize:22}}>{report?.rejected??"--"}</b></div>
         <div style={{background:"#0b1220",padding:10,borderRadius:8}}><div style={muted}>Missing execution-event links</div><b style={{fontSize:22,color:Number(report?.execution_event_gaps||0)>0?"#fca5a5":"#86efac"}}>{report?.execution_event_gaps??"--"}</b></div>
       </div>
-      <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Entries and closes counted from the position ledger; opportunity outcomes counted from persisted events.":"Metrics unavailable; values are not being replaced with zero."}</div>
+      <div style={muted}>{reportBusy?"Refreshing selected date range…":report?.persistence_status==="AVAILABLE"?"Executed fills, realized P&L and commissions sourced from Binance; skipped/rejected opportunities and exit reasons are not exchange records.":"Metrics unavailable; values are not being replaced with zero."}</div>
       <div style={muted}>Identified, skipped, and rejected counts come from opportunity events. Filled entries and confirmed closes come from the durable position ledger. Missing execution-event links highlights positions whose legacy EXECUTED event is absent; it does not remove those fills from the entry count. Active now counts Flow-owned open positions; manual Binance positions are excluded.</div>
       {Array.isArray(report?.exit_reason_breakdown)&&<div style={{display:"grid",gap:7}}>
         <b style={{fontSize:13}}>Closed-position exit reasons</b>
