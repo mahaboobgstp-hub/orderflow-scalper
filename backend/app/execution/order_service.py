@@ -773,6 +773,30 @@ class DemoOrderService:
         logger.info("DEMO_TARGETED_PROTECTION_RECOVERY result=%s", result)
         return result
 
+    @staticmethod
+    def _classify_exchange_reservation_presence(exchange_amount: Decimal, reservation_amount: Decimal) -> str:
+        """Classify presence without treating an exchange-only position as a ledger mismatch.
+
+        Binance is authoritative for live exchange positions. The PostgreSQL
+        risk ledger represents reservations created by this service only; it is
+        not a complete inventory of positions owned by other execution engines.
+        """
+        tolerance = max(
+            Decimal("1e-10"),
+            max(abs(exchange_amount), abs(reservation_amount)) * Decimal("1e-8"),
+        )
+        exchange_present = abs(exchange_amount) > tolerance
+        reservation_present = abs(reservation_amount) > tolerance
+        if exchange_present and not reservation_present:
+            return "EXCHANGE_ONLY"
+        if reservation_present and not exchange_present:
+            return "RESERVATION_ONLY"
+        if not exchange_present and not reservation_present:
+            return "BOTH_FLAT"
+        if abs(exchange_amount - reservation_amount) > tolerance:
+            return "QUANTITY_MISMATCH"
+        return "MATCHED"
+
     async def reconcile_account_snapshot(self) -> dict:
         """Read-only account-wide reconciliation of Demo positions and both Flow protection legs.
 
@@ -826,12 +850,38 @@ class DemoOrderService:
                 actual = exchange_by_symbol.get(symbol, Decimal("0"))
                 expected = ledger_by_symbol.get(symbol, Decimal("0"))
                 checked_positions += 1
-                tolerance = max(Decimal("1e-10"), max(abs(actual), abs(expected)) * Decimal("1e-8"))
-                if abs(actual - expected) > tolerance:
-                    unresolved.append({"symbol": symbol, "reason": "EXCHANGE_POSITION_LEDGER_MISMATCH",
+                presence = self._classify_exchange_reservation_presence(actual, expected)
+                if presence == "EXCHANGE_ONLY":
+                    # This service's PostgreSQL reservations are not a complete
+                    # inventory of positions created by Flow or other engines.
+                    # Keep the position unresolved here; its owning engine must
+                    # verify it directly against Binance. Never call it a
+                    # quantity mismatch or infer that Binance is flat.
+                    unresolved.append({
+                        "symbol": symbol,
+                        "reason": "EXCHANGE_POSITION_NOT_IN_STAGE6_RESERVATIONS",
+                        "exchange_amount": str(actual),
+                        "ledger_amount": "0",
+                        "position_authority": "BINANCE",
+                    })
+                    logger.info(
+                        "DEMO_EXCHANGE_POSITION_OUTSIDE_STAGE6_RESERVATIONS symbol=%s exchange_amount=%s",
+                        symbol, actual,
+                    )
+                    continue
+                if presence == "RESERVATION_ONLY":
+                    unresolved.append({
+                        "symbol": symbol,
+                        "reason": "STAGE6_RESERVATION_WITHOUT_EXCHANGE_POSITION",
+                        "exchange_amount": "0",
+                        "ledger_amount": str(expected),
+                    })
+                    continue
+                if presence == "QUANTITY_MISMATCH":
+                    unresolved.append({"symbol": symbol, "reason": "STAGE6_EXCHANGE_RESERVATION_QUANTITY_MISMATCH",
                                        "exchange_amount": str(actual), "ledger_amount": str(expected)})
                     continue
-                if abs(actual) <= tolerance:
+                if presence == "BOTH_FLAT":
                     continue
                 symbol_rows = [row for row in active if str(row.get("symbol") or "").upper() == symbol]
                 for row in symbol_rows:
