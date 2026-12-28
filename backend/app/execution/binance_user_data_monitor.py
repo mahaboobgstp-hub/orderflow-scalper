@@ -71,7 +71,7 @@ class BinanceDemoUserDataMonitor:
                 safe_text(algo.get("s")), safe_text(algo.get("caid")), safe_text(algo.get("aid")),
                 safe_text(algo.get("at")), safe_text(algo.get("o")), safe_text(algo.get("X")),
                 safe_text(algo.get("S")), safe_text(algo.get("ps")), safe_text(algo.get("tp") or algo.get("sp")),
-                safe_text(algo.get("p")), safe_text(algo.get("wt")), safe_text(algo.get("cp") or algo.get("cp") is False),
+                safe_text(algo.get("p")), safe_text(algo.get("wt")), safe_text(algo.get("cp")),
                 safe_text(algo.get("R")), safe_text(algo.get("ai")), safe_text(algo.get("ap")),
                 safe_text(algo.get("aq")), safe_text(algo.get("act")), safe_text(algo.get("tt")),
                 safe_text(algo.get("rm")), safe_text(event.get("E")), safe_text(event.get("T")),
