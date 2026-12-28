@@ -328,8 +328,8 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
         <button type="button" aria-pressed={selectedPlatform==="DEMO"} onClick={()=>selectPlatform("DEMO")} style={{display:"grid",gap:5,textAlign:"left",padding:13,borderRadius:10,border:"2px solid "+(selectedPlatform==="DEMO"?"#22c55e":"#374151"),background:selectedPlatform==="DEMO"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
           <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900}}>DEMO <span style={{fontSize:11,color:selectedPlatform==="DEMO"?"#86efac":"#9ca3af"}}>{selectedPlatform==="DEMO"?"● ON":"○ OFF"}</span></span>
-          <span style={{fontSize:12,color:"#cbd5e1"}}>Demo capital</span>
-          <b style={{fontSize:15}}>{Number.isFinite(Number(status?.demo_capital_usdt))?Number(status.demo_capital_usdt).toFixed(2)+" USDT":"Account balance unavailable"}</b>
+          <span style={{fontSize:12,color:"#cbd5e1"}}>Demo capital / trade</span>
+          <b style={{fontSize:15}}>{Number(margin||0).toFixed(2)} USDT</b>
         </button>
         <button type="button" aria-pressed={selectedPlatform==="LIVE"} onClick={()=>selectPlatform("LIVE")} style={{display:"grid",gap:5,textAlign:"left",padding:13,borderRadius:10,border:"2px solid "+(selectedPlatform==="LIVE"?"#22c55e":"#374151"),background:selectedPlatform==="LIVE"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
           <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900}}>LIVE <span style={{fontSize:11,color:selectedPlatform==="LIVE"?"#86efac":"#9ca3af"}}>{selectedPlatform==="LIVE"?"● ON":"○ OFF"}</span></span>
