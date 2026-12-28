@@ -69,6 +69,7 @@ class IndependentFlowExecutionEngine:
         self.exit_count = 0
         self.user_stream: BinanceDemoUserDataMonitor | None = None
         self._positions_initialized = False
+        self.exchange_recovery_status: dict[str, Any] = {"source": "BINANCE_DEMO", "ready": False, "recovered_symbols": [], "blocked_positions": []}
         self.reconciliation_lock = asyncio.Lock()
         # Keep the ownership/exit state briefly after Binance first reports flat.
         # Binance emits the closing ORDER_TRADE_UPDATE/ACCOUNT_UPDATE before the
@@ -370,10 +371,21 @@ class IndependentFlowExecutionEngine:
             # Five-Equation Demo configuration must not require Supabase.
             logger.info("FIVE_EQUATION_CONFIG_MEMORY_ONLY watchlist=%s margin=%s leverage=%s", self.watchlist, self.margin_usdt, self.leverage)
         else:
-            await self.persistence.save_independent_flow_config(watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
-        self.last_error = None
+            # Flow's primary runtime configuration is held in memory and can be
+            # restored from Binance exposure/protection. Supabase remains a
+            # secondary reporting/config backup, never a prerequisite to start.
+            try:
+                await self.persistence.save_independent_flow_config(
+                    watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
+            except Exception as exc:
+                self.persistence_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+                logger.warning("FLOW_CONFIG_SECONDARY_PERSISTENCE_UNAVAILABLE error=%s", self.persistence_error)
         if self.running:
             return self.status()
+        # Rebuild exchange-owned exposure before opening the private stream or
+        # starting the scanner. Any ambiguous/unprotected position blocks start.
+        await self.recover_primary_state_from_exchange()
+        self.last_error = None
         self.shadow_only = False
         self.running = True
         self.user_stream = BinanceDemoUserDataMonitor(
@@ -599,6 +611,118 @@ class IndependentFlowExecutionEngine:
         except Exception as exc:
             return "EXCHANGE_EXTERNAL_CLOSE_UNKNOWN", {
                 "algo_history_checked": False, "lookup_error": type(exc).__name__}
+
+    async def recover_primary_state_from_exchange(self) -> dict[str, Any]:
+        """Rebuild Flow-owned live position/protection state from Binance before entries.
+
+        Binance is authoritative for current exposure and open Algo protection.
+        Only orders bearing Flow's clientAlgoId namespace are adopted; unrelated
+        manual/account positions are never silently claimed by this engine.
+        """
+        if self.client.base_url != "https://demo-fapi.binance.com":
+            raise BinanceDemoError("Exchange-primary recovery is restricted to Binance Futures Demo.")
+        positions, algo_orders = await asyncio.gather(
+            self.client.get_position_risk(),
+            self.client.get_open_algo_orders(),
+        )
+        active_by_symbol = {}
+        for row in positions:
+            symbol = str(row.get("symbol") or "").upper()
+            try:
+                amount = float(row.get("positionAmt") or 0)
+                entry = float(row.get("entryPrice") or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if symbol and math.isfinite(amount) and amount and math.isfinite(entry) and entry > 0:
+                active_by_symbol[symbol] = (row, amount, entry)
+
+        flow_orders: dict[str, dict[str, list[dict]]] = {}
+        for order in algo_orders:
+            symbol = str(order.get("symbol") or "").upper()
+            client_id = str(order.get("clientOrderId") or order.get("clientAlgoId") or "")
+            kind = str(order.get("type") or "").upper()
+            if not symbol or not client_id.startswith(("flowxsl", "flowxtp")):
+                continue
+            leg = "SL" if client_id.startswith("flowxsl") else "TP"
+            if kind != ("STOP_MARKET" if leg == "SL" else "TAKE_PROFIT_MARKET"):
+                continue
+            flow_orders.setdefault(symbol, {"SL": [], "TP": []})[leg].append(order)
+
+        recovered, blocked = [], []
+        from collections import deque
+        for symbol, (position, amount, entry) in active_by_symbol.items():
+            if symbol not in self.watchlist and symbol not in flow_orders:
+                continue
+            legs = flow_orders.get(symbol, {"SL": [], "TP": []})
+            side = "BUY" if amount > 0 else "SELL"
+            close_side = "SELL" if amount > 0 else "BUY"
+            valid = {}
+            for leg in ("SL", "TP"):
+                matches = [
+                    item for item in legs[leg]
+                    if str(item.get("side") or "").upper() == close_side
+                    and str(item.get("closePosition", "")).lower() in {"true", "1"}
+                    and str(item.get("status") or "").upper() in {"NEW", "ACCEPTED", "WORKING"}
+                ]
+                if len(matches) == 1:
+                    valid[leg] = matches[0]
+            if len(valid) != 2:
+                blocked.append({
+                    "symbol": symbol, "side": side, "quantity": abs(amount),
+                    "missing_or_ambiguous": [leg for leg in ("SL", "TP") if leg not in valid],
+                })
+                continue
+            sl, tp = valid["SL"], valid["TP"]
+            try:
+                sl_trigger = float(sl.get("stopPrice") or 0)
+                tp_trigger = float(tp.get("stopPrice") or 0)
+            except (TypeError, ValueError, OverflowError):
+                blocked.append({"symbol": symbol, "missing_or_ambiguous": ["INVALID_TRIGGER"]})
+                continue
+            if not all(math.isfinite(x) and x > 0 for x in (sl_trigger, tp_trigger)):
+                blocked.append({"symbol": symbol, "missing_or_ambiguous": ["INVALID_TRIGGER"]})
+                continue
+            state = MomentumExitState(
+                symbol=symbol, side=side, entry_price=entry, quantity=abs(amount),
+                peak_price=entry, trough_price=entry,
+                protective_order_id=str(sl.get("orderId") or ""),
+                protective_trigger=sl_trigger,
+                take_profit_order_id=str(tp.get("orderId") or ""),
+                take_profit_trigger=tp_trigger,
+                protection_status="PROTECTED_FROM_EXCHANGE",
+                created_at_ms=int(position.get("updateTime") or time.time() * 1000),
+                strategy_id="INDEPENDENT_FLOW",
+            )
+            self.exit_states[symbol] = state
+            self.owned_positions[symbol] = {
+                "symbol": symbol, "order_id": None, "side": side,
+                "quantity": abs(amount), "entry_price": entry,
+                "recovered_from_exchange": True,
+            }
+            self.open_positions[symbol] = {
+                "symbol": symbol, "side": side, "quantity": abs(amount),
+                "entry_price": entry, "mark_price": float(position.get("markPrice") or entry),
+            }
+            recovered.append(symbol)
+
+        # A watched live position without exactly one valid Flow SL and TP is
+        # unresolved. Do not start the scanner or permit fresh entries.
+        self.exchange_recovery_status = {
+            "source": "BINANCE_DEMO", "ready": not blocked,
+            "recovered_symbols": sorted(recovered), "blocked_positions": blocked,
+            "checked_at_ms": int(time.time() * 1000),
+        }
+        self._positions_initialized = not blocked
+        logger.info(
+            "FLOW_EXCHANGE_PRIMARY_RECOVERY ready=%s recovered=%s blocked=%s",
+            not blocked, sorted(recovered), blocked,
+        )
+        if blocked:
+            raise BinanceDemoError(
+                "Exchange recovery blocked: open positions lack one unambiguous active Flow SL and TP: "
+                + ", ".join(item["symbol"] for item in blocked)
+            )
+        return dict(self.exchange_recovery_status)
 
     async def reconcile_exchange_positions(self):
         """Refresh watched open positions from Binance; count only confirmed flat transitions."""
