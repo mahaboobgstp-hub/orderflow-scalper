@@ -8,14 +8,21 @@ const card = { background:"#111827", border:"1px solid #263244", borderRadius:12
 const muted = { color:"#9ca3af", fontSize:12 };
 const field = { width:"100%", minWidth:0, boxSizing:"border-box", padding:11, borderRadius:8, border:"1px solid #374151", background:"#030712", color:"#fff" };
 const btn = { padding:"10px 13px", borderRadius:8, border:"1px solid #374151", background:"#1f2937", color:"#fff", fontWeight:700 };
+const FLOW_PREFS_KEY = "orderflow.flow.operator-settings.v1";
+function readFlowPrefs() {
+  try {
+    const value = JSON.parse(localStorage.getItem(FLOW_PREFS_KEY) || "{}");
+    return value && typeof value === "object" ? value : {};
+  } catch { return {}; }
+}
 
 export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const base = String(apiBase||"").trim().replace(/\/$/,"");
-  const [symbols,setSymbols] = useState(["BTCUSDT"]);
-  const [draft,setDraft] = useState("ETHUSDT");
-  const [selected,setSelected] = useState("BTCUSDT");
-  const [margin,setMargin] = useState("10");
-  const [leverage,setLeverage] = useState("5");
+  const [symbols,setSymbols] = useState(() => Array.isArray(readFlowPrefs().symbols) ? readFlowPrefs().symbols : []);
+  const [draft,setDraft] = useState("");
+  const [selected,setSelected] = useState(() => String(readFlowPrefs().selected || readFlowPrefs().symbols?.[0] || ""));
+  const [margin,setMargin] = useState(() => String(readFlowPrefs().margin ?? ""));
+  const [leverage,setLeverage] = useState(() => String(readFlowPrefs().leverage ?? ""));
   const [selectedPlatform,setSelectedPlatform] = useState("DEMO");
   const [platformMessage,setPlatformMessage] = useState("");
   const [platformCapital,setPlatformCapital] = useState({platform:"DEMO",status:"idle",data:null,error:"",checkedAt:0});
@@ -114,7 +121,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   },[base,controlToken,request]);
   const refresh=useCallback(async()=>{
     if(!base||!controlToken) return;
-    try { const s=await request("/api/independent-flow/status"); setStatus(s); if(s.selected_strategy_id) setStrategyId(s.selected_strategy_id); if(Array.isArray(s.watchlist)){const restored=s.watchlist.map(x=>String(x||"").trim().toUpperCase()).filter(Boolean);setSymbols(current=>current.length===restored.length&&current.every((symbol,index)=>symbol===restored[index])?current:restored);setSelected(current=>restored.includes(current)?current:(restored[0]||""));} }
+    try { const s=await request("/api/independent-flow/status"); setStatus(s); if(s.selected_strategy_id) setStrategyId(s.selected_strategy_id); if(Array.isArray(s.watchlist)&&s.watchlist.length){const restored=s.watchlist.map(x=>String(x||"").trim().toUpperCase()).filter(Boolean);setSymbols(current=>current.length===restored.length&&current.every((symbol,index)=>symbol===restored[index])?current:restored);setSelected(current=>restored.includes(current)?current:(restored[0]||""));} }
     catch(e){setError(e.message);}
   },[base,controlToken,request]);
   useEffect(()=>{void refresh();const t=setInterval(refresh,status?.running?1000:5000);return()=>clearInterval(t);},[refresh,status?.running]);
@@ -184,10 +191,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     const end=today;const d=new Date(end+"T00:00:00+05:30");d.setDate(d.getDate()-(days-1));
     setStartDate(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(d));setEndDate(end);
   };
+  useEffect(()=>{
+    try { localStorage.setItem(FLOW_PREFS_KEY, JSON.stringify({symbols,selected,margin,leverage})); } catch {}
+  },[symbols,selected,margin,leverage]);
   useEffect(()=>{if(symbols.length&&!symbols.includes(selected))setSelected(symbols[0]);},[symbols,selected]);
   const saveSymbols=async(next)=>{
     setBusy(true);setError("");
-    try{const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:next})});setSymbols(result.watchlist||next);await refresh();}
+    try{const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:next})});setSymbols(result.watchlist||next);try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({symbols:result.watchlist||next,selected:(result.watchlist||next)[0]||"",margin,leverage}));}catch{}await refresh();}
     catch(e){setError(e.message);}finally{setBusy(false);}
   };
   const addSymbol=()=>{
@@ -240,6 +250,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       } else {
         if(selectedPlatform==="LIVE") throw new Error("Live is selected, but execution is locked until Live authentication, risk ledger, protective-order lifecycle and reconciliation certification are complete.");
         if(recordLedgerThisRun) await request("/api/independent-exits/ledger/run/start",{method:"POST"});
+        if(!symbols.length) throw new Error("Select at least one Binance Demo USDT perpetual pair before starting.");
+        if(!Number.isFinite(Number(margin))||Number(margin)<=0) throw new Error("Enter a valid margin per trade in USDT.");
+        if(!Number.isInteger(Number(leverage))||Number(leverage)<1||Number(leverage)>20) throw new Error("Select leverage between 1x and 20x.");
+        // Apply the exact watchlist selected in this app session to the backend
+        // immediately before start; never inherit a server-side BTC default.
+        const configured=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols})});
+        setSymbols(configured.watchlist||symbols);
         try {
           await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage)})});
         } catch(startError) {

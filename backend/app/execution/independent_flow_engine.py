@@ -92,36 +92,12 @@ class IndependentFlowExecutionEngine:
         return self.status()
 
     async def initialize_persistence(self):
-        """Initialize Flow from Render environment configuration, not Supabase.
-
-        These three small startup settings are deployment configuration. They
-        are read once per process and held in memory for the lifetime of the
-        Render instance. Supabase remains available for separate trade/audit
-        persistence, but is not consulted for the Flow watchlist, margin or
-        leverage.
-        """
-        raw_watchlist = os.getenv("FLOW_WATCHLIST", "BTCUSDT")
-        watchlist = [item.strip().upper() for item in raw_watchlist.split(",") if item.strip()]
-        if not watchlist:
-            raise ValueError("FLOW_WATCHLIST must contain at least one symbol.")
-        try:
-            margin = float(os.getenv("FLOW_MARGIN_USDT", "10"))
-            leverage_raw = os.getenv("FLOW_LEVERAGE", "5")
-            leverage = int(leverage_raw)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("FLOW_MARGIN_USDT and FLOW_LEVERAGE must be valid numeric values.") from exc
-        if not math.isfinite(margin) or margin <= 0:
-            raise ValueError("FLOW_MARGIN_USDT must be a positive finite number.")
-        if not 1 <= leverage <= 20:
-            raise ValueError("FLOW_LEVERAGE must be between 1 and 20.")
-        self.margin_usdt = margin
-        self.leverage = leverage
-        await self.configure_watchlist(watchlist, persist=False)
-        self.config_source = "RENDER_ENV"
-        logger.info(
-            "FLOW_STARTUP_CONFIG_LOADED source=RENDER_ENV symbols=%s margin_usdt=%s leverage=%s",
-            self.watchlist, self.margin_usdt, self.leverage,
-        )
+        """Wait for operator-selected Flow settings; never inject trading defaults."""
+        self.config_source = "APP_SELECTION_REQUIRED"
+        self.watchlist = []
+        self.margin_usdt = 0.0
+        self.leverage = 0
+        logger.info("FLOW_STARTUP_CONFIG source=APP_SELECTION_REQUIRED; no hard-coded trading defaults applied.")
 
         # Position/audit persistence is a separate concern. A Supabase outage
         # must not prevent the lightweight environment-based configuration
@@ -393,19 +369,8 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("V1 requires Binance One-way Mode. The engine will not change your account position mode.")
         self.margin_usdt = margin
         self.leverage = int(leverage)
-        if self.selected_strategy_id == "FIVE_EQUATION":
-            # Five-Equation Demo configuration must not require Supabase.
-            logger.info("FIVE_EQUATION_CONFIG_MEMORY_ONLY watchlist=%s margin=%s leverage=%s", self.watchlist, self.margin_usdt, self.leverage)
-        else:
-            # Flow's primary runtime configuration is held in memory and can be
-            # restored from Binance exposure/protection. Supabase remains a
-            # secondary reporting/config backup, never a prerequisite to start.
-            try:
-                await self.persistence.save_independent_flow_config(
-                    watchlist=self.watchlist, margin_usdt=self.margin_usdt, leverage=self.leverage)
-            except Exception as exc:
-                self.persistence_error = f"{type(exc).__name__}: {str(exc)[:160]}"
-                logger.warning("FLOW_CONFIG_SECONDARY_PERSISTENCE_UNAVAILABLE error=%s", self.persistence_error)
+        self.config_source = "APP_SELECTION"
+        logger.info("FLOW_CONFIG_APPLIED_FROM_APP symbols=%s margin_usdt=%s leverage=%s", self.watchlist, self.margin_usdt, self.leverage)
         if self.running:
             return self.status()
         # Rebuild exchange-owned exposure before opening the private stream or
@@ -2673,6 +2638,7 @@ class IndependentFlowExecutionEngine:
             "metrics_window": "24h",
             "position_stream_connected": bool(self.user_stream and self.user_stream.connected),
             "persistence_error": self.persistence_error,
+            "config_source": self.config_source,
             "config_source": self.config_source,
             "exchange_recovery": dict(self.exchange_recovery_status),
             "last_error": self.last_error, "take_profit_enabled": True, "momentum_exit_enabled": True,
