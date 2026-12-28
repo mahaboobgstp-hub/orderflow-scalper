@@ -492,7 +492,7 @@ class IndependentFlowExecutionEngine:
             await self._verify_exchange_paired_protection(state)
             await self._persist_exit_state(symbol, state)
         except Exception:
-            logger.exception("Flow symbol-scoped Algo protection reconciliation failed")
+            logger.exception("Flow symbol-scoped read-only Algo protection verification failed")
 
     async def _on_private_stream_disconnect(self):
         # The 500 ms REST reconciliation loop remains the fallback while the
@@ -2350,7 +2350,7 @@ class IndependentFlowExecutionEngine:
                         "take_profit_enabled": True,
                         "take_profit_verified": bool(exit_state.take_profit_order_id),
                         "entry_blocked": False,
-                        "protection_recovery": "AUTOMATIC_RETRY_ACTIVE",
+                        "protection_recovery": "DISABLED_BY_FIRST_ATTEMPT_POLICY",
                         "exit_error": exit_state.protection_error,
                     })
                     await self._persist_exit_state(symbol, exit_state)
