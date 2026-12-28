@@ -1467,7 +1467,9 @@ async def independent_flow_watchlist(request: IndependentFlowWatchlistRequest, x
         unavailable = [item["symbol"] for item in checks if not item.get("tradable")]
         if unavailable:
             raise HTTPException(status_code=422, detail="Not tradable on Binance Futures Demo: " + ", ".join(unavailable))
-        return await app.state.independent_flow_engine.configure_watchlist(request.symbols)
+        # Watchlist is selected in the app and held in backend memory for this
+        # process. Do not persist this lightweight setting through Supabase.
+        return await app.state.independent_flow_engine.configure_watchlist(request.symbols, persist=False)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     except BinanceDemoError as exc:
