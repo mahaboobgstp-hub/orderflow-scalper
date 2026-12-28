@@ -705,7 +705,7 @@ class IndependentFlowExecutionEngine:
                     "FLOW_RECONCILIATION_SNAPSHOT source=%s refresh=%s snapshot_ms=%.1f "
                     "positions=%s symbols=%s coalesced_requests=%s",
                     ",".join(sources) or initial_source, refreshes, snapshot_ms,
-                    len(result), len(result),
+                    len(result), ",".join(sorted(result)) or "none",
                     self._reconciliation_coalesced_requests,
                 )
                 if not self._reconciliation_requested:
