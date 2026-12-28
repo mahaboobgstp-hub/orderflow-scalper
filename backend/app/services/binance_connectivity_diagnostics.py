@@ -1,10 +1,11 @@
-"""Read-only Binance connectivity diagnostics. Never places orders."""
+"""Read-only Binance connectivity diagnostics. Never places or modifies orders."""
 import asyncio
 import base64
 import hashlib
 import hmac
 import os
 import time
+from pathlib import Path
 from urllib.parse import urlencode, quote
 
 import httpx
@@ -42,45 +43,62 @@ def _binance_error(response: httpx.Response):
         return {"http_status": response.status_code, "message": response.text[:200]}
 
 
-def _sign_payload(payload: str, auth_type: str, secret: str = "", private_key_pem: str = ""):
+def _load_private_key(private_key_pem: str = "", private_key_path: str = ""):
+    """Load a PEM key from a Render Secret File path, or an explicitly supplied PEM value."""
+    if private_key_path.strip():
+        key_path = Path(private_key_path.strip())
+        if not key_path.is_file():
+            raise ValueError("Configured private-key Secret File does not exist.")
+        return key_path.read_bytes()
+    if private_key_pem.strip():
+        return private_key_pem.replace("\\n", "\n").encode()
+    raise ValueError("Private key is not configured.")
+
+
+def _sign_payload(payload: str, auth_type: str, secret: str = "", private_key_pem: str = "", private_key_path: str = ""):
     auth_type = auth_type.strip().lower()
     if auth_type == "hmac":
         if not secret:
             raise ValueError("HMAC secret is not configured.")
         return hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
-    if auth_type == "rsa":
-        if not private_key_pem:
-            raise ValueError("RSA private key is not configured.")
+    if auth_type in {"rsa", "ed25519"}:
         try:
-            from cryptography.hazmat.primitives import hashes, serialization
-            from cryptography.hazmat.primitives.asymmetric import padding
-            key_bytes = private_key_pem.replace("\\n", "\n").encode()
+            from cryptography.hazmat.primitives import serialization
+            key_bytes = _load_private_key(private_key_pem, private_key_path)
             private_key = serialization.load_pem_private_key(key_bytes, password=None)
-            signature = private_key.sign(payload.encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+            if auth_type == "rsa":
+                from cryptography.hazmat.primitives import hashes
+                from cryptography.hazmat.primitives.asymmetric import padding
+                signature = private_key.sign(payload.encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+            else:
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+                if not isinstance(private_key, Ed25519PrivateKey):
+                    raise ValueError("Configured key is not an Ed25519 private key.")
+                signature = private_key.sign(payload.encode("ascii"))
+            # Binance expects the signature bytes encoded as standard Base64.
             return base64.b64encode(signature).decode("ascii")
         except ImportError as exc:
-            raise RuntimeError("RSA signing requires the cryptography package.") from exc
+            raise RuntimeError("RSA/Ed25519 signing requires the cryptography package.") from exc
         except Exception as exc:
-            raise RuntimeError(f"RSA signing failed: {type(exc).__name__}") from exc
-    raise ValueError("Unsupported auth type. Configure HMAC or RSA.")
+            if isinstance(exc, (ValueError, RuntimeError)):
+                raise
+            raise RuntimeError(f"{auth_type.upper()} signing failed: {type(exc).__name__}") from exc
+    raise ValueError("Unsupported auth type. Configure HMAC, RSA, or Ed25519.")
 
 
-async def _signed_account_probe(base: str, key: str, auth_type: str, secret: str = "", private_key_pem: str = ""):
+async def _signed_account_probe(base: str, key: str, auth_type: str, secret: str = "", private_key_pem: str = "", private_key_path: str = ""):
+    # Restrict signed diagnostics to the official Binance USD-M Futures host.
+    if base.rstrip("/") != "https://fapi.binance.com":
+        raise ValueError("Live diagnostics rejected an unapproved Binance base URL.")
     async with httpx.AsyncClient(timeout=8) as client:
-        # Estimate clock offset using the midpoint of the server-time request.
         t0 = int(time.time() * 1000)
         server = await client.get(base + "/fapi/v1/time")
         server.raise_for_status()
         server_time = int(server.json()["serverTime"])
         t1 = int(time.time() * 1000)
-        midpoint = (t0 + t1) // 2
-        offset_ms = server_time - midpoint
-        timestamp = int(time.time() * 1000) + offset_ms
-        local_server_clock_offset_ms = -offset_ms
-
-        payload = {"timestamp": timestamp, "recvWindow": 10000}
-        query = urlencode(payload)
-        signature = _sign_payload(query, auth_type, secret, private_key_pem)
+        offset_ms = server_time - ((t0 + t1) // 2)
+        query = urlencode({"timestamp": int(time.time() * 1000) + offset_ms, "recvWindow": 10000})
+        signature = _sign_payload(query, auth_type, secret, private_key_pem, private_key_path)
         response = await client.get(
             f"{base}/fapi/v2/account?{query}&signature={quote(signature, safe='')}",
             headers={"X-MBX-APIKEY": key},
@@ -88,17 +106,18 @@ async def _signed_account_probe(base: str, key: str, auth_type: str, secret: str
         if response.is_error:
             raise RuntimeError(str(_binance_error(response)))
         data = response.json()
-    # Return minimal metadata, never balances, IDs, or credentials.
+    # Return metadata only: never expose balances, asset names, IDs or credentials.
     return {
         "status": "connected",
         "auth_type": auth_type,
         "server_time_sync_used": True,
-        "local_server_clock_offset_ms": local_server_clock_offset_ms,
+        "local_server_clock_offset_ms": -offset_ms,
         "can_trade_flag": data.get("canTrade"),
         "can_withdraw_flag": data.get("canWithdraw"),
         "can_deposit_flag": data.get("canDeposit"),
         "asset_count": len(data.get("assets", [])),
         "position_count": len(data.get("positions", [])),
+        "read_only": True,
     }
 
 
@@ -107,27 +126,30 @@ async def _auth_probe_for_env(base: str, key_env: str, secret_env: str, auth_typ
     auth_type = os.getenv(auth_type_env, "hmac").strip().lower()
     secret = os.getenv(secret_env, "").strip()
     private_key = os.getenv(private_key_env, "")
+    private_key_path = os.getenv("BINANCE_LIVE_PRIVATE_KEY_PATH", "") if key_env == "BINANCE_LIVE_API_KEY" else ""
     if not key:
         return {"status": "not_configured", "required_env": [key_env]}
-    if auth_type == "rsa" and not private_key:
-        return {"status": "not_configured", "auth_type": "rsa", "required_env": [private_key_env]}
+    if auth_type in {"rsa", "ed25519"} and not (private_key.strip() or private_key_path.strip()):
+        return {"status": "not_configured", "auth_type": auth_type, "required_env": [private_key_env, "BINANCE_LIVE_PRIVATE_KEY_PATH"]}
     if auth_type == "hmac" and not secret:
         return {"status": "not_configured", "auth_type": "hmac", "required_env": [secret_env]}
     try:
-        return await _signed_account_probe(base, key, auth_type, secret, private_key)
+        return await _signed_account_probe(base, key, auth_type, secret, private_key, private_key_path)
     except Exception as exc:
         return {"status": "failed", "auth_type": auth_type, "error": str(exc)[:240]}
 
 
 async def run_binance_diagnostics():
     demo_base = os.getenv("BINANCE_DEMO_BASE_URL", "https://demo-fapi.binance.com").rstrip("/")
+    live_base = os.getenv("BINANCE_LIVE_BASE_URL", "https://fapi.binance.com").rstrip("/")
+    live_enabled = os.getenv("BINANCE_LIVE_DIAGNOSTICS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
     result = {
-        "test_scope": "binance_futures_demo_read_only_connectivity",
+        "test_scope": "binance_demo_and_optional_live_read_only_connectivity",
         "order_placement_attempted": False,
         "live_trading_attempted": False,
         "demo": {},
-        "live_public": {"status": "disabled_demo_only", "market_data_websocket": {"status": "disabled_demo_only"}},
-        "live_authenticated": {"status": "disabled_demo_only"},
+        "live_public": {"status": "not_tested"},
+        "live_authenticated": {"status": "disabled_by_configuration", "read_only": True},
     }
 
     try:
@@ -146,6 +168,20 @@ async def run_binance_diagnostics():
         "BINANCE_DEMO_AUTH_TYPE", "BINANCE_DEMO_PRIVATE_KEY",
     )
 
-    # This project is strictly Binance Futures Demo-only. Do not probe live
-    # public REST, live WebSocket, or live authenticated endpoints.
+    try:
+        info = await _public_probe(live_base, "/fapi/v1/exchangeInfo")
+        ticker = await _public_probe(live_base, "/fapi/v1/ticker/price", {"symbol": "BTCUSDT"})
+        result["live_public"] = {
+            "status": "connected", "btc_price_received": bool(ticker.get("price")),
+            "exchange_symbols_count": len(info.get("symbols", [])),
+        }
+    except Exception as exc:
+        result["live_public"] = {"status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:240]}"}
+
+    if live_enabled:
+        result["live_authenticated"] = await _auth_probe_for_env(
+            live_base, "BINANCE_LIVE_API_KEY", "BINANCE_LIVE_API_SECRET",
+            "BINANCE_LIVE_AUTH_TYPE", "BINANCE_LIVE_PRIVATE_KEY",
+        )
+    result["live_authenticated"]["read_only"] = True
     return result
