@@ -101,3 +101,24 @@ async def test_algo_update_diagnostics_support_legacy_o_payload(caplog):
         and "failure_reason=operator request" in record.getMessage()
         for record in caplog.records
     )
+
+
+@pytest.mark.asyncio
+async def test_current_ao_algo_event_is_normalized_for_engine_callback():
+    calls = []
+
+    class Client:
+        pass
+
+    async def process_algo(event):
+        calls.append(event)
+
+    monitor = BinanceDemoUserDataMonitor(client=Client(), on_algo_event=process_algo)
+    await monitor._handle_event({
+        "e": "ALGO_UPDATE", "E": 100,
+        "ao": {"s": "BTCUSDT", "caid": "flowxsl123", "X": "EXPIRED"},
+    })
+
+    assert len(calls) == 1
+    assert calls[0]["o"]["s"] == "BTCUSDT"
+    assert calls[0]["o"]["caid"] == "flowxsl123"
