@@ -489,10 +489,10 @@ class IndependentFlowExecutionEngine:
                 return
             # Re-query both independently from Binance's Algo Service. The event
             # is a prompt, not sole proof that an order remains open.
-            await self._ensure_exchange_paired_protection(state)
+            await self._verify_exchange_paired_protection(state)
             await self._persist_exit_state(symbol, state)
         except Exception:
-            logger.exception("Flow symbol-scoped Algo protection reconciliation failed")
+            logger.exception("Flow symbol-scoped read-only Algo protection verification failed")
 
     async def _on_private_stream_disconnect(self):
         # The 500 ms REST reconciliation loop remains the fallback while the
@@ -1838,29 +1838,24 @@ class IndependentFlowExecutionEngine:
                         code_match.group(0) if code_match else "NOT_RETURNED",
                         error_text[:500],
                     )
-            # Repair each leg independently. A verified sibling remains in
-            # state and is discovered/verified again; only the missing leg is
-            # submitted. Use short bounded retries here, then the 500 ms Flow
-            # reconciliation cycle continues recovery without operator action.
-            retry_delays = (0.20, 0.40, 0.80, 1.60)
-            last_error = " | ".join(errors)[:400]
-            for attempt, delay in enumerate(retry_delays, start=1):
-                state.protection_status = "PAIR_RECOVERY_RETRYING"
-                state.protection_error = last_error
-                await self._persist_exit_state_best_effort(symbol, state)
-                logger.warning(
-                    "FLOW_PAIRED_PROTECTION_RETRY symbol=%s attempt=%s missing=%s",
-                    symbol, attempt, last_error[:220],
-                )
-                await asyncio.sleep(delay)
-                try:
-                    await self._ensure_exchange_paired_protection(state)
-                    return
-                except Exception as retry_error:
-                    last_error = f"{type(retry_error).__name__}: {str(retry_error)[:360]}"
-            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
-            state.protection_error = last_error[:400]
+            # First-attempt-only policy: never resubmit a protective Algo order.
+            # The stable clientAlgoId lookup above resolves an uncertain ACK;
+            # confirmed failures are recorded for the 100-trade audit.
+            state.protection_status = "FIRST_ATTEMPT_PROTECTION_FAILED"
+            state.protection_error = " | ".join(errors)[:400]
             await self._persist_exit_state_best_effort(symbol, state)
+            self.symbol_state.setdefault(symbol, {}).update({
+                "pair_status": "FIRST_ATTEMPT_PROTECTION_FAILED",
+                "protection_status": state.protection_status,
+                "protective_stop_verified": bool(state.protective_order_id),
+                "take_profit_verified": bool(state.take_profit_order_id),
+                "entry_blocked": False,
+                "protection_recovery": "DISABLED_BY_FIRST_ATTEMPT_POLICY",
+            })
+            logger.critical(
+                "FLOW_PROTECTION_FIRST_ATTEMPT_FAILED symbol=%s errors=%s; no protective POST retry issued",
+                symbol, state.protection_error,
+            )
             raise BinanceDemoError(state.protection_error)
         if not state.protective_order_id or not state.take_profit_order_id:
             state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
@@ -1885,6 +1880,109 @@ class IndependentFlowExecutionEngine:
             symbol, state.protective_order_id, state.take_profit_order_id,
             "SAVED" if persisted else "PENDING",
         )
+
+    async def _verify_exchange_paired_protection(self, state: MomentumExitState):
+        """Read-only Binance verification; never submit, replace, or retry protection."""
+        symbol, side = state.symbol, state.side
+        close_side = "SELL" if side == "BUY" else "BUY"
+        # Exchange position and active Algo orders are read once. This method is
+        # called by the private stream and periodic manager only as a verifier.
+        positions, open_rows = await asyncio.gather(
+            self.client.get_position_risk(symbol=symbol),
+            self.client.get_open_algo_orders(symbol=symbol),
+        )
+        position = next((row for row in positions
+                         if str(row.get("symbol") or "").upper() == symbol.upper()), None)
+        try:
+            amount = float((position or {}).get("positionAmt") or 0)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError(
+                f"Cannot determine Binance position quantity for {symbol}; protection status is unknown."
+            ) from exc
+        if not math.isfinite(amount):
+            raise BinanceDemoError(f"Binance returned invalid position quantity for {symbol}.")
+        if amount == 0:
+            state.protection_status = "POSITION_FLAT"
+            state.protection_error = None
+            await self._persist_exit_state_best_effort(symbol, state)
+            return
+        if (amount > 0) != (side == "BUY"):
+            state.protection_status = "EXCHANGE_POSITION_DIRECTION_MISMATCH"
+            state.protection_error = "Binance position direction differs from the managed position."
+            raise BinanceDemoError(state.protection_error)
+
+        async def verify_leg(kind: str, order_id: str | None, client_id: str | None,
+                             expected_trigger: float | None):
+            if expected_trigger is None:
+                return None
+            expected_type = kind
+            matches = []
+            for row in open_rows:
+                row_symbol = str(row.get("symbol") or "").upper()
+                row_id = str(row.get("orderId") or row.get("algoId") or "")
+                row_client = str(row.get("clientOrderId") or row.get("clientAlgoId") or "")
+                row_type = str(row.get("type") or row.get("orderType") or "").upper()
+                if row_symbol != symbol.upper() or row_type != expected_type:
+                    continue
+                if ((order_id and row_id == str(order_id)) or
+                    (client_id and row_client == str(client_id))):
+                    matches.append(row)
+            if len(matches) != 1:
+                return None
+            row = matches[0]
+            if str(row.get("side") or "").upper() != close_side:
+                return None
+            verified = await self.client.verify_protective_algo_order(
+                symbol=symbol,
+                algo_id=row.get("orderId") or row.get("algoId"),
+                client_algo_id=(row.get("clientAlgoId") or row.get("clientOrderId") or client_id),
+                expected_side=close_side,
+                expected_type=expected_type,
+                expected_trigger=expected_trigger,
+            )
+            return str(verified.get("orderId") or "") or None
+
+        sl_id, tp_id = await asyncio.gather(
+            verify_leg("STOP_MARKET", state.protective_order_id,
+                       state.pending_client_algo_id, state.protective_trigger),
+            verify_leg("TAKE_PROFIT_MARKET", state.take_profit_order_id,
+                       state.pending_take_profit_client_algo_id, state.take_profit_trigger),
+        )
+        if sl_id:
+            state.protective_order_id = sl_id
+        if tp_id:
+            state.take_profit_order_id = tp_id
+        if sl_id and tp_id:
+            state.protection_status = "PROTECTED"
+            state.protection_error = None
+            status = "PROTECTED"
+        else:
+            missing = []
+            if not sl_id:
+                missing.append("SL")
+            if not tp_id:
+                missing.append("TP")
+            previous = str(state.protection_status or "")
+            state.protection_status = (
+                "FIRST_ATTEMPT_PROTECTION_FAILED" if previous in {"PAIR_SUBMISSION_PENDING", "PENDING"}
+                else "EXCHANGE_PROTECTION_MISSING"
+            )
+            state.protection_error = "Binance open Algo verification missing: " + ",".join(missing)
+            status = state.protection_status
+            logger.critical(
+                "FLOW_PROTECTION_MISSING_NO_RETRY symbol=%s missing=%s; verifier will not submit replacements",
+                symbol, ",".join(missing),
+            )
+        self.symbol_state.setdefault(symbol, {}).update({
+            "pair_status": status,
+            "protection_status": state.protection_status,
+            "protective_stop_verified": bool(sl_id),
+            "take_profit_verified": bool(tp_id),
+            "protection_recovery": "DISABLED_BY_FIRST_ATTEMPT_POLICY",
+            "entry_blocked": False,
+            "reason": state.protection_error or "Both Binance Algo protection legs verified.",
+        })
+        await self._persist_exit_state_best_effort(symbol, state)
 
     async def _ensure_exchange_paired_protection(self, state: MomentumExitState):
         """Reconcile SL and TP independently; preserve verified legs and repair only missing legs."""
@@ -2241,7 +2339,7 @@ class IndependentFlowExecutionEngine:
             else:
                 try:
                     # Always reconcile both legs. A valid SL must not hide a missing TP.
-                    await self._ensure_exchange_paired_protection(exit_state)
+                    await self._verify_exchange_paired_protection(exit_state)
                 except Exception as protection_error:
                     exit_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:320]}"
                     ui_state.update({
@@ -2252,7 +2350,7 @@ class IndependentFlowExecutionEngine:
                         "take_profit_enabled": True,
                         "take_profit_verified": bool(exit_state.take_profit_order_id),
                         "entry_blocked": False,
-                        "protection_recovery": "AUTOMATIC_RETRY_ACTIVE",
+                        "protection_recovery": "DISABLED_BY_FIRST_ATTEMPT_POLICY",
                         "exit_error": exit_state.protection_error,
                     })
                     await self._persist_exit_state(symbol, exit_state)
