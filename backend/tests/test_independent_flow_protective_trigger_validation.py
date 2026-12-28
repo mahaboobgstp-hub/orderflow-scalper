@@ -124,3 +124,39 @@ def test_flow_fill_persistence_does_not_delay_initial_exchange_protection():
     assert entry.index("await self._submit_and_verify_protective_pair") < entry.index(
         "await persist_filled_position()"
     )
+
+
+@pytest.mark.asyncio
+async def test_algo_cancel_treats_exchange_not_found_as_success_only_after_absence_check(monkeypatch):
+    client = BinanceDemoClient()
+
+    async def signed(method, path, params):
+        raise BinanceDemoError("Binance API error -2011: Unknown order sent")
+
+    async def open_algos(*, symbol=None):
+        return []
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    monkeypatch.setattr(client, "get_open_algo_orders", open_algos)
+
+    result = await client.cancel_algo_order(symbol="BTCUSDT", algo_id="123")
+
+    assert result["status"] == "NOT_FOUND_TERMINAL"
+    assert result["verified_absent"] is True
+
+
+@pytest.mark.asyncio
+async def test_algo_cancel_does_not_claim_success_when_order_remains_live(monkeypatch):
+    client = BinanceDemoClient()
+
+    async def signed(method, path, params):
+        raise BinanceDemoError("Binance API error -2011: Unknown order sent")
+
+    async def open_algos(*, symbol=None):
+        return [{"symbol": symbol, "orderId": "123", "status": "NEW"}]
+
+    monkeypatch.setattr(client, "_signed_request", signed)
+    monkeypatch.setattr(client, "get_open_algo_orders", open_algos)
+
+    with pytest.raises(BinanceDemoError, match="Unknown order sent"):
+        await client.cancel_algo_order(symbol="BTCUSDT", algo_id="123")

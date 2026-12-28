@@ -79,8 +79,10 @@ class BinanceDemoUserDataMonitor:
             )
             if self.on_algo_event is not None:
                 # Keep conditional Algo events on a dedicated, symbol-scoped path.
-                # Do not route them through the account-wide reservation processor.
-                await self.on_algo_event(event)
+                # Normalize current "ao" and legacy "o" payloads for consumers.
+                normalized_event = dict(event)
+                normalized_event["o"] = dict(algo)
+                await self.on_algo_event(normalized_event)
 
     async def _notify_disconnect(self):
         if self.on_disconnect is not None:

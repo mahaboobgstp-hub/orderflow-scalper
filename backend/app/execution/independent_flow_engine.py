@@ -319,9 +319,21 @@ class IndependentFlowExecutionEngine:
         logger.info("FLOW_CONFIG_APPLIED_FROM_APP symbols=%s margin_usdt=%s leverage=%s", self.watchlist, self.margin_usdt, self.leverage)
         if self.running:
             return self.status()
-        # Rebuild exchange-owned exposure before opening the private stream or
-        # starting the scanner. Any ambiguous/unprotected position blocks start.
-        await self.recover_primary_state_from_exchange()
+        # Rebuild exchange-owned exposure before scanning. A protection-only
+        # recovery gap is recorded and repaired by the running per-symbol
+        # reconciliation loop; it must not become a global entry/start latch.
+        # Transport/authentication failures remain fatal because account exposure
+        # cannot be established safely.
+        try:
+            await self.recover_primary_state_from_exchange()
+        except BinanceDemoError as recovery_error:
+            if "Exchange recovery blocked:" not in str(recovery_error):
+                raise
+            logger.error(
+                "FLOW_STARTUP_PROTECTION_GAP_NON_BLOCKING blocked=%s; scanner will start and "
+                "per-symbol Binance reconciliation will continue",
+                self.exchange_recovery_status.get("blocked_positions", []),
+            )
         self.last_error = None
         self.shadow_only = False
         self.running = True
@@ -410,7 +422,12 @@ class IndependentFlowExecutionEngine:
     async def _on_private_algo_event(self, event: dict):
         """Reconcile only the symbol and exact Algo leg named by Binance."""
         try:
-            payload = event.get("o") if isinstance(event.get("o"), dict) else {}
+            # Binance's current USD-M schema carries Algo details in "ao";
+            # older events used "o". Normalize once so every downstream
+            # reconciliation path consumes the same shape.
+            payload = event.get("ao") if isinstance(event.get("ao"), dict) else (
+                event.get("o") if isinstance(event.get("o"), dict) else {}
+            )
             symbol = str(payload.get("s") or "").upper()
             state = self.exit_states.get(symbol)
             if not symbol or state is None:
@@ -1703,9 +1720,9 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError(
                 "Cost-aware TP trigger is missing or on the wrong side of the confirmed entry; refusing a fee-blind fallback."
             )
-        # One shared pair preflight: fetch mode and mark price once, and
-        # normalize both triggers concurrently against Binance's live tick.
-        # The two Algo POSTs and their independent verification remain concurrent.
+        # One shared pair preflight: fetch mode and normalize both triggers
+        # concurrently. Each Algo POST also performs the client's immediate
+        # Mark Price validation; do not pass prevalidated text that bypasses it.
         preflight_started_ns = time.perf_counter_ns()
         mode, stop_text, tp_text = await asyncio.gather(
             self.client.get_position_mode(),
@@ -1718,11 +1735,10 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("Hedge mode is unsupported for closePosition protective orders; execution fails closed.")
         stop_trigger = float(stop_text)
         tp_trigger = float(tp_text)
-        # Do not fetch MARK_PRICE here: that REST read adds latency and is stale
-        # by the time Binance receives the conditional orders. Binance performs
-        # the authoritative immediate-trigger check at acceptance (-2021).
+        # The exchange remains authoritative and can still reject with -2021
+        # if the market moves between local validation and order acceptance.
         logger.info(
-            "FLOW_PROTECTION_SHARED_PREFLIGHT symbol=%s elapsed_ms=%.3f mark_price_check=exchange_authoritative",
+            "FLOW_PROTECTION_SHARED_PREFLIGHT symbol=%s elapsed_ms=%.3f mark_price_check=per_leg_client_preflight",
             symbol, (time.perf_counter_ns()-preflight_started_ns)/1_000_000,
         )
         self.client.validate_protective_order_params(
@@ -1742,13 +1758,11 @@ class IndependentFlowExecutionEngine:
         async def submit_stop():
             return await self.client.place_stop_loss(
                 symbol=symbol, side=close_side, position_side=position_side,
-                entry_price=entry, stop_price=stop_trigger, client_order_id=stop_id,
-                prevalidated_trigger_text=stop_text)
+                entry_price=entry, stop_price=stop_trigger, client_order_id=stop_id)
         async def submit_target():
             return await self.client.place_take_profit(
                 symbol=symbol, side=close_side, position_side=position_side,
-                entry_price=entry, stop_price=tp_trigger, client_order_id=tp_id,
-                prevalidated_trigger_text=tp_text)
+                entry_price=entry, stop_price=tp_trigger, client_order_id=tp_id)
         async def submit_resolve_verify(submitter, client_id, kind, trigger):
             leg_started_ns = time.perf_counter_ns()
             submit_error = None
