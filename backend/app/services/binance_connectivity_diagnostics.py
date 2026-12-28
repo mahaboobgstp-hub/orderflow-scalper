@@ -124,6 +124,9 @@ async def _signed_account_probe(base: str, key: str, auth_type: str, secret: str
         "futures_account_can_deposit": data.get("canDeposit"),
         "asset_count": len(data.get("assets", [])),
         "position_count": len(data.get("positions", [])),
+        "total_wallet_balance": data.get("totalWalletBalance"),
+        "available_balance": data.get("availableBalance"),
+        "total_unrealized_profit": data.get("totalUnrealizedProfit"),
         "scope": "futures_account",
     }
 
