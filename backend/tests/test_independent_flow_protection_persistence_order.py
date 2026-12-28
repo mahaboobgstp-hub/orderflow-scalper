@@ -4,7 +4,7 @@ from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 
 
 @pytest.mark.asyncio
-async def test_confirmed_fill_persists_active_row_before_submitting_both_protection_legs_even_if_ledger_write_fails():
+async def test_confirmed_fill_and_protection_do_not_wait_for_supabase_ledger():
     calls = []
     quote_refresh_calls = []
 
@@ -99,17 +99,14 @@ async def test_confirmed_fill_persists_active_row_before_submitting_both_protect
         opportunity_id="BTCUSDT:BUY:persist-order-test",
     )
 
-    assert calls.index("entry") < calls.index("ledger_active_row")
-    assert calls.index("stop") < calls.index("ledger_active_row")
-    assert calls.index("tp") < calls.index("ledger_active_row")
-    assert calls.index("verify_STOP_MARKET") < calls.index("ledger_active_row")
-    assert calls.index("verify_TAKE_PROFIT_MARKET") < calls.index("ledger_active_row")
+    assert "ledger_active_row" not in calls
+    assert "persist_exit_state" not in calls
     assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
     # Symbol filters were loaded once before entry and reused for the immediate
     # post-fill pair; no extra quote REST call is allowed in the critical window.
     assert filters.calls == 1
     assert quote_refresh_calls == []
-    assert engine.symbol_state["BTCUSDT"]["execution_persistence_error"].startswith("RuntimeError:")
+    assert "execution_persistence_error" not in engine.symbol_state["BTCUSDT"]
 
 
 
