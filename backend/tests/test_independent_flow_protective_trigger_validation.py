@@ -279,7 +279,7 @@ async def test_flow_verifier_refuses_ambiguous_semantic_algo_matches(monkeypatch
         {
             "algoId": 103, "clientAlgoId": "tp",
             "algoType": "CONDITIONAL", "orderType": "TAKE_PROFIT_MARKET",
-            "symbol": "HOMEUSDT", "side": "BUY", "algoStatus": "NEW",
+            "symbol": "HOMEUSDT", "side": "SELL", "algoStatus": "NEW",
             "triggerPrice": "0.0154720", "workingType": "MARK_PRICE",
             "closePosition": "true",
         },
