@@ -1893,9 +1893,15 @@ class IndependentFlowExecutionEngine:
                     and str(row.get("type") or "").upper() == expected_type
                     and str(row.get("closePosition", "")).lower() in {"true", "1"}
                 )
-                if not (exact_saved_id or exact_pending_id or flow_owned or same_exchange_protection):
+                same_flow_identity = (
+                    flow_owned
+                    and str(row.get("symbol") or "").upper() == symbol.upper()
+                    and str(row.get("side") or "").upper() == close_side
+                    and str(row.get("type") or "").upper() == expected_type
+                )
+                if not (exact_saved_id or exact_pending_id or same_flow_identity or same_exchange_protection):
                     continue
-                if not same_exchange_protection:
+                if not (same_flow_identity or same_exchange_protection or exact_saved_id or exact_pending_id):
                     continue
                 discovered.append(row)
             # Deduplicate rows returned under equivalent exchange/client identifiers.
