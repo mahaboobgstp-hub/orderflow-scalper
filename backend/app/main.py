@@ -651,18 +651,19 @@ async def lifespan(app: FastAPI):
             logger.exception("Could not persist private-stream disconnect halt; entry execution remains fail-closed")
 
     async def process_private_order_event(event: dict):
-        # Process the exact order/fill first, then run a coalesced authoritative
-        # account snapshot. A private event is never itself treated as proof of
-        # position or protection state.
+        # Process only the order/fill represented by this private event.
+        # Account-wide reconciliation is deliberately excluded from this
+        # latency-sensitive callback: Flow owns its exchange-primary,
+        # symbol-scoped position/protection recovery directly against Binance.
+        # The separate legacy risk-ledger path must never delay Flow SL/TP.
+        started_ns = time.perf_counter_ns()
         result = await app.state.demo_order_service.process_private_order_event(event)
-        try:
-            snapshot = await app.state.demo_order_service.reconcile_account_snapshot()
-            app.state.demo_account_reconciliation = snapshot
-            if snapshot.get("status") != "COMPLETE":
-                logger.error("DEMO_ACCOUNT_RECONCILIATION_INCOMPLETE event=%s unresolved=%s",
-                             str(event.get("e") or "UNKNOWN"), snapshot.get("unresolved", [])[:20])
-        except Exception:
-            logger.exception("Event-triggered Demo account reconciliation failed; entries remain fail-closed")
+        logger.info(
+            "DEMO_PRIVATE_EVENT_PROCESSED event=%s symbol=%s elapsed_ms=%.3f account_snapshot=SKIPPED flow_reconciliation=BINANCE_SYMBOL_SCOPED",
+            str(event.get("e") or "UNKNOWN"),
+            str((event.get("o") or {}).get("s") or "UNKNOWN") if isinstance(event.get("o"), dict) else "UNKNOWN",
+            (time.perf_counter_ns() - started_ns) / 1_000_000,
+        )
         return result
 
     app.state.binance_user_data_monitor = BinanceDemoUserDataMonitor(
