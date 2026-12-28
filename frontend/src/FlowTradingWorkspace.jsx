@@ -18,7 +18,8 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [leverage,setLeverage] = useState("5");
   const [selectedPlatform,setSelectedPlatform] = useState("DEMO");
   const [platformMessage,setPlatformMessage] = useState("");
-  const [platformCapital,setPlatformCapital] = useState({status:"idle",data:null,error:"",checkedAt:0});
+  const [platformCapital,setPlatformCapital] = useState({platform:"DEMO",status:"idle",data:null,error:"",checkedAt:0});
+  const platformCapitalRequestId = useRef(0);
   const [strategyId,setStrategyId] = useState("INDEPENDENT_FLOW");
   const [status,setStatus] = useState(null);
   const [healthSnapshot,setHealthSnapshot] = useState({flow:null,exits:null,momentum:null,checkedAt:0,error:""});
@@ -199,25 +200,30 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const removeSymbol=(s)=>{if(status?.running){setError("Stop the engine before changing its watchlist.");return;}void saveSymbols(symbols.filter(x=>x!==s));};
   const refreshPlatformCapital=useCallback(async()=>{
     const platform=selectedPlatform;
-    setPlatformCapital(current=>({...current,status:current.data?"refreshing":"loading",error:""}));
+    const requestId=++platformCapitalRequestId.current;
+    setPlatformCapital({platform,status:"loading",data:null,error:"",checkedAt:0});
     try{
       const path=platform==="LIVE"?"/api/connectivity/binance/live-capital":"/api/connectivity/binance/demo-capital";
       const data=await request(path);
-      setPlatformCapital({status:"connected",data,error:"",checkedAt:Date.now()});
+      if(requestId!==platformCapitalRequestId.current)return;
+      setPlatformCapital({platform,status:"connected",data,error:"",checkedAt:Date.now()});
     }catch(e){
-      setPlatformCapital(current=>({...current,status:"failed",error:e.message||"Capital unavailable",checkedAt:Date.now()}));
+      if(requestId!==platformCapitalRequestId.current)return;
+      setPlatformCapital({platform,status:"failed",data:null,error:e.message||"Capital unavailable",checkedAt:Date.now()});
     }
   },[selectedPlatform,request]);
   useEffect(()=>{
     void refreshPlatformCapital();
     const timer=setInterval(()=>void refreshPlatformCapital(),30000);
-    return()=>clearInterval(timer);
+    return()=>{clearInterval(timer);platformCapitalRequestId.current+=1;};
   },[refreshPlatformCapital]);
   const selectPlatform=(next)=>{
     if(status?.running){
       setPlatformMessage("Stop the engine first before changing Demo or Live.");
       return;
     }
+    platformCapitalRequestId.current+=1;
+    setPlatformCapital({platform:next,status:"loading",data:null,error:"",checkedAt:0});
     setSelectedPlatform(next);
     setPlatformMessage(next==="LIVE"
       ?"Live selected. Live engine start remains locked until authenticated account access, order lifecycle, protective orders and reconciliation are certified."
@@ -343,7 +349,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
         <button type="button" aria-pressed={selectedPlatform==="DEMO"} onClick={()=>selectPlatform("DEMO")} style={{display:"flex",flexDirection:"column",justifyContent:"center",gap:5,textAlign:"left",padding:"9px 10px",minHeight:82,borderRadius:9,border:"2px solid "+(selectedPlatform==="DEMO"?"#22c55e":"#374151"),background:selectedPlatform==="DEMO"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
           <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900,fontSize:14}}>DEMO <span style={{fontSize:11,color:selectedPlatform==="DEMO"?"#86efac":"#9ca3af"}}>{selectedPlatform==="DEMO"?"● ON":"○ OFF"}</span></span>
-          {selectedPlatform==="DEMO"&&<b style={{fontSize:15}}>{platformCapital.data?Number(platformCapital.data.total_wallet_balance||0).toFixed(4)+" USDT":platformCapital.status==="failed"?"Unavailable": "Loading…"}</b>}
+          {selectedPlatform==="DEMO"&&<b style={{fontSize:15}}>{platformCapital.platform===selectedPlatform&&platformCapital.data?Number(platformCapital.data.total_wallet_balance||0).toFixed(4)+" USDT":platformCapital.platform===selectedPlatform&&platformCapital.status==="failed"?"Unavailable":"Loading…"}</b>}
         </button>
         <button type="button" aria-pressed={selectedPlatform==="LIVE"} onClick={()=>selectPlatform("LIVE")} style={{display:"flex",flexDirection:"column",justifyContent:"center",gap:5,textAlign:"left",padding:"9px 10px",minHeight:82,borderRadius:9,border:"2px solid "+(selectedPlatform==="LIVE"?"#22c55e":"#374151"),background:selectedPlatform==="LIVE"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
           <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900,fontSize:14}}>LIVE <span style={{fontSize:11,color:selectedPlatform==="LIVE"?"#86efac":"#9ca3af"}}>{selectedPlatform==="LIVE"?"● ON":"○ OFF"}</span></span>
