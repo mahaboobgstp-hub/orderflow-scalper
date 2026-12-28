@@ -1946,6 +1946,33 @@ class IndependentFlowExecutionEngine:
                 except Exception as exc:
                     if "-2013" not in str(exc) and "Order does not exist" not in str(exc):
                         raise BinanceDemoError(f"{kind} client ID lookup uncertain; refusing duplicate.") from exc
+            if candidate is not None:
+                candidate_status = str(candidate.get("status") or candidate.get("algoStatus") or "").upper()
+                if candidate_status in {"TRIGGERING", "TRIGGERED"}:
+                    raise BinanceDemoError(
+                        f"{kind} is {candidate_status} on Binance; waiting for position/exit reconciliation "
+                        "instead of placing a competing protective order."
+                    )
+                if candidate_status in {"FINISHED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}:
+                    # The old order is authoritatively terminal. Only now may
+                    # recovery rotate the clientAlgoId and submit a replacement.
+                    old_client_id = client_id
+                    client_id = (
+                        f"flowx{'sl' if is_stop else 'tp'}{symbol[:8]}"
+                        f"{int(time.time()*1000)%1000000000}"
+                    )
+                    if is_stop:
+                        state.pending_client_algo_id = client_id
+                        state.protective_order_id = None
+                    else:
+                        state.pending_take_profit_client_algo_id = client_id
+                        state.take_profit_order_id = None
+                    logger.warning(
+                        "FLOW_PROTECTION_TERMINAL_REPLACEMENT symbol=%s type=%s old_client_algo_id=%s "
+                        "new_client_algo_id=%s terminal_status=%s",
+                        symbol, kind, old_client_id, client_id, candidate_status,
+                    )
+                    candidate = None
             if candidate is None:
                 if trigger is None:
                     raise BinanceDemoError(
