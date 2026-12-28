@@ -174,34 +174,28 @@ async def test_manual_binance_close_is_counted_once_during_concurrent_reconcilia
 
 
 @pytest.mark.asyncio
-async def test_flow_metrics_are_loaded_from_durable_24h_store():
-    class Persistence:
-        async def independent_flow_metrics_24h(self):
-            return {"identified": 18, "taken": 7, "closed": 5, "window": "24h"}
-    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=Persistence())
+async def test_flow_runtime_metrics_are_process_local_and_exchange_positions_are_authoritative():
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=object())
     engine.owned_positions = {"ETHUSDT": {"order_id": "123"}}
+    engine.open_positions = {"ETHUSDT": {"symbol": "ETHUSDT"}}
+    engine.positions_taken_today = 2
+    engine.positions_closed_today = 1
     metrics = await engine.refresh_persisted_metrics(force=True)
-    assert metrics == {"identified": 18, "taken": 7, "closed": 5, "active": 1, "window": "24h"}
+    assert metrics == {
+        "identified": 0, "taken": 2, "closed": 1, "active": 1,
+        "window": "process-local", "source": "LOCAL_RUNTIME_COUNTERS",
+    }
     status = engine.status()
-    assert status["positions_identified_24h"] == 18
-    assert status["positions_taken_24h"] == 7
-    assert status["positions_closed_24h"] == 5
     assert status["total_open_positions"] == 1
 
 
 @pytest.mark.asyncio
-async def test_flow_metrics_refresh_is_throttled():
-    class Persistence:
-        def __init__(self):
-            self.calls = 0
-        async def independent_flow_metrics_24h(self):
-            self.calls += 1
-            return {"identified": self.calls, "taken": 0, "closed": 0, "window": "24h"}
-    persistence = Persistence()
-    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=persistence)
+async def test_flow_metrics_refresh_is_process_local_and_throttled():
+    engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=object())
     await engine.refresh_persisted_metrics(force=True)
+    first = engine.metrics_24h.copy()
     await engine.refresh_persisted_metrics()
-    assert persistence.calls == 1
+    assert engine.metrics_24h == first
 
 
 @pytest.mark.asyncio
@@ -441,7 +435,7 @@ async def test_paired_entry_verifies_close_position_stop_before_market_entry():
     assert calls.index("entry_submit") < calls.index("tp_submit")
     assert calls.index("verify_STOP_MARKET") > calls.index("stop_submit")
     assert calls.index("verify_TAKE_PROFIT_MARKET") > calls.index("tp_submit")
-    assert calls.index("entry_submit") < calls.index("ledger_fill")
+    assert "ledger_fill" not in calls
     assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
     assert engine.exit_states["BTCUSDT"].take_profit_order_id == "tp-1"
     assert engine.symbol_state["BTCUSDT"]["pair_status"] == "ENTRY_AND_PROTECTION_VERIFIED"
@@ -752,12 +746,12 @@ async def test_paired_reconciler_keeps_discovered_live_leg_when_saved_order_id_i
 
 
 @pytest.mark.asyncio
-async def test_flow_protection_persistence_failure_is_not_silently_ignored():
+async def test_flow_exit_state_is_kept_in_memory_without_database_dependency():
     from app.execution.momentum_exit import MomentumExitState
 
     class Persistence:
         async def save_independent_flow_exit_state(self, **kwargs):
-            return False
+            raise AssertionError("Independent Flow must not write exit state to Supabase")
 
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=Persistence())
     engine.owned_positions["BTCUSDT"] = {"order_id": "entry-1"}
@@ -765,8 +759,7 @@ async def test_flow_protection_persistence_failure_is_not_silently_ignored():
         symbol="BTCUSDT", side="BUY", entry_price=100, quantity=1,
         peak_price=100, trough_price=100, created_at_ms=1,
     )
-    with pytest.raises(Exception, match="could not be durably saved"):
-        await engine._persist_exit_state("BTCUSDT", state)
+    assert await engine._persist_exit_state("BTCUSDT", state) is None
 
 
 @pytest.mark.asyncio
@@ -1013,7 +1006,8 @@ async def test_flat_position_retains_exit_state_until_late_binance_algo_update()
 
     assert "BTCUSDT" not in engine.owned_positions
     assert "BTCUSDT" not in engine.exit_states
-    assert persistence.closed[0]["reason"] == "TAKE_PROFIT"
+    assert persistence.closed == []
+    assert engine.symbol_state["BTCUSDT"]["exit_reason"] == "TAKE_PROFIT"
 
 
 @pytest.mark.asyncio
@@ -1069,13 +1063,10 @@ async def test_external_flow_close_reconciles_exact_binance_closing_fills():
 
     await engine.reconcile_exchange_positions()
 
-    metadata = persistence.closed[0]["exit_metadata"]
-    assert metadata["exit_trade_fills_reconciled"] is True
-    assert metadata["exit_order_id"] == "200"
-    assert metadata["actual_exit_realized_pnl_usdt"] == pytest.approx(-1.0)
-    assert metadata["actual_exit_commission_usdt"] == pytest.approx(0.0495)
-    assert metadata["exit_price"] == pytest.approx(99.0)
-    assert persistence.events[0]["metadata"] == metadata
+    assert persistence.closed == []
+    assert persistence.events == []
+    assert "BTCUSDT" not in engine.owned_positions
+    assert engine.symbol_state["BTCUSDT"]["exit_reason_source"] == "BINANCE_RECONCILIATION"
 
 
 @pytest.mark.asyncio
