@@ -160,3 +160,23 @@ async def test_algo_cancel_does_not_claim_success_when_order_remains_live(monkey
 
     with pytest.raises(BinanceDemoError, match="Unknown order sent"):
         await client.cancel_algo_order(symbol="BTCUSDT", algo_id="123")
+
+
+def test_flow_protection_uses_one_initial_submission_and_no_runtime_repair_loops():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    submit_start = source.index("async def _submit_and_verify_protective_pair")
+    submit_end = source.index("async def _ensure_exchange_paired_protection", submit_start)
+    initial_submit = source[submit_start:submit_end]
+    assert "retry_delays" not in initial_submit
+    assert "FLOW_PAIRED_PROTECTION_RETRY" not in initial_submit
+    assert "await self._ensure_exchange_paired_protection" not in source
+    assert "await self._verify_exchange_paired_protection" in source
+    # The live verifier is read-only: it must never POST or cancel Algo orders.
+    verify_start = source.index("async def _verify_exchange_paired_protection")
+    verify_end = source.index("async def _ensure_exchange_paired_protection", verify_start)
+    verifier = source[verify_start:verify_end]
+    assert "place_stop_loss" not in verifier
+    assert "place_take_profit" not in verifier
+    assert "cancel_algo_order" not in verifier
