@@ -597,7 +597,7 @@ def test_demo_risk_recovery_endpoint_is_authenticated_and_never_releases_reserva
 
 
 @pytest.mark.asyncio
-async def test_connectivity_diagnostics_never_use_live_account_credentials(monkeypatch):
+async def test_connectivity_diagnostics_keep_live_auth_opt_in_and_read_only(monkeypatch):
     from app.services import binance_connectivity_diagnostics as diagnostics
 
     auth_calls = []
@@ -625,14 +625,14 @@ async def test_connectivity_diagnostics_never_use_live_account_credentials(monke
     report = await diagnostics.run_binance_diagnostics()
 
     assert report["demo"]["authenticated_read"]["status"] == "connected"
-    assert report["live_authenticated"] == {"status": "disabled_demo_only"}
+    assert report["live_authenticated"]["status"] == "disabled_by_configuration"
     assert len(auth_calls) == 1
     assert auth_calls[0][1] == "BINANCE_DEMO_API_KEY"
     assert auth_calls[0][0] == "https://demo-fapi.binance.com"
     assert report["demo"]["public_rest"]["status"] == "connected"
-    assert report["live_public"]["status"] == "disabled_demo_only"
-    assert report["live_public"]["market_data_websocket"]["status"] == "disabled_demo_only"
-    assert all(base == "https://demo-fapi.binance.com" for base, _ in public_calls)
+    assert report["live_public"]["status"] == "connected"
+    assert "market_data_websocket" not in report["live_public"]
+    assert {base for base, _ in public_calls} == {"https://demo-fapi.binance.com", "https://fapi.binance.com"}
     assert websocket_calls == ["wss://demo-fstream.binance.com/ws/btcusdt@depth@100ms"]
     assert report["order_placement_attempted"] is False
     assert report["live_trading_attempted"] is False
@@ -982,3 +982,38 @@ async def test_non_not_found_order_api_error_is_not_reclassified_as_absence(monk
     with pytest.raises(BinanceDemoError, match="429"):
         await client.get_order(symbol="TESTUSDT", client_order_id="unknown_stop_001")
     assert calls == ["/fapi/v1/order"]
+
+
+
+def test_ed25519_binance_signature_uses_standard_base64():
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from app.services.binance_connectivity_diagnostics import _sign_payload
+
+    private_key = Ed25519PrivateKey.generate()
+    pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    payload = "recvWindow=10000&timestamp=1700000000000"
+    signature = _sign_payload(payload, "ed25519", private_key_pem=pem)
+    private_key.public_key().verify(base64.b64decode(signature), payload.encode("ascii"))
+    assert len(base64.b64decode(signature)) == 64
+
+
+def test_ed25519_signer_accepts_secret_file_path(tmp_path):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from app.services.binance_connectivity_diagnostics import _sign_payload
+
+    key = Ed25519PrivateKey.generate()
+    pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    path = tmp_path / "binance-live-private.pem"
+    path.write_bytes(pem)
+    assert _sign_payload("timestamp=1", "ed25519", private_key_path=str(path))
