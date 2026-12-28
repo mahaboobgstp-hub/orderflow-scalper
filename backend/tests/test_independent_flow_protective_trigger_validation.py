@@ -196,7 +196,7 @@ async def test_flow_verifier_reassociates_exact_binance_algo_response_fields(mon
             "algoType": "CONDITIONAL",
             "orderType": "STOP_MARKET",
             "symbol": "HOMEUSDT",
-            "side": "BUY",
+            "side": "SELL",
             "algoStatus": "NEW",
             "triggerPrice": "0.0153890",
             "workingType": "MARK_PRICE",
@@ -209,7 +209,7 @@ async def test_flow_verifier_reassociates_exact_binance_algo_response_fields(mon
             "algoType": "CONDITIONAL",
             "orderType": "TAKE_PROFIT_MARKET",
             "symbol": "HOMEUSDT",
-            "side": "BUY",
+            "side": "SELL",
             "algoStatus": "NEW",
             "triggerPrice": "0.0154720",
             "workingType": "MARK_PRICE",
@@ -269,7 +269,7 @@ async def test_flow_verifier_refuses_ambiguous_semantic_algo_matches(monkeypatch
     client = BinanceDemoClient()
     base = {
         "algoType": "CONDITIONAL", "orderType": "STOP_MARKET",
-        "symbol": "HOMEUSDT", "side": "BUY", "algoStatus": "NEW",
+        "symbol": "HOMEUSDT", "side": "SELL", "algoStatus": "NEW",
         "triggerPrice": "0.0153890", "workingType": "MARK_PRICE",
         "closePosition": "true",
     }
