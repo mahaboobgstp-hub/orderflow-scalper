@@ -778,6 +778,35 @@ class BinanceDemoClient:
                 "BINANCE_ALGO_CANCEL_ERROR symbol=%s algo_id=%s client_algo_id=%s error_type=%s",
                 sym, params.get("algoId", ""), params.get("clientAlgoId", ""), type(exc).__name__,
             )
+            # Binance may return -2011/-2013 when the Algo has already
+            # triggered, expired, or been removed. Treat this as idempotent
+            # success only after the authoritative open-Algo list confirms
+            # that the exact order is no longer live.
+            error_text = str(exc)
+            if "-2011" in error_text or "-2013" in error_text:
+                try:
+                    live = await self.get_open_algo_orders(symbol=sym)
+                except Exception as lookup_error:
+                    raise BinanceDemoError(
+                        "Algo cancellation outcome is uncertain; open-order verification failed."
+                    ) from lookup_error
+                requested_id = str(params.get("algoId") or "")
+                requested_client_id = str(params.get("clientAlgoId") or "")
+                still_live = any(
+                    (requested_id and str(row.get("orderId") or row.get("algoId") or "") == requested_id)
+                    or (requested_client_id and str(row.get("clientOrderId") or row.get("clientAlgoId") or "") == requested_client_id)
+                    for row in live
+                )
+                if not still_live:
+                    logger.info(
+                        "BINANCE_ALGO_CANCEL_ALREADY_ABSENT symbol=%s algo_id=%s client_algo_id=%s",
+                        sym, requested_id, requested_client_id,
+                    )
+                    return {
+                        "symbol": sym, "orderId": requested_id or None,
+                        "clientOrderId": requested_client_id or None,
+                        "status": "NOT_FOUND_TERMINAL", "verified_absent": True,
+                    }
             raise
         if not isinstance(result, dict):
             raise BinanceDemoError("Unexpected Binance Demo algo-cancel response.")
