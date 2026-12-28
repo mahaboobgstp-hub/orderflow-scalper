@@ -54,3 +54,50 @@ async def test_private_stream_disconnect_uses_independent_safety_callback():
     await monitor._notify_disconnect()
 
     assert calls == ["disconnected"]
+
+
+@pytest.mark.asyncio
+async def test_algo_update_diagnostics_log_reason_and_current_ao_schema(caplog):
+    class Client:
+        pass
+
+    monitor = BinanceDemoUserDataMonitor(client=Client())
+    event = {
+        "e": "ALGO_UPDATE", "E": 1234, "T": 1233, "fs": "UM",
+        "ao": {
+            "s": "BTCUSDT", "caid": "flowxsl123", "aid": 456,
+            "at": "CONDITIONAL", "o": "STOP_MARKET", "X": "EXPIRED",
+            "S": "SELL", "ps": "BOTH", "tp": "99.0", "p": "99.0",
+            "wt": "MARK_PRICE", "cp": True, "R": False, "ai": "",
+            "ap": "0", "aq": "0", "act": "0", "tt": 0,
+            "rm": "Reduce Only reject", "ia": False,
+        },
+    }
+    with caplog.at_level("INFO"):
+        await monitor._handle_event(event)
+
+    line = next(record.getMessage() for record in caplog.records
+                if "BINANCE_ALGO_UPDATE_DIAGNOSTICS" in record.getMessage())
+    assert "symbol=BTCUSDT" in line
+    assert "status=EXPIRED" in line
+    assert "failure_reason=Reduce Only reject" in line
+    assert "working_type=MARK_PRICE" in line
+    assert "flowxsl123" in line
+
+
+@pytest.mark.asyncio
+async def test_algo_update_diagnostics_support_legacy_o_payload(caplog):
+    class Client:
+        pass
+
+    monitor = BinanceDemoUserDataMonitor(client=Client())
+    with caplog.at_level("INFO"):
+        await monitor._handle_event({
+            "e": "ALGO_UPDATE", "E": 10,
+            "o": {"s": "ETHUSDT", "X": "CANCELED", "rm": "operator request"},
+        })
+    assert any(
+        "BINANCE_ALGO_UPDATE_DIAGNOSTICS" in record.getMessage()
+        and "failure_reason=operator request" in record.getMessage()
+        for record in caplog.records
+    )
