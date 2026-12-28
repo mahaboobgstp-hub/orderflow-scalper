@@ -699,7 +699,7 @@ async def test_binance_algo_order_is_independently_verified(monkeypatch):
     async def open_orders(*, symbol=None):
         return [{
             "orderId": "777", "symbol": "BTCUSDT", "side": "SELL",
-            "type": "STOP_MARKET", "stopPrice": "95000", "status": "NEW",
+            "type": "STOP_MARKET", "closePosition": True, "stopPrice": "95000", "status": "NEW",
         }]
     monkeypatch.setattr(client, "get_open_algo_orders", open_orders)
     verified = await client.verify_protective_algo_order(
@@ -770,6 +770,13 @@ async def test_binance_algo_order_verification_rejects_exchange_mismatch(monkeyp
             "status": "CANCELED",
         }
     monkeypatch.setattr(client, "get_algo_order", lookup)
+    async def open_orders(*, symbol=None):
+        return [{
+            "orderId": "777", "symbol": "BTCUSDT", "side": "BUY",
+            "type": "TAKE_PROFIT_MARKET", "closePosition": True,
+            "stopPrice": "96000", "status": "CANCELED",
+        }]
+    monkeypatch.setattr(client, "get_open_algo_orders", open_orders)
     with pytest.raises(BinanceDemoError, match="verification failed"):
         await client.verify_protective_algo_order(
             symbol="BTCUSDT", algo_id="777", expected_side="SELL",
