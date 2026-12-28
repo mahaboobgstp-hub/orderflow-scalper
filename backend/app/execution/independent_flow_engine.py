@@ -694,7 +694,8 @@ class IndependentFlowExecutionEngine:
         result = {}
         try:
             while True:
-                self._reconciliation_requested = False
+                # Do not clear the dirty flag here: a second caller may arrive
+                # after task creation but before this coroutine first runs.
                 sources = sorted(self._reconciliation_request_sources)
                 self._reconciliation_request_sources.clear()
                 snapshot_started = time.perf_counter()
