@@ -201,12 +201,10 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       setPlatformMessage("Stop the engine first before changing Demo or Live.");
       return;
     }
-    if(next==="LIVE"){
-      setPlatformMessage("Live platform selection is not available yet. The shared execution adapter is currently Demo-only; Live must remain unavailable until its execution and protection path is certified.");
-      return;
-    }
     setSelectedPlatform(next);
-    setPlatformMessage(next==="DEMO"?"Demo platform selected.":"");
+    setPlatformMessage(next==="LIVE"
+      ?"Live selected. Live engine start remains locked until authenticated account access, order lifecycle, protective orders and reconciliation are certified."
+      :"Demo selected.");
   };
   const toggle=async()=>{
     setBusy(true);setError("");
@@ -217,7 +215,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         setRecordLedgerThisRun(false);
         await refreshLedgerRuns();
       } else {
-        if(selectedPlatform!=="DEMO") throw new Error("Live execution is not enabled. Select Demo until Live execution certification is complete.");
+        if(selectedPlatform==="LIVE") throw new Error("Live is selected, but execution is locked until Live authentication, risk ledger, protective-order lifecycle and reconciliation certification are complete.");
         if(recordLedgerThisRun) await request("/api/independent-exits/ledger/run/start",{method:"POST"});
         try {
           await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage)})});
@@ -334,7 +332,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <button type="button" aria-pressed={selectedPlatform==="LIVE"} onClick={()=>selectPlatform("LIVE")} style={{display:"grid",gap:5,textAlign:"left",padding:13,borderRadius:10,border:"2px solid "+(selectedPlatform==="LIVE"?"#22c55e":"#374151"),background:selectedPlatform==="LIVE"?"#123d2a":"#0b1220",color:"#fff",opacity:status?.running?0.75:1}}>
           <span style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontWeight:900}}>LIVE <span style={{fontSize:11,color:selectedPlatform==="LIVE"?"#86efac":"#9ca3af"}}>{selectedPlatform==="LIVE"?"● ON":"○ OFF"}</span></span>
           <span style={{fontSize:12,color:"#cbd5e1"}}>Live capital</span>
-          <b style={{fontSize:15}}>Not connected</b>
+          <b style={{fontSize:15}}>Authentication / balance pending</b>
         </button>
       </div>
       {platformMessage&&<div role="status" style={{fontSize:12,color:"#fbbf24"}}>{platformMessage}</div>}
