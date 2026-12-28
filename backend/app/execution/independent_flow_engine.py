@@ -693,15 +693,30 @@ class IndependentFlowExecutionEngine:
         refreshes = 0
         result = {}
         try:
-            while True:
-                # Do not clear the dirty flag here: a second caller may arrive
-                # after task creation but before this coroutine first runs.
-                sources = sorted(self._reconciliation_request_sources)
-                self._reconciliation_request_sources.clear()
-                # Consume all requests queued before this snapshot starts. Any
-                # caller arriving while the Binance read is in flight sets the
-                # flag again and is served by exactly one trailing refresh.
+            # First snapshot covers the original request. Any overlapping caller,
+            # including one arriving before this coroutine first gets scheduled,
+            # marks one trailing refresh so a newer exchange state is not missed.
+            sources = sorted(self._reconciliation_request_sources)
+            self._reconciliation_request_sources.clear()
+            snapshot_started = time.perf_counter()
+            result = await self._reconcile_exchange_positions_snapshot()
+            refreshes += 1
+            snapshot_ms = (time.perf_counter() - snapshot_started) * 1000
+            logger.info(
+                "FLOW_RECONCILIATION_SNAPSHOT source=%s refresh=%s snapshot_ms=%.1f "
+                "positions=%s symbols=%s coalesced_requests=%s",
+                ",".join(sources) or initial_source, refreshes, snapshot_ms,
+                len(result), ",".join(sorted(result)) or "none",
+                self._reconciliation_coalesced_requests,
+            )
+
+            # Collapse all requests received during the first read into exactly
+            # one trailing Binance snapshot. Requests during that trailing read
+            # are included in its result and do not create an unbounded loop.
+            if self._reconciliation_requested:
+                trailing_sources = sorted(self._reconciliation_request_sources)
                 self._reconciliation_requested = False
+                self._reconciliation_request_sources.clear()
                 snapshot_started = time.perf_counter()
                 result = await self._reconcile_exchange_positions_snapshot()
                 refreshes += 1
@@ -709,12 +724,11 @@ class IndependentFlowExecutionEngine:
                 logger.info(
                     "FLOW_RECONCILIATION_SNAPSHOT source=%s refresh=%s snapshot_ms=%.1f "
                     "positions=%s symbols=%s coalesced_requests=%s",
-                    ",".join(sources) or initial_source, refreshes, snapshot_ms,
+                    ",".join(trailing_sources) or initial_source, refreshes, snapshot_ms,
                     len(result), ",".join(sorted(result)) or "none",
                     self._reconciliation_coalesced_requests,
                 )
-                if not self._reconciliation_requested:
-                    break
+
             logger.info(
                 "FLOW_RECONCILIATION_BATCH_COMPLETED source=%s refreshes=%s total_ms=%.1f "
                 "coalesced_requests=%s",
