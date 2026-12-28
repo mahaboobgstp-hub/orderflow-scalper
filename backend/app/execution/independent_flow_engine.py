@@ -1772,23 +1772,17 @@ class IndependentFlowExecutionEngine:
         )
         state.protection_status = "PROTECTED"
         state.protection_error = None
-        try:
-            await self._persist_exit_state(symbol, state)
-        except Exception as persist_error:
-            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
-            state.protection_error = (
-                f"Both exchange legs verified but durable state save failed: "
-                f"{type(persist_error).__name__}: {str(persist_error)[:240]}"
-            )
-            logger.error(
-                "FLOW_PROTECTION_LEG_FAILURE symbol=%s leg=BOTH failure_class=PERSISTENCE_REJECTED "
-                "error=%s",
-                symbol, f"{type(persist_error).__name__}: {str(persist_error)[:500]}",
-            )
-            await self._persist_exit_state_best_effort(symbol, state)
-            raise BinanceDemoError(state.protection_error) from persist_error
-        logger.info("FLOW_PAIRED_PROTECTION_VERIFIED symbol=%s sl=%s tp=%s", symbol,
-                    state.protective_order_id, state.take_profit_order_id)
+        # Binance is authoritative for whether exchange-side protection is live.
+        # A database outage must never downgrade two independently verified live
+        # Algo orders or trigger blind resubmission of either leg. Keep the IDs
+        # and triggers in process memory and retry persistence asynchronously on
+        # later reconciliation cycles.
+        persisted = await self._persist_exit_state_best_effort(symbol, state)
+        logger.info(
+            "FLOW_PAIRED_PROTECTION_VERIFIED symbol=%s sl=%s tp=%s durable_state=%s",
+            symbol, state.protective_order_id, state.take_profit_order_id,
+            "SAVED" if persisted else "PENDING",
+        )
 
     async def _ensure_exchange_paired_protection(self, state: MomentumExitState):
         """Reconcile SL and TP independently; preserve verified legs and repair only missing legs."""
@@ -1887,11 +1881,21 @@ class IndependentFlowExecutionEngine:
                 exact_saved_id = bool(order_id) and row_id == str(order_id)
                 exact_pending_id = bool(pending_id) and row_client_id == str(pending_id)
                 flow_owned = row_client_id.startswith(expected_prefix)
-                if not (exact_saved_id or exact_pending_id or flow_owned):
+                # Binance -4130 means a closePosition conditional already exists
+                # for this symbol/direction. It may have an older clientAlgoId
+                # (including one created before a restart). Adopt it only when
+                # the exchange confirms the exact symbol, close side, order type,
+                # closePosition flag, and a valid trigger. Never create a second
+                # competing stop/target merely because our locally staged ID differs.
+                same_exchange_protection = (
+                    str(row.get("symbol") or "").upper() == symbol.upper()
+                    and str(row.get("side") or "").upper() == close_side
+                    and str(row.get("type") or "").upper() == expected_type
+                    and str(row.get("closePosition", "")).lower() in {"true", "1"}
+                )
+                if not (exact_saved_id or exact_pending_id or flow_owned or same_exchange_protection):
                     continue
-                if (str(row.get("symbol") or "").upper() != symbol.upper()
-                    or str(row.get("side") or "").upper() != close_side
-                    or str(row.get("type") or "").upper() != expected_type):
+                if not same_exchange_protection:
                     continue
                 discovered.append(row)
             # Deduplicate rows returned under equivalent exchange/client identifiers.
