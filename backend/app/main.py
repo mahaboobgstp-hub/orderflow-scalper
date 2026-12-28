@@ -511,6 +511,25 @@ async def lifespan(app: FastAPI):
     # Independent Flow execution runtime: separate streams and strategy, never wired to the nine-layer engine.
     app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
     await app.state.independent_flow_engine.initialize_persistence()
+    # Flow recovery is exchange-primary and independent of Supabase. Perform a
+    # read-only Binance Demo reconciliation at API startup so the Flow recovery
+    # state is observable even when the global autonomous runtime's Supabase
+    # session/risk-ledger restoration is unavailable. This never starts entries.
+    try:
+        flow_recovery = await app.state.independent_flow_engine.recover_primary_state_from_exchange()
+        logger.info(
+            "FLOW_STARTUP_EXCHANGE_RECOVERY ready=%s recovered=%s blocked=%s",
+            flow_recovery.get("ready"),
+            flow_recovery.get("recovered_symbols", []),
+            flow_recovery.get("blocked_positions", []),
+        )
+    except Exception as flow_recovery_exc:
+        logger.error(
+            "FLOW_STARTUP_EXCHANGE_RECOVERY_BLOCKED error=%s detail=%s",
+            type(flow_recovery_exc).__name__, str(flow_recovery_exc)[:240],
+        )
+        # Startup remains available for read-only diagnostics. Flow's explicit
+        # start endpoint repeats recovery and remains fail-closed on any issue.
     # The timer worker is process-scoped, not strategy-scoped: stopping Flow/Five-Equation
     # must not stop countdowns for positions already registered from confirmed fills.
     app.state.independent_flow_engine.exchange_timer_executor.start()
