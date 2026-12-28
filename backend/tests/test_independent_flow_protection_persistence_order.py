@@ -243,3 +243,87 @@ def test_recovery_rechecks_position_immediately_before_replacement_submission():
     assert preflight < validation < submit
     assert "POSITION_FLAT_NO_PROTECTION_REPAIR" in recovery
     assert "_FlowPositionFlatDuringProtectionRecovery" in recovery
+
+
+@pytest.mark.asyncio
+async def test_recovery_adopts_existing_binance_close_position_legs_with_legacy_client_ids():
+    from types import SimpleNamespace
+
+    calls = []
+
+    class Client:
+        async def get_position_risk(self, *, symbol):
+            return [{"symbol": symbol, "positionAmt": "2"}]
+
+        async def get_open_algo_orders(self, *, symbol):
+            return [
+                {"symbol": symbol, "side": "SELL", "type": "STOP_MARKET",
+                 "closePosition": True, "orderId": "sl-existing",
+                 "clientOrderId": "legacy-stop", "stopPrice": "99", "status": "NEW"},
+                {"symbol": symbol, "side": "SELL", "type": "TAKE_PROFIT_MARKET",
+                 "closePosition": True, "orderId": "tp-existing",
+                 "clientOrderId": "legacy-target", "stopPrice": "102", "status": "NEW"},
+            ]
+
+        async def verify_protective_algo_order(self, **kwargs):
+            calls.append(("verify", kwargs["expected_type"], kwargs["client_algo_id"]))
+            return {"orderId": "sl-existing" if kwargs["expected_type"] == "STOP_MARKET" else "tp-existing",
+                    "status": "NEW", "verified": True}
+
+    class OrderService:
+        async def get_symbol_filters(self, symbol):
+            return {"price_tick": 0.01}
+
+    class Persistence:
+        async def save_independent_flow_exit_state(self, **kwargs):
+            return True
+
+    engine = IndependentFlowExecutionEngine(Client(), OrderService(), persistence=Persistence())
+    engine.owned_positions["ABCUSDT"] = {"order_id": "entry-1"}
+    state = SimpleNamespace(
+        symbol="ABCUSDT", side="BUY", entry_price=100.0, quantity=2.0,
+        samples=[], peak_price=100.0, trough_price=100.0, target_price=102.0, trailing_armed=False,
+        pending_close_client_order_id=None, created_at_ms=0,
+        slippage_bps_per_side=2.0, expected_funding_cost_usdt=0.0,
+        protective_trigger=99.0, take_profit_trigger=102.0,
+        protective_order_id=None, pending_client_algo_id="new-stop-id",
+        take_profit_order_id=None, pending_take_profit_client_algo_id="new-target-id",
+        protection_status="PAIR_RECONCILIATION_REQUIRED", protection_error="Binance -4130",
+    )
+
+    await engine._ensure_exchange_paired_protection(state)
+
+    assert state.protection_status == "PROTECTED"
+    assert state.protective_order_id == "sl-existing"
+    assert state.take_profit_order_id == "tp-existing"
+    assert len(calls) == 2
+    assert all(item[0] == "verify" for item in calls)
+
+
+def test_exchange_verified_pair_is_not_downgraded_by_persistence_failure():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index('state.protection_status = "PROTECTED"', source.index("async def _submit_and_verify_protective_pair"))
+    end = source.index("async def _ensure_exchange_paired_protection", start)
+    verified_block = source[start:end]
+
+    assert "await self._persist_exit_state_best_effort(symbol, state)" in verified_block
+    assert 'state.protection_status = "PAIR_RECONCILIATION_REQUIRED"' not in verified_block
+    assert "durable_state=%s" in verified_block
+
+
+def test_recovery_rotates_client_algo_id_only_after_terminal_exchange_status():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    start = source.index("async def _ensure_exchange_paired_protection")
+    end = source.index("async def _manage_open_position", start)
+    recovery = source[start:end]
+
+    terminal = recovery.index('candidate_status in {"FINISHED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}')
+    rotate = recovery.index("client_id = (", terminal)
+    submit = recovery.index("await self.client.place_stop_loss(", rotate)
+    assert terminal < rotate < submit
+    assert 'candidate_status in {"TRIGGERING", "TRIGGERED"}' in recovery
+    assert "waiting for position/exit reconciliation" in recovery
