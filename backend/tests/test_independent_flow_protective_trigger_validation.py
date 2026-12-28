@@ -311,3 +311,5 @@ async def test_flow_verifier_refuses_ambiguous_semantic_algo_matches(monkeypatch
     assert state.take_profit_order_id == "103"
     assert engine.symbol_state["HOMEUSDT"]["protective_stop_verified"] is False
     assert engine.symbol_state["HOMEUSDT"]["take_profit_verified"] is True
+
+# Regression fixtures intentionally model Binance USD-M Algo Service response fields.
