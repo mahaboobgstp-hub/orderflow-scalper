@@ -440,6 +440,11 @@ async def test_flow_watchlist_configuration_never_calls_supabase_even_when_legac
             raise AssertionError("Flow watchlist configuration must not write Supabase")
 
     engine = IndependentFlowExecutionEngine(object(), object(), persistence=ForbiddenPersistence())
+
+    async def no_network_monitor_start(symbol, monitor):
+        return None
+
+    engine._start_monitor = no_network_monitor_start
     result = await engine.configure_watchlist(["BTCUSDT"], persist=True)
 
     assert engine.watchlist == ["BTCUSDT"]
