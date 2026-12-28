@@ -281,7 +281,7 @@ async def test_recovery_adopts_existing_binance_close_position_legs_with_legacy_
     engine = IndependentFlowExecutionEngine(Client(), OrderService(), persistence=Persistence())
     engine.owned_positions["ABCUSDT"] = {"order_id": "entry-1"}
     state = SimpleNamespace(
-        symbol="ABCUSDT", side="BUY", entry_price=100.0,
+        symbol="ABCUSDT", side="BUY", entry_price=100.0, quantity=2.0,
         samples=[], protective_trigger=99.0, take_profit_trigger=102.0,
         protective_order_id=None, pending_client_algo_id="new-stop-id",
         take_profit_order_id=None, pending_take_profit_client_algo_id="new-target-id",
@@ -307,7 +307,7 @@ def test_exchange_verified_pair_is_not_downgraded_by_persistence_failure():
 
     assert "await self._persist_exit_state_best_effort(symbol, state)" in verified_block
     assert 'state.protection_status = "PAIR_RECONCILIATION_REQUIRED"' not in verified_block
-    assert '"durable_state=%s"' in verified_block
+    assert "durable_state=%s" in verified_block
 
 
 def test_recovery_rotates_client_algo_id_only_after_terminal_exchange_status():
