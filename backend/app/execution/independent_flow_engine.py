@@ -973,6 +973,23 @@ class IndependentFlowExecutionEngine:
         if not monitor:
             return
         state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
+        # An emergency close with an unresolved exchange outcome is a per-symbol
+        # safety latch. Do not let the strategy submit another entry until the
+        # next authoritative Binance position snapshot proves the symbol flat.
+        if state.get("emergency_close_pending"):
+            if position_row is None:
+                state.update({
+                    "emergency_close_pending": False,
+                    "entry_blocked": False,
+                    "emergency_close_status": "FLAT_CONFIRMED_BY_RECONCILIATION",
+                })
+            else:
+                state.update({
+                    "entry_blocked": True,
+                    "signal": "WAITING",
+                    "reason": "Emergency protection close remains unresolved; Binance position reconciliation required.",
+                })
+                return
         # Protection reconciliation is position-scoped and must never set a
         # global/symbol entry-admission latch. Keep the legacy field false for
         # UI compatibility; protection failures remain separately visible.
@@ -1543,31 +1560,36 @@ class IndependentFlowExecutionEngine:
                 "reason": bracket_result.get("error") or "Independent percentage executor result recorded.",
             })
             if bracket_result.get("status") == "PROTECTION_INCOMPLETE":
-                # Arm the configured Time-Based Executor only after Binance
-                # protection verification has definitively failed. The timer
-                # starts at failure detection, not at the earlier entry fill.
-                # register_fill is gated by the existing UI checkbox and reads
-                # the operator-entered duration (e.g. 10 seconds).
-                try:
-                    timer_result = self.exchange_timer_executor.register_fill(
-                        trade_id=provisional_id, symbol=symbol, side=side,
-                        quantity=executed_quantity, entry_price=entry_price,
-                        filled_at_ms=int(time.time() * 1000),
-                    )
-                    self.symbol_state[symbol]["protection_failure_timer"] = timer_result
-                    logger.critical(
-                        "FLOW_PROTECTION_FAILURE_TIMER_ARMED symbol=%s order_id=%s "
-                        "timer_status=%s duration_seconds=%s",
-                        symbol, provisional_id, timer_result.get("status"),
-                        self.exchange_timer_executor.duration_seconds,
-                    )
-                except Exception:
-                    logger.exception(
-                        "FLOW_PROTECTION_FAILURE_TIMER_REGISTRATION_FAILED symbol=%s order_id=%s",
-                        symbol, provisional_id,
-                    )
-                logger.critical("FLOW_FILL_PROTECTION_INCOMPLETE symbol=%s order_id=%s result=%s",
-                                symbol, provisional_id, bracket_result)
+                # The independent Emergency Position Safety Controller has
+                # already attempted the immediate market close. Never defer this
+                # failure to the optional timer executor or submit a second close.
+                emergency = bracket_result.get("emergency_close") or {}
+                confirmed_flat = emergency.get("confirmed_flat") is True
+                self.symbol_state[symbol].update({
+                    "emergency_close_status": emergency.get("status", "CLOSE_OUTCOME_UNKNOWN"),
+                    "emergency_close_pending": not confirmed_flat,
+                    "entry_blocked": not confirmed_flat,
+                    "exit_status": "EMERGENCY_CLOSE_PENDING" if not confirmed_flat else "EMERGENCY_CLOSED",
+                    "exit_reason": "PROTECTION_FAILURE_EMERGENCY_MARKET_CLOSE",
+                    "exit_verified": confirmed_flat,
+                })
+                logger.critical(
+                    "FLOW_FILL_PROTECTION_INCOMPLETE symbol=%s order_id=%s emergency_close_status=%s result=%s",
+                    symbol, provisional_id, emergency.get("status"), bracket_result,
+                )
+            elif bracket_result.get("status") == "EMERGENCY_CLOSED":
+                self.exchange_timer_executor.disarm(
+                    provisional_id, reason="EMERGENCY_PROTECTION_FAILURE_CLOSE_CONFIRMED"
+                )
+                self.symbol_state[symbol].update({
+                    "protection_failure_timer": {"status": "NOT_REQUIRED", "reason": "EMERGENCY_CLOSE_CONFIRMED"},
+                    "emergency_close_status": "EMERGENCY_CLOSED",
+                    "emergency_close_pending": False,
+                    "entry_blocked": False,
+                    "exit_status": "EMERGENCY_CLOSED",
+                    "exit_reason": "PROTECTION_FAILURE_EMERGENCY_MARKET_CLOSE",
+                    "exit_verified": True,
+                })
             elif bracket_result.get("status") == "PROTECTED":
                 # Defensive cleanup: a previously registered timer for this
                 # exact Binance entry must never close a fully protected trade.
