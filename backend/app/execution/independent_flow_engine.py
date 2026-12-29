@@ -1437,6 +1437,8 @@ class IndependentFlowExecutionEngine:
                 staged_state.target_price = target_trigger
                 staged_state.pending_client_algo_id = stop_client_id
                 staged_state.pending_take_profit_client_algo_id = take_profit_client_id
+                staged_state.slippage_bps_per_side = slippage_bps_per_side
+                staged_state.expected_funding_cost_usdt = 0.0
                 staged_state.protection_status = "PAIR_INTENT_RETAINED"
                 staged_state.protection_error = None
                 client.validate_protective_order_params(
