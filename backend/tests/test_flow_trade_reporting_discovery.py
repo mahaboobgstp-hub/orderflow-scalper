@@ -28,6 +28,9 @@ class DemoHistoryClient:
     async def get_all_orders(self, *, symbol, **kwargs):
         return [{"orderId": len(self.queried_symbols), "clientOrderId": "manual-test", "symbol": symbol}]
 
+    async def get_all_algo_orders(self, *, symbol, **kwargs):
+        return []
+
     async def get_position_risk(self):
         return []
 
@@ -107,3 +110,41 @@ async def test_trade_pagination_does_not_combine_from_id_with_time_filters():
     assert client.trade_calls[1]["from_id"] == 1001
     assert "start_time_ms" not in client.trade_calls[1]
     assert "end_time_ms" not in client.trade_calls[1]
+
+
+
+class AlgoExitAttributionClient(DemoHistoryClient):
+    async def _signed_request(self, method, path, params):
+        assert path == "/fapi/v1/income"
+        return [{"symbol": "ETHUSDT", "incomeType": "COMMISSION", "income": "-0.02",
+                 "asset": "USDT", "time": 1700000000000, "tranId": 1}]
+
+    async def get_user_trades(self, *, symbol, **kwargs):
+        return [{
+            "id": 9001, "orderId": 777, "time": 1700000000000,
+            "buyer": False, "price": "2000", "qty": "0.1", "quoteQty": "200",
+            "realizedPnl": "0.5", "commission": "0.01",
+            "commissionAsset": "USDT", "maker": False,
+        }]
+
+    async def get_all_orders(self, *, symbol, **kwargs):
+        # Binance standard allOrders does not contain the separate Algo ID.
+        return []
+
+    async def get_all_algo_orders(self, *, symbol, **kwargs):
+        return [{
+            "algoId": 12345, "clientAlgoId": "flowxtpETHUSDT123",
+            "actualOrderId": "777", "symbol": symbol,
+            "orderType": "TAKE_PROFIT_MARKET", "algoStatus": "TRIGGERED",
+        }]
+
+
+@pytest.mark.asyncio
+async def test_flow_exit_fill_is_attributed_through_algo_actual_order_id():
+    client = AlgoExitAttributionClient()
+    report = await collect_demo_report(client, [], 1699999999999, 1700000000001)
+
+    assert len(report["trades"]) == 1
+    assert report["trades"][0]["Trade Source"] == "FLOW"
+    assert report["trades"][0]["Realized P&L (USDT)"] == pytest.approx(0.5)
+    assert any(order.get("isAlgoOrder") for order in report["orders"])
