@@ -420,80 +420,31 @@ class IndependentFlowExecutionEngine:
             logger.exception("Flow private-stream position reconciliation failed")
 
     async def _on_private_algo_event(self, event: dict):
-        """Reconcile only the symbol and exact Algo leg named by Binance."""
-        try:
-            # Binance's current USD-M schema carries Algo details in "ao";
-            # older events used "o". Normalize once so every downstream
-            # reconciliation path consumes the same shape.
-            payload = event.get("ao") if isinstance(event.get("ao"), dict) else (
-                event.get("o") if isinstance(event.get("o"), dict) else {}
-            )
-            symbol = str(payload.get("s") or "").upper()
-            state = self.exit_states.get(symbol)
-            if not symbol or state is None:
-                return
-            client_algo_id = str(payload.get("caid") or payload.get("c") or "")
-            algo_id = str(payload.get("aid") or payload.get("i") or "")
-            event_status = str(payload.get("X") or payload.get("algoStatus") or "").upper()
-            logger.info(
-                "FLOW_ALGO_UPDATE symbol=%s client_algo_id=%s algo_id=%s status=%s type=%s trigger=%s",
-                symbol, client_algo_id, algo_id, event_status,
-                payload.get("o") or payload.get("orderType"),
-                payload.get("tp") or payload.get("sp") or payload.get("triggerPrice") or payload.get("trigger_price"),
-            )
-            # TRIGGERING is an in-flight exchange execution state, not a
-            # missing protective leg. Reconcile the actual position first; never
-            # recreate/replace an order while Binance is processing its trigger.
-            if event_status == "TRIGGERING":
-                # The exact Algo event is now available, so bypass the generic
-                # flat-position grace and classify this close immediately.
-                self._flat_since_monotonic[symbol] = time.monotonic() - 1.5
-                await self.reconcile_exchange_positions()
-                if symbol not in self.open_positions:
-                    logger.info(
-                        "FLOW_PROTECTION_TRIGGER_CONFIRMED_FLAT symbol=%s algo_id=%s status=%s",
-                        symbol, algo_id, event_status,
-                    )
-                else:
-                    logger.critical(
-                        "FLOW_PROTECTION_TRIGGER_POSITION_STILL_OPEN symbol=%s algo_id=%s status=%s; "
-                        "initiating reduce-only emergency close",
-                        symbol, algo_id, event_status,
-                    )
-                    # A trigger event is not proof that Binance flattened the
-                    # position. If authoritative position reconciliation still
-                    # shows exposure, cancel/verify both sibling conditionals
-                    # and submit one idempotent reduce-only market close.
-                    try:
-                        await self._close_managed_position(
-                            state,
-                            reason="PROTECTIVE_TRIGGER_POSITION_REMAINS_OPEN",
-                            price=float(state.entry_price),
-                            ui_state=self.symbol_state.setdefault(symbol, {}),
-                        )
-                        logger.critical(
-                            "FLOW_PROTECTION_TRIGGER_EMERGENCY_CLOSE_RESULT symbol=%s status=%s",
-                            symbol,
-                            self.symbol_state.get(symbol, {}).get("exit_status", "UNKNOWN"),
-                        )
-                    except Exception as close_error:
-                        self.symbol_state.setdefault(symbol, {}).update({
-                            "entry_blocked": False,
-                            "pair_status": "EMERGENCY_CLOSE_REQUIRED",
-                            "exit_status": "EMERGENCY_CLOSE_FAILED",
-                            "exit_error": f"{type(close_error).__name__}: {str(close_error)[:300]}",
-                        })
-                        logger.critical(
-                            "FLOW_PROTECTION_TRIGGER_EMERGENCY_CLOSE_FAILED symbol=%s error=%s",
-                            symbol, type(close_error).__name__, exc_info=True,
-                        )
-                return
-            # Re-query both independently from Binance's Algo Service. The event
-            # is a prompt, not sole proof that an order remains open.
-            await self._verify_exchange_paired_protection(state)
-            await self._persist_exit_state(symbol, state)
-        except Exception:
-            logger.exception("Flow symbol-scoped read-only Algo protection verification failed")
+        """Record Binance Algo lifecycle events without re-verifying or modifying protections."""
+        payload = event.get("ao") if isinstance(event.get("ao"), dict) else (
+            event.get("o") if isinstance(event.get("o"), dict) else {}
+        )
+        symbol = str(payload.get("s") or "").upper()
+        if not symbol:
+            return
+        client_algo_id = str(payload.get("caid") or payload.get("c") or "")
+        algo_id = str(payload.get("aid") or payload.get("i") or "")
+        event_status = str(payload.get("X") or payload.get("algoStatus") or "").upper()
+        logger.info(
+            "FLOW_ALGO_EVENT_RECORDED symbol=%s client_algo_id=%s algo_id=%s status=%s type=%s trigger=%s "
+            "protection_action=NONE",
+            symbol, client_algo_id, algo_id, event_status,
+            payload.get("o") or payload.get("orderType"),
+            payload.get("tp") or payload.get("sp") or payload.get("triggerPrice") or payload.get("trigger_price"),
+        )
+        # Binance owns conditional-order execution and sibling expiry. The event
+        # is telemetry only: no snapshot re-verification, retry, replacement,
+        # cancellation, or software close is initiated here.
+        if event_status in {"TRIGGERING", "TRIGGERED", "FINISHED", "EXPIRED", "CANCELED", "CANCELLED"}:
+            try:
+                await self.reconcile_exchange_positions(source="algo_lifecycle_event")
+            except Exception:
+                logger.exception("Flow position-only refresh after Binance Algo event failed symbol=%s", symbol)
 
     async def _on_private_stream_disconnect(self):
         # The 500 ms REST reconciliation loop remains the fallback while the
@@ -1853,9 +1804,13 @@ class IndependentFlowExecutionEngine:
             )
             raise BinanceDemoError(state.protection_error)
         if not state.protective_order_id or not state.take_profit_order_id:
-            state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
-            state.protection_error = "Both exchange-side protective legs are not verified."
+            state.protection_status = "FIRST_ATTEMPT_PROTECTION_FAILED"
+            state.protection_error = "Initial one-time Binance verification did not confirm both protective legs; no retry or order modification will occur."
             await self._persist_exit_state_best_effort(symbol, state)
+            logger.critical(
+                "FLOW_PROTECTION_ONE_TIME_VERIFICATION_FAILED symbol=%s sl_verified=%s tp_verified=%s action=NONE",
+                symbol, bool(state.protective_order_id), bool(state.take_profit_order_id),
+            )
             raise BinanceDemoError(state.protection_error)
         pair_total_ms = (time.perf_counter_ns() - pair_started_ns) / 1_000_000
         logger.info(
@@ -2363,36 +2318,28 @@ class IndependentFlowExecutionEngine:
                 })
                 return
             else:
-                try:
-                    # Verify both Binance protection legs read-only. A valid SL must not hide an unverified TP.
-                    await self._verify_exchange_paired_protection(exit_state)
-                except Exception as protection_error:
-                    exit_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:320]}"
+                # Protection verification is a one-time action performed by the
+                # paired-entry submit path. Recovered positions are verified once
+                # by startup exchange recovery. Position monitoring must never
+                # query Algo orders again or attempt repair/replacement.
+                verified_states = {"PROTECTED", "PROTECTED_FROM_EXCHANGE"}
+                if (
+                    exit_state.protection_status not in verified_states
+                    or not exit_state.protective_order_id
+                    or not exit_state.take_profit_order_id
+                ):
                     ui_state.update({
-                        "exit_status": "PROTECTION_VERIFICATION_REQUIRED",
-                        "protection_status": exit_state.protection_status,
+                        "exit_status": "PROTECTION_VERIFICATION_FAILED_NO_RETRY",
+                        "protection_status": exit_state.protection_status or "UNVERIFIED",
                         "protective_stop_enabled": True,
                         "protective_stop_verified": bool(exit_state.protective_order_id),
                         "take_profit_enabled": True,
                         "take_profit_verified": bool(exit_state.take_profit_order_id),
                         "entry_blocked": False,
-                        "protection_recovery": "DISABLED_BY_FIRST_ATTEMPT_POLICY",
-                        "exit_error": exit_state.protection_error,
+                        "protection_recovery": "DISABLED_NO_RETRY",
+                        "exit_error": exit_state.protection_error or "Initial one-time Binance protection verification did not confirm both legs; Flow will not retry or modify either order.",
                     })
-                    await self._persist_exit_state(symbol, exit_state)
                     return
-            if not exit_state.protective_order_id or not exit_state.take_profit_order_id or exit_state.protection_status != "PROTECTED":
-                exit_state.protection_status = "PAIR_VERIFICATION_REQUIRED"
-                ui_state.update({
-                    "exit_status": "PROTECTION_VERIFICATION_REQUIRED",
-                    "protection_status": exit_state.protection_status,
-                    "protective_stop_verified": bool(exit_state.protective_order_id),
-                    "take_profit_verified": bool(exit_state.take_profit_order_id),
-                    "entry_blocked": False,
-                    "exit_error": "Both Binance exchange-side TP and SL must be verified before normal Flow monitoring; no repair or replacement is initiated by this check.",
-                })
-                await self._persist_exit_state(symbol, exit_state)
-                return
             price = float(data.get("price") or data.get("mid_price") or position_row.get("markPrice") or 0)
             # Exits are now exchange-hosted fixed bracket orders only. Do not
             # run dynamic TP, trailing-profit, or momentum-weakening software exits.
