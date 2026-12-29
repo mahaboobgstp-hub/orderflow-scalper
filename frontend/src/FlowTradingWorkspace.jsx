@@ -151,6 +151,13 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       if(!blob.size)throw new Error("Binance returned an empty Excel report.");
       const filename="binance_demo_trades_"+startDate+"_to_"+endDate+".xlsx";
       if(Capacitor.isNativePlatform()){
+        // Fail early with an actionable message if the installed APK predates
+        // the native Filesystem/Share plugin registration. The Android CI build
+        // runs cap sync so both plugins are packaged into the refreshed APK.
+        const missingPlugins=["Filesystem","Share"].filter(name=>!Capacitor.isPluginAvailable(name));
+        if(missingPlugins.length){
+          throw new Error("This installed Android app is missing the "+missingPlugins.join(" and ")+" native plugin"+(missingPlugins.length>1?"s":"")+". Install the latest OrderFlow Scalper APK, then retry the Flow Excel download.");
+        }
         const base64=await new Promise((resolve,reject)=>{
           const reader=new FileReader();
           reader.onload=()=>{const value=String(reader.result||"");const comma=value.indexOf(",");resolve(comma>=0?value.slice(comma+1):"");};
@@ -158,20 +165,16 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           reader.readAsDataURL(blob);
         });
         if(!base64)throw new Error("The Excel report could not be encoded for Android storage.");
-        const saved=await Filesystem.writeFile({path:filename,data:base64,directory:Directory.Documents,recursive:true});
-        try{
-          await Share.share({
-            title:"Binance Demo Excel report",
-            text:"Binance Futures Demo trade report",
-            files:[saved.uri],
-            dialogTitle:"Save or share Excel report"
-          });
-          setReportDownloadMessage("Excel file ready to save/share: "+filename);
-        }catch(shareError){
-          const detail=shareError?.message||String(shareError||"Unknown Android share error");
-          setReportDownloadMessage("Excel was written to the app Documents directory, but Android could not open the file share sheet. URI: "+saved.uri+" · "+detail);
-          throw new Error("Excel file created, but Android sharing failed: "+detail);
-        }
+        // Cache is app-private and works with Android scoped-storage rules.
+        // Capacitor Share exposes this file through its configured FileProvider.
+        const saved=await Filesystem.writeFile({path:filename,data:base64,directory:Directory.Cache,recursive:true});
+        await Share.share({
+          title:"Binance Demo Excel report",
+          text:"Binance Futures Demo trade report",
+          files:[saved.uri],
+          dialogTitle:"Save or share Excel report"
+        });
+        setReportDownloadMessage("Excel file ready. Choose Files/Drive or another destination in the Android share sheet to save "+filename+".");
         return;
       }
       const url=URL.createObjectURL(blob);
