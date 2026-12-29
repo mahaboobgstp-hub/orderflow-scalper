@@ -23,7 +23,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [selected,setSelected] = useState(() => String(readFlowPrefs().selected || readFlowPrefs().symbols?.[0] || ""));
   const [margin,setMargin] = useState(() => String(readFlowPrefs().margin ?? ""));
   const [leverage,setLeverage] = useState(() => String(readFlowPrefs().leverage ?? ""));
-  const [protectiveOrdersEnabled,setProtectiveOrdersEnabled] = useState(() => readFlowPrefs().protectiveOrdersEnabled !== false);
+  const [slTpConfig,setSlTpConfig] = useState(() => ({enabled:readFlowPrefs().slTpEnabled !== false,stop_loss_pct:String(readFlowPrefs().stopLossPct ?? 0.25),take_profit_pct:String(readFlowPrefs().takeProfitPct ?? 0.5)}));
   const [selectedPlatform,setSelectedPlatform] = useState("DEMO");
   const [platformMessage,setPlatformMessage] = useState("");
   const [platformCapital,setPlatformCapital] = useState({platform:"DEMO",status:"idle",data:null,error:"",checkedAt:0});
@@ -193,12 +193,12 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     setStartDate(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(d));setEndDate(end);
   };
   useEffect(()=>{
-    try { localStorage.setItem(FLOW_PREFS_KEY, JSON.stringify({symbols,selected,margin,leverage,protectiveOrdersEnabled})); } catch {}
-  },[symbols,selected,margin,leverage,protectiveOrdersEnabled]);
+    try { localStorage.setItem(FLOW_PREFS_KEY, JSON.stringify({symbols,selected,margin,leverage,slTpConfig})); } catch {}
+  },[symbols,selected,margin,leverage,slTpConfig]);
   useEffect(()=>{if(symbols.length&&!symbols.includes(selected))setSelected(symbols[0]);},[symbols,selected]);
   const saveSymbols=async(next)=>{
     setBusy(true);setError("");
-    try{const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:next})});setSymbols(result.watchlist||next);try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({symbols:result.watchlist||next,selected:(result.watchlist||next)[0]||"",margin,leverage,protectiveOrdersEnabled}));}catch{}await refresh();}
+    try{const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:next})});setSymbols(result.watchlist||next);try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({symbols:result.watchlist||next,selected:(result.watchlist||next)[0]||"",margin,leverage,slTpConfig}));}catch{}await refresh();}
     catch(e){setError(e.message);}finally{setBusy(false);}
   };
   const addSymbol=()=>{
@@ -273,7 +273,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         const configured=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols})});
         setSymbols(configured.watchlist||symbols);
         try {
-          await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage),protective_orders_enabled:protectiveOrdersEnabled})});
+          await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage),})});
         } catch(startError) {
           if(recordLedgerThisRun) await request("/api/independent-exits/ledger/run/stop",{method:"POST"}).catch(()=>{});
           throw startError;
@@ -290,6 +290,24 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       setStatus(updated);
     }catch(e){setStrategyId(previous);setError(e.message||"Could not change strategy.");}
   };
+  const [slTpMessage,setSlTpMessage] = useState("");
+  const configureFlowSlTp=useCallback(async(values)=>{
+    try{
+      const result=await request("/api/independent-flow/sl-tp/config",{method:"POST",body:JSON.stringify(values)});
+      setSlTpConfig({enabled:!!result.enabled,stop_loss_pct:String(result.stop_loss_pct),take_profit_pct:String(result.take_profit_pct)});
+      setSlTpMessage("SL/TP executor settings saved.");
+      try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({...readFlowPrefs(),slTpEnabled:!!result.enabled,stopLossPct:result.stop_loss_pct,takeProfitPct:result.take_profit_pct}));}catch{}
+    }catch(e){setSlTpMessage("SL/TP configuration failed: "+(e.message||"unknown error"));}
+  },[request]);
+  useEffect(()=>{
+    if(!base||!controlToken)return;
+    let cancelled=false;
+    request("/api/independent-flow/sl-tp/status").then(data=>{
+      if(cancelled)return;
+      setSlTpConfig({enabled:!!data.enabled,stop_loss_pct:String(data.stop_loss_pct),take_profit_pct:String(data.take_profit_pct)});
+    }).catch(e=>{if(!cancelled)setSlTpMessage(e.message||"SL/TP executor status unavailable.");});
+    return()=>{cancelled=true;};
+  },[base,controlToken,request]);
   const configureIndependentPlugin=useCallback(async(name,values)=>{
     try{
       const result=await request("/api/independent-exits/config/"+name,{method:"POST",body:JSON.stringify(values)});
@@ -533,10 +551,23 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           <input type="checkbox" checked={strategyId==="INDEPENDENT_FLOW"} disabled={busy||!base||!controlToken} onChange={()=>void changeStrategy("INDEPENDENT_FLOW")} />
           <span><b>Independent Flow Engine</b><small style={{display:"block",...muted}}>Order-flow direction and execution strategy</small></span>
         </label>
-        <label style={{display:"flex",alignItems:"center",gap:7,padding:"5px 8px",borderRadius:8,cursor:status?.running?"not-allowed":"pointer",opacity:status?.running?0.65:1,whiteSpace:"nowrap",fontSize:13}}>
-          <input type="checkbox" checked={protectiveOrdersEnabled} disabled={busy||!!status?.running||!base||!controlToken} onChange={e=>setProtectiveOrdersEnabled(e.target.checked)} style={{width:14,height:14,margin:0,flex:"0 0 14px"}} />
-          <b>Place Binance SL/TP protective orders</b>
-        </label>
+        <div style={{display:"grid",gap:8,borderTop:"1px solid #374151",paddingTop:10}}>
+          <b>Independent Binance Algo SL/TP executor</b>
+          <span style={muted}>Flow only reports a confirmed Binance fill. This independent executor calculates triggers from the actual average fill and submits/verifies both Algo orders. Applies to new Flow fills only; Five-Equation retains its own bracket.</span>
+          <label style={{display:"grid",gridTemplateColumns:"1fr 110px",alignItems:"center",gap:8,fontSize:12,color:"#9ca3af"}}>
+            Stop loss (%)
+            <input type="number" min="0.001" max="50" step="0.01" value={slTpConfig.stop_loss_pct} disabled={busy} onChange={e=>setSlTpConfig(v=>({...v,stop_loss_pct:e.target.value}))} onBlur={()=>void configureFlowSlTp({stop_loss_pct:Number(slTpConfig.stop_loss_pct)})} style={field}/>
+          </label>
+          <label style={{display:"grid",gridTemplateColumns:"1fr 110px",alignItems:"center",gap:8,fontSize:12,color:"#9ca3af"}}>
+            Take profit (%)
+            <input type="number" min="0.001" max="50" step="0.01" value={slTpConfig.take_profit_pct} disabled={busy} onChange={e=>setSlTpConfig(v=>({...v,take_profit_pct:e.target.value}))} onBlur={()=>void configureFlowSlTp({take_profit_pct:Number(slTpConfig.take_profit_pct)})} style={field}/>
+          </label>
+          <label style={{display:"flex",alignItems:"center",gap:8,fontSize:13}}>
+            <input type="checkbox" checked={!!slTpConfig.enabled} onChange={e=>void configureFlowSlTp({enabled:e.target.checked})}/>
+            <b>Activate independent SL/TP executor for new Flow fills</b>
+          </label>
+          {slTpMessage&&<span style={{fontSize:12,color:slTpMessage.includes("failed")?"#fca5a5":"#86efac"}}>{slTpMessage}</span>}
+        </div>
         <div style={{fontSize:12,color:"#93c5fd"}}>Selected: {strategyId==="FIVE_EQUATION"?"PyTorch Engine (Five-Equation)":"Independent Flow Engine"} · Changes apply to new entries only.</div>
       </div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:9}}>
