@@ -85,7 +85,7 @@ class IndependentPercentageBracketExecutor:
                 key, kind = client_id[4:], "tp"
             else:
                 continue
-            owned.setdefault((symbol, key), {})[kind] = row
+            owned.setdefault((symbol, key), {}).setdefault(kind, []).append(row)
 
         recovered = []
         for (symbol, key), legs in owned.items():
@@ -100,10 +100,12 @@ class IndependentPercentageBracketExecutor:
             errors = []
             close_side = "SELL" if side == "BUY" else "BUY"
             for leg_key, kind in (("sl", "STOP_MARKET"), ("tp", "TAKE_PROFIT_MARKET")):
-                row = legs.get(leg_key)
-                if not row:
-                    errors.append(f"{leg_key.upper()} absent from Binance open Algo snapshot")
+                matches = legs.get(leg_key, [])
+                if len(matches) != 1:
+                    detail = "absent" if not matches else "ambiguous: multiple live orders"
+                    errors.append(f"{leg_key.upper()} {detail} in Binance open Algo snapshot")
                     continue
+                row = matches[0]
                 client_id = str(row.get("clientAlgoId") or row.get("clientOrderId") or "")
                 order_id = row.get("algoId") or row.get("orderId")
                 order_type = str(row.get("orderType") or row.get("type") or "").upper()
@@ -152,7 +154,7 @@ class IndependentPercentageBracketExecutor:
         lock = self._locks.setdefault(symbol, asyncio.Lock())
         async with lock:
             prior = self._results.get(identity)
-            if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE"}:
+            if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR"}:
                 return dict(prior)
             if not self.enabled:
                 result = {
