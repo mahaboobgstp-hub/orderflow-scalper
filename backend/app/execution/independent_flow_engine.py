@@ -1510,7 +1510,7 @@ class IndependentFlowExecutionEngine:
             # Only Five-Equation retains the legacy in-engine bracket checkpoint.
             await self._persist_exit_state_best_effort(symbol, staged_state)
             logger.info(
-                "FIVE_EQUATION_PROTECTION_INTENT_CHECKPOINT symbol=%s sl_client_id=%s tp_client_id=%s sl=%s tp=%s",
+                "FLOW_PROTECTION_INTENT_CHECKPOINT symbol=%s sl_client_id=%s tp_client_id=%s sl=%s tp=%s",
                 symbol, staged_state.pending_client_algo_id,
                 staged_state.pending_take_profit_client_algo_id,
                 staged_state.protective_trigger, staged_state.take_profit_trigger,
