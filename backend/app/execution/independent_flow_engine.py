@@ -1543,10 +1543,24 @@ class IndependentFlowExecutionEngine:
                     filled_quantity=executed_quantity, trade_id=provisional_id,
                 )
             except Exception as handoff_error:
+                # Even an unexpected bracket-executor exception must not strand
+                # a confirmed fill. Invoke the independent safety controller
+                # directly; its stable client ID prevents duplicate close submits.
+                try:
+                    emergency = await self.percentage_bracket_executor.emergency_controller.close_unprotected_position(
+                        symbol=symbol, side=side, trade_id=provisional_id,
+                    )
+                except Exception as emergency_error:
+                    emergency = {
+                        "status": "CLOSE_OUTCOME_UNKNOWN", "confirmed_flat": False,
+                        "error": f"{type(emergency_error).__name__}: {str(emergency_error)[:180]}",
+                    }
                 bracket_result = {
-                    "status": "PROTECTION_INCOMPLETE", "symbol": symbol,
-                    "trade_id": provisional_id, "sl_verified": False, "tp_verified": False,
+                    "status": "EMERGENCY_CLOSED" if emergency.get("confirmed_flat") is True else "PROTECTION_INCOMPLETE",
+                    "symbol": symbol, "trade_id": provisional_id,
+                    "sl_verified": False, "tp_verified": False,
                     "error": f"{type(handoff_error).__name__}: {str(handoff_error)[:220]}",
+                    "emergency_close": emergency,
                 }
             self.symbol_state[symbol].update({
                 "protection_status": bracket_result.get("status"),
