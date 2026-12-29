@@ -1,5 +1,6 @@
 """Read-only, exchange-authoritative trade replay. No Supabase or persistent disk dependency."""
 from __future__ import annotations
+import asyncio
 import time
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from app.services.operator_control import _auth as control_auth
@@ -83,8 +84,15 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
     try:
         points = await client._public_get("/fapi/v1/aggTrades", {
             "symbol": sym, "startTime": start, "endTime": end, "limit": 1000})
-        orders = await client.get_all_orders(symbol=sym, start_time_ms=max(0, start-60000),
-                                             end_time_ms=min(int(time.time()*1000), exit_time+60000), limit=1000)
+        history_start = max(0, start-60000)
+        history_end = min(int(time.time()*1000), exit_time+60000)
+        orders, algo_orders = await asyncio.gather(
+            client.get_all_orders(symbol=sym, start_time_ms=history_start,
+                                  end_time_ms=history_end, limit=1000),
+            client.get_all_algo_orders(symbol=sym, start_time_ms=history_start,
+                                       end_time_ms=history_end, limit=1000),
+        )
+        orders = list(orders) + list(algo_orders)
     except Exception as exc:
         raise HTTPException(502, f"Binance replay history unavailable: {type(exc).__name__}") from exc
     samples = []
