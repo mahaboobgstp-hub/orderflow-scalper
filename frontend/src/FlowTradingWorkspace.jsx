@@ -194,7 +194,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   };
   useEffect(()=>{
     try { localStorage.setItem(FLOW_PREFS_KEY, JSON.stringify({symbols,selected,margin,leverage,protectiveOrdersEnabled})); } catch {}
-  },[symbols,selected,margin,leverage]);
+  },[symbols,selected,margin,leverage,protectiveOrdersEnabled]);
   useEffect(()=>{if(symbols.length&&!symbols.includes(selected))setSelected(symbols[0]);},[symbols,selected]);
   const saveSymbols=async(next)=>{
     setBusy(true);setError("");
