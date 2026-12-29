@@ -71,6 +71,17 @@ export default function TradeReplay({api}) {
     return {poly:points.map(p=>x(p.time)+","+y(p.price)).join(" "),x,y,yTicks,xTicks,first,last,duration,
       entryY:chart.entry_price?y(chart.entry_price):null,exitY:y(chart.exit_price),tp,sl,triggers};
   },[chart]);
+  const markPlot=useMemo(()=>{
+    const candles=chart?.mark_price_candles||[];
+    if(!candles.length)return null;
+    const lo=Math.min(...candles.map(k=>Number(k.low)));
+    const hi=Math.max(...candles.map(k=>Number(k.high)));
+    const pad=Math.max((hi-lo)*.12,hi*.0001);
+    const min=lo-pad,max=hi+pad,range=max-min||1;
+    const y=p=>18+(max-Number(p))/range*112;
+    const x=i=>70+i*(740/Math.max(1,candles.length-1));
+    return {candles,min,max,y,x};
+  },[chart]);
   const elapsedMs=plot?Math.max(0,plot.last-(Number(chart.entry_time)||plot.first)):0;
   const formatElapsed=ms=>ms>=1000?(ms/1000).toFixed(2)+"s":Math.round(ms)+"ms";
   const formatClock=ms=>new Date(ms).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
@@ -126,6 +137,15 @@ export default function TradeReplay({api}) {
               <text x="868" y="344" textAnchor="end" fill="#eab96d" fontSize="11">EXIT {fmt(chart.exit_price)} · {formatClock(plot.last)}</text>
               <text x="480" y="332" textAnchor="middle" fill="#9aabc1" fontSize="11">ELAPSED TIME FROM ENTRY (milliseconds / seconds)</text><text x="18" y="15" fill="#9aabc1" fontSize="10">PRICE</text>
             </svg></div></div>
+          {markPlot&&<section className="replay-mark-context">
+            <div className="subtle"><b>Binance Mark Price · 1-minute OHLC context</b> — separate from the contract-price trace above; candle ranges may extend beyond this trade's exact duration.</div>
+            <div className="replay-chart-viewport">
+              <svg viewBox="0 0 900 170" role="img" aria-label="Historical Binance Mark Price one-minute OHLC candles">
+                {[0,1,2,3].map(i=>{const value=markPlot.max-(markPlot.max-markPlot.min)*i/3;return <g key={"my"+i}><line x1="62" x2="850" y1={markPlot.y(value)} y2={markPlot.y(value)} stroke="#52647c" opacity=".2"/><text x="55" y={markPlot.y(value)+4} textAnchor="end" fill="#9aabc1" fontSize="10">{fmt(value,6)}</text></g>;})}
+                {markPlot.candles.map((k,i)=>{const x=markPlot.x(i),up=Number(k.close)>=Number(k.open);return <g key={"mc"+i}><line x1={x} x2={x} y1={markPlot.y(k.high)} y2={markPlot.y(k.low)} stroke="#42c99a" strokeWidth="2"/><line x1={x-7} x2={x} y1={markPlot.y(k.open)} y2={markPlot.y(k.open)} stroke={up?"#42c99a":"#f16f7b"} strokeWidth="3"/><line x1={x} x2={x+7} y1={markPlot.y(k.close)} y2={markPlot.y(k.close)} stroke={up?"#42c99a":"#f16f7b"} strokeWidth="3"/><text x={x} y="157" textAnchor="middle" fill="#9aabc1" fontSize="9">{formatClock(k.open_time)}</text></g>;})}
+              </svg>
+            </div>
+          </section>}
           <div className="replay-stats">
             <div className="stat-card"><small>Maximum adverse excursion</small><strong className="negative">{pct(chart.max_adverse_pct)}</strong></div>
             <div className="stat-card"><small>Maximum favourable excursion</small><strong className="positive">{pct(chart.max_favorable_pct)}</strong></div>
