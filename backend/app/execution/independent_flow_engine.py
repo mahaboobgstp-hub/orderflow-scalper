@@ -1514,32 +1514,23 @@ class IndependentFlowExecutionEngine:
             if bracket_result.get("status") == "PROTECTION_INCOMPLETE":
                 logger.critical("FLOW_FILL_PROTECTION_INCOMPLETE symbol=%s order_id=%s result=%s",
                                 symbol, provisional_id, bracket_result)
-        self.symbol_state[symbol].update({
-            "execution": "FILLED", "pair_status": self.symbol_state[symbol].get("pair_status") or "POST_FILL_PROTECTION_PENDING",
-            "protection_status": "PENDING",
-        })
-        # Retain strategy-only pair intent in process memory. Binance Algo IDs
-        # and open orders remain the recovery authority after any restart.
-        await self._persist_exit_state_best_effort(symbol, staged_state)
-        logger.info(
-            "FLOW_PROTECTION_INTENT_CHECKPOINT symbol=%s sl_client_id=%s tp_client_id=%s sl=%s tp=%s",
-            symbol, staged_state.pending_client_algo_id,
-            staged_state.pending_take_profit_client_algo_id,
-            staged_state.protective_trigger, staged_state.take_profit_trigger,
-        )
-        # Exchange protection has priority over database and optional quote
-        # refresh latency. Submit both legs concurrently immediately after the
-        # confirmed fill and local post-fill tick-aligned bracket calculation.
+        if isinstance(five_decision, dict):
+            # Only Five-Equation retains the legacy in-engine bracket checkpoint.
+            await self._persist_exit_state_best_effort(symbol, staged_state)
+            logger.info(
+                "FIVE_EQUATION_PROTECTION_INTENT_CHECKPOINT symbol=%s sl_client_id=%s tp_client_id=%s sl=%s tp=%s",
+                symbol, staged_state.pending_client_algo_id,
+                staged_state.pending_take_profit_client_algo_id,
+                staged_state.protective_trigger, staged_state.take_profit_trigger,
+            )
+
         async def persist_filled_position():
-            # The Independent Flow execution ledger is Binance userTrades,
-            # order history and income history. No database write is required.
-            # Keep the legacy Five-Equation ledger path isolated from this change.
-            if entry_strategy_id != "INDEPENDENT_FLOW":
-                return
-            self.symbol_state[symbol].pop("execution_persistence_error", None)
+            # The Flow execution ledger is exchange-history based; no database write
+            # is required. Keep the Five-Equation execution ledger isolated.
+            if entry_strategy_id == "INDEPENDENT_FLOW":
+                self.symbol_state[symbol].pop("execution_persistence_error", None)
 
         if isinstance(five_decision, dict):
-            # Five-Equation continues to use its own existing Algo bracket submitter.
             try:
                 await self._submit_and_verify_protective_pair(staged_state, price_tick=float(tick))
             except Exception as protection_error:
@@ -1554,25 +1545,18 @@ class IndependentFlowExecutionEngine:
                 })
                 await persist_filled_position()
                 raise BinanceDemoError("Five-Equation entry filled; its model bracket is not fully verified.") from protection_error
+            await persist_filled_position()
+            self.symbol_state[symbol].update({
+                "execution": "FILLED", "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
+                "protection_status": "PROTECTED",
+                "protective_stop_verified": True,
+                "protective_stop_price": staged_state.protective_trigger,
+                "take_profit_verified": True,
+                "take_profit_price": staged_state.take_profit_trigger,
+                "reason": "Five-Equation entry filled; both model-owned Algo orders verified.",
+            })
+            await self._persist_exit_state(symbol, staged_state)
 
-        await persist_filled_position()
-        self.last_execution_ms[symbol] = int(time.time() * 1000)
-        order_id = str(response.get("orderId") or entry_client_id)
-        self.symbol_state[symbol].update({
-            "execution": "FILLED", "execution_side": side,
-            "order_id": order_id, "executed_quantity": executed_quantity,
-            "execution_notional_usdt": executed_quantity * entry_price,
-            "execution_at_ms": self.last_execution_ms[symbol],
-            "execution": "FILLED",
-            "pair_status": "ENTRY_AND_PROTECTION_VERIFIED",
-            "protection_status": "PROTECTED",
-            "protective_stop_verified": True,
-            "protective_stop_price": staged_state.protective_trigger,
-            "take_profit_verified": True,
-            "take_profit_price": staged_state.take_profit_trigger,
-            "entry_client_order_id": entry_client_id,
-            "reason": "Entry filled; linked exchange stop verified.",
-        })
         self.execution_count += 1
         self._roll_metrics_day()
         self.positions_taken_today += 1
@@ -1585,15 +1569,17 @@ class IndependentFlowExecutionEngine:
             "quantity": executed_quantity, "entry_price": entry_price,
         }
         self.exit_states[symbol] = staged_state
-        await self._persist_exit_state(symbol, staged_state)
-        await self.refresh_persisted_metrics(force=True)
-        self.symbol_state[symbol].update({
-            "execution_persisted": True,
-            "reason": "Demo entry and both exchange conditional orders verified.",
-        })
-        logger.info("FLOW_PAIRED_ENTRY_PROTECTED symbol=%s side=%s qty=%s sl=%s tp=%s order=%s",
-                    symbol, side, executed_quantity, staged_state.protective_trigger,
-                    staged_state.take_profit_trigger, order_id)
+        if isinstance(five_decision, dict):
+            await self.refresh_persisted_metrics(force=True)
+            self.symbol_state[symbol].update({"execution_persisted": True})
+            logger.info("FIVE_EQUATION_ENTRY_PROTECTED symbol=%s side=%s qty=%s sl=%s tp=%s order=%s",
+                        symbol, side, executed_quantity, staged_state.protective_trigger,
+                        staged_state.take_profit_trigger, order_id)
+        else:
+            await self.refresh_persisted_metrics(force=True)
+            logger.info("FLOW_ENTRY_HANDED_TO_INDEPENDENT_SLTP symbol=%s side=%s qty=%s order=%s protection=%s",
+                        symbol, side, executed_quantity, order_id,
+                        self.symbol_state[symbol].get("protection_status"))
 
     async def _submit_and_verify_protective_pair(self, state: MomentumExitState, *, price_tick: float | None = None):
         """Submit distinct Binance SL/TP algos after fill and verify both legs."""
