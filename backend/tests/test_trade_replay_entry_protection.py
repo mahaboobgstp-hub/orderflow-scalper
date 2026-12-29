@@ -1,4 +1,4 @@
-from app.api.trade_replay import _entry_protection_ids, _select_entry_protective_orders
+from app.api.trade_replay import _entry_protection_ids, _filter_replay_samples, _select_entry_protective_orders
 
 
 def test_replay_protection_is_scoped_to_exact_entry_and_has_at_most_two_lines():
@@ -53,3 +53,40 @@ def test_replay_protection_does_not_cross_contaminate_opposite_side():
         rows, entry_order_id="entry-1001", symbol="MAGMAUSDT",
         side="SHORT", exit_time=200,
     ) == []
+
+
+
+def test_replay_samples_exclude_pre_entry_and_post_exit_prices():
+    points = [
+        {"time": 90, "price": 9.0},
+        {"time": 100, "price": 10.0},
+        {"time": 110, "price": 9.5},
+        {"time": 120, "price": 10.5},
+        {"time": 130, "price": 99.0},
+    ]
+    selected = _filter_replay_samples(points, entry_time=100, exit_time=120)
+    assert [point["time"] for point in selected] == [100, 110, 120]
+    assert max(point["price"] for point in selected) == 10.5
+
+
+def test_replay_samples_are_sorted_by_exchange_timestamp():
+    points = [{"time": 120, "price": 12.0}, {"time": 100, "price": 10.0}]
+    selected = _filter_replay_samples(points, entry_time=100, exit_time=120)
+    assert [point["time"] for point in selected] == [100, 120]
+
+
+def test_protective_order_replay_exposes_trigger_metadata():
+    ids = _entry_protection_ids("entry-1001", "MAGMAUSDT", "LONG")
+    stop_id = next(x for x in ids if x.startswith("pxsl"))
+    rows = [{
+        "clientAlgoId": stop_id, "orderType": "STOP_MARKET",
+        "triggerPrice": "1.551170", "algoStatus": "FINISHED",
+        "algoId": 123, "createTime": 100, "triggerTime": 125,
+        "workingType": "MARK_PRICE",
+    }]
+    selected = _select_entry_protective_orders(
+        rows, entry_order_id="entry-1001", symbol="MAGMAUSDT",
+        side="LONG", exit_time=200,
+    )
+    assert selected[0]["trigger_time"] == 125
+    assert selected[0]["working_type"] == "MARK_PRICE"
