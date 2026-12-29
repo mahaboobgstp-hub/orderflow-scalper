@@ -2322,6 +2322,18 @@ class IndependentFlowExecutionEngine:
                 exit_state.samples.append((int(data.get("captured_at_ms") or time.time()*1000), float(data.get("price") or data.get("mid_price") or entry)))
             else:
                 exit_state.quantity = quantity
+            if not self.protective_orders_enabled:
+                ui_state.update({
+                    "exit_status": "PROTECTIVE_ORDERS_DISABLED_BY_OPERATOR",
+                    "protection_mode": "OPERATOR_DISABLED",
+                    "protection_status": "DISABLED_BY_OPERATOR",
+                    "protective_stop_enabled": False,
+                    "protective_stop_verified": False,
+                    "take_profit_enabled": False,
+                    "take_profit_verified": False,
+                    "entry_blocked": False,
+                })
+                return
             if self.no_protective_stops_test:
                 # Paired brackets are mandatory for this strategy. Research mode
                 # cannot silently fall back to software-only exits.
