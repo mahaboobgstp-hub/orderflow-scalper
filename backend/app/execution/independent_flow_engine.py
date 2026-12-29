@@ -526,11 +526,11 @@ class IndependentFlowExecutionEngine:
                 "algo_history_checked": False, "lookup_error": type(exc).__name__}
 
     async def recover_primary_state_from_exchange(self) -> dict[str, Any]:
-        """Rebuild Flow-owned live position/protection state from Binance before entries.
+        """Rebuild this strategy runtime's live positions from Binance before entries.
 
-        Binance is authoritative for current exposure and open Algo protection.
-        Only orders bearing Flow's clientAlgoId namespace are adopted; unrelated
-        manual/account positions are never silently claimed by this engine.
+        Binance is authoritative for exposure and open Algo orders. New Flow
+        brackets use the independent pxsl/pxtp namespace; legacy Five-Equation
+        brackets retain flowxsl/flowxtp. No orders are created or repaired here.
         """
         if self.client.base_url != "https://demo-fapi.binance.com":
             raise BinanceDemoError("Exchange-primary recovery is restricted to Binance Futures Demo.")
@@ -554,9 +554,9 @@ class IndependentFlowExecutionEngine:
             symbol = str(order.get("symbol") or "").upper()
             client_id = str(order.get("clientOrderId") or order.get("clientAlgoId") or "")
             kind = str(order.get("type") or "").upper()
-            if not symbol or not client_id.startswith(("flowxsl", "flowxtp")):
+            if not symbol or not client_id.startswith(("flowxsl", "flowxtp", "pxsl", "pxtp")):
                 continue
-            leg = "SL" if client_id.startswith("flowxsl") else "TP"
+            leg = "SL" if client_id.startswith(("flowxsl", "pxsl")) else "TP"
             if kind != ("STOP_MARKET" if leg == "SL" else "TAKE_PROFIT_MARKET"):
                 continue
             flow_orders.setdefault(symbol, {"SL": [], "TP": []})[leg].append(order)
@@ -1211,9 +1211,8 @@ class IndependentFlowExecutionEngine:
             strategy_id=entry_strategy_id,
         )
         staged_state.samples.append((now_ms, price))
-        # Pre-flight both conditional payloads locally immediately before entry.
-        # This performs no Binance order submission: an invalid/missing SL or TP
-        # blocks the entry before it can reach the exchange.
+        # Flow does not preflight or stage any protective order before entry.
+        # Five-Equation retains its existing model-owned preflight.
         tick = Decimal(str(filters.get("price_tick", 0)))
         if tick <= 0:
             raise BinanceDemoError("Valid Binance price tick is unavailable for paired protection.")
@@ -1281,9 +1280,9 @@ class IndependentFlowExecutionEngine:
             staged_state.take_profit_trigger = target_trigger
             staged_state.pending_take_profit_client_algo_id = take_profit_client_id
         self.symbol_state[symbol].update({
-            "pair_status": "SL_TP_PREFLIGHT_VERIFIED",
-            "protective_stop_preflight_verified": True,
-            "take_profit_preflight_verified": True,
+            "pair_status": ("FIVE_EQUATION_BRACKET_PREFLIGHT_VERIFIED" if isinstance(five_decision, dict) else "FLOW_ENTRY_READY_INDEPENDENT_SLTP_POST_FILL"),
+            "protective_stop_preflight_verified": bool(isinstance(five_decision, dict)),
+            "take_profit_preflight_verified": bool(isinstance(five_decision, dict)),
             "calculated_tp_distance_pct": (round(abs(target_trigger - price) / price * 100.0, 6) if isinstance(five_decision, dict) else None),
             "calculated_sl_distance_pct": (abs(stop_trigger - price) / price * 100.0 if isinstance(five_decision, dict) else None),
             "strategy_decision": five_decision,
