@@ -1,16 +1,18 @@
 from pathlib import Path
 
 
-def test_five_equation_post_fill_rebase_does_not_require_flow_cost_inputs():
-    """Five-Equation has its own frozen bracket and must work with cost_inputs=None."""
+def test_five_equation_post_fill_rebase_remains_model_owned_and_cost_independent():
     source = (
         Path(__file__).resolve().parents[1]
         / "app/execution/independent_flow_engine.py"
     ).read_text()
-    start = source.index("# Five-Equation deliberately does not request account commission/funding")
-    end = source.index("staged_state.expected_funding_cost_usdt", start)
-    five_equation_funding = source[start:end]
+    start = source.index("if isinstance(five_decision, dict):\n            # Preserve the Five-Equation model's existing bracket distances")
+    end = source.index("staged_state.entry_price = entry_price", start)
+    five_equation_rebase = source[start:end]
 
-    assert "if not isinstance(five_decision, dict)" in five_equation_funding
-    assert "else 0.0" in five_equation_funding
-    assert "cost_inputs.get(" not in five_equation_funding
+    assert "projected_reference" in five_equation_rebase
+    assert "projected_target" in five_equation_rebase
+    assert "projected_stop" in five_equation_rebase
+    assert "calculate_momentum_bracket" not in five_equation_rebase
+    assert "cost_inputs[" not in five_equation_rebase
+    assert "FIVE_EQUATION_MODEL" in five_equation_rebase

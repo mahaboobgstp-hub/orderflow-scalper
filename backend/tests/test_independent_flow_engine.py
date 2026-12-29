@@ -377,16 +377,12 @@ async def test_no_protective_stop_mode_fails_closed_without_software_exit(monkey
 
 
 @pytest.mark.asyncio
-async def test_paired_entry_verifies_close_position_stop_before_market_entry():
+async def test_flow_fill_handoff_submits_and_verifies_both_percentage_algo_legs_after_entry():
     calls = []
 
     class PairClient(DummyClient):
         async def get_account(self):
             return {"availableBalance": "1000"}
-        async def get_position_mode(self):
-            return {"dualSidePosition": False}
-        async def get_mark_price(self, symbol):
-            return 100.0
         async def normalize_protective_trigger(self, **kwargs):
             return str(kwargs["stop_price"])
         async def get_leverage_bracket_for_notional(self, **kwargs):
@@ -394,10 +390,8 @@ async def test_paired_entry_verifies_close_position_stop_before_market_entry():
         async def set_leverage(self, **kwargs):
             calls.append("leverage")
         def validate_protective_order_params(self, **kwargs):
-            calls.append("preflight_" + kwargs["order_type"])
+            calls.append("validate_" + kwargs["order_type"])
             return kwargs
-        async def get_open_algo_orders(self, **kwargs):
-            return []
         async def place_stop_loss(self, **kwargs):
             calls.append("stop_submit")
             return {"orderId": "stop-1", "clientOrderId": kwargs["client_order_id"]}
@@ -413,36 +407,31 @@ async def test_paired_entry_verifies_close_position_stop_before_market_entry():
     class Filters:
         async def get_symbol_filters(self, symbol):
             return {"quantity_step": 0.001, "min_quantity": 0.001, "min_notional": 5, "price_tick": 0.01}
-    class Persistence:
-        async def persist_independent_flow_fill(self, **kwargs):
-            calls.append("ledger_fill")
-        async def save_independent_flow_exit_state(self, **kwargs):
-            return True
-        async def independent_flow_metrics_24h(self):
-            return {"identified": 1, "taken": 1, "closed": 0, "window": "24h"}
 
-    engine = IndependentFlowExecutionEngine(PairClient(), Filters(), persistence=Persistence())
+    engine = IndependentFlowExecutionEngine(PairClient(), Filters())
     engine.margin_usdt = 10
     engine.leverage = 5
     engine.symbol_state["BTCUSDT"] = {}
     await engine._submit_entry(
-        "BTCUSDT", "BUY", {"best_ask": 100, "price": 100, "trade_flow_15s": {"aggressive_buy_usdt": 900, "aggressive_sell_usdt": 100}, "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
+        "BTCUSDT", "BUY",
+        {"best_ask": 100, "price": 100, "trade_flow_15s": {},
+         "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
         opportunity_id="BTCUSDT:BUY:pair-test",
     )
-    assert calls.index("preflight_STOP_MARKET") < calls.index("entry_submit")
-    assert calls.index("preflight_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
+    assert calls.index("entry_submit") < calls.index("validate_STOP_MARKET")
+    assert calls.index("entry_submit") < calls.index("validate_TAKE_PROFIT_MARKET")
     assert calls.index("entry_submit") < calls.index("stop_submit")
     assert calls.index("entry_submit") < calls.index("tp_submit")
     assert calls.index("verify_STOP_MARKET") > calls.index("stop_submit")
     assert calls.index("verify_TAKE_PROFIT_MARKET") > calls.index("tp_submit")
-    assert "ledger_fill" not in calls
-    assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
-    assert engine.exit_states["BTCUSDT"].take_profit_order_id == "tp-1"
-    assert engine.symbol_state["BTCUSDT"]["pair_status"] == "ENTRY_AND_PROTECTION_VERIFIED"
+    assert engine.symbol_state["BTCUSDT"]["protection_status"] == "PROTECTED"
+    assert engine.symbol_state["BTCUSDT"]["sl_tp_executor_result"]["entry_price"] == 100.0
+    assert engine.symbol_state["BTCUSDT"]["sl_tp_executor_result"]["stop_loss_price"] == pytest.approx(99.75)
+    assert engine.symbol_state["BTCUSDT"]["sl_tp_executor_result"]["take_profit_price"] == pytest.approx(100.5)
 
 
 @pytest.mark.asyncio
-async def test_paired_entry_cancels_staged_stop_when_entry_is_rejected():
+async def test_rejected_flow_entry_submits_no_algo_orders():
     calls = []
 
     class PairClient(DummyClient):
@@ -452,32 +441,30 @@ async def test_paired_entry_cancels_staged_stop_when_entry_is_rejected():
             return {"max_leverage": 20}
         async def set_leverage(self, **kwargs):
             pass
-        def validate_protective_order_params(self, **kwargs):
-            calls.append("preflight_" + kwargs["order_type"])
-            return kwargs
         async def place_market_order(self, **kwargs):
             calls.append("entry_submit")
             return {"orderId": "entry-2", "status": "REJECTED", "executedQty": "0"}
         async def cancel_algo_order(self, **kwargs):
-            calls.append("stop_cancel")
-            return {"algoId": "stop-2", "status": "CANCELED"}
+            calls.append("unexpected_cancel")
+            raise AssertionError("No protection is staged before a confirmed fill.")
+
     class Filters:
         async def get_symbol_filters(self, symbol):
             return {"quantity_step": 0.001, "min_quantity": 0.001, "min_notional": 5, "price_tick": 0.01}
+
     engine = IndependentFlowExecutionEngine(PairClient(), Filters())
     engine.margin_usdt = 10
     engine.leverage = 5
     engine.symbol_state["BTCUSDT"] = {}
     with pytest.raises(Exception, match="Entry was not filled"):
         await engine._submit_entry(
-            "BTCUSDT", "BUY", {"best_ask": 100, "price": 100, "trade_flow_15s": {"aggressive_buy_usdt": 900, "aggressive_sell_usdt": 100}, "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
+            "BTCUSDT", "BUY",
+            {"best_ask": 100, "price": 100, "trade_flow_15s": {},
+             "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
             opportunity_id="BTCUSDT:BUY:pair-reject",
         )
-    assert calls.index("preflight_STOP_MARKET") < calls.index("entry_submit")
-    assert calls.index("preflight_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
-    assert "stop_submit" not in calls and "tp_submit" not in calls
+    assert calls == ["entry_submit"]
     assert "BTCUSDT" not in engine.owned_positions
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing_leg", ["SL", "TP"])

@@ -15,6 +15,7 @@ from app.execution.binance_percentage_executor import BinancePercentageExecutor
 from app.execution.early_reversal_executor import IndependentEarlyReversalExecutor
 from app.services.exchange_rules_manager import ExchangeRulesManager
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
+from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
 from app.momentum_survival_executor import IndependentMomentumSurvivalExecutor
 from app.services.flow_trade_reporting import collect_demo_report, build_trade_workbook
 from app.services.binance_connectivity_diagnostics import run_binance_diagnostics
@@ -509,7 +510,21 @@ async def lifespan(app: FastAPI):
         server_execution_enabled=bool(settings.execution_enabled),
     )
     # Independent Flow execution runtime: separate streams and strategy, never wired to the nine-layer engine.
-    app.state.independent_flow_engine=IndependentFlowExecutionEngine(app.state.demo_order_service.client, app.state.demo_order_service)
+    app.state.independent_percentage_bracket_executor = IndependentPercentageBracketExecutor(app.state.demo_order_service.client)
+    app.state.independent_flow_engine=IndependentFlowExecutionEngine(
+        app.state.demo_order_service.client, app.state.demo_order_service,
+        percentage_bracket_executor=app.state.independent_percentage_bracket_executor,
+    )
+    try:
+        app.state.independent_sl_tp_recovery = await app.state.independent_percentage_bracket_executor.recover_from_exchange()
+        logger.info("Independent percentage SL/TP restart recovery: %s",
+                    app.state.independent_sl_tp_recovery)
+    except Exception as exc:
+        app.state.independent_sl_tp_recovery = {
+            "status": "UNAVAILABLE", "error": f"{type(exc).__name__}: {str(exc)[:180]}"
+        }
+        logger.critical("Independent percentage SL/TP restart recovery unavailable: %s",
+                        app.state.independent_sl_tp_recovery["error"])
     await app.state.independent_flow_engine.initialize_persistence()
     # Flow recovery is exchange-primary and independent of Supabase. Perform a
     # read-only Binance Demo reconciliation at API startup so the Flow recovery
@@ -1151,10 +1166,34 @@ class IndependentFlowWatchlistRequest(BaseModel):
 class IndependentFlowStartRequest(BaseModel):
     margin_usdt: float = Field(gt=0, le=1000000)
     leverage: int = Field(ge=1, le=20)
-    protective_orders_enabled: bool = True
+
+
+class IndependentPercentageBracketConfigRequest(BaseModel):
+    enabled: bool | None = None
+    stop_loss_pct: float | None = Field(default=None, gt=0, le=50)
+    take_profit_pct: float | None = Field(default=None, gt=0, le=50)
 
 class IndependentFlowStrategyRequest(BaseModel):
     strategy_id: str = Field(pattern="^(INDEPENDENT_FLOW|FIVE_EQUATION)$")
+
+
+@app.get("/api/independent-flow/sl-tp/status")
+async def independent_flow_sl_tp_status(x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    return app.state.independent_percentage_bracket_executor.status()
+
+
+@app.post("/api/independent-flow/sl-tp/config")
+async def independent_flow_sl_tp_config(request: IndependentPercentageBracketConfigRequest,
+                                        x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    try:
+        return app.state.independent_percentage_bracket_executor.configure(
+            enabled=request.enabled, stop_loss_pct=request.stop_loss_pct,
+            take_profit_pct=request.take_profit_pct,
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.get("/api/independent-flow/timer/status")
@@ -1456,7 +1495,7 @@ async def independent_flow_start(request: IndependentFlowStartRequest, x_control
     try:
         # Momentum Survival remains opt-in; starting Flow does not silently
         # grant any independent exit executor permission.
-        return await app.state.independent_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage, protective_orders_enabled=request.protective_orders_enabled)
+        return await app.state.independent_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     except BinanceDemoError as exc:
