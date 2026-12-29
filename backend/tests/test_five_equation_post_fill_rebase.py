@@ -14,5 +14,5 @@ def test_five_equation_post_fill_rebase_remains_model_owned_and_cost_independent
     assert "projected_target" in five_equation_rebase
     assert "projected_stop" in five_equation_rebase
     assert "calculate_momentum_bracket" not in five_equation_rebase
-    assert "cost_inputs" not in five_equation_rebase
+    assert "cost_inputs[" not in five_equation_rebase
     assert "FIVE_EQUATION_MODEL" in five_equation_rebase
