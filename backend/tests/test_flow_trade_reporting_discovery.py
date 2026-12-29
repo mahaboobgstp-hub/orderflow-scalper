@@ -148,3 +148,24 @@ async def test_flow_exit_fill_is_attributed_through_algo_actual_order_id():
     assert report["trades"][0]["Trade Source"] == "FLOW"
     assert report["trades"][0]["Realized P&L (USDT)"] == pytest.approx(0.5)
     assert any(order.get("isAlgoOrder") for order in report["orders"])
+
+
+
+@pytest.mark.parametrize("client_algo_id", [
+    "pxslETHUSDT123", "pxtpETHUSDT123", "flowxslETHUSDT123",
+    "flowxtpETHUSDT123",
+])
+@pytest.mark.asyncio
+async def test_current_flow_protective_algo_prefixes_are_attributed_to_flow(client_algo_id):
+    class CurrentFlowAlgoClient(AlgoExitAttributionClient):
+        async def get_all_algo_orders(self, *, symbol, **kwargs):
+            return [{
+                "algoId": 12345, "clientAlgoId": client_algo_id,
+                "actualOrderId": "777", "symbol": symbol,
+                "orderType": "STOP_MARKET", "algoStatus": "TRIGGERED",
+            }]
+
+    report = await collect_demo_report(
+        CurrentFlowAlgoClient(), [], 1699999999999, 1700000000001
+    )
+    assert report["trades"][0]["Trade Source"] == "FLOW"
