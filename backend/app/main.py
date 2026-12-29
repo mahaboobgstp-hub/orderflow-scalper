@@ -1151,6 +1151,7 @@ class IndependentFlowWatchlistRequest(BaseModel):
 class IndependentFlowStartRequest(BaseModel):
     margin_usdt: float = Field(gt=0, le=1000000)
     leverage: int = Field(ge=1, le=20)
+    protective_orders_enabled: bool = True
 
 class IndependentFlowStrategyRequest(BaseModel):
     strategy_id: str = Field(pattern="^(INDEPENDENT_FLOW|FIVE_EQUATION)$")
@@ -1455,7 +1456,7 @@ async def independent_flow_start(request: IndependentFlowStartRequest, x_control
     try:
         # Momentum Survival remains opt-in; starting Flow does not silently
         # grant any independent exit executor permission.
-        return await app.state.independent_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage)
+        return await app.state.independent_flow_engine.start(margin_usdt=request.margin_usdt, leverage=request.leverage, protective_orders_enabled=request.protective_orders_enabled)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     except BinanceDemoError as exc:
