@@ -515,6 +515,16 @@ async def lifespan(app: FastAPI):
         app.state.demo_order_service.client, app.state.demo_order_service,
         percentage_bracket_executor=app.state.independent_percentage_bracket_executor,
     )
+    try:
+        app.state.independent_sl_tp_recovery = await app.state.independent_percentage_bracket_executor.recover_from_exchange()
+        logger.info("Independent percentage SL/TP restart recovery: %s",
+                    app.state.independent_sl_tp_recovery)
+    except Exception as exc:
+        app.state.independent_sl_tp_recovery = {
+            "status": "UNAVAILABLE", "error": f"{type(exc).__name__}: {str(exc)[:180]}"
+        }
+        logger.critical("Independent percentage SL/TP restart recovery unavailable: %s",
+                        app.state.independent_sl_tp_recovery["error"])
     await app.state.independent_flow_engine.initialize_persistence()
     # Flow recovery is exchange-primary and independent of Supabase. Perform a
     # read-only Binance Demo reconciliation at API startup so the Flow recovery
