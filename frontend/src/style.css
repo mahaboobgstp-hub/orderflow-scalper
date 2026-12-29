@@ -118,3 +118,14 @@
  .replay-modal-landscape{width:100%;max-height:calc(100dvh - 8px)}
  .replay-modal-landscape .replay-chart-viewport{height:54vh}
 }
+
+
+/* In-app landscape mode: rotate the chart workspace when the device is held upright. */
+@media (orientation:portrait) {
+ .replay-modal-landscape{position:fixed;top:50%;left:50%;width:100dvh;height:100dvw;max-width:none;max-height:none;transform:translate(-50%,-50%) rotate(90deg);transform-origin:center center;border-radius:0;overflow:auto}
+ .replay-modal-landscape .replay-chart-viewport{height:48dvh;min-height:180px}
+}
+@media (orientation:landscape) {
+ .replay-modal-landscape{width:100dvw;height:100dvh;max-width:none;max-height:none;border-radius:0}
+ .replay-modal-landscape .replay-chart-viewport{height:54dvh}
+}
