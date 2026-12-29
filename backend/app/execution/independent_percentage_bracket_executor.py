@@ -56,6 +56,83 @@ class IndependentPercentageBracketExecutor:
             "recent_results": list(self._results.values())[-20:],
         }
 
+    async def recover_from_exchange(self) -> dict:
+        """Read-only restart recovery for this executor's own clientAlgoId namespace."""
+        positions, open_orders = await asyncio.gather(
+            self.client.get_position_risk(), self.client.get_open_algo_orders()
+        )
+        open_symbols = {}
+        for position in positions:
+            try:
+                amount = float(position.get("positionAmt") or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(amount) and amount:
+                open_symbols[str(position.get("symbol") or "").upper()] = (
+                    "BUY" if amount > 0 else "SELL",
+                    abs(amount),
+                    float(position.get("entryPrice") or 0),
+                )
+        owned = {}
+        for row in open_orders:
+            symbol = str(row.get("symbol") or "").upper()
+            client_id = str(row.get("clientAlgoId") or row.get("clientOrderId") or "")
+            if not symbol or symbol not in open_symbols:
+                continue
+            if client_id.startswith("pxsl"):
+                key, kind = client_id[4:], "sl"
+            elif client_id.startswith("pxtp"):
+                key, kind = client_id[4:], "tp"
+            else:
+                continue
+            owned.setdefault((symbol, key), {})[kind] = row
+
+        recovered = []
+        for (symbol, key), legs in owned.items():
+            side, quantity, entry = open_symbols[symbol]
+            result = {
+                "status": "PROTECTION_INCOMPLETE", "symbol": symbol,
+                "trade_id": "recovered-" + key, "side": side,
+                "entry_price": entry, "filled_quantity": quantity,
+                "sl_verified": False, "tp_verified": False,
+                "recovered_from_exchange": True,
+            }
+            errors = []
+            close_side = "SELL" if side == "BUY" else "BUY"
+            for leg_key, kind in (("sl", "STOP_MARKET"), ("tp", "TAKE_PROFIT_MARKET")):
+                row = legs.get(leg_key)
+                if not row:
+                    errors.append(f"{leg_key.upper()} absent from Binance open Algo snapshot")
+                    continue
+                client_id = str(row.get("clientAlgoId") or row.get("clientOrderId") or "")
+                order_id = row.get("algoId") or row.get("orderId")
+                order_type = str(row.get("orderType") or row.get("type") or "").upper()
+                trigger = row.get("triggerPrice") or row.get("stopPrice")
+                try:
+                    trigger = float(trigger)
+                    if order_type != kind or str(row.get("side") or "").upper() != close_side:
+                        raise ValueError("side/type mismatch")
+                    verified = await self.client.verify_protective_algo_order(
+                        symbol=symbol, algo_id=order_id, client_algo_id=client_id,
+                        expected_side=close_side, expected_type=kind,
+                        expected_trigger=trigger,
+                    )
+                    result[leg_key + "_verified"] = True
+                    result[leg_key + "_order_id"] = str(verified.get("orderId") or order_id or "")
+                    result[leg_key + "_trigger"] = trigger
+                    result[leg_key + "_client_algo_id"] = client_id
+                except Exception as exc:
+                    errors.append(f"{leg_key.upper()} verification: {type(exc).__name__}: {str(exc)[:140]}")
+            result["status"] = "PROTECTED" if not errors else "PROTECTION_INCOMPLETE"
+            result["error"] = " | ".join(errors) if errors else None
+            self._results[result["trade_id"]] = result
+            recovered.append(result)
+            if errors:
+                logger.critical("INDEPENDENT_SLTP_RECOVERY_INCOMPLETE symbol=%s details=%s", symbol, result["error"])
+            else:
+                logger.info("INDEPENDENT_SLTP_RECOVERED_AND_VERIFIED symbol=%s trade_id=%s", symbol, result["trade_id"])
+        return {"status": "COMPLETE", "recovered": recovered, "count": len(recovered)}
+
     async def on_flow_fill(self, *, symbol: str, side: str, average_fill_price: float,
                            filled_quantity: float, trade_id: str) -> dict:
         symbol = str(symbol or "").strip().upper()
