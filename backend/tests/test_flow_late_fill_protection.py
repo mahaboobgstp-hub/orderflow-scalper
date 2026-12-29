@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 import pytest
 
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
@@ -22,7 +20,7 @@ class FakeBracketExecutor:
 @pytest.mark.asyncio
 async def test_late_filled_flow_entry_is_handed_to_protection_executor():
     engine = IndependentFlowExecutionEngine.__new__(IndependentFlowExecutionEngine)
-    engine.symbol_state = {}
+    engine.symbol_state = {"BANANAUSDT": {"strategy_id": "INDEPENDENT_FLOW"}}
     engine.percentage_bracket_executor = FakeBracketExecutor()
 
     async def no_op_reconcile(*, source):
