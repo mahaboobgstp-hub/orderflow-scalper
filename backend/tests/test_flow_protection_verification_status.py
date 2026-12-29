@@ -10,9 +10,9 @@ def test_flow_monitor_reports_protection_verification_not_reconciliation():
     end = source.index("async def _sync_exchange_trailing_stop", start)
     monitor = source[start:end]
 
-    assert "PROTECTION_VERIFICATION_REQUIRED" in monitor
+    assert "PROTECTION_VERIFICATION_FAILED_NO_RETRY" in monitor
     assert "PROTECTION_RECONCILIATION_REQUIRED" not in monitor
     assert "PAIR_RECONCILIATION_REQUIRED" not in monitor
-    assert "_verify_exchange_paired_protection(exit_state)" in monitor
+    assert "_verify_exchange_paired_protection(exit_state)" not in monitor
     assert "_ensure_exchange_paired_protection" not in monitor
-    assert "no repair or replacement is initiated by this check" in monitor
+    assert "Flow will not retry or modify either order" in monitor
