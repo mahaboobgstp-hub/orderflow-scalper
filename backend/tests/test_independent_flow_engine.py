@@ -950,8 +950,9 @@ async def test_triggering_algo_event_does_not_duplicate_or_repair_while_position
     await engine._on_private_algo_event({"o": {"s": "BTCUSDT", "aid": "sl-1", "X": "TRIGGERING"}})
 
     assert client.position_reads == 1
-    assert len(close_calls) == 1
-    assert engine.symbol_state["BTCUSDT"]["exit_status"] == "CLOSED"
+    assert len(close_calls) == 0
+    assert "BTCUSDT" in engine.open_positions
+    assert client.close_calls == 0
 
 
 @pytest.mark.asyncio
