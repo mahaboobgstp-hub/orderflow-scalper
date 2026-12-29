@@ -50,6 +50,23 @@ class IndependentPercentageBracketExecutor:
             self.enabled = enabled
         return self.status()
 
+    async def _emergency_close(self, *, symbol: str, side: str, identity: str,
+                               result: dict, algo_client_ids: list[str]) -> dict:
+        try:
+            emergency = await self.emergency_controller.close_unprotected_position(
+                symbol=symbol, side=side, trade_id=identity,
+                algo_client_ids=algo_client_ids,
+            )
+        except Exception as emergency_error:
+            emergency = {
+                "status": "CLOSE_OUTCOME_UNKNOWN", "confirmed_flat": False,
+                "error": f"{type(emergency_error).__name__}: {str(emergency_error)[:180]}",
+            }
+        result["emergency_close"] = emergency
+        result["emergency_close_status"] = emergency.get("status")
+        result["status"] = "EMERGENCY_CLOSED" if emergency.get("confirmed_flat") is True else "PROTECTION_INCOMPLETE"
+        return result
+
     def status(self) -> dict:
         return {
             "enabled": self.enabled,
@@ -157,14 +174,18 @@ class IndependentPercentageBracketExecutor:
         lock = self._locks.setdefault(symbol, asyncio.Lock())
         async with lock:
             prior = self._results.get(identity)
-            if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR"}:
+            if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR", "EMERGENCY_CLOSED"}:
                 return dict(prior)
             if not self.enabled:
                 result = {
-                    "status": "DISABLED_BY_OPERATOR", "symbol": symbol,
+                    "status": "PROTECTION_INCOMPLETE", "symbol": symbol,
                     "trade_id": identity, "entry_price": entry,
                     "filled_quantity": quantity, "sl_verified": False, "tp_verified": False,
+                    "error": "Percentage protection executor is disabled; no protective legs were submitted.",
                 }
+                await self._emergency_close(
+                    symbol=symbol, side=side, identity=identity, result=result, algo_client_ids=[],
+                )
                 self._results[identity] = result
                 return dict(result)
 
@@ -249,21 +270,10 @@ class IndependentPercentageBracketExecutor:
                 # exchange-confirmed position to a strategy-independent controller.
                 # The controller queries Binance quantity, uses a deterministic
                 # client order ID, and never blindly retries an ambiguous close.
-                algo_client_ids = [sl_client_id, tp_client_id]
-                try:
-                    emergency = await self.emergency_controller.close_unprotected_position(
-                        symbol=symbol, side=side, trade_id=identity,
-                        algo_client_ids=algo_client_ids,
-                    )
-                except Exception as emergency_error:
-                    emergency = {
-                        "status": "CLOSE_OUTCOME_UNKNOWN", "confirmed_flat": False,
-                        "error": f"{type(emergency_error).__name__}: {str(emergency_error)[:180]}",
-                    }
-                result["emergency_close"] = emergency
-                result["emergency_close_status"] = emergency.get("status")
-                if emergency.get("confirmed_flat") is True:
-                    result["status"] = "EMERGENCY_CLOSED"
+                await self._emergency_close(
+                    symbol=symbol, side=side, identity=identity, result=result,
+                    algo_client_ids=[sl_client_id, tp_client_id],
+                )
                 logger.critical(
                     "INDEPENDENT_FLOW_SLTP_INCOMPLETE symbol=%s trade_id=%s details=%s emergency_close=%s",
                     symbol, identity, result["error"], emergency,
