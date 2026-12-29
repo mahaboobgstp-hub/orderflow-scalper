@@ -74,18 +74,29 @@ class DemoOrderService:
         """Return validated Binance Futures Demo market filters for sizing."""
         sym = str(symbol or "").strip().upper()
         cached_lookup = getattr(self.client, "get_cached_exchange_symbol_info", None)
+        symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
         if cached_lookup is not None:
             try:
                 symbol_info = cached_lookup(sym)
+            except BinanceDemoError:
+                # A fresh Test Center preview client may not have warmed its
+                # in-memory exchangeInfo cache yet. Resolve through the client's
+                # async loader (which fetches and validates Binance metadata)
+                # rather than incorrectly reporting every symbol as unavailable.
+                if symbol_lookup is None:
+                    raise
+                try:
+                    symbol_info = await symbol_lookup(sym)
+                except BinanceDemoError as exc:
+                    raise OrderRejected(str(exc)) from exc
+        elif symbol_lookup is not None:
+            try:
+                symbol_info = await symbol_lookup(sym)
             except BinanceDemoError as exc:
                 raise OrderRejected(str(exc)) from exc
         else:
-            symbol_lookup = getattr(self.client, "get_exchange_symbol_info", None)
-            if symbol_lookup is not None:
-                symbol_info = await symbol_lookup(sym)
-            else:
-                exchange_info = await self.client.get_exchange_info()
-                symbol_info = next((item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym), None)
+            exchange_info = await self.client.get_exchange_info()
+            symbol_info = next((item for item in exchange_info.get("symbols", []) if item.get("symbol") == sym), None)
         if not symbol_info or symbol_info.get("status") != "TRADING":
             raise OrderRejected(f"{sym} is not available for trading on Binance Futures Demo.")
         if "MARKET" not in symbol_info.get("orderTypes", []):
