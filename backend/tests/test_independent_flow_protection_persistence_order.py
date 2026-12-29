@@ -4,9 +4,8 @@ from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 
 
 @pytest.mark.asyncio
-async def test_confirmed_fill_and_protection_do_not_wait_for_supabase_ledger():
+async def test_confirmed_flow_fill_is_handed_to_independent_executor_without_ledger_dependency():
     calls = []
-    quote_refresh_calls = []
 
     class Client:
         base_url = "https://demo-fapi.binance.com"
@@ -14,99 +13,57 @@ async def test_confirmed_fill_and_protection_do_not_wait_for_supabase_ledger():
         async def get_account(self):
             return {"availableBalance": "1000"}
 
-        async def get_book_ticker(self, symbol):
-            quote_refresh_calls.append(symbol)
-            raise AssertionError("post-fill protection must not wait for an extra quote request")
-
-        async def get_flow_cost_inputs(self, symbol):
-            return {"taker_fee_rate": 0.0005, "funding_rate": 0.0,
-                    "next_funding_time_ms": 4102444800000, "mark_price": 100.0}
-
-        async def get_position_mode(self):
-            return {"dualSidePosition": False}
-
-        async def get_mark_price(self, symbol):
-            return 100.0
-
-        async def normalize_protective_trigger(self, *, symbol, side, order_type, stop_price):
-            return str(stop_price)
-
         async def get_leverage_bracket_for_notional(self, **kwargs):
             return {"max_leverage": 20}
 
         async def set_leverage(self, **kwargs):
             calls.append("leverage")
 
-        def validate_protective_order_params(self, **kwargs):
-            calls.append("preflight_" + kwargs["order_type"])
-            return kwargs
-
         async def place_market_order(self, **kwargs):
             calls.append("entry")
-            return {"orderId": "entry-1", "status": "FILLED", "executedQty": "0.5", "avgPrice": "100"}
-
-        async def place_stop_loss(self, **kwargs):
-            calls.append("stop")
-            return {"orderId": "sl-1", "clientOrderId": kwargs["client_order_id"]}
-
-        async def place_take_profit(self, **kwargs):
-            calls.append("tp")
-            return {"orderId": "tp-1", "clientOrderId": kwargs["client_order_id"]}
-
-        async def verify_protective_algo_order(self, **kwargs):
-            calls.append("verify_" + kwargs["expected_type"])
-            return {"orderId": kwargs.get("algo_id") or ("sl-1" if kwargs["expected_type"] == "STOP_MARKET" else "tp-1"), "status": "NEW", "verified": True}
+            return {"orderId": "entry-1", "status": "FILLED",
+                    "executedQty": "0.5", "avgPrice": "101.25"}
 
     class Filters:
-        def __init__(self):
-            self.calls = 0
-
         async def get_symbol_filters(self, symbol):
-            self.calls += 1
-            return {"quantity_step": 0.001, "min_quantity": 0.001, "min_notional": 5, "price_tick": 0.01}
+            return {"quantity_step": 0.001, "min_quantity": 0.001,
+                    "min_notional": 5, "price_tick": 0.01}
 
-    class Persistence:
-        async def persist_independent_flow_fill(self, **kwargs):
-            calls.append("ledger_active_row")
-            assert kwargs["metadata"]["protection_status"] == "PROTECTED"
-            assert kwargs["metadata"]["protective_order_id"] == "sl-1"
-            assert kwargs["metadata"]["take_profit_order_id"] == "tp-1"
-            raise RuntimeError("simulated temporary database outage")
+    class BracketExecutor:
+        def __init__(self):
+            self.fill = None
 
-        async def save_independent_flow_exit_state(self, **kwargs):
-            calls.append("persist_exit_state")
-            return True
+        async def on_flow_fill(self, **kwargs):
+            calls.append("independent_executor")
+            self.fill = kwargs
+            return {"status": "PROTECTED", "sl_verified": True,
+                    "tp_verified": True, "sl_trigger": 101.0, "tp_trigger": 102.0}
 
-        async def independent_flow_metrics_24h(self):
-            return {"identified": 1, "taken": 1, "closed": 0, "window": "24h"}
+        def status(self):
+            return {"recent_results": []}
 
-    filters = Filters()
-    engine = IndependentFlowExecutionEngine(Client(), filters, persistence=Persistence())
+    executor = BracketExecutor()
+    engine = IndependentFlowExecutionEngine(Client(), Filters(),
+                                            percentage_bracket_executor=executor)
     engine.margin_usdt = 10
     engine.leverage = 5
     engine.symbol_state["BTCUSDT"] = {}
 
     await engine._submit_entry(
-        "BTCUSDT",
-        "BUY",
-        {
-            "best_ask": 100,
-            "price": 100,
-            "trade_flow_15s": {"aggressive_buy_usdt": 900, "aggressive_sell_usdt": 100},
-            "depth": {"10": {"imbalance_pct": 12}},
-            "spread_bps": 2,
-        },
-        opportunity_id="BTCUSDT:BUY:persist-order-test",
+        "BTCUSDT", "BUY",
+        {"best_ask": 100, "price": 100, "trade_flow_15s": {},
+         "depth": {"10": {"imbalance_pct": 0}}, "spread_bps": 2},
+        opportunity_id="BTCUSDT:BUY:fill-handoff-test",
     )
 
-    assert "ledger_active_row" not in calls
-    assert "persist_exit_state" not in calls
-    assert engine.exit_states["BTCUSDT"].protection_status == "PROTECTED"
-    # Symbol filters were loaded once before entry and reused for the immediate
-    # post-fill pair; no extra quote REST call is allowed in the critical window.
-    assert filters.calls == 1
-    assert quote_refresh_calls == []
-    assert "execution_persistence_error" not in engine.symbol_state["BTCUSDT"]
+    assert calls.index("entry") < calls.index("independent_executor")
+    assert executor.fill == {
+        "symbol": "BTCUSDT", "side": "BUY", "average_fill_price": 101.25,
+        "filled_quantity": 0.5, "trade_id": "entry-1",
+    }
+    assert engine.symbol_state["BTCUSDT"]["protection_status"] == "PROTECTED"
+    assert engine.symbol_state["BTCUSDT"]["protective_stop_verified"] is True
+    assert engine.symbol_state["BTCUSDT"]["take_profit_verified"] is True
 
 
 
