@@ -172,7 +172,7 @@ def test_flow_protection_uses_one_initial_submission_and_no_runtime_repair_loops
     assert "retry_delays" not in initial_submit
     assert "FLOW_PAIRED_PROTECTION_RETRY" not in initial_submit
     assert "await self._ensure_exchange_paired_protection" not in source
-    assert "await self._verify_exchange_paired_protection" in source
+    assert "verify_protective_algo_order" in initial_submit
     # The live verifier is read-only: it must never POST or cancel Algo orders.
     verify_start = source.index("async def _verify_exchange_paired_protection")
     verify_end = source.index("async def _ensure_exchange_paired_protection", verify_start)
