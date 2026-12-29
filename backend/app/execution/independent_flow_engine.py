@@ -408,6 +408,87 @@ class IndependentFlowExecutionEngine:
                 "FLOW_ORDER_TRADE_UPDATE symbol=%s client_order_id=%s order_id=%s status=%s execution=%s",
                 order.get("s"), order.get("c"), order.get("i"), order.get("X"), order.get("x"),
             )
+            # An entry can be acknowledged as NEW and fill later. The original
+            # submission coroutine then exits before it can hand the fill to the
+            # bracket executor. Recover that late fill directly from Binance's
+            # private stream. The bracket executor is idempotent by exchange order
+            # ID, so a concurrent/duplicate event cannot submit duplicate legs.
+            client_order_id = str(order.get("c") or "")
+            order_status = str(order.get("X") or "").upper()
+            execution_type = str(order.get("x") or "").upper()
+            symbol = str(order.get("s") or "").upper()
+            if (client_order_id.startswith("flowv1")
+                    and order_status == "FILLED"
+                    and execution_type == "TRADE"
+                    and symbol):
+                try:
+                    side = str(order.get("S") or "").upper()
+                    filled_quantity = float(order.get("z") or 0)
+                    average_fill_price = float(order.get("ap") or 0)
+                    order_id = str(order.get("i") or client_order_id)
+                    if side not in {"BUY", "SELL"} or not math.isfinite(filled_quantity) or filled_quantity <= 0:
+                        raise BinanceDemoError("Late Flow fill event omitted a valid side or cumulative fill quantity.")
+                    if not math.isfinite(average_fill_price) or average_fill_price <= 0:
+                        rows = await self.client.get_position_risk(symbol=symbol)
+                        position = next((row for row in rows if str(row.get("symbol") or "").upper() == symbol), None)
+                        if position is None:
+                            raise BinanceDemoError("Late Flow fill has no authoritative Binance position row.")
+                        average_fill_price = float(position.get("entryPrice") or 0)
+                        actual_amount = float(position.get("positionAmt") or 0)
+                        if not math.isfinite(actual_amount) or actual_amount == 0 or (actual_amount > 0) != (side == "BUY"):
+                            raise BinanceDemoError("Late Flow fill does not match the authoritative Binance position.")
+                        filled_quantity = abs(actual_amount)
+                    if not math.isfinite(average_fill_price) or average_fill_price <= 0:
+                        raise BinanceDemoError("Late Flow fill has no valid Binance average entry price.")
+                    bracket_result = await self.percentage_bracket_executor.on_flow_fill(
+                        symbol=symbol, side=side, average_fill_price=average_fill_price,
+                        filled_quantity=filled_quantity, trade_id=order_id,
+                    )
+                    state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
+                    state.update({
+                        "execution": "FILLED",
+                        "protection_status": bracket_result.get("status"),
+                        "pair_status": bracket_result.get("status"),
+                        "protective_stop_verified": bool(bracket_result.get("sl_verified")),
+                        "take_profit_verified": bool(bracket_result.get("tp_verified")),
+                        "sl_tp_executor_result": bracket_result,
+                        "reason": bracket_result.get("error") or "Late Binance fill handed to independent protection executor.",
+                    })
+                    if bracket_result.get("status") == "PROTECTION_INCOMPLETE":
+                        emergency = bracket_result.get("emergency_close") or {}
+                        confirmed_flat = emergency.get("confirmed_flat") is True
+                        state.update({
+                            "entry_blocked": not confirmed_flat,
+                            "emergency_close_status": emergency.get("status", "CLOSE_OUTCOME_UNKNOWN"),
+                            "emergency_close_pending": not confirmed_flat,
+                            "exit_status": "EMERGENCY_CLOSED" if confirmed_flat else "EMERGENCY_CLOSE_PENDING",
+                            "exit_reason": "PROTECTION_FAILURE_EMERGENCY_MARKET_CLOSE",
+                            "exit_verified": confirmed_flat,
+                        })
+                    elif bracket_result.get("status") == "EMERGENCY_CLOSED":
+                        state.update({
+                            "entry_blocked": False, "emergency_close_status": "EMERGENCY_CLOSED",
+                            "emergency_close_pending": False, "exit_status": "EMERGENCY_CLOSED",
+                            "exit_reason": "PROTECTION_FAILURE_EMERGENCY_MARKET_CLOSE",
+                            "exit_verified": True,
+                        })
+                    else:
+                        state["entry_blocked"] = False
+                    logger.info(
+                        "FLOW_LATE_FILL_PROTECTION_HANDOFF symbol=%s order_id=%s status=%s",
+                        symbol, order_id, bracket_result.get("status"),
+                    )
+                except Exception:
+                    logger.exception(
+                        "FLOW_LATE_FILL_PROTECTION_HANDOFF_FAILED symbol=%s order_id=%s",
+                        symbol, order.get("i"),
+                    )
+                    state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
+                    state.update({
+                        "entry_blocked": True, "protection_status": "PROTECTION_INCOMPLETE",
+                        "pair_status": "LATE_FILL_HANDOFF_FAILED",
+                        "reason": "A late Binance Flow fill could not be handed to protection; symbol entry is blocked pending reconciliation.",
+                    })
         try:
             await self.reconcile_exchange_positions(source="private_order_event")
         except Exception:
