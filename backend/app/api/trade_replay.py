@@ -115,4 +115,3 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             "max_favorable_pct": max(0.0, max(favorable, default=0.0)) if entry_price else None,
             "protective_orders": protective, "sample_count": len(samples),
             "sample_source": "BINANCE_AGG_TRADES", "truncated": len(samples) >= 1000}
-}
