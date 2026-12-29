@@ -53,6 +53,16 @@ def _select_entry_protective_orders(algo_orders: list, *, entry_order_id: str,
     return selected
 
 
+def _filter_replay_samples(samples: list[dict], *, entry_time: int | None, exit_time: int) -> list[dict]:
+    """Keep ordered contract-price observations inside the selected trade only."""
+    start = int(entry_time) if entry_time else 0
+    return sorted(
+        (point for point in samples
+         if start <= int(point.get("time") or 0) <= int(exit_time)),
+        key=lambda point: int(point["time"]),
+    )
+
+
 def _client(request: Request, token: str | None):
     control_auth(token)
     service = getattr(request.app.state, "demo_order_service", None)
@@ -173,10 +183,7 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             continue
     # Excursion calculations must never include pre-entry observations.
     calculation_start = int(entry_time) if entry_time else start
-    samples = sorted(
-        (x for x in samples if calculation_start <= x["time"] <= exit_time),
-        key=lambda x: x["time"],
-    )
+    samples = _filter_replay_samples(samples, entry_time=entry_time, exit_time=exit_time)
     adverse = [((entry_price-p["price"])/entry_price*100 if side == "LONG"
                 else (p["price"]-entry_price)/entry_price*100) for p in samples] if entry_price else []
     favorable = [((p["price"]-entry_price)/entry_price*100 if side == "LONG"
