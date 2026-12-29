@@ -112,18 +112,19 @@ def test_flow_protection_recovery_submits_both_legs_concurrently():
     ):
         assert marker in recovery[gather_at:]
 
-def test_flow_fill_persistence_does_not_delay_initial_exchange_protection():
+def test_flow_fill_handoff_is_the_only_flow_sl_tp_entry_point():
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
     start = source.index("async def _submit_entry")
     end = source.index("async def _submit_and_verify_protective_pair", start)
     entry = source[start:end]
-
-    # The Binance pair must be submitted before the durable ledger write.
-    assert entry.index("await self._submit_and_verify_protective_pair") < entry.index(
-        "await persist_filled_position()"
-    )
+    assert "percentage_bracket_executor.on_flow_fill(" in entry
+    assert "calculate_momentum_bracket(" not in entry
+    # The old paired submitter is invoked only by the separate Five-Equation path.
+    call = entry.index("await self._submit_and_verify_protective_pair")
+    guard = entry.rfind("if isinstance(five_decision, dict):", 0, call)
+    assert guard >= 0
 
 
 @pytest.mark.asyncio
