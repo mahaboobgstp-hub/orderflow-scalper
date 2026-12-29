@@ -101,10 +101,16 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
         history = await client.get_all_orders(
             symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000,
         )
-        results.append((symbol, fills, history))
+        # Flow SL/TP are submitted through Binance's separate Algo Service.
+        # Their triggered exchange order ID is actualOrderId; without this
+        # history, the closing userTrade fill cannot be attributed back to Flow.
+        algo_history = await client.get_all_algo_orders(
+            symbol=symbol, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000,
+        )
+        results.append((symbol, fills, history, algo_history))
         await asyncio.sleep(0.15)
     trades, orders = [], []
-    for symbol, fills, history in results:
+    for symbol, fills, history, algo_history in results:
         for row in fills:
             row = dict(row)
             row["symbol"] = symbol
@@ -112,14 +118,29 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
         for row in history:
             row = dict(row)
             row["symbol"] = symbol
+            row["isAlgoOrder"] = False
+            orders.append(row)
+        for row in algo_history:
+            row = dict(row)
+            row["symbol"] = symbol
+            row["isAlgoOrder"] = True
             orders.append(row)
 
 
     order_source = {}
     for order in orders:
+        cid = str(order.get("clientOrderId") or order.get("clientAlgoId") or "")
+        source = "FLOW" if cid.startswith(("flowv1", "flow")) else "MANUAL"
+        if order.get("isAlgoOrder"):
+            # An Algo's algoId is not the userTrades orderId. Only actualOrderId
+            # links a triggered conditional order to its executed trade fills.
+            actual_order_id = str(order.get("actualOrderId") or "").strip()
+            if actual_order_id and actual_order_id != "0":
+                order_source[actual_order_id] = source
+            continue
         oid = str(order.get("orderId", ""))
-        cid = str(order.get("clientOrderId", ""))
-        order_source[oid] = "FLOW" if cid.startswith(("flowv1", "flow")) else "MANUAL"
+        if oid:
+            order_source[oid] = source
 
     rows = []
     for t in sorted(trades, key=lambda x: int(x.get("time", 0))):
@@ -189,7 +210,7 @@ def build_trade_workbook(report: dict, start_label: str, end_label: str) -> byte
     order_cols = ["Trade Source", "Symbol", "orderId", "clientOrderId", "side", "type", "status", "origQty", "executedQty", "avgPrice", "updateTime"]
     orders.append(order_cols)
     for o in report["orders"]:
-        cid = str(o.get("clientOrderId", ""))
+        cid = str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
         orders.append(["FLOW" if cid.startswith(("flowv1", "flow")) else "MANUAL"] + [o.get(k) for k in order_cols[1:]])
     inc = wb.create_sheet("Fees Funding")
     inc_cols = ["Symbol", "Income Type", "Income (USDT)", "Asset", "Time (UTC)", "Trade ID", "Transaction ID"]
