@@ -2,6 +2,17 @@ name: Phase 6.8 Failure Recovery Certification
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "backend/app/execution/**"
+      - "backend/tests/test_flow_late_fill_protection.py"
+      - "backend/tests/test_stage2_entry_fill_lifecycle.py"
+      - "backend/tests/test_stage2_private_event_dispatch.py"
+      - "backend/tests/test_stage6_1_coordinator.py"
+      - "backend/tests/test_stage6_1_safety.py"
+      - "backend/tests/test_stage6_7_demo_client.py"
+      - "backend/tests/test_targeted_unknown_protection_recovery.py"
+      - ".github/workflows/phase6-8-failure-recovery-certification.yml"
 
 permissions:
   contents: read
@@ -14,7 +25,7 @@ jobs:
   failure-recovery:
     name: Failure injection and restart recovery tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,8 +42,16 @@ jobs:
       - name: Compile backend
         working-directory: backend
         run: python -m compileall -q app
-      - name: Run Stage 6.8 failure and recovery tests
+      - name: Run complete failure-recovery suite
         working-directory: backend
         env:
           PYTHONPATH: .
-        run: python -m pytest -q tests/test_stage6_1_coordinator.py
+        run: |
+          python -m pytest -q \
+            tests/test_flow_late_fill_protection.py \
+            tests/test_stage2_entry_fill_lifecycle.py \
+            tests/test_stage2_private_event_dispatch.py \
+            tests/test_stage6_1_coordinator.py \
+            tests/test_stage6_1_safety.py \
+            tests/test_stage6_7_demo_client.py \
+            tests/test_targeted_unknown_protection_recovery.py
