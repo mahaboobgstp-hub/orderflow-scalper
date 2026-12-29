@@ -193,12 +193,12 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     setStartDate(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(d));setEndDate(end);
   };
   useEffect(()=>{
-    try { localStorage.setItem(FLOW_PREFS_KEY, JSON.stringify({symbols,selected,margin,leverage,slTpConfig})); } catch {}
+    try { localStorage.setItem(FLOW_PREFS_KEY, JSON.stringify({symbols,selected,margin,leverage,slTpEnabled:slTpConfig.enabled,stopLossPct:slTpConfig.stop_loss_pct,takeProfitPct:slTpConfig.take_profit_pct})); } catch {}
   },[symbols,selected,margin,leverage,slTpConfig]);
   useEffect(()=>{if(symbols.length&&!symbols.includes(selected))setSelected(symbols[0]);},[symbols,selected]);
   const saveSymbols=async(next)=>{
     setBusy(true);setError("");
-    try{const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:next})});setSymbols(result.watchlist||next);try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({symbols:result.watchlist||next,selected:(result.watchlist||next)[0]||"",margin,leverage,slTpConfig}));}catch{}await refresh();}
+    try{const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:next})});setSymbols(result.watchlist||next);try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({symbols:result.watchlist||next,selected:(result.watchlist||next)[0]||"",margin,leverage,slTpEnabled:slTpConfig.enabled,stopLossPct:slTpConfig.stop_loss_pct,takeProfitPct:slTpConfig.take_profit_pct}));}catch{}await refresh();}
     catch(e){setError(e.message);}finally{setBusy(false);}
   };
   const addSymbol=()=>{
@@ -302,10 +302,12 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   useEffect(()=>{
     if(!base||!controlToken)return;
     let cancelled=false;
-    request("/api/independent-flow/sl-tp/status").then(data=>{
+    const saved=readFlowPrefs();
+    const desired={enabled:saved.slTpEnabled!==false,stop_loss_pct:Number(saved.stopLossPct??0.25),take_profit_pct:Number(saved.takeProfitPct??0.5)};
+    request("/api/independent-flow/sl-tp/config",{method:"POST",body:JSON.stringify(desired)}).then(data=>{
       if(cancelled)return;
       setSlTpConfig({enabled:!!data.enabled,stop_loss_pct:String(data.stop_loss_pct),take_profit_pct:String(data.take_profit_pct)});
-    }).catch(e=>{if(!cancelled)setSlTpMessage(e.message||"SL/TP executor status unavailable.");});
+    }).catch(e=>{if(!cancelled)setSlTpMessage(e.message||"SL/TP executor configuration unavailable.");});
     return()=>{cancelled=true;};
   },[base,controlToken,request]);
   const configureIndependentPlugin=useCallback(async(name,values)=>{
