@@ -8,6 +8,48 @@ from app.services.operator_control import _auth as control_auth
 
 router = APIRouter(prefix="/api/trade-replay", tags=["trade-replay"])
 
+
+def _entry_protection_ids(entry_order_id: str, symbol: str, side: str) -> set[str]:
+    """Return only the two Algo client IDs derived from this exact Flow entry."""
+    entry_side = "BUY" if str(side).upper() == "LONG" else "SELL"
+    digest = hashlib.sha256(
+        (str(entry_order_id) + "|" + str(symbol).upper() + "|" + entry_side).encode()
+    ).hexdigest()[:18]
+    return {"pxsl" + digest, "pxtp" + digest}
+
+
+def _select_entry_protective_orders(algo_orders: list, *, entry_order_id: str,
+                                    symbol: str, side: str, exit_time: int) -> list[dict]:
+    """Select at most one SL and one TP belonging to this exact entry identity."""
+    expected = _entry_protection_ids(entry_order_id, symbol, side)
+    by_leg = {}
+    for row in algo_orders:
+        client_id = str(row.get("clientAlgoId") or row.get("clientOrderId") or "")
+        if client_id not in expected:
+            continue
+        created = int(row.get("createTime") or row.get("time") or 0)
+        if created > int(exit_time):
+            continue
+        leg = "STOP" if client_id.startswith("pxsl") else "TAKE_PROFIT"
+        if leg not in by_leg or created >= by_leg[leg][0]:
+            by_leg[leg] = (created, row)
+    selected = []
+    for leg, (_, row) in by_leg.items():
+        typ = str(row.get("orderType") or row.get("type") or "").upper()
+        try:
+            price = float(row.get("triggerPrice") or row.get("stopPrice") or 0)
+        except (TypeError, ValueError):
+            continue
+        if price > 0:
+            selected.append({
+                "type": typ or ("STOP_MARKET" if leg == "STOP" else "TAKE_PROFIT_MARKET"),
+                "price": price, "status": row.get("algoStatus") or row.get("status"),
+                "order_id": row.get("algoId") or row.get("orderId"),
+                "entry_order_id": entry_order_id,
+            })
+    return selected
+
+
 def _client(request: Request, token: str | None):
     control_auth(token)
     service = getattr(request.app.state, "demo_order_service", None)
@@ -89,46 +131,16 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             "symbol": sym, "startTime": start, "endTime": end, "limit": 1000})
         history_start = max(0, start-60000)
         history_end = min(int(time.time()*1000), exit_time+60000)
-        orders, algo_orders = await asyncio.gather(
-            client.get_all_orders(symbol=sym, start_time_ms=history_start,
-                                  end_time_ms=history_end, limit=1000),
-            client.get_all_algo_orders(symbol=sym, start_time_ms=history_start,
-                                       end_time_ms=history_end, limit=1000),
+        algo_orders = await client.get_all_algo_orders(
+            symbol=sym, start_time_ms=history_start,
+            end_time_ms=history_end, limit=1000,
         )
-        # Protective clientAlgoIds are deterministically derived from the
-        # exact Flow entry order identity. Never plot symbol-wide history:
-        # another entry on the same pair must not contaminate this replay.
-        protective = []
-        if entry_order_id:
-            digest = hashlib.sha256(
-                (str(entry_order_id) + "|" + sym + "|" + ("BUY" if side == "LONG" else "SELL")).encode()
-            ).hexdigest()[:18]
-            expected = {"pxsl" + digest, "pxtp" + digest}
-            matched = [
-                row for row in algo_orders
-                if str(row.get("clientAlgoId") or row.get("clientOrderId") or "") in expected
-                and int(row.get("createTime") or row.get("time") or 0) <= exit_time
-            ]
-            by_leg = {}
-            for row in matched:
-                client_id = str(row.get("clientAlgoId") or row.get("clientOrderId") or "")
-                leg = "STOP" if client_id.startswith("pxsl") else "TAKE_PROFIT"
-                created = int(row.get("createTime") or row.get("time") or 0)
-                if leg not in by_leg or created >= by_leg[leg][0]:
-                    by_leg[leg] = (created, row)
-            for leg, (_, row) in by_leg.items():
-                typ = str(row.get("orderType") or row.get("type") or "").upper()
-                try:
-                    price = float(row.get("triggerPrice") or row.get("stopPrice") or 0)
-                except (TypeError, ValueError):
-                    continue
-                if price > 0:
-                    protective.append({
-                        "type": typ or ("STOP_MARKET" if leg == "STOP" else "TAKE_PROFIT_MARKET"),
-                        "price": price, "status": row.get("algoStatus") or row.get("status"),
-                        "order_id": row.get("algoId") or row.get("orderId"),
-                        "entry_order_id": entry_order_id,
-                    })
+        # Never plot symbol-wide protection history. Other entries on the same
+        # pair are excluded by deterministic entry-specific clientAlgoIds.
+        protective = _select_entry_protective_orders(
+            algo_orders, entry_order_id=entry_order_id, symbol=sym,
+            side=side, exit_time=exit_time,
+        ) if entry_order_id else []
     except Exception as exc:
         raise HTTPException(502, f"Binance replay history unavailable: {type(exc).__name__}") from exc
     samples = []
