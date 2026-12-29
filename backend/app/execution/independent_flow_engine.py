@@ -2382,7 +2382,7 @@ class IndependentFlowExecutionEngine:
                     await self._persist_exit_state(symbol, exit_state)
                     return
             if not exit_state.protective_order_id or not exit_state.take_profit_order_id or exit_state.protection_status != "PROTECTED":
-                exit_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+                exit_state.protection_status = "PAIR_VERIFICATION_REQUIRED"
                 ui_state.update({
                     "exit_status": "PROTECTION_VERIFICATION_REQUIRED",
                     "protection_status": exit_state.protection_status,
