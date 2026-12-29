@@ -1409,17 +1409,19 @@ class IndependentFlowExecutionEngine:
             "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
         }
         self.exit_states[symbol] = staged_state
-        # Timer registration is anchored to the confirmed Binance fill, not the
-        # signal timestamp. The executor is independent and remains opt-in.
-        try:
-            self.exchange_timer_executor.register_fill(
-                trade_id=provisional_id, symbol=symbol, side=side,
-                quantity=executed_quantity, entry_price=entry_price,
-                filled_at_ms=int(time.time() * 1000),
-            )
-        except Exception:
-            logger.exception("EXCHANGE_TIMER_REGISTRATION_FAILED symbol=%s order_id=%s",
-                             symbol, provisional_id)
+        # Five-Equation keeps its existing general time-based exit behaviour.
+        # Flow registers the same opt-in executor only after its independent
+        # SL/TP verifier reports incomplete protection (see fill handoff below).
+        if entry_strategy_id == "FIVE_EQUATION":
+            try:
+                self.exchange_timer_executor.register_fill(
+                    trade_id=provisional_id, symbol=symbol, side=side,
+                    quantity=executed_quantity, entry_price=entry_price,
+                    filled_at_ms=int(time.time() * 1000),
+                )
+            except Exception:
+                logger.exception("EXCHANGE_TIMER_REGISTRATION_FAILED symbol=%s order_id=%s",
+                                 symbol, provisional_id)
 
         # Freeze the model's single entry-time prediction. Subsequent market
         # observations are actual aggTrade ticks only; the prediction is never
@@ -1541,8 +1543,40 @@ class IndependentFlowExecutionEngine:
                 "reason": bracket_result.get("error") or "Independent percentage executor result recorded.",
             })
             if bracket_result.get("status") == "PROTECTION_INCOMPLETE":
+                # Arm the configured Time-Based Executor only after Binance
+                # protection verification has definitively failed. The timer
+                # starts at failure detection, not at the earlier entry fill.
+                # register_fill is gated by the existing UI checkbox and reads
+                # the operator-entered duration (e.g. 10 seconds).
+                try:
+                    timer_result = self.exchange_timer_executor.register_fill(
+                        trade_id=provisional_id, symbol=symbol, side=side,
+                        quantity=executed_quantity, entry_price=entry_price,
+                        filled_at_ms=int(time.time() * 1000),
+                    )
+                    self.symbol_state[symbol]["protection_failure_timer"] = timer_result
+                    logger.critical(
+                        "FLOW_PROTECTION_FAILURE_TIMER_ARMED symbol=%s order_id=%s "
+                        "timer_status=%s duration_seconds=%s",
+                        symbol, provisional_id, timer_result.get("status"),
+                        self.exchange_timer_executor.duration_seconds,
+                    )
+                except Exception:
+                    logger.exception(
+                        "FLOW_PROTECTION_FAILURE_TIMER_REGISTRATION_FAILED symbol=%s order_id=%s",
+                        symbol, provisional_id,
+                    )
                 logger.critical("FLOW_FILL_PROTECTION_INCOMPLETE symbol=%s order_id=%s result=%s",
                                 symbol, provisional_id, bracket_result)
+            elif bracket_result.get("status") == "PROTECTED":
+                # Defensive cleanup: a previously registered timer for this
+                # exact Binance entry must never close a fully protected trade.
+                self.exchange_timer_executor.disarm(
+                    provisional_id, reason="PROTECTION_VERIFIED"
+                )
+                self.symbol_state[symbol]["protection_failure_timer"] = {
+                    "status": "NOT_REQUIRED", "reason": "BOTH_PROTECTION_LEGS_VERIFIED"
+                }
         if isinstance(five_decision, dict):
             # Only Five-Equation retains the legacy in-engine bracket checkpoint.
             await self._persist_exit_state_best_effort(symbol, staged_state)
