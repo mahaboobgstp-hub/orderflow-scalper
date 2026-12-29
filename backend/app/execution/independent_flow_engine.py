@@ -55,6 +55,7 @@ class IndependentFlowExecutionEngine:
         self.watchlist: list[str] = []
         self.margin_usdt = 10.0
         self.leverage = 5
+        self.protective_orders_enabled = True
         self.running = False
         self.shadow_only = False
         self.task: asyncio.Task | None = None
@@ -298,7 +299,7 @@ class IndependentFlowExecutionEngine:
         logger.warning("FIVE_EQUATION_SHADOW_STARTED symbols=%s order_submission_enabled=False supabase_required=False", self.watchlist)
         return self.status()
 
-    async def start(self, *, margin_usdt: float, leverage: int) -> dict[str, Any]:
+    async def start(self, *, margin_usdt: float, leverage: int, protective_orders_enabled: bool = True) -> dict[str, Any]:
         margin = float(margin_usdt)
         if not math.isfinite(margin) or margin <= 0:
             raise ValueError("Margin amount must be a positive USDT value.")
@@ -315,8 +316,9 @@ class IndependentFlowExecutionEngine:
             raise BinanceDemoError("V1 requires Binance One-way Mode. The engine will not change your account position mode.")
         self.margin_usdt = margin
         self.leverage = int(leverage)
+        self.protective_orders_enabled = bool(protective_orders_enabled)
         self.config_source = "APP_SELECTION"
-        logger.info("FLOW_CONFIG_APPLIED_FROM_APP symbols=%s margin_usdt=%s leverage=%s", self.watchlist, self.margin_usdt, self.leverage)
+        logger.info("FLOW_CONFIG_APPLIED_FROM_APP symbols=%s margin_usdt=%s leverage=%s protective_orders_enabled=%s", self.watchlist, self.margin_usdt, self.leverage, self.protective_orders_enabled)
         if self.running:
             return self.status()
         # Rebuild exchange-owned exposure before scanning. A protection-only
@@ -1279,16 +1281,17 @@ class IndependentFlowExecutionEngine:
         position_side = "LONG" if side == "BUY" else "SHORT"
         stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}"
         take_profit_client_id = f"flowxtp{symbol[:8]}{now_ms % 1000000000}"
-        client.validate_protective_order_params(
-            symbol=symbol, side=close_side, position_side=position_side,
-            order_type="STOP_MARKET", entry_price=price,
-            stop_price=stop_trigger, client_order_id=stop_client_id,
-        )
-        client.validate_protective_order_params(
-            symbol=symbol, side=close_side, position_side=position_side,
-            order_type="TAKE_PROFIT_MARKET", entry_price=price,
-            stop_price=target_trigger, client_order_id=take_profit_client_id,
-        )
+        if self.protective_orders_enabled:
+            client.validate_protective_order_params(
+                symbol=symbol, side=close_side, position_side=position_side,
+                order_type="STOP_MARKET", entry_price=price,
+                stop_price=stop_trigger, client_order_id=stop_client_id,
+            )
+            client.validate_protective_order_params(
+                symbol=symbol, side=close_side, position_side=position_side,
+                order_type="TAKE_PROFIT_MARKET", entry_price=price,
+                stop_price=target_trigger, client_order_id=take_profit_client_id,
+            )
         staged_state.protective_trigger = stop_trigger
         staged_state.pending_client_algo_id = stop_client_id
         staged_state.take_profit_trigger = target_trigger
@@ -1586,31 +1589,42 @@ class IndependentFlowExecutionEngine:
                 return
             self.symbol_state[symbol].pop("execution_persistence_error", None)
 
-        # Binance requires a live position for closePosition conditional orders.
-        # Submit SL and TP separately, then independently verify both.
-        try:
-            await self._submit_and_verify_protective_pair(staged_state, price_tick=float(tick))
-            entry_to_pair_ms = (time.perf_counter_ns() - entry_submission_started_ns) / 1_000_000
-            logger.info(
-                "FLOW_ENTRY_TO_BOTH_PROTECTION_VERIFIED symbol=%s entry_to_pair_ms=%.3f "
-                "sl_id=%s tp_id=%s",
-                symbol, entry_to_pair_ms, staged_state.protective_order_id,
-                staged_state.take_profit_order_id,
-            )
-        except Exception as protection_error:
-            staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
-            staged_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:220]}"
+        if self.protective_orders_enabled:
+            # Binance requires a live position for closePosition conditional orders.
+            # Submit SL and TP separately, then independently verify both.
+            try:
+                await self._submit_and_verify_protective_pair(staged_state, price_tick=float(tick))
+                entry_to_pair_ms = (time.perf_counter_ns() - entry_submission_started_ns) / 1_000_000
+                logger.info(
+                    "FLOW_ENTRY_TO_BOTH_PROTECTION_VERIFIED symbol=%s entry_to_pair_ms=%.3f "
+                    "sl_id=%s tp_id=%s",
+                    symbol, entry_to_pair_ms, staged_state.protective_order_id,
+                    staged_state.take_profit_order_id,
+                )
+            except Exception as protection_error:
+                staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
+                staged_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:220]}"
+                self.symbol_state[symbol].update({
+                    "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
+                    "protection_status": staged_state.protection_status,
+                    "protective_stop_verified": bool(staged_state.protective_order_id),
+                    "take_profit_verified": bool(staged_state.take_profit_order_id),
+                    "entry_blocked": False,
+                })
+                await persist_filled_position()
+                raise BinanceDemoError(
+                    "Entry filled; SL/TP pair is not fully verified. Position retained for reconciliation; new entries blocked."
+                ) from protection_error
+        else:
+            staged_state.protection_status = "DISABLED_BY_OPERATOR"
+            staged_state.protection_error = None
             self.symbol_state[symbol].update({
-                "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
-                "protection_status": staged_state.protection_status,
-                "protective_stop_verified": bool(staged_state.protective_order_id),
-                "take_profit_verified": bool(staged_state.take_profit_order_id),
-                "entry_blocked": False,
+                "execution": "FILLED", "pair_status": "ENTRY_FILLED_PROTECTION_DISABLED",
+                "protection_status": "DISABLED_BY_OPERATOR",
+                "protective_stop_verified": False, "take_profit_verified": False,
+                "reason": "Entry filled; operator disabled Binance SL/TP placement for this run.",
             })
-            await persist_filled_position()
-            raise BinanceDemoError(
-                "Entry filled; SL/TP pair is not fully verified. Position retained for reconciliation; new entries blocked."
-            ) from protection_error
+            logger.warning("FLOW_PROTECTIVE_ORDERS_DISABLED_BY_OPERATOR symbol=%s order=%s", symbol, response.get("orderId"))
 
         await persist_filled_position()
         self.last_execution_ms[symbol] = int(time.time() * 1000)
@@ -2676,6 +2690,7 @@ class IndependentFlowExecutionEngine:
             "position_mode": "ONE_WAY", "watchlist": list(self.watchlist),
             "margin_usdt": self.margin_usdt, "leverage": self.leverage,
             "notional_per_trade_usdt": self.margin_usdt * self.leverage,
+            "protective_orders_enabled": self.protective_orders_enabled,
             "symbols": [dict(self.symbol_state.get(s, {"symbol": s})) for s in self.watchlist],
             "open_positions": [dict(v) for v in self.open_positions.values()],
             "execution_count": self.execution_count, "exit_count": self.exit_count, "last_cycle_ms": self.last_cycle_ms,
