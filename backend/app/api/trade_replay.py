@@ -1,5 +1,6 @@
 """Read-only, exchange-authoritative trade replay. No Supabase or persistent disk dependency."""
 from __future__ import annotations
+import asyncio
 import time
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from app.services.operator_control import _auth as control_auth
@@ -85,7 +86,6 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             "symbol": sym, "startTime": start, "endTime": end, "limit": 1000})
         history_start = max(0, start-60000)
         history_end = min(int(time.time()*1000), exit_time+60000)
-        import asyncio
         orders, algo_orders = await asyncio.gather(
             client.get_all_orders(symbol=sym, start_time_ms=history_start,
                                   end_time_ms=history_end, limit=1000),
