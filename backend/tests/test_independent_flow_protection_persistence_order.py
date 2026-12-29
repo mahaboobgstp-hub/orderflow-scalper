@@ -67,29 +67,17 @@ async def test_confirmed_flow_fill_is_handed_to_independent_executor_without_led
 
 
 
-def test_post_fill_intent_is_retained_before_validation_can_fail():
+def test_flow_has_no_pre_entry_bracket_intent_or_validation():
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
-    start = source.index("# Freeze the exact post-fill intent and stable clientAlgoIds")
-    end = source.index("# Exchange protection has priority over database", start)
-    post_fill = source[start:end]
-
-    # Recovery must have the exact fill-rebased prices and stable IDs even if
-    # preflight validation raises before either protective POST reaches Binance.
-    for assignment in (
-        "staged_state.protective_trigger = stop_trigger",
-        "staged_state.take_profit_trigger = target_trigger",
-        "staged_state.pending_client_algo_id = stop_client_id",
-        "staged_state.pending_take_profit_client_algo_id = take_profit_client_id",
-    ):
-        assert assignment in post_fill
-    assert post_fill.index("staged_state.protective_trigger = stop_trigger") < post_fill.index(
-        'order_type="STOP_MARKET", entry_price=entry_price'
-    )
-    assert post_fill.index("staged_state.take_profit_trigger = target_trigger") < post_fill.index(
-        'order_type="TAKE_PROFIT_MARKET", entry_price=entry_price'
-    )
+    start = source.index("async def _submit_entry")
+    end = source.index("async def _submit_and_verify_protective_pair", start)
+    entry = source[start:end]
+    assert "calculate_momentum_bracket(" not in entry
+    assert "FLOW_PROTECTION_INTENT_RETAINED" not in entry
+    assert "percentage_bracket_executor.on_flow_fill(" in entry
+    assert 'if isinstance(five_decision, dict):' in entry
 
 
 def test_five_equation_protection_intent_checkpoint_precedes_pair_submission():
