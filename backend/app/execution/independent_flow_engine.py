@@ -420,7 +420,8 @@ class IndependentFlowExecutionEngine:
             if (client_order_id.startswith("flowv1")
                     and order_status == "FILLED"
                     and execution_type == "TRADE"
-                    and symbol):
+                    and symbol
+                    and self.symbol_state.get(symbol, {}).get("strategy_id") == "INDEPENDENT_FLOW"):
                 try:
                     side = str(order.get("S") or "").upper()
                     filled_quantity = float(order.get("z") or 0)
