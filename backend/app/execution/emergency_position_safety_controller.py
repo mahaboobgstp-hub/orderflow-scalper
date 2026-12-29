@@ -100,6 +100,9 @@ class EmergencyPositionSafetyController:
             raise BinanceDemoError("Emergency close requires symbol, side and confirmed trade identity.")
         if getattr(self.client, "base_url", None) != "https://demo-fapi.binance.com":
             raise BinanceDemoError("Emergency Position Safety Controller is restricted to Binance Futures Demo.")
+        if algo_client_ids is None:
+            protection_digest = hashlib.sha256(f"{identity}|{symbol}|{side}".encode()).hexdigest()[:18]
+            algo_client_ids = ["pxsl" + protection_digest, "pxtp" + protection_digest]
         lock = self._locks.setdefault(symbol, asyncio.Lock())
         async with lock:
             client_order_id = self._client_order_id(trade_id=identity, symbol=symbol, side=side)
