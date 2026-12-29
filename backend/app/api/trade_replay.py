@@ -1,11 +1,54 @@
 """Read-only, exchange-authoritative trade replay. No Supabase or persistent disk dependency."""
 from __future__ import annotations
 import asyncio
+import hashlib
 import time
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from app.services.operator_control import _auth as control_auth
 
 router = APIRouter(prefix="/api/trade-replay", tags=["trade-replay"])
+
+
+def _entry_protection_ids(entry_order_id: str, symbol: str, side: str) -> set[str]:
+    """Return only the two Algo client IDs derived from this exact Flow entry."""
+    entry_side = "BUY" if str(side).upper() == "LONG" else "SELL"
+    digest = hashlib.sha256(
+        (str(entry_order_id) + "|" + str(symbol).upper() + "|" + entry_side).encode()
+    ).hexdigest()[:18]
+    return {"pxsl" + digest, "pxtp" + digest}
+
+
+def _select_entry_protective_orders(algo_orders: list, *, entry_order_id: str,
+                                    symbol: str, side: str, exit_time: int) -> list[dict]:
+    """Select at most one SL and one TP belonging to this exact entry identity."""
+    expected = _entry_protection_ids(entry_order_id, symbol, side)
+    by_leg = {}
+    for row in algo_orders:
+        client_id = str(row.get("clientAlgoId") or row.get("clientOrderId") or "")
+        if client_id not in expected:
+            continue
+        created = int(row.get("createTime") or row.get("time") or 0)
+        if created > int(exit_time):
+            continue
+        leg = "STOP" if client_id.startswith("pxsl") else "TAKE_PROFIT"
+        if leg not in by_leg or created >= by_leg[leg][0]:
+            by_leg[leg] = (created, row)
+    selected = []
+    for leg, (_, row) in by_leg.items():
+        typ = str(row.get("orderType") or row.get("type") or "").upper()
+        try:
+            price = float(row.get("triggerPrice") or row.get("stopPrice") or 0)
+        except (TypeError, ValueError):
+            continue
+        if price > 0:
+            selected.append({
+                "type": typ or ("STOP_MARKET" if leg == "STOP" else "TAKE_PROFIT_MARKET"),
+                "price": price, "status": row.get("algoStatus") or row.get("status"),
+                "order_id": row.get("algoId") or row.get("orderId"),
+                "entry_order_id": entry_order_id,
+            })
+    return selected
+
 
 def _client(request: Request, token: str | None):
     control_auth(token)
@@ -58,6 +101,7 @@ async def replay_trades(request: Request, x_control_token: str | None = Header(d
                 "exit_time": close_time, "quantity": close_qty, "realized_pnl": pnl,
                 "exit_order_type": order.get("type"), "exit_order_id": fill.get("orderId"),
                 "entry_trade_id": entry.get("id") if entry else None,
+                "entry_order_id": str(entry.get("orderId")) if entry and entry.get("orderId") is not None else None,
                 "exit_trade_id": fill.get("id"), "entry_missing": entry is None,
             })
     rows.sort(key=lambda x: x["exit_time"], reverse=True)
@@ -71,7 +115,8 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
                        exit_price: float = Query(gt=0),
                        side: str = Query(pattern="^(LONG|SHORT)$"),
                        entry_time: int | None = Query(default=None, ge=1),
-                       entry_price: float | None = Query(default=None, gt=0)):
+                       entry_price: float | None = Query(default=None, gt=0),
+                       entry_order_id: str | None = Query(default=None, min_length=1, max_length=32)):
     client = _client(request, x_control_token)
     if entry_time and exit_time <= entry_time:
         raise HTTPException(400, "Exit time must be later than entry time.")
@@ -86,13 +131,16 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             "symbol": sym, "startTime": start, "endTime": end, "limit": 1000})
         history_start = max(0, start-60000)
         history_end = min(int(time.time()*1000), exit_time+60000)
-        orders, algo_orders = await asyncio.gather(
-            client.get_all_orders(symbol=sym, start_time_ms=history_start,
-                                  end_time_ms=history_end, limit=1000),
-            client.get_all_algo_orders(symbol=sym, start_time_ms=history_start,
-                                       end_time_ms=history_end, limit=1000),
+        algo_orders = await client.get_all_algo_orders(
+            symbol=sym, start_time_ms=history_start,
+            end_time_ms=history_end, limit=1000,
         )
-        orders = list(orders) + list(algo_orders)
+        # Never plot symbol-wide protection history. Other entries on the same
+        # pair are excluded by deterministic entry-specific clientAlgoIds.
+        protective = _select_entry_protective_orders(
+            algo_orders, entry_order_id=entry_order_id, symbol=sym,
+            side=side, exit_time=exit_time,
+        ) if entry_order_id else []
     except Exception as exc:
         raise HTTPException(502, f"Binance replay history unavailable: {type(exc).__name__}") from exc
     samples = []
@@ -104,15 +152,6 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
     samples = [x for x in samples if start <= x["time"] <= exit_time]
     if not samples:
         samples = [{"time": exit_time, "price": exit_price, "quantity": 0}]
-    protective = []
-    for order in orders:
-        typ = str(order.get("type") or "").upper()
-        if "STOP" in typ or "TAKE_PROFIT" in typ:
-            try:
-                protective.append({"type": typ, "price": float(order.get("stopPrice") or 0),
-                                   "status": order.get("status"), "order_id": order.get("orderId")})
-            except (TypeError, ValueError):
-                pass
     adverse = [((entry_price-p["price"])/entry_price*100 if side == "LONG"
                 else (p["price"]-entry_price)/entry_price*100) for p in samples] if entry_price else []
     favorable = [((p["price"]-entry_price)/entry_price*100 if side == "LONG"
@@ -121,5 +160,6 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,
             "max_adverse_pct": max(0.0, max(adverse, default=0.0)) if entry_price else None,
             "max_favorable_pct": max(0.0, max(favorable, default=0.0)) if entry_price else None,
-            "protective_orders": protective, "sample_count": len(samples),
+            "protective_orders": protective, "protection_scope": "ENTRY_SPECIFIC" if entry_order_id else "UNAVAILABLE_ENTRY_ID",
+            "entry_order_id": entry_order_id, "sample_count": len(samples),
             "sample_source": "BINANCE_AGG_TRADES", "truncated": len(samples) >= 1000}
