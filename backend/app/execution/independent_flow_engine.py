@@ -1308,30 +1308,23 @@ class IndependentFlowExecutionEngine:
             except Exception as lookup_error:
                 self.symbol_state[symbol].update({
                     "execution": "PAIR_ACK_UNCERTAIN",
-                    "pair_status": "ENTRY_ACK_UNCERTAIN_PROTECTION_RETAINED",
-                    "protection_status": "PROTECTED",
-                    "protective_stop_verified": True,
+                    "pair_status": "ENTRY_ACK_UNCERTAIN_AWAITING_BINANCE_RECONCILIATION",
+                    "protection_status": "UNVERIFIED",
+                    "protective_stop_verified": False,
+                    "take_profit_verified": False,
                     "entry_client_order_id": entry_client_id,
                     "pair_error": f"{type(entry_error).__name__}: {str(entry_error)[:120]} | lookup: {type(lookup_error).__name__}: {str(lookup_error)[:120]}",
                 })
                 self.exit_states[symbol] = staged_state
-                logger.error("FLOW_PAIRED_ENTRY_ACK_UNCERTAIN symbol=%s entry_client_id=%s; staged stop retained", symbol, entry_client_id)
-                raise BinanceDemoError("Entry acknowledgement is uncertain; paired protective stop retained and duplicate entry blocked pending reconciliation.") from entry_error
+                logger.error("FLOW_PAIRED_ENTRY_ACK_UNCERTAIN symbol=%s entry_client_id=%s; no protection submitted until Binance confirms fill", symbol, entry_client_id)
+                raise BinanceDemoError("Entry acknowledgement is uncertain; no SL/TP was submitted. Binance position reconciliation is required before further entries.") from entry_error
 
         entry_status = str(response.get("status", "")).upper()
         if entry_status not in {"FILLED", "PARTIALLY_FILLED"}:
-            # Definitive non-fill: remove the staged protection so no orphan
-            # conditional order remains. If cancellation acknowledgement is
-            # uncertain, record it and let reconciliation clean it up.
-            try:
-                await client.cancel_algo_order(symbol=symbol, algo_id=staged_state.protective_order_id)
-                staged_state.protection_status = "CANCELLED_ENTRY_NOT_FILLED"
-            except Exception as cancel_error:
-                staged_state.protection_status = "ORPHAN_CLEANUP_PENDING"
-                staged_state.protection_error = f"{type(cancel_error).__name__}: {str(cancel_error)[:180]}"
-                self.exit_states[symbol] = staged_state
-                logger.exception("FLOW_PAIRED_ORPHAN_STOP_CLEANUP_PENDING symbol=%s", symbol)
-            raise BinanceDemoError(f"Entry was not filled ({entry_status or 'UNKNOWN'}); paired stop cleanup status={staged_state.protection_status}.")
+            # No conditional order is staged before entry anymore. A definitive
+            # non-fill therefore requires no Algo cancellation or cleanup.
+            staged_state.protection_status = "NOT_SUBMITTED_ENTRY_NOT_FILLED"
+            raise BinanceDemoError(f"Entry was not filled ({entry_status or 'UNKNOWN'}); no SL/TP Algo orders were submitted.")
 
         if entry_status == "PARTIALLY_FILLED":
             # Do not leave the unfilled remainder working outside the paired
@@ -1344,9 +1337,8 @@ class IndependentFlowExecutionEngine:
                     if str(row.get("symbol") or "").upper() == symbol), None)
                 actual_amount = float((actual_position or {}).get("positionAmt") or 0)
                 if not actual_amount:
-                    await client.cancel_algo_order(symbol=symbol, algo_id=staged_state.protective_order_id)
                     staged_state.protection_status = "CANCELLED_NO_REMAINING_POSITION"
-                    raise BinanceDemoError("Partial entry remainder cancelled and Binance reports no open position; paired stop cancelled.")
+                    raise BinanceDemoError("Partial entry remainder cancelled and Binance reports no remaining position; no Algo protection was submitted.")
                 if (actual_amount > 0) != (side == "BUY"):
                     raise BinanceDemoError("Partial entry reconciliation found an opposite-side position; refusing to continue.")
                 executed_quantity = abs(actual_amount)
@@ -1557,6 +1549,7 @@ class IndependentFlowExecutionEngine:
             })
             await self._persist_exit_state(symbol, staged_state)
 
+        order_id = str(response.get("orderId") or entry_client_id)
         self.execution_count += 1
         self._roll_metrics_day()
         self.positions_taken_today += 1
