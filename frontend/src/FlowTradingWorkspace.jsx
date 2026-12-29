@@ -209,6 +209,20 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     void (async()=>{try{const check=await request("/api/independent-flow/symbol-check?symbol="+encodeURIComponent(s));if(!check.tradable){setSymbolNotice(s+" is not tradable on Binance Futures Demo.");return;}await saveSymbols([...symbols,s]);setSelected(s);setDraft("");setSymbolNotice(s+" added · Demo tradable.");}catch(e){setSymbolNotice(e.message||"Demo availability check failed.");}})();
   };
   const removeSymbol=(s)=>{if(status?.running){setError("Stop the engine before changing its watchlist.");return;}void saveSymbols(symbols.filter(x=>x!==s));};
+  const resetWatchlist=async()=>{
+    if(status?.running){setError("Stop the engine before resetting its watchlist.");return;}
+    setBusy(true);setError("");
+    try{
+      const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:[]})});
+      const cleared=result.watchlist||[];
+      setSymbols(cleared);setSelected("");setDraft("");
+      try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({symbols:cleared,selected:"",margin,leverage}));}catch{}
+      setSymbolNotice("Watchlist cleared. Select pairs afresh.");
+      await refresh();
+    }catch(e){setError(e.message||"Could not reset the watchlist.");}
+    finally{setBusy(false);}
+  };
+
   const refreshPlatformCapital=useCallback(async()=>{
     const platform=selectedPlatform;
     const requestId=++platformCapitalRequestId.current;
@@ -416,9 +430,10 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
         <b>Currency-pair watchlist</b><span style={muted}>{symbols.length}/30 pairs · monitoring all added pairs</span>
       </div>
-      <div style={{display:"flex",gap:7}}>
-        <input value={draft} onChange={e=>setDraft(e.target.value.toUpperCase())} onKeyDown={e=>{if(e.key==="Enter")addSymbol();}} placeholder="Add pair e.g. SOLUSDT" aria-label="Add currency pair" style={{...field,flex:1}} disabled={status?.running}/>
+      <div style={{display:"flex",gap:7,alignItems:"stretch"}}>
+        <input value={draft} onChange={e=>setDraft(e.target.value.toUpperCase())} onKeyDown={e=>{if(e.key==="Enter")addSymbol();}} placeholder="Add pair e.g. SOLUSDT" aria-label="Add currency pair" style={{...field,flex:1,minWidth:0}} disabled={status?.running}/>
         <button style={{...btn,background:"#2563eb",border:0}} onClick={addSymbol} disabled={busy||status?.running||symbols.length>=30}>ADD</button>
+        <button style={{...btn,background:"#7f1d1d",border:"1px solid #991b1b",whiteSpace:"nowrap"}} onClick={resetWatchlist} disabled={busy||status?.running||symbols.length===0}>RESET</button>
       </div>
       {symbolNotice&&<div style={{fontSize:12,color:symbolNotice.includes("not tradable")?"#fca5a5":"#86efac"}}>{symbolNotice}</div>}
       <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>
