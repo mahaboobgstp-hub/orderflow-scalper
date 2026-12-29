@@ -57,7 +57,7 @@ async def test_late_filled_flow_entry_is_handed_to_protection_executor():
 @pytest.mark.asyncio
 async def test_late_fill_with_missing_protection_blocks_symbol_when_close_unverified():
     engine = IndependentFlowExecutionEngine.__new__(IndependentFlowExecutionEngine)
-    engine.symbol_state = {}
+    engine.symbol_state = {"BANANAUSDT": {"strategy_id": "INDEPENDENT_FLOW"}}
 
     class IncompleteBracketExecutor:
         async def on_flow_fill(self, **kwargs):
