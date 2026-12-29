@@ -33,6 +33,7 @@ export default function TradeReplay({api}) {
         exit_price:String(t.exit_price),side:t.side});
       if(t.entry_time) q.set("entry_time",String(t.entry_time));
       if(t.entry_price) q.set("entry_price",String(t.entry_price));
+      if(t.entry_order_id) q.set("entry_order_id",String(t.entry_order_id));
       setChart(await api("/api/trade-replay/chart?"+q.toString()));
     } catch(e) {setError(e?.message||"Price replay unavailable");}
     finally {setBusy(false);}
@@ -126,7 +127,7 @@ export default function TradeReplay({api}) {
             <div className="stat-card"><small>Elapsed time from entry</small><strong>{chart.entry_time?formatElapsed(elapsedMs):"Entry unavailable"}</strong></div>
           </div>
           <p className="subtle">Price source: Binance aggregate trades. {chart.truncated?"The exchange response reached its 1,000-record limit; this chart may be truncated.":"The returned sample set is not guaranteed to contain every tick."} TP/SL levels are shown only when matching order history is available.</p>
-          <div className="list-row"><div><b>Protective orders</b><small>{chart.protective_orders?.length?chart.protective_orders.map(x=>x.type+" @ "+fmt(x.price)).join(" · "):"No matching protective order found in retained order history."}</small></div></div>
+          <div className="list-row"><div><b>Protective orders</b><small>{chart.protection_scope==="UNAVAILABLE_ENTRY_ID"?"Entry order identity unavailable; protective levels are intentionally hidden to prevent cross-entry contamination.":chart.protective_orders?.length?chart.protective_orders.map(x=>x.type+" @ "+fmt(x.price)).join(" · "):"No protective orders matched this entry's exact Binance clientAlgoIds."}</small></div></div>
         </>}
       </section>
     </div>}
