@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 class IndependentPercentageBracketExecutor:
-    def __init__(self, client: Any, *, enabled: bool = False,
+    def __init__(self, client: Any, *, enabled: bool = True,
                  stop_loss_pct: float = 0.25, take_profit_pct: float = 0.5):
         self.client = client
         self.enabled = bool(enabled)
