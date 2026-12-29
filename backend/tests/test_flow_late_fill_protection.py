@@ -96,3 +96,40 @@ async def test_late_fill_with_missing_protection_blocks_symbol_when_close_unveri
     assert state["protection_status"] == "PROTECTION_INCOMPLETE"
     assert state["entry_blocked"] is True
     assert state["emergency_close_pending"] is True
+
+
+@pytest.mark.asyncio
+async def test_duplicate_late_fill_events_reuse_exchange_order_id_for_executor_idempotency():
+    engine = IndependentFlowExecutionEngine.__new__(IndependentFlowExecutionEngine)
+    engine.symbol_state = {"BANANAUSDT": {"strategy_id": "INDEPENDENT_FLOW"}}
+    engine.percentage_bracket_executor = FakeBracketExecutor()
+
+    async def no_op_reconcile(*, source):
+        return None
+
+    engine.reconcile_exchange_positions = no_op_reconcile
+    event = {
+        "e": "ORDER_TRADE_UPDATE",
+        "o": {
+            "s": "BANANAUSDT",
+            "c": "flowv1BANANAUS568272207",
+            "i": 232887480,
+            "S": "SELL",
+            "X": "FILLED",
+            "x": "TRADE",
+            "z": "608.3",
+            "ap": "3.313",
+        },
+    }
+
+    await engine._on_private_order_event(event)
+    await engine._on_private_order_event(event)
+
+    # The downstream bracket executor owns deduplication; every replay of the
+    # same exchange fill must carry the identical exchange order identity.
+    assert len(engine.percentage_bracket_executor.calls) == 2
+    assert [call["trade_id"] for call in engine.percentage_bracket_executor.calls] == [
+        "232887480", "232887480",
+    ]
+    assert all(call["filled_quantity"] == pytest.approx(608.3)
+               for call in engine.percentage_bracket_executor.calls)
