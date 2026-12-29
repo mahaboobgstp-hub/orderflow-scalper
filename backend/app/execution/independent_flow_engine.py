@@ -2364,12 +2364,12 @@ class IndependentFlowExecutionEngine:
                 return
             else:
                 try:
-                    # Always reconcile both legs. A valid SL must not hide a missing TP.
+                    # Verify both Binance protection legs read-only. A valid SL must not hide an unverified TP.
                     await self._verify_exchange_paired_protection(exit_state)
                 except Exception as protection_error:
                     exit_state.protection_error = f"{type(protection_error).__name__}: {str(protection_error)[:320]}"
                     ui_state.update({
-                        "exit_status": "PROTECTION_RECONCILIATION_REQUIRED",
+                        "exit_status": "PROTECTION_VERIFICATION_REQUIRED",
                         "protection_status": exit_state.protection_status,
                         "protective_stop_enabled": True,
                         "protective_stop_verified": bool(exit_state.protective_order_id),
@@ -2384,12 +2384,12 @@ class IndependentFlowExecutionEngine:
             if not exit_state.protective_order_id or not exit_state.take_profit_order_id or exit_state.protection_status != "PROTECTED":
                 exit_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
                 ui_state.update({
-                    "exit_status": "PROTECTION_RECONCILIATION_REQUIRED",
+                    "exit_status": "PROTECTION_VERIFICATION_REQUIRED",
                     "protection_status": exit_state.protection_status,
                     "protective_stop_verified": bool(exit_state.protective_order_id),
                     "take_profit_verified": bool(exit_state.take_profit_order_id),
                     "entry_blocked": False,
-                    "exit_error": "Both exchange-side TP and SL must be verified before normal Flow monitoring.",
+                    "exit_error": "Both Binance exchange-side TP and SL must be verified before normal Flow monitoring; no repair or replacement is initiated by this check.",
                 })
                 await self._persist_exit_state(symbol, exit_state)
                 return
