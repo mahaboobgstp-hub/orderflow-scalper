@@ -66,19 +66,24 @@ async def replay_trades(request: Request, x_control_token: str | None = Header(d
 @router.get("/chart")
 async def replay_chart(request: Request, x_control_token: str | None = Header(default=None),
                        symbol: str = Query(min_length=3, max_length=30),
-                       entry_time: int = Query(ge=1), exit_time: int = Query(ge=1),
-                       entry_price: float = Query(gt=0), exit_price: float = Query(gt=0),
-                       side: str = Query(pattern="^(LONG|SHORT)$")):
+                       exit_time: int = Query(ge=1),
+                       exit_price: float = Query(gt=0),
+                       side: str = Query(pattern="^(LONG|SHORT)$"),
+                       entry_time: int | None = Query(default=None, ge=1),
+                       entry_price: float | None = Query(default=None, gt=0)):
     client = _client(request, x_control_token)
-    if exit_time <= entry_time or exit_time - entry_time > 6 * 60 * 60 * 1000:
-        raise HTTPException(400, "Replay duration must be positive and no longer than six hours.")
+    if entry_time and exit_time <= entry_time:
+        raise HTTPException(400, "Exit time must be later than entry time.")
+    if entry_time and exit_time - entry_time > 6 * 60 * 60 * 1000:
+        raise HTTPException(400, "Replay duration must be no longer than six hours.")
     sym = client._validate_symbol(symbol)
-    start = max(0, entry_time - 5000)
+    # If entry reconstruction failed, still provide a useful exit-centred replay.
+    start = max(0, (entry_time - 5000) if entry_time else (exit_time - 15 * 60 * 1000))
     end = exit_time + 5000
     try:
         points = await client._public_get("/fapi/v1/aggTrades", {
             "symbol": sym, "startTime": start, "endTime": end, "limit": 1000})
-        orders = await client.get_all_orders(symbol=sym, start_time_ms=max(0, entry_time-60000),
+        orders = await client.get_all_orders(symbol=sym, start_time_ms=max(0, start-60000),
                                              end_time_ms=min(int(time.time()*1000), exit_time+60000), limit=1000)
     except Exception as exc:
         raise HTTPException(502, f"Binance replay history unavailable: {type(exc).__name__}") from exc
@@ -88,10 +93,9 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             samples.append({"time": int(item["T"]), "price": float(item["p"]), "quantity": float(item["q"])})
         except (KeyError, TypeError, ValueError):
             continue
-    samples = [x for x in samples if entry_time <= x["time"] <= exit_time]
+    samples = [x for x in samples if start <= x["time"] <= exit_time]
     if not samples:
-        samples = [{"time": entry_time, "price": entry_price, "quantity": 0},
-                   {"time": exit_time, "price": exit_price, "quantity": 0}]
+        samples = [{"time": exit_time, "price": exit_price, "quantity": 0}]
     protective = []
     for order in orders:
         typ = str(order.get("type") or "").upper()
@@ -102,12 +106,12 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             except (TypeError, ValueError):
                 pass
     adverse = [((entry_price-p["price"])/entry_price*100 if side == "LONG"
-                else (p["price"]-entry_price)/entry_price*100) for p in samples]
+                else (p["price"]-entry_price)/entry_price*100) for p in samples] if entry_price else []
     favorable = [((p["price"]-entry_price)/entry_price*100 if side == "LONG"
-                  else (entry_price-p["price"])/entry_price*100) for p in samples]
-    return {"symbol": sym, "side": side, "entry_price": entry_price, "exit_price": exit_price,
-            "entry_time": entry_time, "exit_time": exit_time, "points": samples,
-            "max_adverse_pct": max(0.0, max(adverse, default=0.0)),
-            "max_favorable_pct": max(0.0, max(favorable, default=0.0)),
+                  else (entry_price-p["price"])/entry_price*100) for p in samples] if entry_price else []
+    return {"symbol": sym, "side": side, "entry_price": entry_price, "entry_available": bool(entry_time and entry_price),
+            "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,
+            "max_adverse_pct": max(0.0, max(adverse, default=0.0)) if entry_price else None,
+            "max_favorable_pct": max(0.0, max(favorable, default=0.0)) if entry_price else None,
             "protective_orders": protective, "sample_count": len(samples),
             "sample_source": "BINANCE_AGG_TRADES", "truncated": len(samples) >= 1000}

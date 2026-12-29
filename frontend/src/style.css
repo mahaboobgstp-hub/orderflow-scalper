@@ -88,3 +88,44 @@
 @media(max-width:420px){.approved-performance-strip{grid-template-columns:repeat(6,minmax(62px,1fr));gap:4px}.approved-performance-strip>div{padding:7px 3px}.approved-performance-strip b{font-size:12px}.approved-performance-strip small{font-size:7px}}
 
 .replay-legend{display:flex;gap:15px;flex-wrap:wrap;margin:10px 0 12px;color:#a9bbd2;font-size:10px;font-weight:800}.replay-legend span:before{content:"";display:inline-block;width:17px;height:3px;margin:0 6px 3px 0;background:currentColor}.replay-legend .entry{color:#78aaff}.replay-legend .exit{color:#eab96d}.replay-legend .tp{color:#36c98a}.replay-legend .sl{color:#f16f7b}.replay-chart{width:100%;overflow:hidden;border:1px solid #263b55;border-radius:10px;background:#0a1727}.replay-chart svg{display:block;width:100%;height:auto;min-height:210px}.replay-stats{margin-top:13px}.replay-stats .stat-card strong{font-size:18px}
+
+
+/* Trade replay modal: touch-friendly chart controls and responsive portrait/landscape layouts. */
+.replay-modal-backdrop{position:fixed;inset:0;z-index:10000;background:rgba(2,8,18,.88);display:flex;align-items:center;justify-content:center;padding:12px;overflow:auto}
+.replay-modal{width:min(1180px,100%);max-height:calc(100dvh - 24px);overflow:auto;background:#0d1b2b;border:1px solid #31445c;border-radius:16px;padding:18px;box-shadow:0 20px 70px rgba(0,0,0,.55)}
+.replay-modal-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:16px}
+.replay-modal-header h2{margin:4px 0}
+.replay-modal-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:flex-end}
+.replay-modal-actions .btn{min-height:40px}
+.replay-zoom-label{font-size:12px;color:#b9c8da;min-width:42px;text-align:center}
+.replay-chart-viewport{width:100%;height:clamp(230px,48vh,520px);overflow:auto;background:#091522;border:1px solid #273b52;border-radius:10px;touch-action:pan-x pan-y pinch-zoom}
+.replay-chart-zoom{width:100%;height:100%;transform-origin:center center;transition:transform .15s ease}
+.replay-chart-zoom svg{width:100%;height:100%;display:block;overflow:visible}
+.replay-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}
+.replay-table-wrap{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.replay-table{min-width:920px}
+.replay-table th,.replay-table td{white-space:nowrap}
+.replay-modal-landscape{width:min(1400px,100%);max-height:calc(100dvh - 16px)}
+.replay-modal-landscape .replay-chart-viewport{height:58vh}
+@media(max-width:700px){
+ .replay-modal-backdrop{padding:6px;align-items:center}
+ .replay-modal{padding:12px;max-height:calc(100dvh - 12px);border-radius:12px}
+ .replay-modal-header{display:block}
+ .replay-modal-actions{justify-content:flex-start;margin-top:10px}
+ .replay-modal-actions .btn{padding:8px 10px;font-size:12px}
+ .replay-chart-viewport{height:38vh;min-height:220px}
+ .replay-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .replay-modal-landscape{width:100%;max-height:calc(100dvh - 8px)}
+ .replay-modal-landscape .replay-chart-viewport{height:54vh}
+}
+
+
+/* In-app landscape mode: rotate the chart workspace when the device is held upright. */
+@media (orientation:portrait) {
+ .replay-modal-landscape{position:fixed;top:50%;left:50%;width:100dvh;height:100dvw;max-width:none;max-height:none;transform:translate(-50%,-50%) rotate(90deg);transform-origin:center center;border-radius:0;overflow:auto}
+ .replay-modal-landscape .replay-chart-viewport{height:48dvh;min-height:180px}
+}
+@media (orientation:landscape) {
+ .replay-modal-landscape{width:100dvw;height:100dvh;max-width:none;max-height:none;border-radius:0}
+ .replay-modal-landscape .replay-chart-viewport{height:54dvh}
+}
