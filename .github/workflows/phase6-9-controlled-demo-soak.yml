@@ -2,6 +2,10 @@ name: Phase 6.9 Controlled Demo Readiness Soak
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/phase6-9-controlled-demo-soak.yml'
 
 permissions:
   contents: read
