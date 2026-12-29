@@ -1418,57 +1418,28 @@ class IndependentFlowExecutionEngine:
                 logger.exception("Five-Equation prediction ledger open failed symbol=%s", symbol)
 
         if isinstance(five_decision, dict):
-            # Five-Equation alone owns its model-derived bracket calculations.
-            # Never submit the pre-fill indicative-price bracket as final protection.
+            # Preserve the Five-Equation model's existing bracket distances and
+            # rebase them to the actual Binance average fill price.
             try:
-                # Do not insert another REST round trip between the confirmed fill
-                # and exchange protection. The entry snapshot already supplied a
-                # synchronized spread; the bracket is rebased to the actual fill.
-                fresh_spread_bps = float(data.get("spread_bps") or 0)
-                if isinstance(five_decision, dict):
-                    # Rebase Five-Equation's own TP and SL distances to the actual
-                    # exchange fill. Do not call or inherit the Flow bracket here.
-                    projected_reference = float(five_decision.get("reference_price") or 0)
-                    projected_target = float(five_decision.get("take_profit_price") or 0)
-                    projected_stop = float(five_decision.get("stop_loss_price") or 0)
-                    if projected_reference <= 0 or projected_target <= 0 or projected_stop <= 0:
-                        raise BinanceDemoError("Five-Equation post-fill TP/SL plan is incomplete.")
-                    tp_bps = abs(projected_target - projected_reference) / projected_reference * 10000.0
-                    sl_bps = abs(projected_reference - projected_stop) / projected_reference * 10000.0
-                    if tp_bps <= 0 or sl_bps <= 0 or not math.isfinite(tp_bps + sl_bps):
-                        raise BinanceDemoError("Five-Equation post-fill TP/SL distances are invalid.")
-                    tp_raw = Decimal(str(entry_price)) * (Decimal("1") + Decimal(str(tp_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") - Decimal(str(tp_bps)) / Decimal("10000"))
-                    sl_raw = Decimal(str(entry_price)) * (Decimal("1") - Decimal(str(sl_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") + Decimal(str(sl_bps)) / Decimal("10000"))
-                    target_trigger = float((tp_raw / tick).to_integral_value(rounding=ROUND_UP if side == "BUY" else ROUND_DOWN) * tick)
-                    stop_trigger = float((sl_raw / tick).to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP) * tick)
-                    five_decision["take_profit_price"] = target_trigger
-                    five_decision["stop_loss_price"] = stop_trigger
-                    five_decision["post_fill_entry_price"] = entry_price
-                    five_decision["execution_tp_source"] = "FIVE_EQUATION_MODEL"
-                    five_decision["execution_sl_source"] = "FIVE_EQUATION_MODEL"
-                    data["_five_equation_decision"] = five_decision
-                    sl_distance_pct = abs(stop_trigger - entry_price) / entry_price * 100.0
-                    estimated_cost_floor_pct = None
-                else:
-                    rebased = calculate_momentum_bracket(
-                        side=side, entry_price=entry_price, quantity=executed_quantity,
-                        aggressive_buy_usdt=float(flow.get("aggressive_buy_usdt", 0) or 0),
-                        aggressive_sell_usdt=float(flow.get("aggressive_sell_usdt", 0) or 0),
-                        top10_imbalance_pct=float(depth.get("imbalance_pct", 0) or 0),
-                        spread_bps=fresh_spread_bps, price_tick=float(tick),
-                        taker_fee_rate=float(cost_inputs["taker_fee_rate"]),
-                        slippage_bps_per_side=slippage_bps_per_side,
-                        funding_rate=float(cost_inputs["funding_rate"]),
-                        funding_events=funding_events,
-                    )
-                    stop_trigger = float(rebased["stop_loss"])
-                    target_trigger = float(rebased["take_profit"])
-                    sl_distance_pct = rebased["sl_distance_pct"]
-                    estimated_cost_floor_pct = rebased["estimated_total_cost_floor_pct"]
-                # Freeze the exact post-fill intent and stable clientAlgoIds in the
-                # in-memory position state BEFORE validation or any exchange POST.
-                # If preflight fails, the position manager can still recover the same
-                # intended pair instead of rebuilding a blank state and losing TP.
+                projected_reference = float(five_decision.get("reference_price") or 0)
+                projected_target = float(five_decision.get("take_profit_price") or 0)
+                projected_stop = float(five_decision.get("stop_loss_price") or 0)
+                if min(projected_reference, projected_target, projected_stop) <= 0:
+                    raise BinanceDemoError("Five-Equation post-fill TP/SL plan is incomplete.")
+                tp_bps = abs(projected_target - projected_reference) / projected_reference * 10000.0
+                sl_bps = abs(projected_reference - projected_stop) / projected_reference * 10000.0
+                if tp_bps <= 0 or sl_bps <= 0 or not math.isfinite(tp_bps + sl_bps):
+                    raise BinanceDemoError("Five-Equation post-fill TP/SL distances are invalid.")
+                tp_raw = Decimal(str(entry_price)) * (Decimal("1") + Decimal(str(tp_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") - Decimal(str(tp_bps)) / Decimal("10000"))
+                sl_raw = Decimal(str(entry_price)) * (Decimal("1") - Decimal(str(sl_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") + Decimal(str(sl_bps)) / Decimal("10000"))
+                target_trigger = float((tp_raw / tick).to_integral_value(rounding=ROUND_UP if side == "BUY" else ROUND_DOWN) * tick)
+                stop_trigger = float((sl_raw / tick).to_integral_value(rounding=ROUND_DOWN if side == "BUY" else ROUND_UP) * tick)
+                five_decision["take_profit_price"] = target_trigger
+                five_decision["stop_loss_price"] = stop_trigger
+                five_decision["post_fill_entry_price"] = entry_price
+                five_decision["execution_tp_source"] = "FIVE_EQUATION_MODEL"
+                five_decision["execution_sl_source"] = "FIVE_EQUATION_MODEL"
+                data["_five_equation_decision"] = five_decision
                 staged_state.protective_trigger = stop_trigger
                 staged_state.take_profit_trigger = target_trigger
                 staged_state.target_price = target_trigger
@@ -1476,11 +1447,6 @@ class IndependentFlowExecutionEngine:
                 staged_state.pending_take_profit_client_algo_id = take_profit_client_id
                 staged_state.protection_status = "PAIR_INTENT_RETAINED"
                 staged_state.protection_error = None
-                logger.info(
-                    "FLOW_PROTECTION_INTENT_RETAINED symbol=%s entry=%s sl=%s tp=%s sl_client_id=%s tp_client_id=%s",
-                    symbol, entry_price, stop_trigger, target_trigger,
-                    stop_client_id, take_profit_client_id,
-                )
                 client.validate_protective_order_params(
                     symbol=symbol, side=close_side, position_side=position_side,
                     order_type="STOP_MARKET", entry_price=entry_price,
@@ -1491,82 +1457,23 @@ class IndependentFlowExecutionEngine:
                     order_type="TAKE_PROFIT_MARKET", entry_price=entry_price,
                     stop_price=target_trigger, client_order_id=take_profit_client_id,
                 )
-                staged_state.slippage_bps_per_side = slippage_bps_per_side
-                # Five-Equation uses its own frozen TP/SL plan and does not
-                # produce the momentum-bracket "rebased" object.
-                # Five-Equation deliberately does not request account commission/funding
-                # inputs: its frozen model bracket is independent of the Flow cost-aware
-                # bracket. Do not dereference cost_inputs (None on this strategy path).
-                estimated_funding_cost_pct = (
-                    float(rebased.get("estimated_funding_cost_pct", 0.0))
-                    if not isinstance(five_decision, dict) else 0.0
-                )
-                staged_state.expected_funding_cost_usdt = (
-                    entry_price * executed_quantity * estimated_funding_cost_pct / 100.0
-                )
                 self.symbol_state[symbol].update({
                     "calculated_tp_distance_pct": round(abs(target_trigger - entry_price) / entry_price * 100.0, 6),
-                    "calculated_sl_distance_pct": sl_distance_pct,
+                    "calculated_sl_distance_pct": abs(stop_trigger - entry_price) / entry_price * 100.0,
                     "strategy_decision": five_decision,
-                    "price_awareness_rebased_after_fill": not isinstance(five_decision, dict),
+                    "price_awareness_rebased_after_fill": False,
                     "price_awareness_entry_fill_price": entry_price,
-                    "price_awareness_taker_fee_rate_per_side": (cost_inputs["taker_fee_rate"] if cost_inputs is not None else None),
-                    "price_awareness_slippage_bps_per_side": (slippage_bps_per_side if cost_inputs is not None else None),
-                    "price_awareness_funding_rate": (cost_inputs["funding_rate"] if cost_inputs is not None else None),
-                    "price_awareness_funding_events": (funding_events if cost_inputs is not None else None),
-                    "price_awareness_estimated_cost_floor_pct": estimated_cost_floor_pct,
+                    "price_awareness_cost_inputs": None,
                 })
             except Exception as rebase_error:
-                # A filled position must retain the staged emergency stop; do not
-                # submit a stale TP or replace either leg with an unverified price.
                 self.exit_states[symbol] = staged_state
                 staged_state.protection_status = "PAIR_RECONCILIATION_REQUIRED"
-                staged_state.protection_error = f"Post-fill cost-aware bracket rebase failed: {type(rebase_error).__name__}: {str(rebase_error)[:180]}"
+                staged_state.protection_error = f"Five-Equation post-fill bracket rebase failed: {type(rebase_error).__name__}: {str(rebase_error)[:180]}"
                 self.symbol_state[symbol].update({
                     "execution": "FILLED", "pair_status": "POST_FILL_PAIR_RECONCILIATION_REQUIRED",
-                    "protection_status": staged_state.protection_status,
-                    "entry_blocked": False,
+                    "protection_status": staged_state.protection_status, "entry_blocked": False,
                 })
-                raise BinanceDemoError("Entry filled but post-fill cost-aware SL/TP rebase failed; protection requires reconciliation.") from rebase_error
-
-
-        else:
-            # The Flow fill handoff is immediate and independent of Flow's lifecycle.
-            # Its executor calculates both percentages from Binance's actual avgPrice.
-            try:
-                bracket_result = await self.percentage_bracket_executor.on_flow_fill(
-                    symbol=symbol, side=side, average_fill_price=entry_price,
-                    filled_quantity=executed_quantity, trade_id=provisional_id,
-                )
-                self.symbol_state[symbol].update({
-                    "protection_status": bracket_result.get("status"),
-                    "pair_status": bracket_result.get("status"),
-                    "protective_stop_verified": bool(bracket_result.get("sl_verified")),
-                    "take_profit_verified": bool(bracket_result.get("tp_verified")),
-                    "protective_stop_price": bracket_result.get("sl_trigger"),
-                    "take_profit_price": bracket_result.get("tp_trigger"),
-                    "sl_tp_executor_result": bracket_result,
-                    "entry_blocked": False,
-                    "reason": bracket_result.get("error") or "Independent percentage SL/TP executor result recorded.",
-                })
-                if bracket_result.get("status") == "PROTECTION_INCOMPLETE":
-                    logger.critical("FLOW_FILL_PROTECTION_INCOMPLETE symbol=%s order_id=%s result=%s",
-                                    symbol, provisional_id, bracket_result)
-            except Exception as handoff_error:
-                failure = {
-                    "status": "PROTECTION_INCOMPLETE", "symbol": symbol,
-                    "trade_id": provisional_id, "sl_verified": False, "tp_verified": False,
-                    "error": f"{type(handoff_error).__name__}: {str(handoff_error)[:220]}",
-                }
-                self.symbol_state[symbol].update({
-                    "protection_status": "PROTECTION_INCOMPLETE",
-                    "pair_status": "PROTECTION_INCOMPLETE",
-                    "protective_stop_verified": False, "take_profit_verified": False,
-                    "sl_tp_executor_result": failure, "entry_blocked": False,
-                    "reason": failure["error"],
-                })
-                logger.critical("FLOW_FILL_HANDOFF_FAILED_UNPROTECTED symbol=%s order_id=%s error=%s",
-                                symbol, provisional_id, failure["error"])
+                raise BinanceDemoError("Five-Equation entry filled but its bracket rebase failed.") from rebase_error
         staged_state.entry_price = entry_price
         staged_state.quantity = executed_quantity
         provisional_id = str(response.get("orderId") or entry_client_id)
@@ -1579,8 +1486,36 @@ class IndependentFlowExecutionEngine:
             "entry_price": entry_price, "order_id": provisional_id, "status": entry_status,
         }
         self.exit_states[symbol] = staged_state
+        if entry_strategy_id == "INDEPENDENT_FLOW":
+            # Explicit confirmed-fill event: Flow sends Binance's actual fill
+            # identity, average price and filled quantity to the independent owner.
+            try:
+                bracket_result = await self.percentage_bracket_executor.on_flow_fill(
+                    symbol=symbol, side=side, average_fill_price=entry_price,
+                    filled_quantity=executed_quantity, trade_id=provisional_id,
+                )
+            except Exception as handoff_error:
+                bracket_result = {
+                    "status": "PROTECTION_INCOMPLETE", "symbol": symbol,
+                    "trade_id": provisional_id, "sl_verified": False, "tp_verified": False,
+                    "error": f"{type(handoff_error).__name__}: {str(handoff_error)[:220]}",
+                }
+            self.symbol_state[symbol].update({
+                "protection_status": bracket_result.get("status"),
+                "pair_status": bracket_result.get("status"),
+                "protective_stop_verified": bool(bracket_result.get("sl_verified")),
+                "take_profit_verified": bool(bracket_result.get("tp_verified")),
+                "protective_stop_price": bracket_result.get("sl_trigger"),
+                "take_profit_price": bracket_result.get("tp_trigger"),
+                "sl_tp_executor_result": bracket_result,
+                "entry_blocked": False,
+                "reason": bracket_result.get("error") or "Independent percentage executor result recorded.",
+            })
+            if bracket_result.get("status") == "PROTECTION_INCOMPLETE":
+                logger.critical("FLOW_FILL_PROTECTION_INCOMPLETE symbol=%s order_id=%s result=%s",
+                                symbol, provisional_id, bracket_result)
         self.symbol_state[symbol].update({
-            "execution": "FILLED", "pair_status": "POST_FILL_PROTECTION_PENDING",
+            "execution": "FILLED", "pair_status": self.symbol_state[symbol].get("pair_status") or "POST_FILL_PROTECTION_PENDING",
             "protection_status": "PENDING",
         })
         # Retain strategy-only pair intent in process memory. Binance Algo IDs
@@ -1604,7 +1539,7 @@ class IndependentFlowExecutionEngine:
             self.symbol_state[symbol].pop("execution_persistence_error", None)
 
         if isinstance(five_decision, dict):
-            # Preserve the existing Five-Equation model-owned bracket path verbatim.
+            # Five-Equation continues to use its own existing Algo bracket submitter.
             try:
                 await self._submit_and_verify_protective_pair(staged_state, price_tick=float(tick))
             except Exception as protection_error:
@@ -2316,6 +2251,34 @@ class IndependentFlowExecutionEngine:
                 exit_state.samples.append((int(data.get("captured_at_ms") or time.time()*1000), float(data.get("price") or data.get("mid_price") or entry)))
             else:
                 exit_state.quantity = quantity
+            if exit_state.strategy_id == "INDEPENDENT_FLOW":
+                result = self.percentage_bracket_executor.status()
+                latest = next((item for item in reversed(result.get("recent_results", []))
+                               if item.get("symbol") == symbol), None)
+                if latest:
+                    ui_state.update({
+                        "exit_status": latest.get("status"),
+                        "protection_status": latest.get("status"),
+                        "protection_mode": "INDEPENDENT_PERCENTAGE_ALGO_EXECUTOR",
+                        "protective_stop_enabled": bool(latest.get("sl_verified")),
+                        "protective_stop_verified": bool(latest.get("sl_verified")),
+                        "take_profit_enabled": bool(latest.get("tp_verified")),
+                        "take_profit_verified": bool(latest.get("tp_verified")),
+                        "protective_stop_price": latest.get("sl_trigger"),
+                        "take_profit_price": latest.get("tp_trigger"),
+                        "sl_tp_executor_result": latest,
+                        "entry_blocked": False,
+                        "exit_error": latest.get("error"),
+                    })
+                else:
+                    ui_state.update({
+                        "exit_status": "INDEPENDENT_SLTP_RESULT_NOT_AVAILABLE",
+                        "protection_status": "UNVERIFIED",
+                        "protection_mode": "INDEPENDENT_PERCENTAGE_ALGO_EXECUTOR",
+                        "protective_stop_verified": False, "take_profit_verified": False,
+                        "entry_blocked": False,
+                    })
+                return
             if not self.protective_orders_enabled:
                 ui_state.update({
                     "exit_status": "PROTECTIVE_ORDERS_DISABLED_BY_OPERATOR",
