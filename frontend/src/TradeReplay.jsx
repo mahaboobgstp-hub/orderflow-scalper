@@ -117,7 +117,7 @@ export default function TradeReplay({api}) {
               <circle cx={plot.x(plot.last)} cy={plot.exitY} r="5" fill="#eab96d"/>
               <text x="868" y="344" textAnchor="end" fill="#eab96d" fontSize="11">EXIT {fmt(chart.exit_price)} · {formatClock(plot.last)}</text>
               <text x="480" y="332" textAnchor="middle" fill="#9aabc1" fontSize="11">ELAPSED TIME FROM ENTRY (milliseconds / seconds)</text><text x="18" y="15" fill="#9aabc1" fontSize="10">PRICE</text>
-            </svg>      </svg></div></div>
+            </svg></div></div>
           <div className="replay-stats">
             <div className="stat-card"><small>Maximum adverse excursion</small><strong className="negative">{pct(chart.max_adverse_pct)}</strong></div>
             <div className="stat-card"><small>Maximum favourable excursion</small><strong className="positive">{pct(chart.max_favorable_pct)}</strong></div>
