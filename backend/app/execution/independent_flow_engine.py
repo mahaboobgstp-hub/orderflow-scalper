@@ -1309,9 +1309,10 @@ class IndependentFlowExecutionEngine:
                 self.symbol_state[symbol].update({
                     "execution": "PAIR_ACK_UNCERTAIN",
                     "pair_status": "ENTRY_ACK_UNCERTAIN_AWAITING_BINANCE_RECONCILIATION",
-                    "protection_status": "UNVERIFIED",
+                    "protection_status": "PROTECTION_INCOMPLETE",
                     "protective_stop_verified": False,
                     "take_profit_verified": False,
+                    "entry_blocked": True,
                     "entry_client_order_id": entry_client_id,
                     "pair_error": f"{type(entry_error).__name__}: {str(entry_error)[:120]} | lookup: {type(lookup_error).__name__}: {str(lookup_error)[:120]}",
                 })
@@ -1346,8 +1347,14 @@ class IndependentFlowExecutionEngine:
                 self.exit_states[symbol] = staged_state
                 staged_state.protection_status = "PARTIAL_ENTRY_RECONCILIATION_REQUIRED"
                 staged_state.protection_error = f"{type(partial_error).__name__}: {str(partial_error)[:180]}"
-                self.symbol_state[symbol].update({"execution": "PAIR_RECONCILIATION_REQUIRED",
-                    "pair_status": "PARTIAL_ENTRY_RECONCILIATION_REQUIRED"})
+                self.symbol_state[symbol].update({
+                    "execution": "PAIR_RECONCILIATION_REQUIRED",
+                    "pair_status": "PARTIAL_ENTRY_RECONCILIATION_REQUIRED",
+                    "protection_status": "PROTECTION_INCOMPLETE",
+                    "protective_stop_verified": False, "take_profit_verified": False,
+                    "entry_blocked": True,
+                    "reason": "Partial Binance fill could not be reconciled to an authoritative position; no SL/TP Algo pair was submitted.",
+                })
                 raise BinanceDemoError("Partial entry could not be fully reconciled; staged protection retained and new entries must stop for this symbol.") from partial_error
         else:
             executed_quantity = float(response.get("executedQty") or quantity)
