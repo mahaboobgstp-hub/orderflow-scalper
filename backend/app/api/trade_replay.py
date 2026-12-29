@@ -45,6 +45,9 @@ def _select_entry_protective_orders(algo_orders: list, *, entry_order_id: str,
                 "type": typ or ("STOP_MARKET" if leg == "STOP" else "TAKE_PROFIT_MARKET"),
                 "price": price, "status": row.get("algoStatus") or row.get("status"),
                 "order_id": row.get("algoId") or row.get("orderId"),
+                "trigger_time": int(row.get("triggerTime") or 0) or None,
+                "working_type": row.get("workingType"),
+                "client_algo_id": client_id,
                 "entry_order_id": entry_order_id,
             })
     return selected
@@ -141,6 +144,25 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             algo_orders, entry_order_id=entry_order_id, symbol=sym,
             side=side, exit_time=exit_time,
         ) if entry_order_id else []
+        # Mark-price history is 1-minute OHLC, not tick data. Keep it contextual;
+        # never interpolate it into a fabricated intraminute price path.
+        mark_price_candles = []
+        try:
+            raw_mark = await client._public_get("/fapi/v1/markPriceKlines", {
+                "symbol": sym, "interval": "1m", "startTime": start,
+                "endTime": end, "limit": 1000,
+            })
+            for candle in raw_mark if isinstance(raw_mark, list) else []:
+                try:
+                    mark_price_candles.append({
+                        "open_time": int(candle[0]), "open": float(candle[1]),
+                        "high": float(candle[2]), "low": float(candle[3]),
+                        "close": float(candle[4]), "close_time": int(candle[6]),
+                    })
+                except (IndexError, TypeError, ValueError):
+                    continue
+        except Exception:
+            mark_price_candles = []
     except Exception as exc:
         raise HTTPException(502, f"Binance replay history unavailable: {type(exc).__name__}") from exc
     samples = []
@@ -149,9 +171,12 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             samples.append({"time": int(item["T"]), "price": float(item["p"]), "quantity": float(item["q"])})
         except (KeyError, TypeError, ValueError):
             continue
-    samples = [x for x in samples if start <= x["time"] <= exit_time]
-    if not samples:
-        samples = [{"time": exit_time, "price": exit_price, "quantity": 0}]
+    # Excursion calculations must never include pre-entry observations.
+    calculation_start = int(entry_time) if entry_time else start
+    samples = sorted(
+        (x for x in samples if calculation_start <= x["time"] <= exit_time),
+        key=lambda x: x["time"],
+    )
     adverse = [((entry_price-p["price"])/entry_price*100 if side == "LONG"
                 else (p["price"]-entry_price)/entry_price*100) for p in samples] if entry_price else []
     favorable = [((p["price"]-entry_price)/entry_price*100 if side == "LONG"
@@ -160,6 +185,12 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,
             "max_adverse_pct": max(0.0, max(adverse, default=0.0)) if entry_price else None,
             "max_favorable_pct": max(0.0, max(favorable, default=0.0)) if entry_price else None,
-            "protective_orders": protective, "protection_scope": "ENTRY_SPECIFIC" if entry_order_id else "UNAVAILABLE_ENTRY_ID",
+            "protective_orders": protective,
+            "mark_price_candles": mark_price_candles,
+            "mark_price_source": "BINANCE_MARK_PRICE_1M_OHLC" if mark_price_candles else "UNAVAILABLE",
+            "mark_price_resolution": "1m",
+            "protection_scope": "ENTRY_SPECIFIC" if entry_order_id else "UNAVAILABLE_ENTRY_ID",
             "entry_order_id": entry_order_id, "sample_count": len(samples),
-            "sample_source": "BINANCE_AGG_TRADES", "truncated": len(samples) >= 1000}
+            "sample_source": "BINANCE_AGG_TRADES_POST_ENTRY",
+            "calculation_window_start": calculation_start,
+            "truncated": len(samples) >= 1000}
