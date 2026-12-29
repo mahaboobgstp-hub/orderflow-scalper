@@ -96,3 +96,34 @@ def test_flow_does_not_calculate_or_submit_its_own_bracket():
     assert "percentage_bracket_executor.on_flow_fill(" in entry
     assert 'if isinstance(five_decision, dict):' in entry
     assert "await self._submit_and_verify_protective_pair" in entry
+
+
+
+def test_flow_timer_is_armed_only_after_protection_verification_fails():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    flow_handoff = source.index('if entry_strategy_id == "INDEPENDENT_FLOW":')
+    incomplete = source.index('if bracket_result.get("status") == "PROTECTION_INCOMPLETE":', flow_handoff)
+    timer_calls = [i for i in range(len(source)) if source.startswith("self.exchange_timer_executor.register_fill(", i)]
+
+    # One registration remains for the isolated Five-Equation legacy timer;
+    # the second belongs strictly to Flow's failed-protection branch.
+    assert len(timer_calls) == 2
+    assert timer_calls[0] < flow_handoff
+    assert incomplete < timer_calls[1]
+    assert "self.exchange_timer_executor.disarm(" in source[flow_handoff:source.index('if isinstance(five_decision, dict):', flow_handoff)]
+    assert '"status": "NOT_REQUIRED"' in source[flow_handoff:]
+
+
+def test_flow_timer_does_not_register_for_successfully_verified_protection():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
+    flow_handoff = source.index('if entry_strategy_id == "INDEPENDENT_FLOW":')
+    protected = source.index('elif bracket_result.get("status") == "PROTECTED":', flow_handoff)
+    incomplete = source.index('if bracket_result.get("status") == "PROTECTION_INCOMPLETE":', flow_handoff)
+    assert incomplete < protected
+    protected_branch = source[protected:source.index('if isinstance(five_decision, dict):', protected)]
+    assert "register_fill(" not in protected_branch
+    assert 'reason="PROTECTION_VERIFIED"' in protected_branch
