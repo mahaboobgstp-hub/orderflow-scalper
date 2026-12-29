@@ -1357,9 +1357,37 @@ class IndependentFlowExecutionEngine:
         except (TypeError, ValueError, OverflowError) as exc:
             self.exit_states[symbol] = staged_state
             raise BinanceDemoError("Binance confirmed an entry status but returned no valid executed quantity; staged stop retained.") from exc
-        entry_price = float(response.get("avgPrice") or price)
+        try:
+            entry_price = float(response.get("avgPrice") or 0)
+        except (TypeError, ValueError, OverflowError):
+            entry_price = 0.0
         if not math.isfinite(entry_price) or entry_price <= 0:
-            entry_price = price
+            # Never substitute the pre-entry quote for a confirmed fill price.
+            # Binance positionRisk is the only acceptable fallback authority.
+            try:
+                position_rows = await client.get_position_risk(symbol=symbol)
+                actual_position = next((row for row in position_rows
+                    if str(row.get("symbol") or "").upper() == symbol), None)
+                actual_amount = float((actual_position or {}).get("positionAmt") or 0)
+                entry_price = float((actual_position or {}).get("entryPrice") or 0)
+                if not math.isfinite(actual_amount) or actual_amount == 0 or (actual_amount > 0) != (side == "BUY"):
+                    raise ValueError("Binance position is absent or direction-mismatched")
+                if not math.isfinite(entry_price) or entry_price <= 0:
+                    raise ValueError("Binance average entry price is invalid")
+                executed_quantity = abs(actual_amount)
+            except Exception as fill_price_error:
+                self.symbol_state[symbol].update({
+                    "execution": "FILLED",
+                    "pair_status": "CONFIRMED_FILL_AVERAGE_PRICE_UNAVAILABLE",
+                    "protection_status": "PROTECTION_INCOMPLETE",
+                    "protective_stop_verified": False,
+                    "take_profit_verified": False,
+                    "entry_blocked": True,
+                    "reason": f"Binance confirmed the entry, but actual average fill price could not be established; no SL/TP was submitted: {type(fill_price_error).__name__}: {str(fill_price_error)[:160]}",
+                })
+                logger.critical("FLOW_FILL_PRICE_UNAVAILABLE_NO_PROTECTION symbol=%s order_id=%s",
+                                symbol, response.get("orderId") or entry_client_id)
+                raise BinanceDemoError("Entry filled, but Binance actual average fill price is unavailable. No percentage SL/TP was submitted.") from fill_price_error
         # Track the confirmed exchange position immediately, even if subsequent
         # cost-aware bracket construction needs reconciliation.
         staged_state.entry_price = entry_price
