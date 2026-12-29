@@ -2231,6 +2231,15 @@ class IndependentFlowExecutionEngine:
             else:
                 exit_state.quantity = quantity
             if exit_state.strategy_id == "INDEPENDENT_FLOW":
+                if self.no_protective_stops_test:
+                    ui_state.update({
+                        "exit_status": "PROTECTION_REQUIRED_ENGINE_MUST_STOP",
+                        "protection_mode": "PROTECTION_REQUIRED",
+                        "protection_status": "PROTECTION_REQUIRED",
+                        "protective_stop_verified": False, "take_profit_verified": False,
+                        "entry_blocked": False,
+                    })
+                    return
                 result = self.percentage_bracket_executor.status()
                 latest = next((item for item in reversed(result.get("recent_results", []))
                                if item.get("symbol") == symbol), None)
@@ -2248,6 +2257,29 @@ class IndependentFlowExecutionEngine:
                         "sl_tp_executor_result": latest,
                         "entry_blocked": False,
                         "exit_error": latest.get("error"),
+                    })
+                elif exit_state.protection_status in {"PROTECTED", "PROTECTED_FROM_EXCHANGE"}:
+                    # Read-only compatibility for a legacy Flow pair recovered from
+                    # Binance. New fills always have a result in the independent executor.
+                    ui_state.update({
+                        "exit_status": "MONITORING_PAIRED_BRACKET",
+                        "protection_status": exit_state.protection_status,
+                        "protection_mode": "EXCHANGE_PAIRED_TP_SL",
+                        "protective_stop_verified": bool(exit_state.protective_order_id),
+                        "take_profit_verified": bool(exit_state.take_profit_order_id),
+                        "protective_stop_price": exit_state.protective_trigger,
+                        "take_profit_price": exit_state.take_profit_trigger,
+                        "entry_blocked": False,
+                    })
+                elif exit_state.protection_status not in {"UNPROTECTED", "PENDING"}:
+                    ui_state.update({
+                        "exit_status": "PROTECTION_VERIFICATION_FAILED_NO_RETRY",
+                        "protection_status": exit_state.protection_status,
+                        "protection_mode": "INDEPENDENT_PERCENTAGE_ALGO_EXECUTOR",
+                        "protective_stop_verified": bool(exit_state.protective_order_id),
+                        "take_profit_verified": bool(exit_state.take_profit_order_id),
+                        "entry_blocked": False,
+                        "exit_error": exit_state.protection_error,
                     })
                 else:
                     ui_state.update({
