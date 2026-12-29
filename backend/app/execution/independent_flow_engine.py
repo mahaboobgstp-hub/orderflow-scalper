@@ -439,7 +439,11 @@ class IndependentFlowExecutionEngine:
         )
         # Binance owns conditional-order execution and sibling expiry. The event
         # is telemetry only: no snapshot re-verification, retry, replacement,
-        # cancellation, or software close is initiated here.
+        # cancellation, or software close is initiated here. A trigger event
+        # bypasses only the position-flat grace so the exchange position can be
+        # classified promptly; this refresh never reads or modifies Algo orders.
+        if event_status in {"TRIGGERING", "TRIGGERED"}:
+            self._flat_since_monotonic[symbol] = time.monotonic() - 1.5
         if event_status in {"TRIGGERING", "TRIGGERED", "FINISHED", "EXPIRED", "CANCELED", "CANCELLED"}:
             try:
                 await self.reconcile_exchange_positions(source="algo_lifecycle_event")
