@@ -56,6 +56,7 @@ class IndependentFlowExecutionEngine:
         self.watchlist: list[str] = []
         self.margin_usdt = 10.0
         self.leverage = 5
+        # Legacy model bracket permission remains enabled only for Five-Equation.
         self.protective_orders_enabled = True
         self.running = False
         self.shadow_only = False
@@ -2659,7 +2660,7 @@ class IndependentFlowExecutionEngine:
             "position_mode": "ONE_WAY", "watchlist": list(self.watchlist),
             "margin_usdt": self.margin_usdt, "leverage": self.leverage,
             "notional_per_trade_usdt": self.margin_usdt * self.leverage,
-            "protective_orders_enabled": self.protective_orders_enabled,
+            "percentage_sl_tp_executor": self.percentage_bracket_executor.status(),
             "symbols": [dict(self.symbol_state.get(s, {"symbol": s})) for s in self.watchlist],
             "open_positions": [dict(v) for v in self.open_positions.values()],
             "execution_count": self.execution_count, "exit_count": self.exit_count, "last_cycle_ms": self.last_cycle_ms,
