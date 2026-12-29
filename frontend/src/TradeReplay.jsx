@@ -47,20 +47,27 @@ export default function TradeReplay({api}) {
   },[activeTrade]);
   const plot=useMemo(()=>{
     if(!chart?.points?.length)return null;
-    const prices=chart.points.map(p=>p.price).filter(Number.isFinite);
+    const points=chart.points.filter(p=>Number.isFinite(Number(p.price))&&Number.isFinite(Number(p.time)));
+    if(!points.length)return null;
+    const prices=points.map(p=>Number(p.price));
     if(chart.entry_price)prices.push(Number(chart.entry_price));
     if(chart.exit_price)prices.push(Number(chart.exit_price));
-    (chart.protective_orders||[]).forEach(x=>{if(Number(x.price)>0)prices.push(Number(x.price));});
+    (chart.protective_orders||[]).forEach(o=>{if(Number(o.price)>0)prices.push(Number(o.price));});
     const lo=Math.min(...prices),hi=Math.max(...prices),pad=Math.max((hi-lo)*.12,hi*.00015);
     const min=lo-pad,max=hi+pad,range=max-min||1;
-    const x=i=>28+(i/Math.max(1,chart.points.length-1))*744;
-    const y=p=>18+(max-p)/range*240;
-    return {poly:chart.points.map((p,i)=>x(i)+","+y(p.price)).join(" "),y,
-      entryY:chart.entry_price?y(Number(chart.entry_price)):null,
-      exitY:y(Number(chart.exit_price)),
-      tp:(chart.protective_orders||[]).filter(a=>a.type.includes("TAKE_PROFIT")&&a.price>0),
-      sl:(chart.protective_orders||[]).filter(a=>a.type.includes("STOP")&&!a.type.includes("TAKE_PROFIT")&&a.price>0)};
+    const first=Number(points[0].time),last=Number(points[points.length-1].time),duration=Math.max(1,last-first);
+    const x=t=>92+((Number(t)-first)/duration)*770;
+    const y=p=>24+(max-Number(p))/range*250;
+    const yTicks=Array.from({length:5},(_,i)=>max-(range*i/4));
+    const xTicks=Array.from({length:5},(_,i)=>first+(duration*i/4));
+    const tp=(chart.protective_orders||[]).filter(o=>String(o.type).includes("TAKE_PROFIT")&&Number(o.price)>0);
+    const sl=(chart.protective_orders||[]).filter(o=>String(o.type).includes("STOP")&&!String(o.type).includes("TAKE_PROFIT")&&Number(o.price)>0);
+    return {poly:points.map(p=>x(p.time)+","+y(p.price)).join(" "),x,y,yTicks,xTicks,first,last,duration,
+      entryY:chart.entry_price?y(chart.entry_price):null,exitY:y(chart.exit_price),tp,sl};
   },[chart]);
+  const elapsedMs=plot?Math.max(0,plot.last-(Number(chart.entry_time)||plot.first)):0;
+  const formatElapsed=ms=>ms>=1000?(ms/1000).toFixed(2)+"s":Math.round(ms)+"ms";
+  const formatClock=ms=>new Date(ms).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
   const adverseEpisodes=useMemo(()=>{
     if(!chart?.points?.length||!chart.entry_price)return null;
     let count=0,adverse=false;
@@ -99,20 +106,24 @@ export default function TradeReplay({api}) {
           <div className="replay-legend"><span className="entry">ENTRY</span><span className="exit">EXIT</span><span className="tp">TAKE PROFIT</span><span className="sl">STOP LOSS</span></div>
           {!chart.entry_available&&<div className="notice warning">Entry fill could not be reconstructed. This replay shows available market prices before the exit; entry-based excursion metrics are unavailable.</div>}
           <div className="replay-chart-viewport"><div className="replay-chart-zoom" style={{transform:"scale("+zoom+")"}}>
-            <svg viewBox="0 0 800 300" role="img" aria-label="Trade price replay chart with entry, exit, take profit and stop loss levels" preserveAspectRatio="none">
-              {[0,1,2,3,4].map(i=><line key={i} x1="18" x2="782" y1={18+i*60} y2={18+i*60} stroke="#52647c" opacity=".24"/> )}
-              {plot.tp.map((a,i)=><g key={"tp"+i}><line x1="18" x2="782" y1={plot.y(a.price)} y2={plot.y(a.price)} stroke="#36c98a" strokeWidth="1.5" strokeDasharray="7 5"/><text x="22" y={Math.max(10,plot.y(a.price)-5)} fill="#36c98a" fontSize="10">TP {fmt(a.price)}</text></g>)}
-              {plot.sl.map((a,i)=><g key={"sl"+i}><line x1="18" x2="782" y1={plot.y(a.price)} y2={plot.y(a.price)} stroke="#f16f7b" strokeWidth="1.5" strokeDasharray="7 5"/><text x="22" y={Math.max(10,plot.y(a.price)-5)} fill="#f16f7b" fontSize="10">SL {fmt(a.price)}</text></g>)}
-              {plot.entryY!==null&&<><line x1="18" x2="782" y1={plot.entryY} y2={plot.entryY} stroke="#78aaff" strokeDasharray="3 5" opacity=".8"/><text x="22" y={Math.max(10,plot.entryY-6)} fill="#78aaff" fontSize="10">ENTRY {fmt(chart.entry_price)}</text></>}
+            <svg viewBox="0 0 900 360" role="img" aria-label="Trade price replay with time and price axes, entry, exit, take profit and stop loss levels" preserveAspectRatio="none">
+              {plot.yTicks.map((v,i)=><g key={"yt"+i}><line x1="88" x2="870" y1={plot.y(v)} y2={plot.y(v)} stroke="#52647c" opacity=".28"/><text x="80" y={plot.y(v)+4} textAnchor="end" fill="#9aabc1" fontSize="11">{fmt(v,6)}</text></g>)}
+              <line x1="88" x2="88" y1="20" y2="282" stroke="#71839b" opacity=".65"/><line x1="88" x2="870" y1="282" y2="282" stroke="#71839b" opacity=".65"/>
+              {plot.xTicks.map((v,i)=><g key={"xt"+i}><line x1={plot.x(v)} x2={plot.x(v)} y1="20" y2="282" stroke="#52647c" opacity=".16"/><text x={plot.x(v)} y="302" textAnchor="middle" fill="#9aabc1" fontSize="11">{formatElapsed(v-(Number(chart.entry_time)||plot.first))}</text></g>)}
+              {plot.tp.map((o,i)=><g key={"tp"+i}><line x1="88" x2="870" y1={plot.y(o.price)} y2={plot.y(o.price)} stroke="#36c98a" strokeWidth="1.7" strokeDasharray="7 5"/><text x="96" y={Math.max(13,plot.y(o.price)-6)} fill="#36c98a" fontSize="11">TP {fmt(o.price)}</text></g>)}
+              {plot.sl.map((o,i)=><g key={"sl"+i}><line x1="88" x2="870" y1={plot.y(o.price)} y2={plot.y(o.price)} stroke="#f16f7b" strokeWidth="1.7" strokeDasharray="7 5"/><text x="96" y={Math.max(13,plot.y(o.price)-6)} fill="#f16f7b" fontSize="11">SL {fmt(o.price)}</text></g>)}
+              {plot.entryY!==null&&<><line x1="88" x2="870" y1={plot.entryY} y2={plot.entryY} stroke="#78aaff" strokeDasharray="3 5" opacity=".8"/><text x="96" y={Math.max(13,plot.entryY-6)} fill="#78aaff" fontSize="11">ENTRY {fmt(chart.entry_price)}</text></>}
               <polyline points={plot.poly} fill="none" stroke="#8dbbff" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>
-              <circle cx="782" cy={plot.exitY} r="5" fill="#eab96d"/>
-              <text x="778" y="292" textAnchor="end" fill="#eab96d" fontSize="10">EXIT · {fmt(chart.exit_price)}</text>
-            </svg></div></div>
+              <circle cx={plot.x(plot.last)} cy={plot.exitY} r="5" fill="#eab96d"/>
+              <text x="868" y="344" textAnchor="end" fill="#eab96d" fontSize="11">EXIT {fmt(chart.exit_price)} · {formatClock(plot.last)}</text>
+              <text x="480" y="332" textAnchor="middle" fill="#9aabc1" fontSize="11">ELAPSED TIME FROM ENTRY (milliseconds / seconds)</text><text x="18" y="15" fill="#9aabc1" fontSize="10">PRICE</text>
+            </svg>      </svg></div></div>
           <div className="replay-stats">
             <div className="stat-card"><small>Maximum adverse excursion</small><strong className="negative">{pct(chart.max_adverse_pct)}</strong></div>
             <div className="stat-card"><small>Maximum favourable excursion</small><strong className="positive">{pct(chart.max_favorable_pct)}</strong></div>
             <div className="stat-card"><small>Adverse episodes</small><strong>{adverseEpisodes??"--"}</strong></div>
             <div className="stat-card"><small>Recorded observations</small><strong>{chart.sample_count}</strong></div>
+            <div className="stat-card"><small>Elapsed time from entry</small><strong>{chart.entry_time?formatElapsed(elapsedMs):"Entry unavailable"}</strong></div>
           </div>
           <p className="subtle">Price source: Binance aggregate trades. {chart.truncated?"The exchange response reached its 1,000-record limit; this chart may be truncated.":"The returned sample set is not guaranteed to contain every tick."} TP/SL levels are shown only when matching order history is available.</p>
           <div className="list-row"><div><b>Protective orders</b><small>{chart.protective_orders?.length?chart.protective_orders.map(x=>x.type+" @ "+fmt(x.price)).join(" · "):"No matching protective order found in retained order history."}</small></div></div>
