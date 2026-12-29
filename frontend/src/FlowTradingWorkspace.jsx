@@ -23,6 +23,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const [selected,setSelected] = useState(() => String(readFlowPrefs().selected || readFlowPrefs().symbols?.[0] || ""));
   const [margin,setMargin] = useState(() => String(readFlowPrefs().margin ?? ""));
   const [leverage,setLeverage] = useState(() => String(readFlowPrefs().leverage ?? ""));
+  const [protectiveOrdersEnabled,setProtectiveOrdersEnabled] = useState(() => readFlowPrefs().protectiveOrdersEnabled !== false);
   const [selectedPlatform,setSelectedPlatform] = useState("DEMO");
   const [platformMessage,setPlatformMessage] = useState("");
   const [platformCapital,setPlatformCapital] = useState({platform:"DEMO",status:"idle",data:null,error:"",checkedAt:0});
@@ -192,12 +193,12 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     setStartDate(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata"}).format(d));setEndDate(end);
   };
   useEffect(()=>{
-    try { localStorage.setItem(FLOW_PREFS_KEY, JSON.stringify({symbols,selected,margin,leverage})); } catch {}
-  },[symbols,selected,margin,leverage]);
+    try { localStorage.setItem(FLOW_PREFS_KEY, JSON.stringify({symbols,selected,margin,leverage,protectiveOrdersEnabled})); } catch {}
+  },[symbols,selected,margin,leverage,protectiveOrdersEnabled]);
   useEffect(()=>{if(symbols.length&&!symbols.includes(selected))setSelected(symbols[0]);},[symbols,selected]);
   const saveSymbols=async(next)=>{
     setBusy(true);setError("");
-    try{const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:next})});setSymbols(result.watchlist||next);try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({symbols:result.watchlist||next,selected:(result.watchlist||next)[0]||"",margin,leverage}));}catch{}await refresh();}
+    try{const result=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols:next})});setSymbols(result.watchlist||next);try{localStorage.setItem(FLOW_PREFS_KEY,JSON.stringify({symbols:result.watchlist||next,selected:(result.watchlist||next)[0]||"",margin,leverage,protectiveOrdersEnabled}));}catch{}await refresh();}
     catch(e){setError(e.message);}finally{setBusy(false);}
   };
   const addSymbol=()=>{
@@ -258,7 +259,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         const configured=await request("/api/independent-flow/watchlist",{method:"POST",body:JSON.stringify({symbols})});
         setSymbols(configured.watchlist||symbols);
         try {
-          await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage)})});
+          await request("/api/independent-flow/start",{method:"POST",body:JSON.stringify({margin_usdt:Number(margin),leverage:Number(leverage),protective_orders_enabled:protectiveOrdersEnabled})});
         } catch(startError) {
           if(recordLedgerThisRun) await request("/api/independent-exits/ledger/run/stop",{method:"POST"}).catch(()=>{});
           throw startError;
@@ -516,6 +517,10 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
         <label style={{display:"flex",alignItems:"center",gap:9,padding:9,borderRadius:8,border:"1px solid "+(strategyId==="INDEPENDENT_FLOW"?"#2563eb":"#374151"),background:strategyId==="INDEPENDENT_FLOW"?"#172c49":"transparent",cursor:"pointer"}}>
           <input type="checkbox" checked={strategyId==="INDEPENDENT_FLOW"} disabled={busy||!base||!controlToken} onChange={()=>void changeStrategy("INDEPENDENT_FLOW")} />
           <span><b>Independent Flow Engine</b><small style={{display:"block",...muted}}>Order-flow direction and execution strategy</small></span>
+        </label>
+        <label style={{display:"flex",alignItems:"center",gap:9,padding:"8px 9px 8px 34px",borderRadius:8,border:"1px solid #374151",cursor:status?.running?"not-allowed":"pointer",opacity:status?.running?0.65:1}}>
+          <input type="checkbox" checked={protectiveOrdersEnabled} disabled={busy||!!status?.running||!base||!controlToken} onChange={e=>setProtectiveOrdersEnabled(e.target.checked)} />
+          <span><b>Place Binance SL/TP protective orders</b><small style={{display:"block",...muted}}>Checked: place both exchange orders after each new entry. Unchecked: do not submit SL/TP orders for new entries. Existing exchange orders are not cancelled.</small></span>
         </label>
         <div style={{fontSize:12,color:"#93c5fd"}}>Selected: {strategyId==="FIVE_EQUATION"?"PyTorch Engine (Five-Equation)":"Independent Flow Engine"} · Changes apply to new entries only.</div>
       </div>
