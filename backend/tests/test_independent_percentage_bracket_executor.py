@@ -63,14 +63,24 @@ async def test_flow_fill_uses_actual_average_price_and_verifies_both_algo_legs(
 
 
 @pytest.mark.asyncio
-async def test_disabled_executor_does_not_submit_orders():
+async def test_disabled_executor_still_uses_emergency_close_for_unprotected_fill():
+    class EmergencyStub:
+        def __init__(self):
+            self.calls = []
+        async def close_unprotected_position(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"status": "EMERGENCY_CLOSED", "confirmed_flat": True}
     client = FakeBinance()
-    executor = IndependentPercentageBracketExecutor(client, enabled=False)
+    emergency = EmergencyStub()
+    executor = IndependentPercentageBracketExecutor(
+        client, enabled=False, emergency_controller=emergency
+    )
     result = await executor.on_flow_fill(
         symbol="BTCUSDT", side="BUY", average_fill_price=100,
         filled_quantity=1, trade_id="disabled-order",
     )
-    assert result["status"] == "DISABLED_BY_OPERATOR"
+    assert result["status"] == "EMERGENCY_CLOSED"
+    assert emergency.calls[0]["trade_id"] == "disabled-order"
     assert client.submitted == []
     assert client.verified == []
 
@@ -99,21 +109,18 @@ def test_flow_does_not_calculate_or_submit_its_own_bracket():
 
 
 
-def test_flow_timer_is_armed_only_after_protection_verification_fails():
+def test_flow_protection_failure_uses_immediate_emergency_close_not_optional_timer():
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "app/execution/independent_flow_engine.py").read_text()
     flow_handoff = source.index('if entry_strategy_id == "INDEPENDENT_FLOW":')
     incomplete = source.index('if bracket_result.get("status") == "PROTECTION_INCOMPLETE":', flow_handoff)
-    timer_calls = [i for i in range(len(source)) if source.startswith("self.exchange_timer_executor.register_fill(", i)]
-
-    # One registration remains for the isolated Five-Equation legacy timer;
-    # the second belongs strictly to Flow's failed-protection branch.
-    assert len(timer_calls) == 2
-    assert timer_calls[0] < flow_handoff
-    assert incomplete < timer_calls[1]
-    assert "self.exchange_timer_executor.disarm(" in source[flow_handoff:source.index('if isinstance(five_decision, dict):', flow_handoff)]
-    assert '"status": "NOT_REQUIRED"' in source[flow_handoff:]
+    flow_end = source.index('if isinstance(five_decision, dict):', flow_handoff)
+    failure_branch = source[incomplete:flow_end]
+    assert "Emergency Position Safety Controller" in failure_branch
+    assert "exchange_timer_executor.register_fill(" not in failure_branch
+    assert '"emergency_close_pending": not confirmed_flat' in failure_branch
+    assert "self.exchange_timer_executor.disarm(" in source[flow_handoff:flow_end]
 
 
 def test_flow_timer_does_not_register_for_successfully_verified_protection():
