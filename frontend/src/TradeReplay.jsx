@@ -48,7 +48,10 @@ export default function TradeReplay({api}) {
   },[activeTrade]);
   const plot=useMemo(()=>{
     if(!chart?.points?.length)return null;
-    const points=chart.points.filter(p=>Number.isFinite(Number(p.price))&&Number.isFinite(Number(p.time)));
+    const entryTime=Number(chart.entry_time)||null;
+    const exitTime=Number(chart.exit_time)||null;
+    const points=chart.points.filter(p=>Number.isFinite(Number(p.price))&&Number.isFinite(Number(p.time))
+      &&(!entryTime||Number(p.time)>=entryTime)&&(!exitTime||Number(p.time)<=exitTime));
     if(!points.length)return null;
     const prices=points.map(p=>Number(p.price));
     if(chart.entry_price)prices.push(Number(chart.entry_price));
@@ -56,15 +59,28 @@ export default function TradeReplay({api}) {
     (chart.protective_orders||[]).forEach(o=>{if(Number(o.price)>0)prices.push(Number(o.price));});
     const lo=Math.min(...prices),hi=Math.max(...prices),pad=Math.max((hi-lo)*.12,hi*.00015);
     const min=lo-pad,max=hi+pad,range=max-min||1;
-    const first=Number(points[0].time),last=Number(points[points.length-1].time),duration=Math.max(1,last-first);
+    const first=entryTime||Number(points[0].time),last=exitTime||Number(points[points.length-1].time);
+    const duration=Math.max(1,last-first);
     const x=t=>92+((Number(t)-first)/duration)*770;
     const y=p=>24+(max-Number(p))/range*250;
     const yTicks=Array.from({length:5},(_,i)=>max-(range*i/4));
     const xTicks=Array.from({length:5},(_,i)=>first+(duration*i/4));
     const tp=(chart.protective_orders||[]).filter(o=>String(o.type).includes("TAKE_PROFIT")&&Number(o.price)>0);
     const sl=(chart.protective_orders||[]).filter(o=>String(o.type).includes("STOP")&&!String(o.type).includes("TAKE_PROFIT")&&Number(o.price)>0);
+    const triggers=(chart.protective_orders||[]).filter(o=>Number(o.trigger_time)>0&&Number(o.price)>0);
     return {poly:points.map(p=>x(p.time)+","+y(p.price)).join(" "),x,y,yTicks,xTicks,first,last,duration,
-      entryY:chart.entry_price?y(chart.entry_price):null,exitY:y(chart.exit_price),tp,sl};
+      entryY:chart.entry_price?y(chart.entry_price):null,exitY:y(chart.exit_price),tp,sl,triggers};
+  },[chart]);
+  const markPlot=useMemo(()=>{
+    const candles=chart?.mark_price_candles||[];
+    if(!candles.length)return null;
+    const lo=Math.min(...candles.map(k=>Number(k.low)));
+    const hi=Math.max(...candles.map(k=>Number(k.high)));
+    const pad=Math.max((hi-lo)*.12,hi*.0001);
+    const min=lo-pad,max=hi+pad,range=max-min||1;
+    const y=p=>18+(max-Number(p))/range*112;
+    const x=i=>70+i*(740/Math.max(1,candles.length-1));
+    return {candles,min,max,y,x};
   },[chart]);
   const elapsedMs=plot?Math.max(0,plot.last-(Number(chart.entry_time)||plot.first)):0;
   const formatElapsed=ms=>ms>=1000?(ms/1000).toFixed(2)+"s":Math.round(ms)+"ms";
@@ -104,8 +120,9 @@ export default function TradeReplay({api}) {
           </div>
         </header>
         {error?<div className="notice warning">{error}</div>:busy||!chart?<div className="empty-state">Loading Binance price observations…</div>:!plot?<div className="empty-state">No exchange price observations were returned for this trade.</div>:<>
-          <div className="replay-legend"><span className="entry">ENTRY</span><span className="exit">EXIT</span><span className="tp">TAKE PROFIT</span><span className="sl">STOP LOSS</span></div>
-          {!chart.entry_available&&<div className="notice warning">Entry fill could not be reconstructed. This replay shows available market prices before the exit; entry-based excursion metrics are unavailable.</div>}
+          <div className="replay-legend"><span className="entry">CONTRACT / AGG TRADE</span><span className="exit">EXIT FILL</span><span className="tp">TAKE PROFIT</span><span className="sl">STOP LOSS</span><span className="mark">MARK PRICE TRIGGER EVENT</span></div>
+          {!chart.entry_available&&<div className="notice warning">Entry fill could not be reconstructed. Excursion metrics are unavailable.</div>}
+          <div className="notice info">The blue line is Binance aggregate-trade (contract) price. Mark Price is supplied separately as 1-minute OHLC context; it is not interpolated into a synthetic tick-by-tick line.</div>
           <div className="replay-chart-viewport"><div className="replay-chart-zoom" style={{transform:"scale("+zoom+")"}}>
             <svg viewBox="0 0 900 360" role="img" aria-label="Trade price replay with time and price axes, entry, exit, take profit and stop loss levels" preserveAspectRatio="none">
               {plot.yTicks.map((v,i)=><g key={"yt"+i}><line x1="88" x2="870" y1={plot.y(v)} y2={plot.y(v)} stroke="#52647c" opacity=".28"/><text x="80" y={plot.y(v)+4} textAnchor="end" fill="#9aabc1" fontSize="11">{fmt(v,6)}</text></g>)}
@@ -113,12 +130,22 @@ export default function TradeReplay({api}) {
               {plot.xTicks.map((v,i)=><g key={"xt"+i}><line x1={plot.x(v)} x2={plot.x(v)} y1="20" y2="282" stroke="#52647c" opacity=".16"/><text x={plot.x(v)} y="302" textAnchor="middle" fill="#9aabc1" fontSize="11">{formatElapsed(v-(Number(chart.entry_time)||plot.first))}</text></g>)}
               {plot.tp.map((o,i)=><g key={"tp"+i}><line x1="88" x2="870" y1={plot.y(o.price)} y2={plot.y(o.price)} stroke="#36c98a" strokeWidth="1.7" strokeDasharray="7 5"/><text x="96" y={Math.max(13,plot.y(o.price)-6)} fill="#36c98a" fontSize="11">TP {fmt(o.price)}</text></g>)}
               {plot.sl.map((o,i)=><g key={"sl"+i}><line x1="88" x2="870" y1={plot.y(o.price)} y2={plot.y(o.price)} stroke="#f16f7b" strokeWidth="1.7" strokeDasharray="7 5"/><text x="96" y={Math.max(13,plot.y(o.price)-6)} fill="#f16f7b" fontSize="11">SL {fmt(o.price)}</text></g>)}
+              {plot.triggers.map((o,i)=><g key={"trigger"+i}><line x1={plot.x(o.trigger_time)} x2={plot.x(o.trigger_time)} y1="20" y2="282" stroke="#f6a04d" strokeWidth="1.8" strokeDasharray="4 4"/><circle cx={plot.x(o.trigger_time)} cy={plot.y(o.price)} r="5" fill="#f6a04d" stroke="#fff" strokeWidth="1"/><text x={Math.min(860,Math.max(100,plot.x(o.trigger_time)+5))} y={Math.max(14,plot.y(o.price)-9)} fill="#f6a04d" fontSize="10">{o.type} TRIGGER</text></g>)}
               {plot.entryY!==null&&<><line x1="88" x2="870" y1={plot.entryY} y2={plot.entryY} stroke="#78aaff" strokeDasharray="3 5" opacity=".8"/><text x="96" y={Math.max(13,plot.entryY-6)} fill="#78aaff" fontSize="11">ENTRY {fmt(chart.entry_price)}</text></>}
               <polyline points={plot.poly} fill="none" stroke="#8dbbff" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>
-              <circle cx={plot.x(plot.last)} cy={plot.exitY} r="5" fill="#eab96d"/>
+              <circle cx={plot.x(chart.exit_time||plot.last)} cy={plot.exitY} r="5" fill="#eab96d"/>
               <text x="868" y="344" textAnchor="end" fill="#eab96d" fontSize="11">EXIT {fmt(chart.exit_price)} · {formatClock(plot.last)}</text>
               <text x="480" y="332" textAnchor="middle" fill="#9aabc1" fontSize="11">ELAPSED TIME FROM ENTRY (milliseconds / seconds)</text><text x="18" y="15" fill="#9aabc1" fontSize="10">PRICE</text>
             </svg></div></div>
+          {markPlot&&<section className="replay-mark-context">
+            <div className="subtle"><b>Binance Mark Price · 1-minute OHLC context</b> — separate from the contract-price trace above; candle ranges may extend beyond this trade's exact duration.</div>
+            <div className="replay-chart-viewport">
+              <svg viewBox="0 0 900 170" role="img" aria-label="Historical Binance Mark Price one-minute OHLC candles">
+                {[0,1,2,3].map(i=>{const value=markPlot.max-(markPlot.max-markPlot.min)*i/3;return <g key={"my"+i}><line x1="62" x2="850" y1={markPlot.y(value)} y2={markPlot.y(value)} stroke="#52647c" opacity=".2"/><text x="55" y={markPlot.y(value)+4} textAnchor="end" fill="#9aabc1" fontSize="10">{fmt(value,6)}</text></g>;})}
+                {markPlot.candles.map((k,i)=>{const x=markPlot.x(i),up=Number(k.close)>=Number(k.open);return <g key={"mc"+i}><line x1={x} x2={x} y1={markPlot.y(k.high)} y2={markPlot.y(k.low)} stroke="#42c99a" strokeWidth="2"/><line x1={x-7} x2={x} y1={markPlot.y(k.open)} y2={markPlot.y(k.open)} stroke={up?"#42c99a":"#f16f7b"} strokeWidth="3"/><line x1={x} x2={x+7} y1={markPlot.y(k.close)} y2={markPlot.y(k.close)} stroke={up?"#42c99a":"#f16f7b"} strokeWidth="3"/><text x={x} y="157" textAnchor="middle" fill="#9aabc1" fontSize="9">{formatClock(k.open_time)}</text></g>;})}
+              </svg>
+            </div>
+          </section>}
           <div className="replay-stats">
             <div className="stat-card"><small>Maximum adverse excursion</small><strong className="negative">{pct(chart.max_adverse_pct)}</strong></div>
             <div className="stat-card"><small>Maximum favourable excursion</small><strong className="positive">{pct(chart.max_favorable_pct)}</strong></div>
@@ -126,7 +153,8 @@ export default function TradeReplay({api}) {
             <div className="stat-card"><small>Recorded observations</small><strong>{chart.sample_count}</strong></div>
             <div className="stat-card"><small>Elapsed time from entry</small><strong>{chart.entry_time?formatElapsed(elapsedMs):"Entry unavailable"}</strong></div>
           </div>
-          <p className="subtle">Price source: Binance aggregate trades. {chart.truncated?"The exchange response reached its 1,000-record limit; this chart may be truncated.":"The returned sample set is not guaranteed to contain every tick."} TP/SL levels are shown only when matching order history is available.</p>
+          <p className="subtle">Contract-price source: Binance aggregate trades. Excursion calculations use post-entry observations only. {chart.truncated?"The exchange response reached its 1,000-record limit; this chart may be truncated.":"Aggregate trades are not every exchange tick."}</p>
+          <div className="list-row"><div><b>Mark Price context (1-minute OHLC)</b><small>{chart.mark_price_candles?.length?chart.mark_price_candles.map(k=>formatClock(k.open_time)+" · O "+fmt(k.open)+" H "+fmt(k.high)+" L "+fmt(k.low)+" C "+fmt(k.close)).join(" | "):"Historical Mark Price candles unavailable for this replay."} These minute ranges can include prices outside the exact trade duration; they are context, not an exact intratrade path.</small></div></div>
           <div className="list-row"><div><b>Protective orders</b><small>{chart.protection_scope==="UNAVAILABLE_ENTRY_ID"?"Entry order identity unavailable; protective levels are intentionally hidden to prevent cross-entry contamination.":chart.protective_orders?.length?chart.protective_orders.map(x=>x.type+" @ "+fmt(x.price)).join(" · "):"No protective orders matched this entry's exact Binance clientAlgoIds."}</small></div></div>
         </>}
       </section>
