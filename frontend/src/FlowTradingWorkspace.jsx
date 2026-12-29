@@ -533,9 +533,9 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
           <input type="checkbox" checked={strategyId==="INDEPENDENT_FLOW"} disabled={busy||!base||!controlToken} onChange={()=>void changeStrategy("INDEPENDENT_FLOW")} />
           <span><b>Independent Flow Engine</b><small style={{display:"block",...muted}}>Order-flow direction and execution strategy</small></span>
         </label>
-        <label style={{display:"flex",alignItems:"center",gap:9,padding:"8px 9px 8px 34px",borderRadius:8,border:"1px solid #374151",cursor:status?.running?"not-allowed":"pointer",opacity:status?.running?0.65:1}}>
-          <input type="checkbox" checked={protectiveOrdersEnabled} disabled={busy||!!status?.running||!base||!controlToken} onChange={e=>setProtectiveOrdersEnabled(e.target.checked)} />
-          <span><b>Place Binance SL/TP protective orders</b><small style={{display:"block",...muted}}>Checked: place both exchange orders after each new entry. Unchecked: do not submit SL/TP orders for new entries. Existing exchange orders are not cancelled.</small></span>
+        <label style={{display:"flex",alignItems:"center",gap:7,padding:"5px 8px",borderRadius:8,cursor:status?.running?"not-allowed":"pointer",opacity:status?.running?0.65:1,whiteSpace:"nowrap",fontSize:13}}>
+          <input type="checkbox" checked={protectiveOrdersEnabled} disabled={busy||!!status?.running||!base||!controlToken} onChange={e=>setProtectiveOrdersEnabled(e.target.checked)} style={{width:14,height:14,margin:0,flex:"0 0 14px"}} />
+          <b>Place Binance SL/TP protective orders</b>
         </label>
         <div style={{fontSize:12,color:"#93c5fd"}}>Selected: {strategyId==="FIVE_EQUATION"?"PyTorch Engine (Five-Equation)":"Independent Flow Engine"} · Changes apply to new entries only.</div>
       </div>
