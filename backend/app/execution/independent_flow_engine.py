@@ -322,21 +322,12 @@ class IndependentFlowExecutionEngine:
         logger.info("FLOW_CONFIG_APPLIED_FROM_APP symbols=%s margin_usdt=%s leverage=%s", self.watchlist, self.margin_usdt, self.leverage)
         if self.running:
             return self.status()
-        # Rebuild exchange-owned exposure before scanning. A protection-only
-        # recovery gap is recorded and repaired by the running per-symbol
-        # reconciliation loop; it must not become a global entry/start latch.
-        # Transport/authentication failures remain fatal because account exposure
-        # cannot be established safely.
-        try:
-            await self.recover_primary_state_from_exchange()
-        except BinanceDemoError as recovery_error:
-            if "Exchange recovery blocked:" not in str(recovery_error):
-                raise
-            logger.error(
-                "FLOW_STARTUP_PROTECTION_GAP_NON_BLOCKING blocked=%s; scanner will start and "
-                "per-symbol Binance reconciliation will continue",
-                self.exchange_recovery_status.get("blocked_positions", []),
-            )
+        # Rebuild exchange-owned exposure before scanning. Any unresolved
+        # protection gap is a hard start interlock: the strategy must not open
+        # another position while an existing watched position lacks a verified
+        # Binance SL/TP pair. Recovery remains read-only; a human/operator can
+        # reconcile the existing exposure before restarting the engine.
+        await self.recover_primary_state_from_exchange()
         self.last_error = None
         self.shadow_only = False
         self.running = True
