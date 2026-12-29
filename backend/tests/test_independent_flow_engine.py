@@ -1078,24 +1078,13 @@ async def test_protection_reconciliation_flag_never_blocks_new_symbol_evaluation
 
 
 @pytest.mark.asyncio
-async def test_start_does_not_block_scanner_on_protection_only_recovery_gap(monkeypatch):
-    import asyncio
-    import app.execution.independent_flow_engine as flow_module
+async def test_start_fails_closed_on_protection_only_recovery_gap():
     from app.execution.binance_demo_client import BinanceDemoError
 
     class Client(DummyClient):
         async def get_position_mode(self):
             return {"dualSidePosition": False}
 
-    class Stream:
-        def __init__(self, **kwargs):
-            self.connected = False
-        async def start(self):
-            self.connected = True
-        async def stop(self):
-            self.connected = False
-
-    monkeypatch.setattr(flow_module, "BinanceDemoUserDataMonitor", Stream)
     engine = IndependentFlowExecutionEngine(Client(), DummyOrderService())
     engine.watchlist = ["BTCUSDT"]
 
@@ -1110,18 +1099,14 @@ async def test_start_does_not_block_scanner_on_protection_only_recovery_gap(monk
             "Exchange recovery blocked: open positions lack one unambiguous active Flow SL and TP: BTCUSDT"
         )
 
-    async def idle_loop():
-        await asyncio.Event().wait()
-
     engine.recover_primary_state_from_exchange = protection_gap
-    engine._run_loop = idle_loop
 
-    result = await engine.start(margin_usdt=10, leverage=5)
+    with pytest.raises(BinanceDemoError, match="Exchange recovery blocked"):
+        await engine.start(margin_usdt=10, leverage=5)
 
-    assert result["running"] is True
-    assert result["exchange_recovery"]["ready"] is False
-    assert engine.user_stream.connected is True
-    await engine.stop()
+    assert engine.running is False
+    assert engine.user_stream is None
+    assert engine.exchange_recovery_status["ready"] is False
 
 
 @pytest.mark.asyncio

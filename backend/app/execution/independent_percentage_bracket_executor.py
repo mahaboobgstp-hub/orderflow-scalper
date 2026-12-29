@@ -12,14 +12,17 @@ import math
 from typing import Any
 
 from app.execution.binance_demo_client import BinanceDemoError
+from app.execution.emergency_position_safety_controller import EmergencyPositionSafetyController
 
 logger = logging.getLogger(__name__)
 
 
 class IndependentPercentageBracketExecutor:
     def __init__(self, client: Any, *, enabled: bool = True,
-                 stop_loss_pct: float = 0.25, take_profit_pct: float = 0.5):
+                 stop_loss_pct: float = 0.25, take_profit_pct: float = 0.5,
+                 emergency_controller: EmergencyPositionSafetyController | None = None):
         self.client = client
+        self.emergency_controller = emergency_controller or EmergencyPositionSafetyController(client)
         self.enabled = bool(enabled)
         self.stop_loss_pct = self._percentage(stop_loss_pct, "SL")
         self.take_profit_pct = self._percentage(take_profit_pct, "TP")
@@ -46,6 +49,23 @@ class IndependentPercentageBracketExecutor:
         if enabled is not None:
             self.enabled = enabled
         return self.status()
+
+    async def _emergency_close(self, *, symbol: str, side: str, identity: str,
+                               result: dict, algo_client_ids: list[str]) -> dict:
+        try:
+            emergency = await self.emergency_controller.close_unprotected_position(
+                symbol=symbol, side=side, trade_id=identity,
+                algo_client_ids=algo_client_ids,
+            )
+        except Exception as emergency_error:
+            emergency = {
+                "status": "CLOSE_OUTCOME_UNKNOWN", "confirmed_flat": False,
+                "error": f"{type(emergency_error).__name__}: {str(emergency_error)[:180]}",
+            }
+        result["emergency_close"] = emergency
+        result["emergency_close_status"] = emergency.get("status")
+        result["status"] = "EMERGENCY_CLOSED" if emergency.get("confirmed_flat") is True else "PROTECTION_INCOMPLETE"
+        return result
 
     def status(self) -> dict:
         return {
@@ -154,14 +174,18 @@ class IndependentPercentageBracketExecutor:
         lock = self._locks.setdefault(symbol, asyncio.Lock())
         async with lock:
             prior = self._results.get(identity)
-            if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR"}:
+            if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR", "EMERGENCY_CLOSED"}:
                 return dict(prior)
             if not self.enabled:
                 result = {
-                    "status": "DISABLED_BY_OPERATOR", "symbol": symbol,
+                    "status": "PROTECTION_INCOMPLETE", "symbol": symbol,
                     "trade_id": identity, "entry_price": entry,
                     "filled_quantity": quantity, "sl_verified": False, "tp_verified": False,
+                    "error": "Percentage protection executor is disabled; no protective legs were submitted.",
                 }
+                await self._emergency_close(
+                    symbol=symbol, side=side, identity=identity, result=result, algo_client_ids=None,
+                )
                 self._results[identity] = result
                 return dict(result)
 
@@ -242,8 +266,18 @@ class IndependentPercentageBracketExecutor:
             result["error"] = " | ".join(errors) if errors else None
             self._results[identity] = result
             if errors:
-                logger.critical("INDEPENDENT_FLOW_SLTP_INCOMPLETE symbol=%s trade_id=%s details=%s",
-                                symbol, identity, result["error"])
+                # Protection is a binary safety requirement. Immediately hand the
+                # exchange-confirmed position to a strategy-independent controller.
+                # The controller queries Binance quantity, uses a deterministic
+                # client order ID, and never blindly retries an ambiguous close.
+                await self._emergency_close(
+                    symbol=symbol, side=side, identity=identity, result=result,
+                    algo_client_ids=[sl_client_id, tp_client_id],
+                )
+                logger.critical(
+                    "INDEPENDENT_FLOW_SLTP_INCOMPLETE symbol=%s trade_id=%s details=%s emergency_close=%s",
+                    symbol, identity, result["error"], result.get("emergency_close"),
+                )
             else:
                 logger.info("INDEPENDENT_FLOW_SLTP_VERIFIED symbol=%s trade_id=%s sl=%s tp=%s",
                             symbol, identity, result["sl_trigger"], result["tp_trigger"])
