@@ -12,6 +12,15 @@ from openpyxl.utils import get_column_letter
 
 IST = ZoneInfo("Asia/Kolkata")
 
+# Current Flow brackets use pxsl/pxtp. Legacy Five-Equation brackets used
+# flowxsl/flowxtp; entry orders use flowv1. Keep all these namespaces visible
+# in exchange-derived reporting without classifying unrelated manual orders.
+FLOW_CLIENT_ID_PREFIXES = ("flowv1", "flow", "pxsl", "pxtp")
+
+
+def _is_flow_client_id(value: object) -> bool:
+    return str(value or "").startswith(FLOW_CLIENT_ID_PREFIXES)
+
 
 def _ms(value: str, *, end: bool = False) -> int:
     try:
@@ -130,7 +139,7 @@ async def collect_demo_report(client, symbols: list[str], start_ms: int, end_ms:
     order_source = {}
     for order in orders:
         cid = str(order.get("clientOrderId") or order.get("clientAlgoId") or "")
-        source = "FLOW" if cid.startswith(("flowv1", "flow")) else "MANUAL"
+        source = "FLOW" if _is_flow_client_id(cid) else "MANUAL"
         if order.get("isAlgoOrder"):
             # An Algo's algoId is not the userTrades orderId. Only actualOrderId
             # links a triggered conditional order to its executed trade fills.
@@ -211,7 +220,7 @@ def build_trade_workbook(report: dict, start_label: str, end_label: str) -> byte
     orders.append(order_cols)
     for o in report["orders"]:
         cid = str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
-        orders.append(["FLOW" if cid.startswith(("flowv1", "flow")) else "MANUAL"] + [o.get(k) for k in order_cols[1:]])
+        orders.append(["FLOW" if _is_flow_client_id(cid) else "MANUAL"] + [o.get(k) for k in order_cols[1:]])
     inc = wb.create_sheet("Fees Funding")
     inc_cols = ["Symbol", "Income Type", "Income (USDT)", "Asset", "Time (UTC)", "Trade ID", "Transaction ID"]
     inc.append(inc_cols)
