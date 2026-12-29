@@ -424,9 +424,9 @@ class PressureScalperService:
                 self.risk_ledger.set_kill_switch(True, f"PRESSURE_SCALPER_RESTART_POSITION_MISMATCH:{key}")
                 raise RuntimeError(f"PRESSURE_SCALPER_RESTART_POSITION_MISMATCH:{symbol}")
             coverage = self.order_service.protection_status(key)
-            if coverage.get("protected") is not True:
-                await self.order_service.reconcile_unknown_protections()
-                coverage = self.order_service.protection_status(key)
+            # Do not run ledger-driven protection reconciliation during restart.
+            # If the durable record is not already confirmed, fail closed and
+            # leave the Binance position and its existing Algo orders untouched.
             if coverage.get("protected") is not True:
                 self.risk_ledger.set_kill_switch(True, f"PRESSURE_SCALPER_RESTART_PROTECTION_UNVERIFIED:{key}")
                 raise RuntimeError(f"PRESSURE_SCALPER_RESTART_PROTECTION_UNVERIFIED:{symbol}")

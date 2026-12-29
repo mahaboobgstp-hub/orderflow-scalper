@@ -593,52 +593,7 @@ async def lifespan(app: FastAPI):
             # Warmup is an optimisation only. A cold cache still performs the
             # same authoritative checks and remains fail-closed at execution.
             logger.warning("BINANCE_DEMO_PREFLIGHT_WARMUP_FAILED error=%s", type(exc).__name__)
-        if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
-            try:
-                await app.state.demo_order_service.reconcile_unknown_protections()
-            except Exception:
-                logger.exception("Initial targeted Demo protection verification failed; unresolved protection remains fail-closed")
     app.state.binance_demo_preflight_warm_task=asyncio.create_task(warm_binance_demo_preflight())
-    try:
-        active_rows=app.state.demo_risk_ledger.get_open_positions()
-        unprotected=[]
-        for row in active_rows:
-            try:
-                filled=float(row.get("filled_quantity") or 0)
-            except (TypeError,ValueError,OverflowError):
-                filled=0.0
-            if filled>1e-12:
-                coverage=app.state.demo_order_service.protection_status(str(row.get("idempotency_key") or ""))
-                if coverage.get("protected") is not True:
-                    unprotected.append(str(row.get("symbol") or "UNKNOWN"))
-        current_kill=app.state.demo_risk_ledger.kill_switch_status()
-        if unprotected and current_kill.get("active") is not True:
-            app.state.demo_risk_ledger.set_kill_switch(True,"STARTUP_UNPROTECTED_RESERVATION")
-            current_kill=app.state.demo_risk_ledger.kill_switch_status()
-        legacy_reconciliation_reasons={
-            "STARTUP_RECONCILIATION_REQUIRED",
-            "RESTART_RECONCILIATION_INCOMPLETE",
-            "STARTUP_RECONCILIATION_NOT_COMPLETED",
-            "STARTUP_EXCHANGE_RECONCILIATION_FAILED",
-            "BINANCE_DEMO_RECONCILIATION_INCOMPLETE",
-            "PHASE68_MANUAL_RECONCILIATION_INCOMPLETE",
-        }
-        if current_kill.get("active") is True and current_kill.get("reason") in legacy_reconciliation_reasons and not unprotected:
-            app.state.demo_risk_ledger.set_kill_switch(False,"LEGACY_GLOBAL_RECONCILIATION_RETIRED")
-            logger.info("Cleared legacy global-reconciliation-only halt after durable reservation/protection checks")
-        app.state.demo_risk_recovery={
-            "recovered":True,
-            "requires_reconciliation":False,
-            "active_reservations":active_rows,
-            "unprotected_positions":sorted(set(unprotected)),
-            "kill_switch_active":app.state.demo_risk_ledger.kill_switch_status().get("active"),
-            "global_reconciliation":{"status":"RETIRED"},
-        }
-    except Exception:
-        # A failed durable-ledger/protection read remains fail-closed. No
-        # account-wide Binance REST reconciliation is attempted.
-        logger.exception("Durable reservation state unavailable during startup")
-        raise
     async def handle_private_stream_disconnect():
         # Private-stream loss is an independent execution-safety condition.
         # It must not invoke the retired account-wide reconciliation process.
@@ -867,21 +822,6 @@ async def lifespan(app: FastAPI):
                         await asyncio.to_thread(runtime._demo_risk_status)
                     except Exception:
                         logger.exception("Consecutive-loss cooldown watchdog check failed; persistent lock remains fail-closed")
-        async def run_unknown_protection_recovery():
-            # REST fallback covers missed/disconnected private-stream events.
-            # The account snapshot is read-only: no order replacement, no auto-
-            # close, and no automatic kill-switch clearing.
-            while True:
-                await asyncio.sleep(30)
-                if app.state.demo_risk_storage_ready and app.state.demo_risk_storage_provider == "supabase_postgres":
-                    try:
-                        snapshot = await app.state.demo_order_service.reconcile_account_snapshot()
-                        app.state.demo_account_reconciliation = snapshot
-                        if snapshot.get("status") != "COMPLETE":
-                            logger.error("Periodic Demo account reconciliation incomplete: %s", snapshot.get("unresolved", [])[:20])
-                    except Exception:
-                        logger.exception("Periodic Demo account reconciliation failed; unresolved state remains fail-closed")
-        unknown_protection_task=asyncio.create_task(run_unknown_protection_recovery())
         cooldown_watchdog_task=asyncio.create_task(run_consecutive_loss_cooldown_watchdog())
         absorption_probe_task=asyncio.create_task(run_absorption_probe())
         app.state.monitoring_service.record('INFO','startup_complete',{'exchange_adapters':0,'primary_market_data':'BINANCE_FUTURES_DEMO'})
