@@ -184,7 +184,7 @@ class IndependentPercentageBracketExecutor:
                     "error": "Percentage protection executor is disabled; no protective legs were submitted.",
                 }
                 await self._emergency_close(
-                    symbol=symbol, side=side, identity=identity, result=result, algo_client_ids=[],
+                    symbol=symbol, side=side, identity=identity, result=result, algo_client_ids=None,
                 )
                 self._results[identity] = result
                 return dict(result)
@@ -276,7 +276,7 @@ class IndependentPercentageBracketExecutor:
                 )
                 logger.critical(
                     "INDEPENDENT_FLOW_SLTP_INCOMPLETE symbol=%s trade_id=%s details=%s emergency_close=%s",
-                    symbol, identity, result["error"], emergency,
+                    symbol, identity, result["error"], result.get("emergency_close"),
                 )
             else:
                 logger.info("INDEPENDENT_FLOW_SLTP_VERIFIED symbol=%s trade_id=%s sl=%s tp=%s",
