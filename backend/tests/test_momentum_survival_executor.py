@@ -103,7 +103,7 @@ def test_repeated_adverse_pressure_is_not_markov_recovery():
     executor = IndependentMomentumSurvivalExecutor(FakeClient())
     now = 50_000
     executor.pressure_history["BTCUSDT"].extend(
-        (now - offset, -0.5, 100.0) for offset in range(700, 0, -100)
+        (now - offset, -0.5, 100.0) for offset in range(1000, 0, -100)
     )
     executor.ingest_book({
         "symbol": "BTCUSDT", "received_at_ms": now,
