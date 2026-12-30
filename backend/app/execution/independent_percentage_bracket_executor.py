@@ -177,16 +177,18 @@ class IndependentPercentageBracketExecutor:
             if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR", "EMERGENCY_CLOSED"}:
                 return dict(prior)
             if not self.enabled:
+                # Operator intentionally opted out of exchange SL/TP. This is
+                # not a protection failure and must never invoke emergency close.
                 result = {
-                    "status": "PROTECTION_INCOMPLETE", "symbol": symbol,
+                    "status": "DISABLED_BY_OPERATOR", "symbol": symbol,
                     "trade_id": identity, "entry_price": entry,
                     "filled_quantity": quantity, "sl_verified": False, "tp_verified": False,
-                    "error": "Percentage protection executor is disabled; no protective legs were submitted.",
+                    "error": None,
+                    "protection_mode": "OPERATOR_DISABLED",
+                    "automatic_fallback_close": False,
                 }
-                await self._emergency_close(
-                    symbol=symbol, side=side, identity=identity, result=result, algo_client_ids=None,
-                )
                 self._results[identity] = result
+                logger.info("INDEPENDENT_FLOW_PROTECTION_DISABLED_BY_OPERATOR symbol=%s trade_id=%s; no SL/TP submitted and no fallback close", symbol, identity)
                 return dict(result)
 
             stop_pct, target_pct = self.stop_loss_pct, self.take_profit_pct

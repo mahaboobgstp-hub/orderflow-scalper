@@ -394,3 +394,31 @@ async def test_flow_watchlist_configuration_never_calls_supabase_even_when_legac
 
     assert engine.watchlist == ["BTCUSDT"]
     assert result["watchlist"] == ["BTCUSDT"]
+
+
+@pytest.mark.asyncio
+async def test_exchange_recovery_accepts_unprotected_flow_position_only_when_operator_disabled_sl_tp():
+    class Client:
+        base_url = "https://demo-fapi.binance.com"
+
+        async def get_position_risk(self):
+            return [{
+                "symbol": "HOMEUSDT", "positionAmt": "1200",
+                "entryPrice": "0.0080", "markPrice": "0.0079",
+                "updateTime": 1760000000000,
+            }]
+
+        async def get_open_algo_orders(self):
+            return []
+
+    engine = IndependentFlowExecutionEngine(Client(), object())
+    engine.percentage_bracket_executor.configure(enabled=False)
+    engine.watchlist = ["HOMEUSDT"]
+
+    result = await engine.recover_primary_state_from_exchange()
+
+    assert result["ready"] is True
+    assert result["recovered_symbols"] == ["HOMEUSDT"]
+    assert result["blocked_positions"] == []
+    assert engine.exit_states["HOMEUSDT"].protection_status == "DISABLED_BY_OPERATOR"
+    assert engine.owned_positions["HOMEUSDT"]["protection_mode"] == "OPERATOR_DISABLED"

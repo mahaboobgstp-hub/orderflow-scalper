@@ -676,6 +676,31 @@ class IndependentFlowExecutionEngine:
                 if len(matches) == 1:
                     valid[leg] = matches[0]
             if len(valid) != 2:
+                # A missing bracket is acceptable only when the operator has
+                # explicitly disabled the independent percentage executor.
+                # In that mode Momentum Survival / other enabled exit managers
+                # own the position; do not classify it as failed protection.
+                if not self.percentage_bracket_executor.enabled and not valid:
+                    state = MomentumExitState(
+                        symbol=symbol, side=side, entry_price=entry, quantity=abs(amount),
+                        peak_price=entry, trough_price=entry,
+                        protection_status="DISABLED_BY_OPERATOR",
+                        created_at_ms=int(position.get("updateTime") or time.time() * 1000),
+                        strategy_id="INDEPENDENT_FLOW",
+                    )
+                    self.exit_states[symbol] = state
+                    self.owned_positions[symbol] = {
+                        "symbol": symbol, "order_id": None, "side": side,
+                        "quantity": abs(amount), "entry_price": entry,
+                        "recovered_from_exchange": True,
+                        "protection_mode": "OPERATOR_DISABLED",
+                    }
+                    self.open_positions[symbol] = {
+                        "symbol": symbol, "side": side, "quantity": abs(amount),
+                        "entry_price": entry, "mark_price": float(position.get("markPrice") or entry),
+                    }
+                    recovered.append(symbol)
+                    continue
                 blocked.append({
                     "symbol": symbol, "side": side, "quantity": abs(amount),
                     "missing_or_ambiguous": [leg for leg in ("SL", "TP") if leg not in valid],
@@ -1761,25 +1786,35 @@ class IndependentFlowExecutionEngine:
                     filled_quantity=executed_quantity, trade_id=provisional_id,
                 )
             except Exception as handoff_error:
-                # Even an unexpected bracket-executor exception must not strand
-                # a confirmed fill. Invoke the independent safety controller
-                # directly; its stable client ID prevents duplicate close submits.
-                try:
-                    emergency = await self.percentage_bracket_executor.emergency_controller.close_unprotected_position(
-                        symbol=symbol, side=side, trade_id=provisional_id,
-                    )
-                except Exception as emergency_error:
-                    emergency = {
-                        "status": "CLOSE_OUTCOME_UNKNOWN", "confirmed_flat": False,
-                        "error": f"{type(emergency_error).__name__}: {str(emergency_error)[:180]}",
+                if not self.percentage_bracket_executor.enabled:
+                    # Explicit operator opt-out must remain non-fatal even if
+                    # the disabled executor's bookkeeping unexpectedly fails.
+                    bracket_result = {
+                        "status": "DISABLED_BY_OPERATOR", "symbol": symbol,
+                        "trade_id": provisional_id, "sl_verified": False,
+                        "tp_verified": False, "automatic_fallback_close": False,
+                        "error": f"Disabled protection bookkeeping failed: {type(handoff_error).__name__}",
                     }
-                bracket_result = {
-                    "status": "EMERGENCY_CLOSED" if emergency.get("confirmed_flat") is True else "PROTECTION_INCOMPLETE",
-                    "symbol": symbol, "trade_id": provisional_id,
-                    "sl_verified": False, "tp_verified": False,
-                    "error": f"{type(handoff_error).__name__}: {str(handoff_error)[:220]}",
-                    "emergency_close": emergency,
-                }
+                else:
+                    # Even an unexpected bracket-executor exception must not strand
+                    # a confirmed fill. Invoke the independent safety controller
+                    # directly; its stable client ID prevents duplicate close submits.
+                    try:
+                        emergency = await self.percentage_bracket_executor.emergency_controller.close_unprotected_position(
+                            symbol=symbol, side=side, trade_id=provisional_id,
+                        )
+                    except Exception as emergency_error:
+                        emergency = {
+                            "status": "CLOSE_OUTCOME_UNKNOWN", "confirmed_flat": False,
+                            "error": f"{type(emergency_error).__name__}: {str(emergency_error)[:180]}",
+                        }
+                    bracket_result = {
+                        "status": "EMERGENCY_CLOSED" if emergency.get("confirmed_flat") is True else "PROTECTION_INCOMPLETE",
+                        "symbol": symbol, "trade_id": provisional_id,
+                        "sl_verified": False, "tp_verified": False,
+                        "error": f"{type(handoff_error).__name__}: {str(handoff_error)[:220]}",
+                        "emergency_close": emergency,
+                    }
             self.symbol_state[symbol].update({
                 "protection_status": bracket_result.get("status"),
                 "pair_status": bracket_result.get("status"),
