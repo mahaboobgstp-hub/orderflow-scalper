@@ -58,10 +58,27 @@ export default function DecisionHistory({api}) {
     hold:rows.filter(x=>x.decision==="HOLD").length,
     reject:rows.filter(x=>x.decision==="REJECT").length
   }),[rows]);
-  function exportAll() {
+  async function exportAll() {
     const summaryRows=[["Decision ID","Timestamp (ms)","Evaluated At","Symbol","Decision","Side","Score","Candidate ID","Execution Status","Entry Order ID"],
       ...rows.map(r=>[r.decision_id,r.evaluated_at_ms,fmtTime(r.evaluated_at_ms),r.symbol,r.decision,r.side,r.score,r.candidate_id,r.execution_status,r.entry_order_id])];
-    saveWorkbook("orderflow-decision-history-72h.xlsx",[{name:"Decision History",rows:summaryRows}]);
+    const layerRows=[["Decision ID","Time (ms)","Symbol","Decision","Layer","Status","Score","Reasons","Evidence"]];
+    const reasonRows=[["Decision ID","Time (ms)","Symbol","Decision","Reason #","Reason"]];
+    for (const row of rows) {
+      try {
+        const full=(await api("/api/decision-history/"+encodeURIComponent(row.decision_id))).decision || {};
+        for (const [name,layer] of Object.entries(full.layers||{})) {
+          layerRows.push([row.decision_id,row.evaluated_at_ms,row.symbol,row.decision,name,layer?.status??"",layer?.score??"",safe(layer?.reasons),safe(layer?.data??layer)]);
+        }
+        (full.reasons||[]).forEach((reason,i)=>reasonRows.push([row.decision_id,row.evaluated_at_ms,row.symbol,row.decision,i+1,safe(reason)]));
+      } catch (e) {
+        reasonRows.push([row.decision_id,row.evaluated_at_ms,row.symbol,row.decision,"SNAPSHOT_UNAVAILABLE",e?.message||"Unavailable"]);
+      }
+    }
+    saveWorkbook("orderflow-decision-history-72h.xlsx",[
+      {name:"Decision History",rows:summaryRows},
+      {name:"Nine Layer Evidence",rows:layerRows},
+      {name:"Decision Reasons",rows:reasonRows}
+    ]);
   }
   return <div className="page">
     <div className="page-heading"><div><div className="eyebrow">LOCAL AUDIT · BINANCE FUTURES DEMO</div><h1>Decision History</h1><p className="subtitle">Original nine-layer decision evidence captured at evaluation time. Rolling 72-hour retention.</p></div><span className="status-chip paper">READ ONLY</span></div>
