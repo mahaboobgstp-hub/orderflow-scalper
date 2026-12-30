@@ -22,7 +22,7 @@ const snapshotSheets = d => {
   ];
 };
 
-export default function DecisionHistory({api}) {
+export default function DecisionHistory({api, requestedDecisionId, onOpenTradeReplay}) {
   const now = Date.now();
   const [from,setFrom] = useState(localInput(now-72*3600000));
   const [to,setTo] = useState(localInput(now));
@@ -52,6 +52,14 @@ export default function DecisionHistory({api}) {
     catch(e) { setError(e?.message || "Snapshot unavailable."); }
   }
   useEffect(()=>{ void load(); },[]);
+  useEffect(()=>{
+    if(!requestedDecisionId)return;
+    let cancelled=false;
+    api("/api/decision-history/"+encodeURIComponent(requestedDecisionId))
+      .then(data=>{if(!cancelled)setSelected(data.decision);})
+      .catch(e=>{if(!cancelled)setError(e?.message||"Linked decision snapshot unavailable.");});
+    return ()=>{cancelled=true;};
+  },[requestedDecisionId]);
   const summary = useMemo(()=>({
     total:rows.length, buy:rows.filter(x=>x.decision==="BUY").length,
     sell:rows.filter(x=>x.decision==="SELL").length,
@@ -101,7 +109,7 @@ export default function DecisionHistory({api}) {
         {!rows.length&&<tr><td colSpan="7">{busy?"Loading decisions…":"No stored decisions in the selected period."}</td></tr>}
       </tbody></table></div>
       {selected&&<section className="panel decision-snapshot-panel">
-        <div className="panel-title"><h2>{selected.symbol} · {selected.decision} snapshot</h2><div><button className="btn primary" onClick={()=>saveWorkbook(selected.symbol+"-"+selected.decision+"-decision-snapshot.xlsx",snapshotSheets(selected))}>Download snapshot Excel</button><button className="btn" onClick={()=>setSelected(null)}>Close</button></div></div>
+        <div className="panel-title"><h2>{selected.symbol} · {selected.decision} snapshot</h2><div><button className="btn primary" onClick={()=>saveWorkbook(selected.symbol+"-"+selected.decision+"-decision-snapshot.xlsx",snapshotSheets(selected))}>Download snapshot Excel</button><button className="btn" disabled={!selected.entry_order_id} title={!selected.entry_order_id?"No exact Binance entry order ID is linked to this decision.":"Open the exact linked Binance trade replay"} onClick={()=>onOpenTradeReplay?.(selected)}>Open linked Trade Replay</button><button className="btn" onClick={()=>setSelected(null)}>Close</button></div></div>
         <div className="list-row"><b>Decision ID</b><span>{selected.decision_id}</span></div>
         <div className="list-row"><b>Evaluated at</b><span>{fmtTime(selected.evaluated_at_ms)}</span></div>
         <div className="list-row"><b>Score / side</b><span>{selected.score??"--"} / {selected.side||"--"}</span></div>
