@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 import httpx
 from app.services.operator_control import _auth as control_auth
+from app.services.decision_history_store import find_decision_by_entry_order
 
 router = APIRouter(prefix="/api/trade-replay", tags=["trade-replay"])
 
@@ -232,6 +233,14 @@ async def replay_trades(request: Request,
                 "entry_order_id": str(entry.get("orderId")) if entry and entry.get("orderId") is not None else None,
                 "exit_trade_id": fill.get("id"), "entry_missing": entry is None,
             })
+    # Attach decision identity only through the exact Binance entry order ID.
+    # Symbol/time similarity is deliberately insufficient to avoid cross-trade links.
+    for trade in rows:
+        match = find_decision_by_entry_order(
+            trade.get("entry_order_id"), symbol=trade.get("symbol"), side=trade.get("side")
+        ) if trade.get("entry_order_id") else None
+        trade["decision_id"] = match.get("decision_id") if match else None
+        trade["decision_link_status"] = "LINKED_EXACT_ENTRY_ORDER" if match else "NO_EXACT_RETAINED_DECISION"
     rows.sort(key=lambda x: x["exit_time"], reverse=True)
     return {"source": "BINANCE_FUTURES_DEMO_USER_TRADES", "persistent_storage": False,
             "window_start_ms": start_ms, "window_end_ms": end_ms, "trades": rows[:500]}
