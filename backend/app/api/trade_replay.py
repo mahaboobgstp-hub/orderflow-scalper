@@ -145,7 +145,16 @@ async def replay_trades(request: Request,
     for sym in symbols[:40]:
         fills = await client.get_user_trades(symbol=sym, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
         orders = await client.get_all_orders(symbol=sym, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
+        algo_orders = await client.get_all_algo_orders(
+            symbol=sym, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000,
+        )
+        # A triggered Binance conditional order creates a standard MARKET fill.
+        # Link that fill back to its original TP/SL Algo through actualOrderId.
         by_id = {str(o.get("orderId")): o for o in orders if isinstance(o, dict)}
+        algo_by_actual_order_id = {
+            str(o.get("actualOrderId")): o for o in algo_orders
+            if isinstance(o, dict) and str(o.get("actualOrderId") or "").strip() not in {"", "0"}
+        }
         for fill in fills:
             pnl = float(fill.get("realizedPnl") or 0)
             if abs(pnl) < 1e-12:
@@ -158,37 +167,37 @@ async def replay_trades(request: Request,
                        and abs(abs(float(x.get("qty") or 0)) - close_qty) <= max(1e-10, close_qty * .02)]
             entry = max(entries, key=lambda x: int(x.get("time") or 0), default=None)
             order = by_id.get(str(fill.get("orderId")), {})
+            algo_order = algo_by_actual_order_id.get(str(fill.get("orderId")), {})
             order_type = str(order.get("type") or "").upper()
+            algo_type = str(algo_order.get("orderType") or algo_order.get("type") or "").upper()
             client_order_id = str(order.get("clientOrderId") or "")
-            if order_type in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET"}:
+            algo_client_id = str(algo_order.get("clientAlgoId") or algo_order.get("clientOrderId") or "")
+            # Classify triggered conditional orders from their original Algo leg,
+            # not the MARKET type of the resulting exchange execution.
+            if algo_type in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET"} or algo_client_id.startswith("pxtp"):
                 exit_reason = "TAKE_PROFIT"
                 exit_reason_label = "Take profit"
-                exit_reason_detail = "Binance closing order type confirms take-profit execution."
+                exit_reason_detail = "Matched Binance triggered take-profit Algo to its actual closing order ID."
                 exit_reason_verified = True
-            elif order_type in {"STOP", "STOP_MARKET", "STOP_LOSS", "STOP_LOSS_LIMIT"}:
+            elif algo_type in {"STOP", "STOP_MARKET", "STOP_LOSS", "STOP_LOSS_LIMIT"} or algo_client_id.startswith("pxsl"):
                 exit_reason = "STOP_LOSS"
                 exit_reason_label = "Stop loss"
-                exit_reason_detail = "Binance closing order type confirms stop-loss execution."
+                exit_reason_detail = "Matched Binance triggered stop-loss Algo to its actual closing order ID."
                 exit_reason_verified = True
             elif order_type == "MARKET" and client_order_id.lower().startswith("msv"):
                 exit_reason = "MOMENTUM_SURVIVAL_MARKET_EXIT"
-                exit_reason_label = "Momentum Survival market exit"
-                exit_reason_detail = "Closing market order uses the Momentum Survival executor ID. Specific trigger subtype is not present in Binance order history."
+                exit_reason_label = "Momentum Survival exit"
+                exit_reason_detail = "Matched the closing fill to the Momentum Survival executor's deterministic msv client-order ID."
                 exit_reason_verified = True
-            elif order_type == "MARKET" and "fallback" in client_order_id.lower():
+            elif order_type == "MARKET" and client_order_id.lower().startswith(("pstfail_", "protfail_", "protection_fallback_")):
                 exit_reason = "PROTECTION_FAILURE_FALLBACK"
                 exit_reason_label = "Protection failure — fallback market close"
-                exit_reason_detail = "Closing order ID explicitly identifies the protection fallback path."
+                exit_reason_detail = "Matched the closing fill to an explicitly tagged protective-order failure fallback client-order ID."
                 exit_reason_verified = True
-            elif order_type == "MARKET":
-                exit_reason = "UNCLASSIFIED_MARKET_CLOSE"
-                exit_reason_label = "Market close — reason unverified"
-                exit_reason_detail = "Binance confirms a market close, but the available order record does not identify the strategy trigger."
-                exit_reason_verified = False
             else:
-                exit_reason = "UNKNOWN"
-                exit_reason_label = "Exit reason unavailable"
-                exit_reason_detail = "No conclusive closing-order type was returned by Binance."
+                exit_reason = "UNVERIFIED"
+                exit_reason_label = "Exit reason unverified"
+                exit_reason_detail = "Binance closing fill could not be linked to a known TP, SL, Momentum Survival, or protection-failure fallback trigger. No reason has been guessed."
                 exit_reason_verified = False
             rows.append({
                 "id": f"{sym}:{fill.get('id')}", "symbol": sym,
@@ -197,7 +206,7 @@ async def replay_trades(request: Request,
                 "exit_price": float(fill.get("price") or 0),
                 "entry_time": int(entry.get("time") or 0) if entry else None,
                 "exit_time": close_time, "quantity": close_qty, "realized_pnl": pnl,
-                "exit_order_type": order.get("type"), "exit_order_id": fill.get("orderId"),
+                "exit_order_type": order.get("type"), "exit_order_id": fill.get("orderId"),\n                "exit_algo_type": algo_order.get("orderType") or algo_order.get("type"),\n                "exit_algo_client_id": algo_client_id or None,
                 "exit_reason": exit_reason, "exit_reason_label": exit_reason_label,
                 "exit_reason_detail": exit_reason_detail, "exit_reason_verified": exit_reason_verified,
                 "entry_trade_id": entry.get("id") if entry else None,
