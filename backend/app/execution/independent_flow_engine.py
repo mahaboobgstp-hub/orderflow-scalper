@@ -1266,8 +1266,11 @@ class IndependentFlowExecutionEngine:
             "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
             "last_update_ms": data.get("captured_at_ms"),
         })
-        # Capture every completed Independent Flow evaluation, not only entries.
+        # Persist only actionable directional decisions. HOLD/REJECT and other
+        # non-entry outcomes are intentionally omitted to keep the audit useful.
         # This audit is diagnostic-only and never participates in execution gates.
+        if side not in {"BUY", "SELL"}:
+            return
         decision_id = uuid.uuid4().hex
         decision_snapshot = {
             "decision_id": decision_id,

@@ -33,7 +33,7 @@ class HealthyMonitor:
 
 
 @pytest.mark.asyncio
-async def test_independent_flow_records_non_entry_decision_and_exact_fill_link(tmp_path, monkeypatch):
+async def test_independent_flow_records_buy_decision_and_exact_fill_link(tmp_path, monkeypatch):
     db_path = tmp_path / "decision-history.sqlite3"
     monkeypatch.setattr(decision_history_store, "DB_PATH", str(db_path))
     monkeypatch.setattr(decision_history_store, "_initialized", False)
@@ -69,7 +69,7 @@ async def test_independent_flow_records_non_entry_decision_and_exact_fill_link(t
 
 
 @pytest.mark.asyncio
-async def test_independent_flow_records_hold_decision_when_flow_is_not_aligned(tmp_path, monkeypatch):
+async def test_independent_flow_does_not_store_hold_decision_when_flow_is_not_aligned(tmp_path, monkeypatch):
     db_path = tmp_path / "decision-history.sqlite3"
     monkeypatch.setattr(decision_history_store, "DB_PATH", str(db_path))
     monkeypatch.setattr(decision_history_store, "_initialized", False)
@@ -89,6 +89,4 @@ async def test_independent_flow_records_hold_decision_when_flow_is_not_aligned(t
     await engine._evaluate_symbol("REDUSDT", None)
 
     rows = decision_history_store.list_decisions(limit=10)
-    assert len(rows) == 1
-    assert rows[0]["decision"] == "HOLD"
-    assert rows[0]["side"] is None
+    assert rows == []
