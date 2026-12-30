@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
 from app.services.momentum_survival import MomentumSurvivalEngine
+from app.services.decision_history_store import record_decision
 
 logger = logging.getLogger(__name__)
 
@@ -1240,6 +1241,7 @@ class AutonomousPaperRuntime:
         risk_blockers=risk["blockers"]
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
+        result["decision_id"] = uuid.uuid4().hex
         result["exchange"]=exchange; result["price"]=market.get("last_price")
         if result.get("decision") in ("BUY","SELL"):
             prediction_at=int(book.get("received_timestamp_ms") or time.time()*1000) if isinstance(book,dict) else int(time.time()*1000)
@@ -1313,6 +1315,8 @@ class AutonomousPaperRuntime:
                         candidate["momentum_sample_id"]=sample_id
                 except asyncio.QueueFull:
                     self._momentum_queue_dropped=getattr(self,"_momentum_queue_dropped",0)+1
+        if isinstance(candidate,dict):
+            candidate["decision_id"] = result["decision_id"]
         if isinstance(candidate,dict) and isinstance(result.get("momentum_survival"),dict):
             # Audit metadata only: Stage 4 deliberately ignores it until prediction
             # calibration and out-of-sample certification are complete.
@@ -1322,6 +1326,22 @@ class AutonomousPaperRuntime:
         # are intentionally excluded from this runtime.
         result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Awaiting Demo candidate qualification"}
         result["evaluated_at"] = time.time()
+        result["evaluated_at_ms"] = int(result["evaluated_at"] * 1000)
+        # Diagnostic-only snapshot write runs off the event loop. A failed or
+        # delayed audit write must never block or alter Stage 3/Stage 4 decisions.
+        try:
+            task = asyncio.create_task(asyncio.to_thread(record_decision, copy.deepcopy(result)))
+            pending = getattr(self, "_decision_audit_tasks", None)
+            if pending is None:
+                self._decision_audit_tasks = set()
+                pending = self._decision_audit_tasks
+            pending.add(task)
+            task.add_done_callback(pending.discard)
+            task.add_done_callback(lambda done: logger.warning(
+                "Decision audit write failed: %s", type(done.exception()).__name__
+            ) if not done.cancelled() and done.exception() else None)
+        except Exception as audit_exc:
+            logger.warning("Decision audit enqueue failed: %s", type(audit_exc).__name__)
         return result
 
     async def _persist_decision(self, result):
