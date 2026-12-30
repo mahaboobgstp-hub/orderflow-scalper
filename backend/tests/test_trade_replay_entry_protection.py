@@ -119,3 +119,29 @@ def test_exit_reason_does_not_guess_unidentified_market_close():
     result = _classify_exit_reason({"type": "MARKET", "clientOrderId": "manual_close_123"})
     assert result["exit_reason"] == "UNVERIFIED"
     assert result["exit_reason_verified"] is False
+
+
+def test_momentum_exit_reason_exposes_trigger_subtype_and_profit_protection():
+    from app.api.trade_replay import _classify_exit_reason
+    critical = _classify_exit_reason(
+        {"type": "MARKET", "clientOrderId": "msvMC" + "a" * 24},
+        side="LONG", entry_price=100.0, exit_price=101.0,
+    )
+    persistent = _classify_exit_reason(
+        {"type": "MARKET", "clientOrderId": "msvMP" + "b" * 24},
+        side="SHORT", entry_price=100.0, exit_price=99.0,
+    )
+    assert critical["exit_reason"] == "MOMENTUM_SURVIVAL_MARKET_EXIT"
+    assert "Critical adverse momentum probability" in critical["exit_reason_detail"]
+    assert critical["exit_reason_motive"] == "PROTECT_FAVOURABLE_PNL"
+    assert persistent["exit_reason_motive"] == "PROTECT_FAVOURABLE_PNL"
+
+
+def test_emergency_close_is_never_classified_as_momentum_survival():
+    from app.api.trade_replay import _classify_exit_reason
+    result = _classify_exit_reason(
+        {"type": "MARKET", "clientOrderId": "emg" + "c" * 24},
+        side="LONG", entry_price=100.0, exit_price=99.0,
+    )
+    assert result["exit_reason"] == "PROTECTION_FAILURE_FALLBACK"
+    assert result["exit_reason_verified"] is True
