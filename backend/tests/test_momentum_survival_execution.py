@@ -89,7 +89,7 @@ def test_critical_markov_signal_cannot_bypass_five_hit_persistence():
     position = state()
     critical_rates = rates(f_to_a=1.0)
     first = engine.evaluate(position, evidence(10_000, transition_rates=critical_rates), now_ms=10_000)
-    results = [engine.evaluate(position, evidence(10_000 + i * 250, transition_rates=critical_rates), now_ms=10_000 + i * 250) for i in range(5)]
+    results = [engine.evaluate(position, evidence(10_250 + i * 250, transition_rates=critical_rates), now_ms=10_250 + i * 250) for i in range(5)]
     assert first["markov_adverse_strength"] >= 90.0
     assert first["status"] == "HOLD"
     assert first["deteriorating_observations"] == 1
