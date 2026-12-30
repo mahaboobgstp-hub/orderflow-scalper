@@ -42,7 +42,7 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
         api("/api/decision-history?"+q.toString()),
         api("/api/decision-history/status")
       ]);
-      setRows((data.decisions || []).filter(row => row.decision === "BUY" || row.decision === "SELL")); setStatus(health); if(!requestedDecisionId)setSelected(null);
+      setRows(data.decisions || []); setStatus(health); if(!requestedDecisionId)setSelected(null);
     } catch(e) { setError(e?.message || "Decision history could not be loaded."); setRows([]); }
     finally { setBusy(false); }
   }
@@ -63,6 +63,8 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
   const summary = useMemo(()=>({
     total:rows.length, buy:rows.filter(x=>x.decision==="BUY").length,
     sell:rows.filter(x=>x.decision==="SELL").length,
+    hold:rows.filter(x=>x.decision==="HOLD").length,
+    reject:rows.filter(x=>x.decision==="REJECT").length
   }),[rows]);
   async function exportAll() {
     const summaryRows=[["Decision ID","Timestamp (ms)","Evaluated At","Symbol","Decision","Side","Score","Candidate ID","Execution Status","Entry Order ID"],
@@ -100,7 +102,7 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
         <div className="stat-card"><small>Decisions</small><strong>{summary.total}</strong></div>
         <div className="stat-card"><small>BUY</small><strong>{summary.buy}</strong></div>
         <div className="stat-card"><small>SELL</small><strong>{summary.sell}</strong></div>
-        
+        <div className="stat-card"><small>HOLD / REJECT</small><strong>{summary.hold} / {summary.reject}</strong></div>
       </div>
       <div className="table-wrap"><table className="data-table"><thead><tr><th>Time</th><th>Symbol</th><th>Decision</th><th>Side</th><th>Score</th><th>Execution</th><th>Snapshot</th></tr></thead><tbody>
         {rows.map(row=><tr key={row.decision_id}><td>{fmtTime(row.evaluated_at_ms)}</td><td><b>{row.symbol}</b></td><td>{row.decision}</td><td>{row.side||"--"}</td><td>{row.score??"--"}</td><td>{row.execution_status||"Captured at evaluation"}</td><td><button className="link-button" onClick={()=>void openSnapshot(row)}>View / Excel</button></td></tr>)}
