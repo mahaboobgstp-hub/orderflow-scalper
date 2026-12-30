@@ -119,6 +119,8 @@ export default function TradeReplay({api}) {
     window.addEventListener("keydown",onKey);
     return ()=>window.removeEventListener("keydown",onKey);
   },[activeTrade]);
+  useEffect(()=>{if(!activeTrade)return;const q=new URLSearchParams({symbol:activeTrade.symbol,exit_time:String(activeTrade.exit_time),exit_price:String(activeTrade.exit_price),side:activeTrade.side,extended:String(extended)});if(activeTrade.entry_time)q.set('entry_time',String(activeTrade.entry_time));if(activeTrade.entry_price)q.set('entry_price',String(activeTrade.entry_price));if(activeTrade.entry_order_id)q.set('entry_order_id',String(activeTrade.entry_order_id));if(activeTrade.exit_order_id)q.set('exit_order_id',String(activeTrade.exit_order_id));let cancelled=false;setBusy(true);api('/api/trade-replay/chart?'+q.toString()).then(data=>{if(!cancelled)setChart(data)}).catch(e=>{if(!cancelled)setError(e?.message||'Price replay unavailable')}).finally(()=>{if(!cancelled)setBusy(false)});return()=>{cancelled=true};},[extended]);
+  async function toggleFullscreen(){const el=chartViewport.current;if(!el)return;try{if(!document.fullscreenElement){await el.requestFullscreen?.();await screen.orientation?.lock?.('landscape');setLandscape(true)}else{await document.exitFullscreen?.();screen.orientation?.unlock?.();setLandscape(false)}}catch{setLandscape(v=>!v)}}
   const plot=useMemo(()=>{
     if(!chart?.points?.length)return null;
     const entryTime=Number(chart.entry_time)||null;
