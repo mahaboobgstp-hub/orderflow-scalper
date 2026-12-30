@@ -15,7 +15,11 @@ def test_decision_snapshot_round_trip_and_filter(tmp_path, monkeypatch):
         "score": 88,
         "layers": {"order_book_imbalance": {"status": "PASS", "score": 90}},
         "reasons": ["test evidence"],
+        "demo_execution": {"status": "PENDING"},
     })
+    # Pending entries remain stored internally but are hidden from the user-facing history.
+    assert store.list_decisions(start_ms=now-1000, end_ms=now+1000, symbol="BTCUSDT") == []
+    store.update_decision_execution("decision-1", {"status": "FILLED", "entry_order_id": "12345"})
     rows = store.list_decisions(start_ms=now-1000, end_ms=now+1000, symbol="BTCUSDT")
     assert len(rows) == 1
     assert rows[0]["decision_id"] == "decision-1"
@@ -43,7 +47,7 @@ def test_exact_entry_order_links_to_decision_and_rejects_symbol_only_match(tmp_p
         "decision": "BUY",
         "side": "BUY",
         "score": 91,
-        "demo_execution": {"status": "PROTECTED_DEMO_POSITION"},
+        "demo_execution": {"status": "FILLED"},
     })
     store.update_decision_execution("decision-linked", {
         "status": "PROTECTED_DEMO_POSITION",

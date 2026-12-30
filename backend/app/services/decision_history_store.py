@@ -71,9 +71,10 @@ def list_decisions(start_ms: int | None = None, end_ms: int | None = None, symbo
     now = int(time.time() * 1000)
     start = max(now - RETENTION_MS, int(start_ms or now - RETENTION_MS))
     end = min(now, int(end_ms or now))
-    # The history view is an actionable-decision audit, not a feed of every
-    # evaluation. Exclude legacy HOLD/REJECT rows as well as future writes.
-    clauses = ["evaluated_at_ms >= ?", "evaluated_at_ms <= ?", "UPPER(COALESCE(decision,'')) IN ('BUY','SELL')"]
+    # Only confirmed filled entries belong in Decision Snapshot. Keep pending and
+    # failed evaluation records internally so their execution outcome can be updated,
+    # but never expose them through the history list or its Excel export.
+    clauses = ["evaluated_at_ms >= ?", "evaluated_at_ms <= ?", "UPPER(COALESCE(decision,'')) IN ('BUY','SELL')", "UPPER(COALESCE(execution_status,'')) = 'FILLED'"]
     args: list[Any] = [start, end]
     if symbol:
         clauses.append("symbol = ?")

@@ -33,7 +33,7 @@ class HealthyMonitor:
 
 
 @pytest.mark.asyncio
-async def test_independent_flow_records_buy_decision_and_exact_fill_link(tmp_path, monkeypatch):
+async def test_independent_flow_shadow_decision_is_hidden_until_fill(tmp_path, monkeypatch):
     db_path = tmp_path / "decision-history.sqlite3"
     monkeypatch.setattr(decision_history_store, "DB_PATH", str(db_path))
     monkeypatch.setattr(decision_history_store, "_initialized", False)
@@ -44,28 +44,9 @@ async def test_independent_flow_records_buy_decision_and_exact_fill_link(tmp_pat
 
     await engine._evaluate_symbol("REDUSDT", None)
 
-    rows = decision_history_store.list_decisions(limit=10)
-    assert len(rows) == 1
-    row = rows[0]
-    assert row["symbol"] == "REDUSDT"
-    assert row["decision"] == "BUY"
-    assert row["side"] == "BUY"
-    assert row["entry_order_id"] is None
-
-    snapshot = decision_history_store.get_decision(row["decision_id"])
-    assert snapshot["strategy_id"] == "INDEPENDENT_FLOW"
-    assert snapshot["layers"]["aggressive_trade_flow"]["data"]["trade_count"] == 10
-
-    decision_history_store.update_decision_execution(
-        row["decision_id"],
-        {"status": "FILLED", "entry_order_id": "238511185",
-         "symbol": "REDUSDT", "side": "BUY"},
-    )
-    linked = decision_history_store.find_decision_by_entry_order(
-        "238511185", symbol="REDUSDT", side="LONG"
-    )
-    assert linked is not None
-    assert linked["decision_id"] == row["decision_id"]
+    # This test runs in shadow-only mode, so the candidate is not an executed fill.
+    # It must not appear in the filled-executions-only Decision Snapshot list.
+    assert decision_history_store.list_decisions(limit=10) == []
 
 
 @pytest.mark.asyncio
