@@ -1,7 +1,7 @@
 """Authenticated read-only API for the rolling 72-hour decision audit."""
 from fastapi import APIRouter, Header, HTTPException, Query
 from app.services.operator_control import _auth as control_auth
-from app.services.decision_history_store import list_decisions, get_decision, store_status
+from app.services.decision_history_store import list_decisions, get_decision, store_status, find_decision_by_entry_order
 
 router = APIRouter(prefix="/api/decision-history", tags=["decision-history"])
 
@@ -25,6 +25,20 @@ def decisions(x_control_token: str | None = Header(default=None),
 def status(x_control_token: str | None = Header(default=None)):
     _authorize(x_control_token)
     return store_status()
+
+
+@router.get("/by-trade")
+def decision_for_trade(x_control_token: str | None = Header(default=None),
+                       entry_order_id: str = Query(min_length=1, max_length=32),
+                       symbol: str | None = Query(default=None, max_length=30),
+                       side: str | None = Query(default=None, pattern="^(LONG|SHORT)$")):
+    """Resolve only an exact Binance entry-order identity to its originating decision."""
+    _authorize(x_control_token)
+    match = find_decision_by_entry_order(entry_order_id, symbol=symbol, side=side)
+    if match is None:
+        raise HTTPException(404, "No retained decision snapshot matches this exact Binance entry order ID.")
+    snapshot = get_decision(match["decision_id"])
+    return {"decision": snapshot, "link_method": "EXACT_BINANCE_ENTRY_ORDER_ID"}
 
 @router.get("/{decision_id}")
 def decision_snapshot(decision_id: str, x_control_token: str | None = Header(default=None)):

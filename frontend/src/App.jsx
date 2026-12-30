@@ -70,6 +70,8 @@ class FlowTabErrorBoundary extends Component {
 
 export default function App() {
   const [page, setPage] = useState("dashboard");
+  const [replayEntryOrderId, setReplayEntryOrderId] = useState(null);
+  const [decisionReturnId, setDecisionReturnId] = useState(null);
   const [apiBase, setApiBase] = useState(localStorage.getItem("ofs_api") || "");
   const [token, setToken] = useState(localStorage.getItem("ofs_token") || "");
   const [connected, setConnected] = useState(false);
@@ -900,6 +902,6 @@ export default function App() {
     </>;
   }
 
-  const pages={dashboard:renderDashboard,marketdata:renderMarketData,orderflow:()=> <FlowTabErrorBoundary><FlowTradingWorkspace apiBase={apiBase} controlToken={token} /></FlowTabErrorBoundary>,charts:()=> <TradeReplay api={api}/>,test:renderTestCenter,decision:()=> <DecisionHistory api={api}/>,positions:renderPositions,watchlist:renderWatchlist,alerts:renderMarketAlerts,controls:renderControls};
+  const pages={dashboard:renderDashboard,marketdata:renderMarketData,orderflow:()=> <FlowTabErrorBoundary><FlowTradingWorkspace apiBase={apiBase} controlToken={token} /></FlowTabErrorBoundary>,charts:()=> <TradeReplay api={api} initialEntryOrderId={replayEntryOrderId} onOpenDecision={(id)=>{setDecisionReturnId(id);setPage("decision");}}/>,test:renderTestCenter,decision:()=> <DecisionHistory api={api} requestedDecisionId={decisionReturnId} onOpenTradeReplay={(decision)=>{setReplayEntryOrderId(decision.entry_order_id);setPage("charts");}}/>,positions:renderPositions,watchlist:renderWatchlist,alerts:renderMarketAlerts,controls:renderControls};
   return <div className="app-root"><aside className="desktop-nav"><div className="brand-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><nav>{NAV.map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);}}><span className="nav-symbol">{n.icon}</span>{n.label}</button>)}</nav><div className="nav-foot"><span className={connected?"dot green":"dot red"}/>{connected?"API reachable":"API offline"}<small>Remote operator console</small></div></aside><main className="main"><div className="mobile-top"><div className="brand-mark small-mark">OF</div><div className="brand-text">ORDERFLOW<span>SCALPER</span></div><button className="refresh" onClick={refreshAll}>↻</button></div><div className="page-content">{pages[page]()}</div><footer className="footnote">OrderFlow Scalper · Demo execution · Demo + Live public market data</footer></main><nav className="mobile-nav">{NAV.filter(n=>["dashboard","marketdata","orderflow","charts","test","decision","positions","alerts","controls"].includes(n.key)).map(n=><button key={n.key} className={page===n.key?"selected":""} onClick={()=>{setPage(n.key);if(n.key==="activity")setLivePanel("overview");}}><span>{n.icon}</span><small>{n.key==="marketdata"?"Feed":n.key==="orderflow"?"Flow":n.key==="charts"?"Charts":n.key==="test"?"Test":n.key==="decision"?"Decision":n.key==="positions"?"Positions":n.key==="alerts"?"Alerts":n.key==="controls"?"Control":"Dashboard"}</small></button>)}</nav>{notice&&<div className="toast" onClick={()=>setNotice("")}>{notice}<span>×</span></div>}</div>;
 }

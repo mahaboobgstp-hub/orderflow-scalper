@@ -107,9 +107,50 @@ def update_decision_execution(decision_id: str, execution: dict[str, Any]) -> No
             return
         payload = json.loads(row["payload_json"])
         payload["demo_execution"] = dict(execution)
-        entry_order_id = execution.get("entry_order_id") or execution.get("order_id")
+        def _entry_id(value):
+            if not isinstance(value, dict):
+                return None
+            for key in ("entry_order_id", "exchange_order_id", "order_id", "orderId"):
+                candidate = value.get(key)
+                if candidate not in (None, "", 0, "0"):
+                    return str(candidate)
+            for key in ("execution", "reservation", "risk_reservation", "entry_order", "order", "result"):
+                candidate = _entry_id(value.get(key))
+                if candidate:
+                    return candidate
+            return None
+        entry_order_id = _entry_id(execution)
         if entry_order_id:
-            payload["entry_order_id"] = str(entry_order_id)
+            payload["entry_order_id"] = entry_order_id
         conn.execute("UPDATE decisions SET execution_status=?,entry_order_id=?,payload_json=? WHERE decision_id=?",
                      (execution.get("status"), str(entry_order_id) if entry_order_id else None,
                       json.dumps(payload,separators=(",",":"),ensure_ascii=False,default=str), decision_id))
+
+
+def find_decision_by_entry_order(entry_order_id: str, symbol: str | None = None, side: str | None = None):
+    """Return the decision linked by the exact Binance entry order ID; never guess by symbol/time."""
+    _initialize()
+    if not entry_order_id:
+        return None
+    clauses = ["entry_order_id = ?"]
+    args: list[Any] = [str(entry_order_id)]
+    if symbol:
+        clauses.append("symbol = ?")
+        args.append(symbol.upper())
+    if side:
+        normalized = side.upper()
+        accepted = ("LONG", "BUY") if normalized in {"LONG", "BUY"} else ("SHORT", "SELL") if normalized in {"SHORT", "SELL"} else (normalized,)
+        clauses.append("UPPER(COALESCE(side,'')) IN (" + ",".join("?" for _ in accepted) + ")")
+        args.extend(accepted)
+    args.append(int(time.time() * 1000) - RETENTION_MS)
+    with _lock, _connect() as conn:
+        row = conn.execute(
+            "SELECT decision_id,evaluated_at_ms,symbol,decision,side,score,entry_order_id,payload_json "
+            "FROM decisions WHERE " + " AND ".join(clauses) + " AND evaluated_at_ms >= ? "
+            "ORDER BY evaluated_at_ms DESC LIMIT 1", args
+        ).fetchone()
+    if not row:
+        return None
+    return {"decision_id": row["decision_id"], "evaluated_at_ms": row["evaluated_at_ms"],
+            "symbol": row["symbol"], "decision": row["decision"], "side": row["side"],
+            "score": row["score"], "entry_order_id": row["entry_order_id"]}
