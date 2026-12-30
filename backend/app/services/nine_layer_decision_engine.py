@@ -377,7 +377,7 @@ class NineLayerDecisionEngine:
             "symbol":symbol.upper(),"decision":decision,"side":side if decision in ("BUY","SELL") else "NEUTRAL",
             "score":round(score,2),"consensus_ratio":round(consensus,4),"directional_layers_available":active_count,
             "minimum_layers_required":minimum_layers,"layers":layers,"weights":self.weights.copy(),
-            "reasons":["Decision uses weighted layer consensus, not a raw score sum."],
+            "reasons":["Decision uses weighted layer consensus, not a raw score sum."] + (["NO_ENTRY_RAPID_TWO_WAY_VOLATILITY"] if layers["volatility_regime"]["data"].get("rapid_reversal_no_entry") is True else []),
             "missing_critical_layers":[k for k in ("order_book_imbalance","aggressive_order_flow","spread_liquidity","risk_execution") if not layers[k]["available"]],
             "critical_unavailable_layers":critical_unavailable,
             "entry_eligible":decision in ("BUY","SELL"),"demo_only":True}
