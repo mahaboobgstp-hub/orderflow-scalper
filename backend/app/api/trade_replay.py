@@ -70,7 +70,7 @@ def _authorize_replay(research_token: str | None, control_token: str | None,
                       request: Request | None = None, signed_exp: int | None = None,
                       signed_sig: str | None = None) -> None:
     """Authorize the read-only replay endpoints with a header token or expiring URL signature."""
-    if signed_exp is not None or signed_sig is not None:
+    if isinstance(signed_exp, int) or isinstance(signed_sig, str):
         secret = os.getenv("CHATGPT_RESEARCH_SIGNING_SECRET", "").strip()
         now = int(time.time())
         if (not secret or request is None or signed_exp is None or not signed_sig
