@@ -100,7 +100,8 @@ export default function TradeReplay({api}) {
         exit_price:String(t.exit_price),side:t.side});
       if(t.entry_time) q.set("entry_time",String(t.entry_time));
       if(t.entry_price) q.set("entry_price",String(t.entry_price));
-      if(t.entry_order_id) q.set("entry_order_id",String(t.entry_order_id));\n      if(t.exit_order_id) q.set("exit_order_id",String(t.exit_order_id));
+      if(t.entry_order_id) q.set("entry_order_id",String(t.entry_order_id));
+      if(t.exit_order_id) q.set("exit_order_id",String(t.exit_order_id));
       setChart(await api("/api/trade-replay/chart?"+q.toString()));
     } catch(e) {setError(e?.message||"Price replay unavailable");}
     finally {setBusy(false);}
