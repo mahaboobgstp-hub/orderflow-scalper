@@ -41,3 +41,24 @@ Use timestamps in Unix milliseconds. The trades endpoint defaults to the last 24
 ## Security boundary
 
 The research token is a separate credential, not a role layered on the operator token. It authorizes only the two replay GET handlers. Keep it private and rotate it in Render if it is exposed. The backend still uses its existing Binance Demo credentials internally; those credentials are never returned by these endpoints.
+
+
+## Short-lived signed HTTPS access (ChatGPT Go-compatible)
+
+For clients that cannot set custom HTTP headers, the same two GET endpoints also accept a short-lived HMAC-signed URL. Configure a separate `CHATGPT_RESEARCH_SIGNING_SECRET` in Render (at least 32 random bytes). This is not the Binance credential, operator token, or `ORDERFLOW_RESEARCH_TOKEN`.
+
+The signature is HMAC-SHA256 over the UTF-8 string:
+
+```text
+<request-path>?<urlencode(sorted(query parameters including exp, excluding sig))>
+```
+
+The URL must include `exp` (Unix seconds) and `sig` (hex HMAC). The server accepts signatures only until their expiry and never more than five minutes into the future. Responses set `Cache-Control: no-store, private`. The signed URL authorizes only the existing read-only `/trades` and `/chart` GET routes.
+
+Example URL shape (not a working credential):
+
+```text
+/api/trade-replay/trades?start_ms=...&end_ms=...&exp=...&sig=...
+```
+
+Do not log or publish signed URLs. They are temporary bearer capabilities and should be generated on demand. Rotate `CHATGPT_RESEARCH_SIGNING_SECRET` in Render to revoke all outstanding links.
