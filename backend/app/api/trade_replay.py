@@ -102,15 +102,14 @@ def _client(request: Request, research_token: str | None, control_token: str | N
 
 
 @router.get("/trades")
-async def replay_trades(request: Request,
+async def replay_trades(request: Request, response: Response,
                         x_control_token: str | None = Header(default=None),
                         x_orderflow_research_token: str | None = Header(default=None),
                         start_ms: int = Query(default=0, ge=0),
                         end_ms: int = Query(default=0, ge=0),
                         symbol: str | None = Query(default=None, max_length=30),
                         signed_exp: int | None = Query(default=None, alias="exp"),
-                        signed_sig: str | None = Query(default=None, alias="sig"),
-                        response: Response = None):
+                        signed_sig: str | None = Query(default=None, alias="sig")):
     if response is not None:
         response.headers["Cache-Control"] = "no-store, private"
     client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
@@ -160,7 +159,7 @@ async def replay_trades(request: Request,
 
 
 @router.get("/chart")
-async def replay_chart(request: Request,
+async def replay_chart(request: Request, response: Response,
                        x_control_token: str | None = Header(default=None),
                        x_orderflow_research_token: str | None = Header(default=None),
                        symbol: str = Query(min_length=3, max_length=30),
@@ -171,8 +170,7 @@ async def replay_chart(request: Request,
                        entry_price: float | None = Query(default=None, gt=0),
                        entry_order_id: str | None = Query(default=None, min_length=1, max_length=32),
                        signed_exp: int | None = Query(default=None, alias="exp"),
-                       signed_sig: str | None = Query(default=None, alias="sig"),
-                       response: Response = None):
+                       signed_sig: str | None = Query(default=None, alias="sig")):
     if response is not None:
         response.headers["Cache-Control"] = "no-store, private"
     client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
