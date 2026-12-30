@@ -169,7 +169,6 @@ async def replay_chart(request: Request,
                        entry_order_id: str | None = Query(default=None, min_length=1, max_length=32),
                        signed_exp: int | None = Query(default=None, alias="exp"),
                        signed_sig: str | None = Query(default=None, alias="sig")):
-    if response is not None:
     client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
     if entry_time and exit_time <= entry_time:
         raise HTTPException(400, "Exit time must be later than entry time.")
