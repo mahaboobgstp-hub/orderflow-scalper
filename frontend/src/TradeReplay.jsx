@@ -127,7 +127,7 @@ export default function TradeReplay({api}) {
     (chart.protective_orders||[]).forEach(o=>{if(Number(o.price)>0)prices.push(Number(o.price));});
     const lo=Math.min(...prices),hi=Math.max(...prices),pad=Math.max((hi-lo)*.12,hi*.00015);
     const min=lo-pad,max=hi+pad,range=max-min||1;
-    const first=entryTime||Number(points[0].time),last=exitTime||Number(points[points.length-1].time);
+    const first=chart.extended?Number(points[0].time):(entryTime||Number(points[0].time)),last=chart.extended?Number(points[points.length-1].time):(exitTime||Number(points[points.length-1].time));
     const duration=Math.max(1,last-first);
     const x=t=>92+((Number(t)-first)/duration)*770;
     const y=p=>24+(max-Number(p))/range*250;
