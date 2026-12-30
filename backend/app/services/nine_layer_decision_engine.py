@@ -296,10 +296,20 @@ class NineLayerDecisionEngine:
                     "directional_contribution":0,"source":"binance_futures_demo_klines"}
                 regime_reasons=["Volatility regime derived from 1-minute candle realized volatility and true range expansion/compression"]
                 regime_reasons.append("HIGH volatility" if vol_state=="HIGH" else "LOW volatility" if vol_state=="LOW" else "NORMAL volatility")
-        # L7 classifies volatility and exposes trend as contextual metadata.
-        # Volatility level itself is not BUY/SELL and is not an entry gate.
+        # Add a separate high-frequency safety gate using timestamped Binance
+        # aggregate trades. It blocks rapid two-way whipsaws; it never adds a
+        # directional score and insufficient tick evidence does not fabricate a block.
+        trade_flow_for_vol = inputs.get("trade_flow") if isinstance(inputs.get("trade_flow"), dict) else {}
+        trade_metrics_for_vol = trade_flow_for_vol.get("metrics") if isinstance(trade_flow_for_vol.get("metrics"), dict) else {}
+        micro_vol = trade_metrics_for_vol.get("microstructure_volatility") if isinstance(trade_metrics_for_vol.get("microstructure_volatility"), dict) else {}
+        rapid_reversal_block = micro_vol.get("rapid_reversal") is True
+        regime_data = {**regime_data, "microstructure_volatility": micro_vol,
+                       "rapid_reversal_no_entry": rapid_reversal_block,
+                       "entry_gate_status": "BLOCK" if rapid_reversal_block else "PASS" if micro_vol.get("state") == "PASS" else "INSUFFICIENT"}
+        if rapid_reversal_block:
+            regime_reasons.append("NO ENTRY: rapid two-way price reversals detected in the last 2 seconds")
         put("volatility_regime",0,regime_conf,regime_reasons,regime_data,
-            available=regime is not None,direction="NEUTRAL")
+            available=regime is not None or bool(micro_vol),direction="BLOCK" if rapid_reversal_block else "NEUTRAL")
         # L8: broader-market composite of BTC direction, market breadth and average market return.
         context=inputs.get("broader_context")
         c_score=None; c_conf=0; c_reasons=["Broader market components unavailable"]; context_data=context if isinstance(context,dict) else {}
@@ -354,7 +364,12 @@ class NineLayerDecisionEngine:
         threshold=float(self.config.get("decision_score_threshold",55))
         conflict_threshold=float(self.config.get("directional_conflict_ratio",0.65))
         critical_unavailable=[k for k in ("order_book_imbalance","aggressive_order_flow") if not layers[k]["available"]]
-        decision="REJECT" if not risk_pass or layers["spread_liquidity"]["data"].get("gate_status")=="BLOCK" or critical_unavailable else "HOLD"
+        decision="REJECT" if (
+            not risk_pass
+            or layers["spread_liquidity"]["data"].get("gate_status")=="BLOCK"
+            or layers["volatility_regime"]["data"].get("rapid_reversal_no_entry") is True
+            or critical_unavailable
+        ) else "HOLD"
         side="BUY" if buy_weight>sell_weight else "SELL" if sell_weight>buy_weight else "NEUTRAL"
         if decision!="REJECT" and active_count>=minimum_layers and consensus>=conflict_threshold and abs(score)>=threshold:
             decision=side
