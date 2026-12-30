@@ -25,6 +25,7 @@ from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
 from app.execution.five_equation_execution_ledger import FiveEquationExecutionLedger
 from app.execution.exchange_timer_executor import ExchangeTimerExecutor
+from app.services.decision_history_store import record_decision, update_decision_execution
 from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
 
 logger = logging.getLogger(__name__)
@@ -1239,6 +1240,52 @@ class IndependentFlowExecutionEngine:
             "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
             "last_update_ms": data.get("captured_at_ms"),
         })
+        # Capture every completed Independent Flow evaluation, not only entries.
+        # This audit is diagnostic-only and never participates in execution gates.
+        decision_id = uuid.uuid4().hex
+        decision_snapshot = {
+            "decision_id": decision_id,
+            "evaluated_at_ms": int(data.get("captured_at_ms") or time.time() * 1000),
+            "symbol": symbol,
+            "decision": side or "HOLD",
+            "side": side,
+            "score": round(delta_share * 100, 4),
+            "strategy_id": self.selected_strategy_id,
+            "reasons": [reason],
+            "layers": {
+                "aggressive_trade_flow": {
+                    "status": "AVAILABLE" if trade_count > 0 else "UNAVAILABLE",
+                    "score": round(delta_share * 100, 4),
+                    "data": {"buy_usdt": buy, "sell_usdt": sell, "gross_usdt": gross,
+                             "trade_count": trade_count, "delta_share": delta_share},
+                },
+                "order_book_depth": {
+                    "status": "AVAILABLE" if depth else "UNAVAILABLE",
+                    "score": round(imbalance * 100, 4),
+                    "data": depth,
+                },
+                "spread": {
+                    "status": "AVAILABLE",
+                    "score": spread_bps,
+                    "data": {"spread_bps": spread_bps},
+                },
+                **({"five_equation": {"status": "EVALUATED", "data": strategy_decision.to_dict()}}
+                   if strategy_decision else {}),
+            },
+            "input_snapshot": {
+                "price": data.get("price"), "trade_flow_15s": flow,
+                "depth": depth, "spread_bps": spread_bps,
+                "strategy_id": self.selected_strategy_id,
+            },
+            "demo_execution": {"status": "PENDING" if side else "NOT_ATTEMPTED",
+                               "reason": "Awaiting entry outcome" if side else reason},
+        }
+        try:
+            await asyncio.to_thread(record_decision, decision_snapshot)
+            data["_decision_id"] = decision_id
+        except Exception as audit_exc:
+            logger.warning("FLOW_DECISION_AUDIT_WRITE_FAILED symbol=%s error=%s",
+                           symbol, type(audit_exc).__name__)
         if side:
             self._schedule_momentum_refresh(symbol, side)
             cached_assessment = self._momentum_cached_assessment(symbol, side)
@@ -1575,6 +1622,18 @@ class IndependentFlowExecutionEngine:
         staged_state.entry_price = entry_price
         staged_state.quantity = executed_quantity
         provisional_id = str(response.get("orderId") or entry_client_id)
+        decision_id = str(data.get("_decision_id") or "")
+        if decision_id:
+            try:
+                await asyncio.to_thread(
+                    update_decision_execution, decision_id,
+                    {"status": "FILLED", "entry_order_id": provisional_id,
+                     "symbol": symbol, "side": side,
+                     "executed_quantity": executed_quantity, "entry_price": entry_price},
+                )
+            except Exception as audit_exc:
+                logger.warning("FLOW_DECISION_AUDIT_FILL_UPDATE_FAILED symbol=%s order_id=%s error=%s",
+                               symbol, provisional_id, type(audit_exc).__name__)
         self.owned_positions[symbol] = {
             "order_id": provisional_id, "symbol": symbol, "side": side,
             "quantity": executed_quantity, "entry_price": entry_price,
