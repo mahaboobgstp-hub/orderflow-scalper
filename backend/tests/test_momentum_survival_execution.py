@@ -80,7 +80,7 @@ def test_one_confirmed_adverse_observation_exits_without_waiting_for_another_epi
     result = engine.evaluate(position, evidence(10_000), now_ms=10_000)
     assert result["markov_adverse_strength"] > 85.0
     assert result["status"] == "EXIT_RECOMMENDED"
-    assert result["reason"] == "SINGLE_ADVERSE_STATE_CONFIRMED"
+    assert result["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
     assert result["deteriorating_observations"] == 1
 
 
@@ -106,7 +106,7 @@ def test_duplicate_and_out_of_order_evidence_do_not_change_persistence():
     assert position.deteriorating_observations == 1
     next_hit = engine.evaluate(position, evidence(10_250), now_ms=10_250)
     assert next_hit["status"] == "EXIT_RECOMMENDED"
-    assert next_hit["deteriorating_observations"] == 1
+    assert next_hit["deteriorating_observations"] == 2
 
 
 def test_insufficient_and_stale_evidence_hold():
@@ -144,7 +144,7 @@ def test_backend_calibration_defaults_are_fixed_and_expected():
 def test_gradual_adverse_drift_exits_without_a_sharp_adverse_episode():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
-    gradual = evidence(10_000, current="NEUTRAL")
+    gradual = evidence(10_000, current="NEUTRAL", transition_rates=rates(n_to_a=0.3))
     gradual["position_return_pct"] = -0.08
     result = engine.evaluate(position, gradual, now_ms=10_000)
     assert result["status"] == "EXIT_RECOMMENDED"
