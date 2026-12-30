@@ -126,8 +126,10 @@ def find_decision_by_entry_order(entry_order_id: str, symbol: str | None = None,
         clauses.append("symbol = ?")
         args.append(symbol.upper())
     if side:
-        clauses.append("UPPER(COALESCE(side,'')) = ?")
-        args.append(side.upper())
+        normalized = side.upper()
+        accepted = ("LONG", "BUY") if normalized in {"LONG", "BUY"} else ("SHORT", "SELL") if normalized in {"SHORT", "SELL"} else (normalized,)
+        clauses.append("UPPER(COALESCE(side,'')) IN (" + ",".join("?" for _ in accepted) + ")")
+        args.extend(accepted)
     args.append(int(time.time() * 1000) - RETENTION_MS)
     with _lock, _connect() as conn:
         row = conn.execute(
