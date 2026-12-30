@@ -101,6 +101,7 @@ export default function TradeReplay({api}) {
       if(t.entry_time) q.set("entry_time",String(t.entry_time));
       if(t.entry_price) q.set("entry_price",String(t.entry_price));
       if(t.entry_order_id) q.set("entry_order_id",String(t.entry_order_id));
+      if(t.exit_order_id) q.set("exit_order_id",String(t.exit_order_id));
       setChart(await api("/api/trade-replay/chart?"+q.toString()));
     } catch(e) {setError(e?.message||"Price replay unavailable");}
     finally {setBusy(false);}
@@ -135,8 +136,10 @@ export default function TradeReplay({api}) {
     const tp=(chart.protective_orders||[]).filter(o=>String(o.type).includes("TAKE_PROFIT")&&Number(o.price)>0);
     const sl=(chart.protective_orders||[]).filter(o=>String(o.type).includes("STOP")&&!String(o.type).includes("TAKE_PROFIT")&&Number(o.price)>0);
     const triggers=(chart.protective_orders||[]).filter(o=>Number(o.trigger_time)>0&&Number(o.price)>0);
+    const reason=String(chart.exit_reason||"");
+    const exitColor=reason==="TAKE_PROFIT"?"#36c98a":reason==="STOP_LOSS"?"#f16f7b":reason==="MOMENTUM_SURVIVAL_MARKET_EXIT"?"#f2c94c":reason==="PROTECTION_FAILURE_FALLBACK"?"#f6a04d":"#eab96d";
     return {poly:points.map(p=>x(p.time)+","+y(p.price)).join(" "),x,y,yTicks,xTicks,first,last,duration,
-      entryY:chart.entry_price?y(chart.entry_price):null,exitY:y(chart.exit_price),tp,sl,triggers};
+      entryY:chart.entry_price?y(chart.entry_price):null,exitY:y(chart.exit_price),exitColor,tp,sl,triggers};
   },[chart]);
   const markPlot=useMemo(()=>{
     const candles=chart?.mark_price_candles||[];
@@ -190,6 +193,12 @@ export default function TradeReplay({api}) {
           <div className="replay-legend"><span className="entry">CONTRACT / AGG TRADE</span><span className="exit">EXIT FILL</span><span className="tp">TAKE PROFIT</span><span className="sl">STOP LOSS</span><span className="mark">MARK PRICE TRIGGER EVENT</span></div>
           {!chart.entry_available&&<div className="notice warning">Entry fill could not be reconstructed. Excursion metrics are unavailable.</div>}
           <div className="notice info">The blue line is Binance aggregate-trade (contract) price. Mark Price is supplied separately as 1-minute OHLC context; it is not interpolated into a synthetic tick-by-tick line.</div>
+          <div className="replay-price-levels" style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:"10px",margin:"12px 0"}}>
+            <div className="stat-card"><small>Entry price</small><strong>{fmt(chart.entry_price)}</strong></div>
+            <div className="stat-card"><small>Take profit price</small><strong className="positive">{fmt(plot.tp[0]?.price)}</strong></div>
+            <div className="stat-card"><small>Stop loss price</small><strong className="negative">{fmt(plot.sl[0]?.price)}</strong></div>
+            <div className="stat-card"><small>Exit price</small><strong style={{color:plot.exitColor}}>{fmt(chart.exit_price)}</strong></div>
+          </div>
           <div className="replay-chart-viewport"><div className="replay-chart-zoom" style={{transform:"scale("+zoom+")"}}>
             <svg viewBox="0 0 900 360" role="img" aria-label="Trade price replay with time and price axes, entry, exit, take profit and stop loss levels" preserveAspectRatio="none">
               {plot.yTicks.map((v,i)=><g key={"yt"+i}><line x1="88" x2="870" y1={plot.y(v)} y2={plot.y(v)} stroke="#52647c" opacity=".28"/><text x="80" y={plot.y(v)+4} textAnchor="end" fill="#9aabc1" fontSize="11">{fmt(v,6)}</text></g>)}
@@ -200,8 +209,9 @@ export default function TradeReplay({api}) {
               {plot.triggers.map((o,i)=><g key={"trigger"+i}><line x1={plot.x(o.trigger_time)} x2={plot.x(o.trigger_time)} y1="20" y2="282" stroke="#f6a04d" strokeWidth="1.8" strokeDasharray="4 4"/><circle cx={plot.x(o.trigger_time)} cy={plot.y(o.price)} r="5" fill="#f6a04d" stroke="#fff" strokeWidth="1"/><text x={Math.min(860,Math.max(100,plot.x(o.trigger_time)+5))} y={Math.max(14,plot.y(o.price)-9)} fill="#f6a04d" fontSize="10">{o.type} TRIGGER</text></g>)}
               {plot.entryY!==null&&<><line x1="88" x2="870" y1={plot.entryY} y2={plot.entryY} stroke="#78aaff" strokeDasharray="3 5" opacity=".8"/><text x="96" y={Math.max(13,plot.entryY-6)} fill="#78aaff" fontSize="11">ENTRY {fmt(chart.entry_price)}</text></>}
               <polyline points={plot.poly} fill="none" stroke="#8dbbff" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>
-              <circle cx={plot.x(chart.exit_time||plot.last)} cy={plot.exitY} r="5" fill="#eab96d"/>
-              <text x="868" y="344" textAnchor="end" fill="#eab96d" fontSize="11">EXIT {fmt(chart.exit_price)} · {formatClock(plot.last)}</text>
+              <line x1="88" x2="870" y1={plot.exitY} y2={plot.exitY} stroke={plot.exitColor} strokeWidth="2.4" strokeDasharray="8 4"/>
+              <circle cx={plot.x(chart.exit_time||plot.last)} cy={plot.exitY} r="6" fill={plot.exitColor} stroke="#fff" strokeWidth="1"/>
+              <text x="868" y="344" textAnchor="end" fill={plot.exitColor} fontSize="11">EXIT {fmt(chart.exit_price)} · {formatClock(plot.last)}</text>
               <text x="480" y="332" textAnchor="middle" fill="#9aabc1" fontSize="11">ELAPSED TIME FROM ENTRY (milliseconds / seconds)</text><text x="18" y="15" fill="#9aabc1" fontSize="10">PRICE</text>
             </svg></div></div>
           {markPlot&&<section className="replay-mark-context">
@@ -219,7 +229,7 @@ export default function TradeReplay({api}) {
             <div className="stat-card"><small>Adverse episodes</small><strong>{adverseEpisodes??"--"}</strong></div>
             <div className="stat-card"><small>Recorded observations</small><strong>{chart.sample_count}</strong></div>
             <div className="stat-card"><small>Elapsed time from entry</small><strong>{chart.entry_time?formatElapsed(elapsedMs):"Entry unavailable"}</strong></div>
-            <div className={"stat-card exit-reason-card "+(chart.exit_reason_verified?"exit-reason-verified":"exit-reason-unverified")}><small>Exit reason</small><strong>{activeTrade.exit_reason_label||"Exit reason unavailable"}</strong><span>{activeTrade.exit_reason_detail||"Binance order evidence is insufficient to classify this exit."}</span></div>
+            <div className={"stat-card exit-reason-card "+(chart.exit_reason_verified?"exit-reason-verified":"exit-reason-unverified")}><small>Exit reason</small><strong>{chart.exit_reason_label||"Exit reason unavailable"}</strong><span>{chart.exit_reason_detail||"Binance order evidence is insufficient to classify this exit."}</span></div>
           </div>
           <p className="subtle">Contract-price source: Binance aggregate trades. Excursion calculations use post-entry observations only. {chart.truncated?"The exchange response reached its 1,000-record limit; this chart may be truncated.":"Aggregate trades are not every exchange tick."}</p>
           <div className="list-row"><div><b>Mark Price context (1-minute OHLC)</b><small>{chart.mark_price_candles?.length?chart.mark_price_candles.map(k=>formatClock(k.open_time)+" · O "+fmt(k.open)+" H "+fmt(k.high)+" L "+fmt(k.low)+" C "+fmt(k.close)).join(" | "):"Historical Mark Price candles unavailable for this replay."} These minute ranges can include prices outside the exact trade duration; they are context, not an exact intratrade path.</small></div></div>

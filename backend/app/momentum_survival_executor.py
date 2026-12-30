@@ -261,8 +261,16 @@ class IndependentMomentumSurvivalExecutor:
                 logger.info("MOMENTUM_SURVIVAL_CLOSE_BLOCKED reason=EXECUTOR_DISABLED symbol=%s", symbol)
                 return {"status": "BLOCKED", "reason": "EXECUTOR_DISABLED", "verified_flat": False}
             close_side = "SELL" if amount > 0 else "BUY"
-            digest = __import__("hashlib").sha256(f"{symbol}:{side}:{int(position['entry_price']*1e8)}".encode()).hexdigest()[:24]
-            client_id = f"msv{digest}"
+            # Persist the exact Momentum Survival trigger family in Binance's
+            # client order ID so Trade Replay can recover it from exchange history.
+            trigger_reason = str(decision.get("reason") or "UNKNOWN").upper()
+            trigger_code = {
+                "MARKOV_CRITICAL_ADVERSE_STATE": "MC",
+                "MARKOV_PERSISTENT_ADVERSE_STATE": "MP",
+                "HAZARDOUS_ENTRY_CONFIRMED": "HZ",
+            }.get(trigger_reason, "OT")
+            digest = __import__("hashlib").sha256(f"{symbol}:{side}:{int(position['entry_price']*1e8)}:{trigger_reason}".encode()).hexdigest()[:24]
+            client_id = f"msv{trigger_code}{digest}"
             close_order = None
             try:
                 close_order = await self.client.close_position_market_order(
