@@ -70,8 +70,9 @@ def _markov_probability(generator: list[list[float]], initial_state: int,
 class MomentumSurvivalConfig:
     """Backend-owned calibration baseline; review against timestamped Demo outcomes."""
     max_event_age_ms: int = 1500
-    persistence_observations: int = 5
+    persistence_observations: int = 1
     markov_exit_probability: float = 0.85
+    gradual_adverse_loss_pct: float = 0.05
     markov_critical_exit_probability: float = 0.90
     min_samples_for_exit: int = 10
     horizon_seconds: float = 10.0
@@ -164,9 +165,24 @@ class MomentumSurvivalExecutionEngine:
         critical = adverse_probability >= self.config.markov_critical_exit_probability
         breached = adverse_probability >= self.config.markov_exit_probability
         state.deteriorating_observations = state.deteriorating_observations + 1 if breached else 0
-        should_exit = state.deteriorating_observations >= self.config.persistence_observations
+        # Exit on the first confirmed adverse-state observation; do not wait
+        # for another adverse episode while an open position is deteriorating.
+        adverse_state_exit = current == "ADVERSE" and breached
+        # Slow drift may erode P&L without forming a sharp adverse episode.
+        # Require adverse P&L plus non-favourable state and elevated adverse risk.
+        position_return_pct = _finite(evidence.get("position_return_pct"))
+        gradual_loss = (
+            position_return_pct is not None
+            and position_return_pct <= -abs(self.config.gradual_adverse_loss_pct)
+            and current != "FAVOURABLE"
+            and adverse_probability >= 0.50
+        )
+        should_exit = adverse_state_exit or gradual_loss or (
+            breached and state.deteriorating_observations >= self.config.persistence_observations
+        )
         reason = ("MARKOV_CRITICAL_ADVERSE_STATE" if should_exit and critical else
-                  "MARKOV_PERSISTENT_ADVERSE_STATE" if should_exit else
+                  "GRADUAL_ADVERSE_MOMENTUM_DETERIORATION" if should_exit and gradual_loss and not adverse_state_exit else
+                  "SINGLE_ADVERSE_STATE_CONFIRMED" if should_exit else
                   "MARKOV_ADVERSE_CONFIRMATION_PENDING" if breached else
                   "MARKOV_FAVOURABLE_OR_ADVERSE_BELOW_THRESHOLD")
         result = {
@@ -178,6 +194,9 @@ class MomentumSurvivalExecutionEngine:
             "markov_state_probabilities": probabilities,
             "markov_adverse_state_probability": adverse_probability,
             "markov_adverse_strength": adverse_probability * 100.0,
+            "position_return_pct": position_return_pct,
+            "gradual_adverse_loss_threshold_pct": self.config.gradual_adverse_loss_pct,
+            "gradual_loss_triggered": gradual_loss,
             "markov_transition_rates_per_second": rates,
             "markov_exit_threshold": self.config.markov_exit_probability,
             "markov_critical_exit_threshold": self.config.markov_critical_exit_probability,

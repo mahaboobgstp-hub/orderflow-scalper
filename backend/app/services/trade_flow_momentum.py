@@ -102,6 +102,42 @@ class TradeFlowMomentumDetector:
         path_efficiency=min(1.0,abs(end_price-start_price)/path_length) if start_price and end_price is not None and path_length>0 else None
         buy_progress_pct=(mid-buy_vwap)/buy_vwap*100 if buy_vwap else None
         sell_progress_pct=(sell_vwap-mid)/sell_vwap*100 if sell_vwap else None
+        # Detect violent millisecond-scale reversals from actual timestamped trades.
+        # This is a non-directional entry safety gate, not a directional signal.
+        micro_cutoff = now - 2000
+        micro = [t for t in normalized if t["ts"] >= micro_cutoff]
+        micro_returns = []
+        rapid_moves = 0
+        for previous, current in zip(micro, micro[1:]):
+            elapsed_ms = current["ts"] - previous["ts"]
+            if elapsed_ms <= 0 or previous["price"] <= 0:
+                continue
+            move_bps = (current["price"] - previous["price"]) / previous["price"] * 10000
+            micro_returns.append((elapsed_ms, move_bps))
+            if elapsed_ms <= 250 and abs(move_bps) >= 8.0:
+                rapid_moves += 1
+        reversals = sum(
+            1 for (_, a), (_, b) in zip(micro_returns, micro_returns[1:])
+            if a * b < 0 and abs(a) >= 2.0 and abs(b) >= 2.0
+        )
+        micro_prices = [t["price"] for t in micro]
+        micro_range_bps = (
+            (max(micro_prices) - min(micro_prices)) / micro_prices[0] * 10000
+            if len(micro_prices) >= 3 and micro_prices[0] > 0 else 0.0
+        )
+        rapid_reversal = len(micro) >= 4 and reversals >= 2 and (
+            rapid_moves >= 2 or micro_range_bps >= 20.0
+        )
+        microstructure_volatility = {
+            "state": "BLOCK" if rapid_reversal else "PASS" if len(micro) >= 4 else "INSUFFICIENT",
+            "rapid_reversal": rapid_reversal,
+            "window_ms": 2000,
+            "trade_count": len(micro),
+            "rapid_moves_8bps_within_250ms": rapid_moves,
+            "direction_reversals": reversals,
+            "range_bps": round(micro_range_bps, 4),
+            "source": "timestamped_binance_aggregate_trades",
+        }
         # Flow/price disagreement can indicate divergence; avoid labeling reversal.
         divergence="NONE"
         if len(normalized)>=self.min_trades:
@@ -119,7 +155,9 @@ class TradeFlowMomentumDetector:
             "metrics":{"buy_quantity":round(buy_qty,8),"sell_quantity":round(sell_qty,8),"total_quantity":round(total,8),
             "net_delta":round(delta,8),"delta_ratio":round(ratio,6),"buy_trade_count":len(buys),"sell_trade_count":len(sells),
             "buy_vwap":round(buy_vwap,8) if buy_vwap is not None else None,"sell_vwap":round(sell_vwap,8) if sell_vwap is not None else None,
-            "price_move_pct":round(price_move_pct,6),"price_path_efficiency":round(path_efficiency,6) if path_efficiency is not None else None,"buy_price_progress_pct":round(buy_progress_pct,6) if buy_progress_pct is not None else None,
+            "price_move_pct":round(price_move_pct,6),"price_path_efficiency":round(path_efficiency,6) if path_efficiency is not None else None,
+            "microstructure_volatility":microstructure_volatility,
+            "buy_price_progress_pct":round(buy_progress_pct,6) if buy_progress_pct is not None else None,
             "sell_price_progress_pct":round(sell_progress_pct,6) if sell_progress_pct is not None else None,
             "last_bucket_volume_change_pct":round(vol_change,4) if vol_change is not None else None,
             "last_bucket_net_delta_change":round(delta_change,8) if delta_change is not None else None,
