@@ -42,7 +42,7 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
         api("/api/decision-history?"+q.toString()),
         api("/api/decision-history/status")
       ]);
-      setRows(data.decisions || []); setStatus(health); setSelected(null);
+      setRows(data.decisions || []); setStatus(health); if(!requestedDecisionId)setSelected(null);
     } catch(e) { setError(e?.message || "Decision history could not be loaded."); setRows([]); }
     finally { setBusy(false); }
   }
