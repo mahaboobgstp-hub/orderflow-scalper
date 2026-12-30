@@ -165,26 +165,60 @@ class MomentumSurvivalExecutionEngine:
         critical = adverse_probability >= self.config.markov_critical_exit_probability
         breached = adverse_probability >= self.config.markov_exit_probability
         state.deteriorating_observations = state.deteriorating_observations + 1 if breached else 0
-        # Exit on the first confirmed adverse-state observation; do not wait
-        # for another adverse episode while an open position is deteriorating.
-        adverse_state_exit = current == "ADVERSE" and breached
-        # Slow drift may erode P&L without forming a sharp adverse episode.
-        # Require adverse P&L plus non-favourable state and elevated adverse risk.
+        # Classify the live position independently from market momentum.
+        # Positive directional P&L is favourable; zero/negative is adverse.
         position_return_pct = _finite(evidence.get("position_return_pct"))
+        if position_return_pct is None:
+            state.deteriorating_observations = 0
+            return self._store(state, {
+                "engine": "MOMENTUM_SURVIVAL_EXECUTION", "status": "HOLD",
+                "reason": "POSITION_SITUATION_UNAVAILABLE",
+                "symbol": symbol, "side": side, "captured_at_ms": observed_at,
+                "markov_current_state": current,
+                "execution_authorized": False,
+                "position_situation": "UNKNOWN",
+                "mode": "INDEPENDENT_MARKOV_BINANCE_EXIT",
+            })
+        position_situation = "FAVOURABLE" if position_return_pct > 0.0 else "ADVERSE"
+        critical = adverse_probability >= self.config.markov_critical_exit_probability
+        breached = adverse_probability >= self.config.markov_exit_probability
+
+        # A position already losing does not get an adverse-episode allowance.
+        # Exit as soon as current momentum is no longer favourable and the
+        # adverse-state probability shows material deterioration.
+        already_adverse_deterioration = (
+            position_situation == "ADVERSE"
+            and current != "FAVOURABLE"
+            and adverse_probability >= 0.50
+        )
+        # A profitable position is allowed exactly one confirmed adverse
+        # episode. The first adverse-state confirmation closes it; no second
+        # episode or multi-hit persistence is required.
+        favourable_single_adverse_episode = (
+            position_situation == "FAVOURABLE"
+            and current == "ADVERSE"
+            and breached
+        )
+        # Also monitor slow loss drift, where no sharp adverse episode forms.
         gradual_loss = (
-            position_return_pct is not None
+            position_situation == "ADVERSE"
             and position_return_pct <= -abs(self.config.gradual_adverse_loss_pct)
             and current != "FAVOURABLE"
             and adverse_probability >= 0.50
         )
-        should_exit = adverse_state_exit or gradual_loss or (
-            breached and state.deteriorating_observations >= self.config.persistence_observations
+        should_exit = (
+            already_adverse_deterioration
+            or favourable_single_adverse_episode
+            or gradual_loss
         )
-        reason = ("MARKOV_CRITICAL_ADVERSE_STATE" if should_exit and critical else
-                  "GRADUAL_ADVERSE_MOMENTUM_DETERIORATION" if should_exit and gradual_loss and not adverse_state_exit else
-                  "SINGLE_ADVERSE_STATE_CONFIRMED" if should_exit else
-                  "MARKOV_ADVERSE_CONFIRMATION_PENDING" if breached else
-                  "MARKOV_FAVOURABLE_OR_ADVERSE_BELOW_THRESHOLD")
+        reason = (
+            "MARKOV_CRITICAL_ADVERSE_STATE" if should_exit and critical
+            else "ADVERSE_POSITION_MOMENTUM_DETERIORATION" if already_adverse_deterioration
+            else "FAVOURABLE_POSITION_SINGLE_ADVERSE_EPISODE" if favourable_single_adverse_episode
+            else "GRADUAL_ADVERSE_MOMENTUM_DETERIORATION" if gradual_loss
+            else "MARKOV_ADVERSE_CONFIRMATION_PENDING" if breached
+            else "MARKOV_FAVOURABLE_OR_ADVERSE_BELOW_THRESHOLD"
+        )
         result = {
             "engine": "MOMENTUM_SURVIVAL_EXECUTION",
             "status": "EXIT_RECOMMENDED" if should_exit else "HOLD",
@@ -195,6 +229,9 @@ class MomentumSurvivalExecutionEngine:
             "markov_adverse_state_probability": adverse_probability,
             "markov_adverse_strength": adverse_probability * 100.0,
             "position_return_pct": position_return_pct,
+            "position_situation": position_situation,
+            "already_adverse_deterioration": already_adverse_deterioration,
+            "favourable_single_adverse_episode": favourable_single_adverse_episode,
             "gradual_adverse_loss_threshold_pct": self.config.gradual_adverse_loss_pct,
             "gradual_loss_triggered": gradual_loss,
             "markov_transition_rates_per_second": rates,

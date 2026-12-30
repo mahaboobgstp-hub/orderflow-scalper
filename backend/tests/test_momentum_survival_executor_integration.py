@@ -33,7 +33,8 @@ async def test_evaluate_symbol_consumes_real_three_state_evidence_and_updates_ev
     now = 10_000
     evidence = {
         "captured_at_ms": now,
-        "current_state": "FAVOURABLE",
+        "current_state": "ADVERSE",
+        "position_return_pct": 0.20,
         "transition_rates": {
             "FAVOURABLE": {"FAVOURABLE": 0.0, "NEUTRAL": 0.0, "ADVERSE": 0.379},
             "NEUTRAL": {"FAVOURABLE": 0.0, "NEUTRAL": 0.0, "ADVERSE": 0.0},
