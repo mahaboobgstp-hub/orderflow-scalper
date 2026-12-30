@@ -110,11 +110,11 @@ def update_decision_execution(decision_id: str, execution: dict[str, Any]) -> No
         def _entry_id(value):
             if not isinstance(value, dict):
                 return None
-            for key in ("entry_order_id", "order_id", "orderId"):
+            for key in ("entry_order_id", "exchange_order_id", "order_id", "orderId"):
                 candidate = value.get(key)
                 if candidate not in (None, "", 0, "0"):
                     return str(candidate)
-            for key in ("execution", "reservation", "entry_order", "order", "result"):
+            for key in ("execution", "reservation", "risk_reservation", "entry_order", "order", "result"):
                 candidate = _entry_id(value.get(key))
                 if candidate:
                     return candidate
