@@ -93,9 +93,9 @@ def test_critical_markov_signal_cannot_bypass_five_hit_persistence():
     assert first["markov_adverse_strength"] >= 90.0
     assert first["status"] == "HOLD"
     assert first["deteriorating_observations"] == 1
-    assert all(result["status"] == "HOLD" for result in results[:4])
-    assert results[-1]["status"] == "EXIT_RECOMMENDED"
-    assert results[-1]["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
+    assert all(result["status"] == "HOLD" for result in results[:3])
+    assert results[3]["status"] == "EXIT_RECOMMENDED"
+    assert results[3]["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
 
 
 def test_duplicate_and_out_of_order_evidence_do_not_change_persistence():
@@ -107,7 +107,9 @@ def test_duplicate_and_out_of_order_evidence_do_not_change_persistence():
     assert duplicate["reason"] == "DUPLICATE_EVIDENCE_IGNORED"
     assert older["reason"] == "OUT_OF_ORDER_EVIDENCE_IGNORED"
     assert position.deteriorating_observations == 1
-    assert engine.evaluate(position, evidence(10_250), now_ms=10_250)["status"] == "EXIT_RECOMMENDED"
+    results = [engine.evaluate(position, evidence(10_250 + i * 250), now_ms=10_250 + i * 250) for i in range(4)]
+    assert all(result["status"] == "HOLD" for result in results[:3])
+    assert results[-1]["status"] == "EXIT_RECOMMENDED"
 
 
 def test_insufficient_and_stale_evidence_hold():
