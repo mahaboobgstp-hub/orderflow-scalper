@@ -2,6 +2,8 @@
 from __future__ import annotations
 import asyncio
 import hashlib
+import hmac
+import os
 import time
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from app.services.operator_control import _auth as control_auth
@@ -63,20 +65,33 @@ def _filter_replay_samples(samples: list[dict], *, entry_time: int | None, exit_
     )
 
 
-def _client(request: Request, token: str | None):
-    control_auth(token)
+def _authorize_replay(research_token: str | None, control_token: str | None) -> None:
+    """Research token grants access only to these read-only replay GET handlers."""
+    configured = os.getenv("ORDERFLOW_RESEARCH_TOKEN", "").strip()
+    if research_token is not None:
+        if not configured or not hmac.compare_digest(research_token, configured):
+            raise HTTPException(401, "Invalid research credentials.")
+        return
+    control_auth(control_token)
+
+
+def _client(request: Request, research_token: str | None, control_token: str | None):
+    _authorize_replay(research_token, control_token)
     service = getattr(request.app.state, "demo_order_service", None)
     client = getattr(service, "client", None)
     if client is None:
         raise HTTPException(503, "Binance Demo history client is unavailable.")
     return client
 
+
 @router.get("/trades")
-async def replay_trades(request: Request, x_control_token: str | None = Header(default=None),
+async def replay_trades(request: Request,
+                        x_control_token: str | None = Header(default=None),
+                        x_orderflow_research_token: str | None = Header(default=None),
                         start_ms: int = Query(default=0, ge=0),
                         end_ms: int = Query(default=0, ge=0),
                         symbol: str | None = Query(default=None, max_length=30)):
-    client = _client(request, x_control_token)
+    client = _client(request, x_orderflow_research_token, x_control_token)
     now = int(time.time() * 1000)
     end_ms = end_ms or now
     start_ms = start_ms or end_ms - 24 * 60 * 60 * 1000
@@ -121,8 +136,11 @@ async def replay_trades(request: Request, x_control_token: str | None = Header(d
     return {"source": "BINANCE_FUTURES_DEMO_USER_TRADES", "persistent_storage": False,
             "window_start_ms": start_ms, "window_end_ms": end_ms, "trades": rows[:500]}
 
+
 @router.get("/chart")
-async def replay_chart(request: Request, x_control_token: str | None = Header(default=None),
+async def replay_chart(request: Request,
+                       x_control_token: str | None = Header(default=None),
+                       x_orderflow_research_token: str | None = Header(default=None),
                        symbol: str = Query(min_length=3, max_length=30),
                        exit_time: int = Query(ge=1),
                        exit_price: float = Query(gt=0),
@@ -130,13 +148,12 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
                        entry_time: int | None = Query(default=None, ge=1),
                        entry_price: float | None = Query(default=None, gt=0),
                        entry_order_id: str | None = Query(default=None, min_length=1, max_length=32)):
-    client = _client(request, x_control_token)
+    client = _client(request, x_orderflow_research_token, x_control_token)
     if entry_time and exit_time <= entry_time:
         raise HTTPException(400, "Exit time must be later than entry time.")
     if entry_time and exit_time - entry_time > 6 * 60 * 60 * 1000:
         raise HTTPException(400, "Replay duration must be no longer than six hours.")
     sym = client._validate_symbol(symbol)
-    # If entry reconstruction failed, still provide a useful exit-centred replay.
     start = max(0, (entry_time - 5000) if entry_time else (exit_time - 15 * 60 * 1000))
     end = exit_time + 5000
     try:
@@ -148,14 +165,10 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             symbol=sym, start_time_ms=history_start,
             end_time_ms=history_end, limit=1000,
         )
-        # Never plot symbol-wide protection history. Other entries on the same
-        # pair are excluded by deterministic entry-specific clientAlgoIds.
         protective = _select_entry_protective_orders(
             algo_orders, entry_order_id=entry_order_id, symbol=sym,
             side=side, exit_time=exit_time,
         ) if entry_order_id else []
-        # Mark-price history is 1-minute OHLC, not tick data. Keep it contextual;
-        # never interpolate it into a fabricated intraminute price path.
         mark_price_candles = []
         try:
             raw_mark = await client._public_get("/fapi/v1/markPriceKlines", {
@@ -181,7 +194,6 @@ async def replay_chart(request: Request, x_control_token: str | None = Header(de
             samples.append({"time": int(item["T"]), "price": float(item["p"]), "quantity": float(item["q"])})
         except (KeyError, TypeError, ValueError):
             continue
-    # Excursion calculations must never include pre-entry observations.
     calculation_start = int(entry_time) if entry_time else start
     samples = _filter_replay_samples(samples, entry_time=entry_time, exit_time=exit_time)
     adverse = [((entry_price-p["price"])/entry_price*100 if side == "LONG"
