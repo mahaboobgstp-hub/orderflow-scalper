@@ -1,4 +1,4 @@
-from app.api.trade_replay import _entry_protection_ids, _filter_replay_samples, _select_entry_protective_orders
+from app.api.trade_replay import _classify_exit_reason, _entry_protection_ids, _filter_replay_samples, _select_entry_protective_orders
 
 
 def test_replay_protection_is_scoped_to_exact_entry_and_has_at_most_two_lines():
@@ -90,3 +90,31 @@ def test_protective_order_replay_exposes_trigger_metadata():
     )
     assert selected[0]["trigger_time"] == 125
     assert selected[0]["working_type"] == "MARK_PRICE"
+
+
+def test_exit_reason_links_triggered_binance_algo_to_actual_market_fill():
+    tp = _classify_exit_reason(
+        {"type": "MARKET", "clientOrderId": "algo-triggered-market"},
+        {"orderType": "TAKE_PROFIT_MARKET", "clientAlgoId": "pxtp123", "actualOrderId": "9001"},
+    )
+    sl = _classify_exit_reason(
+        {"type": "MARKET", "clientOrderId": "algo-triggered-market"},
+        {"orderType": "STOP_MARKET", "clientAlgoId": "pxsl123", "actualOrderId": "9002"},
+    )
+    assert tp["exit_reason"] == "TAKE_PROFIT"
+    assert sl["exit_reason"] == "STOP_LOSS"
+    assert tp["exit_reason_verified"] is True
+    assert sl["exit_reason_verified"] is True
+
+
+def test_exit_reason_distinguishes_momentum_and_protection_fallback():
+    momentum = _classify_exit_reason({"type": "MARKET", "clientOrderId": "msv" + "a" * 24})
+    fallback = _classify_exit_reason({"type": "MARKET", "clientOrderId": "pstfail_" + "b" * 20})
+    assert momentum["exit_reason"] == "MOMENTUM_SURVIVAL_MARKET_EXIT"
+    assert fallback["exit_reason"] == "PROTECTION_FAILURE_FALLBACK"
+
+
+def test_exit_reason_does_not_guess_unidentified_market_close():
+    result = _classify_exit_reason({"type": "MARKET", "clientOrderId": "manual_close_123"})
+    assert result["exit_reason"] == "UNVERIFIED"
+    assert result["exit_reason_verified"] is False
