@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { Capacitor } from "@capacitor/core";
+import { Directory, Filesystem } from "@capacitor/filesystem";
+import { Share } from "@capacitor/share";
 
 const fmt = (v, d=6) => v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v).toFixed(d) : "--";
 const stamp = v => v ? new Date(v).toLocaleString() : "--";
@@ -31,16 +34,33 @@ const volatilitySnapshotRows = points => {
   }
   return rows;
 };
-const downloadExcelXml = (filename, sheets) => {
-  const xml='<?xml version="1.0" encoding="UTF-8"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+sheets.map(s=>excelSheet(s.name,s.rows)).join("")+"</Workbook>";
-  const blob=new Blob([xml],{type:"application/vnd.ms-excel;charset=utf-8"});
-  const url=URL.createObjectURL(blob), link=document.createElement("a");
-  link.href=url; link.download=filename; link.style.display="none";
-  document.body.appendChild(link);
-  link.click();
-  // Android WebView and some mobile browsers need time to hand the blob URL
-  // to their download manager before it is revoked.
-  window.setTimeout(()=>{ link.remove(); URL.revokeObjectURL(url); }, 1500);
+const downloadExcelXml = async (filename, sheets) => {
+  try {
+    const xml='<?xml version="1.0" encoding="UTF-8"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+sheets.map(s=>excelSheet(s.name,s.rows)).join("")+"</Workbook>";
+    const blob=new Blob([xml],{type:"application/vnd.ms-excel;charset=utf-8"});
+    if(!blob.size) throw new Error("The Excel export is empty.");
+    if(Capacitor.isNativePlatform()){
+      const missingPlugins=["Filesystem","Share"].filter(name=>!Capacitor.isPluginAvailable(name));
+      if(missingPlugins.length) throw new Error("This Android app is missing the "+missingPlugins.join(" and ")+" native download plugin. The updated RemoteShell APK must include these plugins.");
+      const base64=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>{const value=String(reader.result||"");const comma=value.indexOf(",");resolve(comma>=0?value.slice(comma+1):"");};
+        reader.onerror=()=>reject(new Error("Could not prepare the Excel file for Android storage."));
+        reader.readAsDataURL(blob);
+      });
+      if(!base64) throw new Error("The Excel file could not be encoded for Android storage.");
+      const saved=await Filesystem.writeFile({path:filename,data:base64,directory:Directory.Cache,recursive:true});
+      await Share.share({title:"OrderFlow Excel export",text:"Trade research Excel workbook",files:[saved.uri],dialogTitle:"Save or share Excel workbook"});
+      return;
+    }
+    const url=URL.createObjectURL(blob),link=document.createElement("a");
+    link.href=url;link.download=filename;link.style.display="none";
+    document.body.appendChild(link);link.click();link.remove();
+    window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+  } catch(error) {
+    console.error("Trade Replay Excel download failed",error);
+    window.alert(error?.message||"Excel download failed.");
+  }
 };
 
 
