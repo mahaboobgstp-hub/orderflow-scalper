@@ -1242,6 +1242,9 @@ class AutonomousPaperRuntime:
         risk["exchange"]=exchange
         result=self.decision_engine.evaluate(symbol,inputs,risk)
         result["decision_id"] = uuid.uuid4().hex
+        result["config_snapshot"] = copy.deepcopy(cfg)
+        result["input_snapshot"] = copy.deepcopy(inputs)
+        result["risk_snapshot"] = copy.deepcopy(risk)
         result["exchange"]=exchange; result["price"]=market.get("last_price")
         if result.get("decision") in ("BUY","SELL"):
             prediction_at=int(book.get("received_timestamp_ms") or time.time()*1000) if isinstance(book,dict) else int(time.time()*1000)
