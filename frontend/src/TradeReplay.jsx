@@ -11,7 +11,7 @@ const excelCell = value => {
 };
 const excelSheet = (name, rows) => "<Worksheet ss:Name=\""+xmlEscape(name)+"\"><Table>"+rows.map(row=>"<Row>"+row.map(excelCell).join("")+"</Row>").join("")+"</Table></Worksheet>";
 const volatilitySnapshotRows = points => {
-  const windows = [1, 3, 5, 10, 15];
+  const windows = [0.25, 0.5, 1, 3, 5, 10, 15];
   const sorted = (points || []).filter(p => Number.isFinite(Number(p.time)) && Number.isFinite(Number(p.price)))
     .map(p => ({ time: Number(p.time), price: Number(p.price) })).sort((a,b) => a.time-b.time);
   const rows = [["Window (s)","Window End Time (ms)","Window Start Time (ms)","Observed Duration (s)","First Price","Last Price","Low","High","Range (%)","Net Move (%)","Direction","Samples"]];
