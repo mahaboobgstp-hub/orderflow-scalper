@@ -186,6 +186,26 @@ async def replay_chart(request: Request,
                     continue
         except Exception:
             mark_price_candles = []
+        # Contract-price OHLC is an independent, lower-resolution replay source.
+        # Keep it separate from aggregate trades; never manufacture tick samples
+        # from candle OHLC values or silently mix the two resolutions.
+        contract_price_candles = []
+        try:
+            raw_contract = await client._public_get("/fapi/v1/klines", {
+                "symbol": sym, "interval": "1m", "startTime": start,
+                "endTime": end, "limit": 1000,
+            })
+            for candle in raw_contract if isinstance(raw_contract, list) else []:
+                try:
+                    contract_price_candles.append({
+                        "open_time": int(candle[0]), "open": float(candle[1]),
+                        "high": float(candle[2]), "low": float(candle[3]),
+                        "close": float(candle[4]), "close_time": int(candle[6]),
+                    })
+                except (IndexError, TypeError, ValueError):
+                    continue
+        except Exception:
+            contract_price_candles = []
     except Exception as exc:
         raise HTTPException(502, f"Binance replay history unavailable: {type(exc).__name__}") from exc
     samples = []
@@ -208,6 +228,16 @@ async def replay_chart(request: Request,
             "mark_price_candles": mark_price_candles,
             "mark_price_source": "BINANCE_MARK_PRICE_1M_OHLC" if mark_price_candles else "UNAVAILABLE",
             "mark_price_resolution": "1m",
+            "contract_price_candles": contract_price_candles,
+            "contract_price_source": "BINANCE_CONTRACT_KLINES_1M_OHLC" if contract_price_candles else "UNAVAILABLE",
+            "contract_price_resolution": "1m",
+            "replay_diagnostics": {
+                "aggregate_trade_status": "AVAILABLE" if samples else "NO_AGGREGATE_TRADES_IN_WINDOW",
+                "contract_candle_status": "AVAILABLE" if contract_price_candles else "UNAVAILABLE",
+                "mark_candle_status": "AVAILABLE" if mark_price_candles else "UNAVAILABLE",
+                "protection_status": ("ENTRY_ID_MISSING" if not entry_order_id else
+                                      "MATCHED" if protective else "NO_MATCHING_ENTRY_PROTECTION"),
+            },
             "protection_scope": "ENTRY_SPECIFIC" if entry_order_id else "UNAVAILABLE_ENTRY_ID",
             "entry_order_id": entry_order_id, "sample_count": len(samples),
             "sample_source": "BINANCE_AGG_TRADES_POST_ENTRY",
