@@ -12,6 +12,8 @@ import logging
 import math
 import os
 import time
+
+import httpx
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from typing import Any
 
@@ -90,6 +92,18 @@ class IndependentFlowExecutionEngine:
         self.positions_closed_today = 0
         # Deliberate research switch. Default preserves normal protective-stop behaviour.
         self.no_protective_stops_test = os.getenv("INDEPENDENT_FLOW_NO_PROTECTIVE_STOPS", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # The worker is queried only by detached refresh tasks. The trading loop
+        # consumes a short-lived cache and never waits for research HTTP.
+        self.momentum_worker_url = os.getenv("MOMENTUM_SURVIVAL_WORKER_URL", "").rstrip("/")
+        self.momentum_worker_token = os.getenv("MOMENTUM_SURVIVAL_WORKER_TOKEN", "")
+        self.momentum_gate_enabled = os.getenv("FLOW_MOMENTUM_SURVIVAL_GATE_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        self.momentum_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self.momentum_refresh_pending: set[tuple[str, str]] = set()
+        self.momentum_last_refresh_monotonic: dict[tuple[str, str], float] = {}
+        self.momentum_refresh_tasks: set[asyncio.Task] = set()
+        self.momentum_worker_requests = 0
+        self.momentum_worker_successes = 0
+        self.momentum_worker_failures = 0
 
     def select_strategy(self, strategy_id: str) -> dict[str, Any]:
         normalized = str(strategy_id or "").strip().upper()
@@ -351,6 +365,13 @@ class IndependentFlowExecutionEngine:
         if self.user_stream:
             await self.user_stream.stop()
             self.user_stream = None
+        tasks = list(self.momentum_refresh_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.momentum_refresh_tasks.clear()
+        self.momentum_refresh_pending.clear()
         return self.status()
 
     async def _run_loop(self):
@@ -1041,6 +1062,60 @@ class IndependentFlowExecutionEngine:
             )
         # Five-Equation decision telemetry is retained in its SQLite journal only.
 
+    def _momentum_cached_assessment(self, symbol: str, side: str, *, max_age_ms: int = 2500) -> dict[str, Any] | None:
+        cached = self.momentum_cache.get((symbol, side))
+        if not cached:
+            return None
+        age_ms = max(0, int((time.monotonic() - cached["received_monotonic"]) * 1000))
+        if age_ms > max_age_ms:
+            return None
+        return {**cached["payload"], "cache_age_ms": age_ms, "cache_status": "FRESH"}
+
+    def _schedule_momentum_refresh(self, symbol: str, side: str) -> None:
+        key = (symbol, side)
+        if not self.momentum_worker_url or not self.momentum_worker_token or key in self.momentum_refresh_pending:
+            return
+        now = time.monotonic()
+        if now - self.momentum_last_refresh_monotonic.get(key, 0.0) < 1.0:
+            return
+        self.momentum_last_refresh_monotonic[key] = now
+        self.momentum_refresh_pending.add(key)
+        task = asyncio.create_task(self._refresh_momentum_assessment(symbol, side),
+                                   name=f"flow-momentum-refresh-{symbol}-{side.lower()}")
+        self.momentum_refresh_tasks.add(task)
+        task.add_done_callback(self.momentum_refresh_tasks.discard)
+
+    async def _refresh_momentum_assessment(self, symbol: str, side: str) -> None:
+        key = (symbol, side)
+        self.momentum_worker_requests += 1
+        try:
+            timeout = httpx.Timeout(0.65, connect=0.25, read=0.65, write=0.25, pool=0.25)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    self.momentum_worker_url + "/api/momentum-survival/assess",
+                    headers={"X-Momentum-Worker-Token": self.momentum_worker_token},
+                    json={"symbol": symbol, "side": side},
+                )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Worker response was not an object")
+            self.momentum_cache[key] = {
+                "payload": payload,
+                "received_monotonic": time.monotonic(),
+            }
+            self.momentum_worker_successes += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.momentum_worker_failures += 1
+            state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
+            state["momentum_worker_last_error"] = type(exc).__name__
+            logger.debug("FLOW_MOMENTUM_WORKER_REFRESH_FAILED symbol=%s side=%s error=%s",
+                         symbol, side, type(exc).__name__)
+        finally:
+            self.momentum_refresh_pending.discard(key)
+
     async def _evaluate_symbol(self, symbol: str, position_row: dict | None):
         monitor = self.monitors.get(symbol)
         if not monitor:
@@ -1164,6 +1239,16 @@ class IndependentFlowExecutionEngine:
             "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
             "last_update_ms": data.get("captured_at_ms"),
         })
+        if side:
+            self._schedule_momentum_refresh(symbol, side)
+            cached_assessment = self._momentum_cached_assessment(symbol, side)
+            state.update({
+                "momentum_worker_connected": bool(self.momentum_worker_url and self.momentum_worker_token),
+                "momentum_worker_gate_enabled": self.momentum_gate_enabled,
+                "momentum_survival_assessment": cached_assessment,
+                "momentum_survival_cache_state": "FRESH" if cached_assessment else (
+                    "REFRESH_PENDING" if (symbol, side) in self.momentum_refresh_pending else "UNAVAILABLE_OR_STALE"),
+            })
         if self.shadow_only:
             state.update({"execution": "SHADOW_ONLY_NOT_SUBMITTED", "order_submission_enabled": False,
                           "shadow_observed_at_ms": int(time.time() * 1000)})
@@ -2872,6 +2957,16 @@ class IndependentFlowExecutionEngine:
             "stop_loss_enabled": not self.no_protective_stops_test,
             "protection_mode": "DELIBERATELY_DISABLED_FOR_DEMO_TEST" if self.no_protective_stops_test else "EXCHANGE_PROTECTIVE_STOP_ENABLED",
             "no_protective_stops_test": self.no_protective_stops_test,
+            "momentum_survival_connection": {
+                "configured": bool(self.momentum_worker_url and self.momentum_worker_token),
+                "gate_enabled": self.momentum_gate_enabled,
+                "cached_assessments": len(self.momentum_cache),
+                "refresh_pending": len(self.momentum_refresh_pending),
+                "requests": self.momentum_worker_requests,
+                "successes": self.momentum_worker_successes,
+                "failures": self.momentum_worker_failures,
+                "execution_waits_for_worker": False,
+            },
             "existing_nine_layer_engine_connected": False,
             "selected_strategy_id": self.selected_strategy_id,
             "strategy_options": ["INDEPENDENT_FLOW", "FIVE_EQUATION"],
