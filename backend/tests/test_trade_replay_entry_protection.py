@@ -109,9 +109,9 @@ def test_exit_reason_links_triggered_binance_algo_to_actual_market_fill():
 
 def test_exit_reason_distinguishes_momentum_and_protection_fallback():
     momentum = _classify_exit_reason({"type": "MARKET", "clientOrderId": "msv" + "a" * 24})
-    fallback = _classify_exit_reason({"type": "MARKET", "clientOrderId": "pstfail_" + "b" * 20})
+    fallback = _classify_exit_reason({"type": "MARKET", "clientOrderId": "pstfail_" + "b" * 20})\n    emergency = _classify_exit_reason({"type": "MARKET", "clientOrderId": "emg" + "c" * 24})
     assert momentum["exit_reason"] == "MOMENTUM_SURVIVAL_MARKET_EXIT"
-    assert fallback["exit_reason"] == "PROTECTION_FAILURE_FALLBACK"
+    assert fallback["exit_reason"] == "PROTECTION_FAILURE_FALLBACK"\n    assert emergency["exit_reason"] == "PROTECTION_FAILURE_FALLBACK"
 
 
 def test_exit_reason_does_not_guess_unidentified_market_close():
