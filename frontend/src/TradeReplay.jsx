@@ -121,6 +121,8 @@ export default function TradeReplay({api}) {
   },[activeTrade]);
   useEffect(()=>{if(!activeTrade)return;const q=new URLSearchParams({symbol:activeTrade.symbol,exit_time:String(activeTrade.exit_time),exit_price:String(activeTrade.exit_price),side:activeTrade.side,extended:String(extended)});if(activeTrade.entry_time)q.set('entry_time',String(activeTrade.entry_time));if(activeTrade.entry_price)q.set('entry_price',String(activeTrade.entry_price));if(activeTrade.entry_order_id)q.set('entry_order_id',String(activeTrade.entry_order_id));if(activeTrade.exit_order_id)q.set('exit_order_id',String(activeTrade.exit_order_id));let cancelled=false;setBusy(true);api('/api/trade-replay/chart?'+q.toString()).then(data=>{if(!cancelled)setChart(data)}).catch(e=>{if(!cancelled)setError(e?.message||'Price replay unavailable')}).finally(()=>{if(!cancelled)setBusy(false)});return()=>{cancelled=true};},[extended]);
   async function toggleFullscreen(){const el=chartViewport.current;if(!el)return;try{if(!document.fullscreenElement){await el.requestFullscreen?.();await screen.orientation?.lock?.('landscape');setLandscape(true)}else{await document.exitFullscreen?.();screen.orientation?.unlock?.();setLandscape(false)}}catch{setLandscape(v=>!v)}}
+  function handleTouchStart(e){if(e.touches.length===2){const a=e.touches[0],b=e.touches[1];gesture.current.distance=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);gesture.current.panX=pan.x;gesture.current.panY=pan.y;gesture.current.midX=(a.clientX+b.clientX)/2;gesture.current.midY=(a.clientY+b.clientY)/2;}}
+  function handleTouchMove(e){if(e.touches.length===2){e.preventDefault();const a=e.touches[0],b=e.touches[1],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),mx=(a.clientX+b.clientX)/2,my=(a.clientY+b.clientY)/2;if(gesture.current.distance>0)setZoom(z=>Math.max(.75,Math.min(4,z*d/gesture.current.distance)));setPan({x:gesture.current.panX+mx-gesture.current.midX,y:gesture.current.panY+my-gesture.current.midY});gesture.current.distance=d;gesture.current.midX=mx;gesture.current.midY=my;}}
   const plot=useMemo(()=>{
     if(!chart?.points?.length)return null;
     const entryTime=Number(chart.entry_time)||null;
@@ -217,7 +219,7 @@ export default function TradeReplay({api}) {
               {plot.entryY!==null&&<><line x1="88" x2="870" y1={plot.entryY} y2={plot.entryY} stroke="#78aaff" strokeDasharray="3 5" opacity=".8"/><text x="96" y={Math.max(13,plot.entryY-6)} fill="#78aaff" fontSize="11">ENTRY {fmt(chart.entry_price)}</text><circle cx={plot.x(chart.entry_time||plot.first)} cy={plot.entryY} r="6" fill="#318bff" stroke="#fff" strokeWidth="1.5"/></>}
               <polyline points={plot.poly} fill="none" stroke="#8dbbff" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>
               <line x1="88" x2="870" y1={plot.exitY} y2={plot.exitY} stroke={plot.exitColor} strokeWidth="2.4" strokeDasharray="8 4"/>
-              <circle cx={plot.x(chart.exit_time||plot.last)} cy={plot.exitY} r="6" fill={plot.exitColor} stroke="#fff" strokeWidth="1"/>
+              <circle cx={plot.x(chart.exit_time||plot.last)} cy={plot.exitY} r="6" fill="#f2c94c" stroke="#fff" strokeWidth="1.5"/>
               <text x="868" y="344" textAnchor="end" fill={plot.exitColor} fontSize="11">EXIT {fmt(chart.exit_price)} · {formatClock(plot.last)}</text>
               <text x="480" y="332" textAnchor="middle" fill="#9aabc1" fontSize="11">ELAPSED TIME FROM ENTRY (milliseconds / seconds)</text><text x="18" y="15" fill="#9aabc1" fontSize="10">PRICE</text>
             </svg></div></div>
