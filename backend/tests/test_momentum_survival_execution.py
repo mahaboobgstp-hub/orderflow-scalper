@@ -78,7 +78,7 @@ def test_adverse_current_state_is_reported_as_adverse_occupancy_not_transition_r
 def test_one_confirmed_adverse_observation_exits_without_waiting_for_another_episode():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
-    result = engine.evaluate(position, evidence(10_000), now_ms=10_000)
+    result = engine.evaluate(position, evidence(10_000, current="ADVERSE"), now_ms=10_000)
     assert result["markov_adverse_strength"] > 85.0
     assert result["status"] == "EXIT_RECOMMENDED"
     assert result["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
@@ -89,7 +89,7 @@ def test_critical_markov_signal_exits_on_first_fresh_hit():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
     critical_rates = rates(f_to_a=1.0)
-    first = engine.evaluate(position, evidence(10_000, transition_rates=critical_rates), now_ms=10_000)
+    first = engine.evaluate(position, evidence(10_000, current="ADVERSE", transition_rates=critical_rates), now_ms=10_000)
     assert first["markov_adverse_strength"] >= 90.0
     assert first["status"] == "EXIT_RECOMMENDED"
     assert first["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
@@ -99,13 +99,13 @@ def test_critical_markov_signal_exits_on_first_fresh_hit():
 def test_duplicate_and_out_of_order_evidence_do_not_change_persistence():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
-    engine.evaluate(position, evidence(10_000), now_ms=10_000)
+    engine.evaluate(position, evidence(10_000, current="ADVERSE"), now_ms=10_000)
     duplicate = engine.evaluate(position, evidence(10_000), now_ms=10_000)
     older = engine.evaluate(position, evidence(9_900), now_ms=10_000)
     assert duplicate["reason"] == "DUPLICATE_EVIDENCE_IGNORED"
     assert older["reason"] == "OUT_OF_ORDER_EVIDENCE_IGNORED"
     assert position.deteriorating_observations == 1
-    next_hit = engine.evaluate(position, evidence(10_250), now_ms=10_250)
+    next_hit = engine.evaluate(position, evidence(10_250, current="ADVERSE"), now_ms=10_250)
     assert next_hit["status"] == "EXIT_RECOMMENDED"
     assert next_hit["deteriorating_observations"] == 2
 
@@ -149,7 +149,7 @@ def test_gradual_adverse_drift_exits_without_a_sharp_adverse_episode():
     gradual["position_return_pct"] = -0.08
     result = engine.evaluate(position, gradual, now_ms=10_000)
     assert result["status"] == "EXIT_RECOMMENDED"
-    assert result["reason"] == "GRADUAL_ADVERSE_MOMENTUM_DETERIORATION"
+    assert result["reason"] == "ADVERSE_POSITION_MOMENTUM_DETERIORATION"
     assert result["gradual_loss_triggered"] is True
 
 
