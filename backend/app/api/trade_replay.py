@@ -170,7 +170,8 @@ async def replay_trades(request: Request,
                         start_ms: int = Query(default=0, ge=0),
                         end_ms: int = Query(default=0, ge=0),
                         symbol: str | None = Query(default=None, max_length=30),
-                        signed_exp: int | None = Query(default=None, alias="exp"),
+                        extended: bool = Query(default=False),
+                       signed_exp: int | None = Query(default=None, alias="exp"),
                         signed_sig: str | None = Query(default=None, alias="sig")):
     client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
     now = int(time.time() * 1000)
@@ -325,20 +326,25 @@ async def replay_chart(request: Request,
             contract_price_candles = []
     except Exception as exc:
         raise HTTPException(502, f"Binance replay history unavailable: {type(exc).__name__}") from exc
-    samples = []
+    all_samples = []
     for item in points if isinstance(points, list) else []:
         try:
-            samples.append({"time": int(item["T"]), "price": float(item["p"]), "quantity": float(item["q"])})
+            all_samples.append({"time": int(item["T"]), "price": float(item["p"]), "quantity": float(item["q"])})
         except (KeyError, TypeError, ValueError):
             continue
+    # Metrics and trade evidence are always calculated strictly entry-to-exit.
+    trade_samples = _filter_replay_samples(all_samples, entry_time=entry_time, exit_time=exit_time)
+    extended_samples = (sorted((point for point in all_samples
+                                if max(0, int(entry_time or start) - 5000) <= point["time"] <= exit_time + 5000),
+                               key=lambda point: point["time"])
+                        if extended and entry_time else trade_samples)
     calculation_start = int(entry_time) if entry_time else start
-    samples = _filter_replay_samples(samples, entry_time=entry_time, exit_time=exit_time)
     adverse = [((entry_price-p["price"])/entry_price*100 if side == "LONG"
-                else (p["price"]-entry_price)/entry_price*100) for p in samples] if entry_price else []
+                else (p["price"]-entry_price)/entry_price*100) for p in trade_samples] if entry_price else []
     favorable = [((p["price"]-entry_price)/entry_price*100 if side == "LONG"
-                  else (entry_price-p["price"])/entry_price*100) for p in samples] if entry_price else []
+                  else (entry_price-p["price"])/entry_price*100) for p in trade_samples] if entry_price else []
     return {"symbol": sym, "side": side, "entry_price": entry_price, "entry_available": bool(entry_time and entry_price),
-            "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,
+            "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": extended_samples,\n            "trade_points": trade_samples, "extended": bool(extended and entry_time),\n            "extended_window_start": max(0, int(entry_time)-5000) if extended and entry_time else entry_time,\n            "extended_window_end": exit_time+5000 if extended and entry_time else exit_time,
             **exit_classification, "exit_order_id": exit_order_id if isinstance(exit_order_id, str) else None,
             "max_adverse_pct": max(0.0, max(adverse, default=0.0)) if entry_price else None,
             "max_favorable_pct": max(0.0, max(favorable, default=0.0)) if entry_price else None,
@@ -350,17 +356,17 @@ async def replay_chart(request: Request,
             "contract_price_source": "BINANCE_CONTRACT_KLINES_1M_OHLC" if contract_price_candles else "UNAVAILABLE",
             "contract_price_resolution": "1m",
             "replay_diagnostics": {
-                "aggregate_trade_status": "AVAILABLE" if samples else "NO_AGGREGATE_TRADES_IN_WINDOW",
+                "aggregate_trade_status": "AVAILABLE" if trade_samples else "NO_AGGREGATE_TRADES_IN_WINDOW",
                 "contract_candle_status": "AVAILABLE" if contract_price_candles else "UNAVAILABLE",
                 "mark_candle_status": "AVAILABLE" if mark_price_candles else "UNAVAILABLE",
                 "protection_status": ("ENTRY_ID_MISSING" if not entry_order_id else
                                       "MATCHED" if protective else "NO_MATCHING_ENTRY_PROTECTION"),
             },
             "protection_scope": "ENTRY_SPECIFIC" if entry_order_id else "UNAVAILABLE_ENTRY_ID",
-            "entry_order_id": entry_order_id, "sample_count": len(samples),
+            "entry_order_id": entry_order_id, "sample_count": len(trade_samples),\n            "display_sample_count": len(extended_samples),
             "sample_source": "BINANCE_AGG_TRADES_POST_ENTRY",
             "calculation_window_start": calculation_start,
-            "truncated": len(samples) >= 1000}
+            "truncated": len(all_samples) >= 1000}
 
 
 @router.get("/diagnostics")
