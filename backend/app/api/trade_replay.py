@@ -57,6 +57,35 @@ def _select_entry_protective_orders(algo_orders: list, *, entry_order_id: str,
     return selected
 
 
+
+def _classify_exit_reason(order: dict, algo_order: dict | None = None) -> dict:
+    """Classify a closing fill only from its linked Binance order identity."""
+    algo = algo_order if isinstance(algo_order, dict) else {}
+    order_type = str(order.get("type") or "").upper()
+    algo_type = str(algo.get("orderType") or algo.get("type") or "").upper()
+    client_id = str(order.get("clientOrderId") or "").lower()
+    algo_client_id = str(algo.get("clientAlgoId") or algo.get("clientOrderId") or "").lower()
+    if algo_type in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET"} or algo_client_id.startswith("pxtp"):
+        return {"exit_reason": "TAKE_PROFIT", "exit_reason_label": "Take profit",
+                "exit_reason_detail": "Matched Binance triggered take-profit Algo to its actual closing order ID.",
+                "exit_reason_verified": True}
+    if algo_type in {"STOP", "STOP_MARKET", "STOP_LOSS", "STOP_LOSS_LIMIT"} or algo_client_id.startswith("pxsl"):
+        return {"exit_reason": "STOP_LOSS", "exit_reason_label": "Stop loss",
+                "exit_reason_detail": "Matched Binance triggered stop-loss Algo to its actual closing order ID.",
+                "exit_reason_verified": True}
+    if order_type == "MARKET" and client_id.startswith("msv"):
+        return {"exit_reason": "MOMENTUM_SURVIVAL_MARKET_EXIT", "exit_reason_label": "Momentum Survival exit",
+                "exit_reason_detail": "Matched the closing fill to the Momentum Survival executor's deterministic msv client-order ID.",
+                "exit_reason_verified": True}
+    if order_type == "MARKET" and client_id.startswith(("pstfail_", "protfail_", "protection_fallback_", "emg")):
+        return {"exit_reason": "PROTECTION_FAILURE_FALLBACK", "exit_reason_label": "Protection failure — fallback market close",
+                "exit_reason_detail": "Matched the closing fill to an explicitly tagged protective-order failure fallback client-order ID.",
+                "exit_reason_verified": True}
+    return {"exit_reason": "UNVERIFIED", "exit_reason_label": "Exit reason unverified",
+            "exit_reason_detail": "Binance closing fill could not be linked to a known TP, SL, Momentum Survival, or protection-failure fallback trigger. No reason has been guessed.",
+            "exit_reason_verified": False}
+
+
 def _filter_replay_samples(samples: list[dict], *, entry_time: int | None, exit_time: int) -> list[dict]:
     """Keep ordered contract-price observations inside the selected trade only."""
     start = int(entry_time) if entry_time else 0
@@ -145,7 +174,16 @@ async def replay_trades(request: Request,
     for sym in symbols[:40]:
         fills = await client.get_user_trades(symbol=sym, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
         orders = await client.get_all_orders(symbol=sym, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000)
+        algo_orders = await client.get_all_algo_orders(
+            symbol=sym, start_time_ms=start_ms, end_time_ms=end_ms, limit=1000,
+        )
+        # A triggered Binance conditional order creates a standard MARKET fill.
+        # Link that fill back to its original TP/SL Algo through actualOrderId.
         by_id = {str(o.get("orderId")): o for o in orders if isinstance(o, dict)}
+        algo_by_actual_order_id = {
+            str(o.get("actualOrderId")): o for o in algo_orders
+            if isinstance(o, dict) and str(o.get("actualOrderId") or "").strip() not in {"", "0"}
+        }
         for fill in fills:
             pnl = float(fill.get("realizedPnl") or 0)
             if abs(pnl) < 1e-12:
@@ -158,38 +196,9 @@ async def replay_trades(request: Request,
                        and abs(abs(float(x.get("qty") or 0)) - close_qty) <= max(1e-10, close_qty * .02)]
             entry = max(entries, key=lambda x: int(x.get("time") or 0), default=None)
             order = by_id.get(str(fill.get("orderId")), {})
-            order_type = str(order.get("type") or "").upper()
-            client_order_id = str(order.get("clientOrderId") or "")
-            if order_type in {"TAKE_PROFIT", "TAKE_PROFIT_MARKET"}:
-                exit_reason = "TAKE_PROFIT"
-                exit_reason_label = "Take profit"
-                exit_reason_detail = "Binance closing order type confirms take-profit execution."
-                exit_reason_verified = True
-            elif order_type in {"STOP", "STOP_MARKET", "STOP_LOSS", "STOP_LOSS_LIMIT"}:
-                exit_reason = "STOP_LOSS"
-                exit_reason_label = "Stop loss"
-                exit_reason_detail = "Binance closing order type confirms stop-loss execution."
-                exit_reason_verified = True
-            elif order_type == "MARKET" and client_order_id.lower().startswith("msv"):
-                exit_reason = "MOMENTUM_SURVIVAL_MARKET_EXIT"
-                exit_reason_label = "Momentum Survival market exit"
-                exit_reason_detail = "Closing market order uses the Momentum Survival executor ID. Specific trigger subtype is not present in Binance order history."
-                exit_reason_verified = True
-            elif order_type == "MARKET" and "fallback" in client_order_id.lower():
-                exit_reason = "PROTECTION_FAILURE_FALLBACK"
-                exit_reason_label = "Protection failure — fallback market close"
-                exit_reason_detail = "Closing order ID explicitly identifies the protection fallback path."
-                exit_reason_verified = True
-            elif order_type == "MARKET":
-                exit_reason = "UNCLASSIFIED_MARKET_CLOSE"
-                exit_reason_label = "Market close — reason unverified"
-                exit_reason_detail = "Binance confirms a market close, but the available order record does not identify the strategy trigger."
-                exit_reason_verified = False
-            else:
-                exit_reason = "UNKNOWN"
-                exit_reason_label = "Exit reason unavailable"
-                exit_reason_detail = "No conclusive closing-order type was returned by Binance."
-                exit_reason_verified = False
+            algo_order = algo_by_actual_order_id.get(str(fill.get("orderId")), {})
+            exit_classification = _classify_exit_reason(order, algo_order)
+            algo_client_id = str(algo_order.get("clientAlgoId") or algo_order.get("clientOrderId") or "")
             rows.append({
                 "id": f"{sym}:{fill.get('id')}", "symbol": sym,
                 "side": "LONG" if not close_buyer else "SHORT",
@@ -198,8 +207,9 @@ async def replay_trades(request: Request,
                 "entry_time": int(entry.get("time") or 0) if entry else None,
                 "exit_time": close_time, "quantity": close_qty, "realized_pnl": pnl,
                 "exit_order_type": order.get("type"), "exit_order_id": fill.get("orderId"),
-                "exit_reason": exit_reason, "exit_reason_label": exit_reason_label,
-                "exit_reason_detail": exit_reason_detail, "exit_reason_verified": exit_reason_verified,
+                "exit_algo_type": algo_order.get("orderType") or algo_order.get("type"),
+                "exit_algo_client_id": algo_client_id or None,
+                **exit_classification,
                 "entry_trade_id": entry.get("id") if entry else None,
                 "entry_order_id": str(entry.get("orderId")) if entry and entry.get("orderId") is not None else None,
                 "exit_trade_id": fill.get("id"), "entry_missing": entry is None,
