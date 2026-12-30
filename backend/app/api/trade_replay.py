@@ -101,6 +101,46 @@ def _client(request: Request, research_token: str | None, control_token: str | N
     return client
 
 
+@router.get("/signed-links")
+async def issue_research_links(
+    request: Request,
+    x_control_token: str | None = Header(default=None),
+    start_ms: int = Query(default=0, ge=0),
+    end_ms: int = Query(default=0, ge=0),
+):
+    """Issue short-lived read-only replay URLs; never return or expose signing secrets."""
+    control_auth(x_control_token)
+    secret = os.getenv("CHATGPT_RESEARCH_SIGNING_SECRET", "").strip()
+    if not secret:
+        raise HTTPException(503, "Research link signing is not configured.")
+    now_ms = int(time.time() * 1000)
+    end_ms = end_ms or now_ms
+    start_ms = start_ms or end_ms - 24 * 60 * 60 * 1000
+    if end_ms <= start_ms or end_ms - start_ms > 7 * 24 * 60 * 60 * 1000:
+        raise HTTPException(400, "Select a valid replay window of at most seven days.")
+
+    def signed_url(path: str, params: dict[str, str]) -> str:
+        exp = int(time.time()) + 240
+        pairs = sorted([*params.items(), ("exp", str(exp))])
+        query = urlencode(pairs)
+        message = f"{path}?{query}".encode()
+        sig = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+        return f"{str(request.base_url).rstrip('/')}{path}?{query}&sig={sig}"
+
+    trades_path = "/api/trade-replay/trades"
+    trades_url = signed_url(trades_path, {
+        "start_ms": str(start_ms), "end_ms": str(end_ms)
+    })
+    return {
+        "expires_in_seconds": 240,
+        "window_start_ms": start_ms,
+        "window_end_ms": end_ms,
+        "trades_url": trades_url,
+        "chart_endpoint": f"{str(request.base_url).rstrip('/')}/api/trade-replay/chart",
+        "note": "Use trades_url immediately. Chart URLs can be requested with the same control-authenticated endpoint in a later enhancement."
+    }
+
+
 @router.get("/trades")
 async def replay_trades(request: Request,
                         x_control_token: str | None = Header(default=None),
