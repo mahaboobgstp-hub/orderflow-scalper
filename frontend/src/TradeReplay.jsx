@@ -71,7 +71,7 @@ const downloadExcelXlsx = async (requestedFilename, sheets) => {
 };
 
 
-export default function TradeReplay({api}) {
+export default function TradeReplay({api, initialEntryOrderId, onOpenDecision}) {
   const [trades,setTrades]=useState([]);
   const [activeTrade,setActiveTrade]=useState(null);
   const [chart,setChart]=useState(null);
@@ -85,6 +85,7 @@ export default function TradeReplay({api}) {
   const [pan,setPan]=useState({x:0,y:0});
   const gesture=useRef({distance:0,panX:0,panY:0});
   const chartViewport=useRef(null);
+  const openedInitialEntry=useRef(null);
 
   async function loadTrades() {
     setBusy(true); setError(""); setChart(null);
@@ -113,6 +114,13 @@ export default function TradeReplay({api}) {
   }
   function closeReplay(){setActiveTrade(null);setChart(null);setError("");}
   useEffect(()=>{void loadTrades();},[]);
+  useEffect(()=>{
+    if(!initialEntryOrderId || !trades.length || openedInitialEntry.current===initialEntryOrderId)return;
+    const match=trades.find(t=>String(t.entry_order_id||"")===String(initialEntryOrderId));
+    openedInitialEntry.current=initialEntryOrderId;
+    if(match)void openReplay(match);
+    else setError("The exact Binance entry order was not found in the currently loaded Trade Replay window. Refresh or widen the history window; no approximate trade was selected.");
+  },[trades,initialEntryOrderId]);
   useEffect(()=>{
     if(!activeTrade)return;
     const onKey=e=>{if(e.key==="Escape")closeReplay();};
@@ -180,9 +188,9 @@ export default function TradeReplay({api}) {
         <label>Pair filter (optional)<input value={symbol} placeholder="e.g. BTCUSDT" onChange={e=>setSymbol(e.target.value.toUpperCase())}/></label>
       </div>
       {error&&!activeTrade&&<div className="notice warning">{error}</div>}
-      <div className="table-wrap replay-table-wrap"><table className="data-table replay-table"><thead><tr><th>Pair</th><th>Side</th><th>Entry</th><th>Exit</th><th>Realized P&amp;L</th><th>Exit time</th><th>Replay</th></tr></thead><tbody>
-      {trades.map(t=><tr key={t._rowKey}><td><b>{t.symbol}</b></td><td className={t.side==="LONG"?"positive":"negative"}>{t.side}</td><td>{t.entry_price?fmt(t.entry_price):"Entry unavailable"}</td><td>{fmt(t.exit_price)}</td><td className={Number(t.realized_pnl)>=0?"positive":"negative"}>{fmt(t.realized_pnl,4)} USDT</td><td>{stamp(t.exit_time)}</td><td><button className="link-button" onClick={()=>void openReplay(t)}>View chart</button></td></tr>)}
-      {!trades.length&&<tr><td colSpan="7">{busy?"Loading Binance fills…":"No realized closing fills found in this window."}</td></tr>}
+      <div className="table-wrap replay-table-wrap"><table className="data-table replay-table"><thead><tr><th>Pair</th><th>Side</th><th>Entry</th><th>Exit</th><th>Realized P&amp;L</th><th>Exit time</th><th>Replay</th><th>Decision</th></tr></thead><tbody>
+      {trades.map(t=><tr key={t._rowKey}><td><b>{t.symbol}</b></td><td className={t.side==="LONG"?"positive":"negative"}>{t.side}</td><td>{t.entry_price?fmt(t.entry_price):"Entry unavailable"}</td><td>{fmt(t.exit_price)}</td><td className={Number(t.realized_pnl)>=0?"positive":"negative"}>{fmt(t.realized_pnl,4)} USDT</td><td>{stamp(t.exit_time)}</td><td><button className="link-button" onClick={()=>void openReplay(t)}>View chart</button></td><td>{t.decision_id?<button className="link-button" onClick={()=>onOpenDecision?.(t.decision_id)}>View decision</button>:<span className="subtle" title="No exact retained entry-order match">Not linked</span>}</td></tr>)}
+      {!trades.length&&<tr><td colSpan="8">{busy?"Loading Binance fills…":"No realized closing fills found in this window."}</td></tr>}
       </tbody></table></div>
       <p className="subtle">Trade list is rebuilt from Binance user-trade history. No Supabase, database or persistent disk is used.</p>
     </section>
@@ -195,7 +203,7 @@ export default function TradeReplay({api}) {
             <span className="replay-zoom-label">{Math.round(zoom*100)}%</span>
             <button className="btn" onClick={()=>setZoom(z=>Math.min(3,Math.round((z+.25)*100)/100))} aria-label="Zoom in">+</button>
             <label className="replay-extended-toggle"><input type="checkbox" checked={extended} onChange={e=>setExtended(e.target.checked)}/> Extended graph (±5 seconds)</label><button className="btn replay-fullscreen-btn" onClick={toggleFullscreen} aria-label="Full screen chart">⛶ Full screen</button><button className="btn" disabled={!chart} onClick={()=>downloadExcelXlsx(activeTrade.symbol+"-"+activeTrade.side+"-replay.xlsx",[{name:"Trade Summary",rows:[["Field","Value"],["Symbol",activeTrade.symbol],["Side",activeTrade.side],["Entry Price",chart?.entry_price],["Exit Price",chart?.exit_price],["Entry Time (ms)",chart?.entry_time],["Exit Time (ms)",chart?.exit_time],["Quantity",activeTrade.quantity],["Realized PnL (USDT)",activeTrade.realized_pnl],["Max Adverse (%)",chart?.max_adverse_pct],["Max Favourable (%)",chart?.max_favorable_pct],["Aggregate Trade Samples",chart?.sample_count],["Replay Truncated",chart?.truncated?"YES":"NO"],["Sample Source",chart?.sample_source],["Exit Reason",chart?.exit_reason_label],["Exit Reason Detail",chart?.exit_reason_detail],["Exit Reason Verified",chart?.exit_reason_verified?"YES":"NO"]]},{name:"Price Observations",rows:[["Time (ms)","Price","Quantity"],...(chart?.trade_points||chart?.points||[]).map(p=>[p.time,p.price,p.quantity])]},{name:"Mark Price 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.mark_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Contract 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.contract_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Protective Orders",rows:[["Type","Price","Trigger Time (ms)","Status","Client Algo ID"],...(chart?.protective_orders||[]).map(o=>[o.type,o.price,o.trigger_time,o.status,o.clientAlgoId||o.client_algo_id])]},{name:"Volatility Snapshots",rows:volatilitySnapshotRows(chart?.trade_points||chart?.points||[])}])}>Download replay Excel</button>
-            <button className="btn primary" onClick={closeReplay}>Close ✕</button>
+            {activeTrade.decision_id&&<button className="btn" onClick={()=>onOpenDecision?.(activeTrade.decision_id)}>Open decision snapshot</button>}<button className="btn primary" onClick={closeReplay}>Close ✕</button>
           </div>
         </header>
         {error?<div className="notice warning">{error}</div>:busy||!chart?<div className="empty-state">Loading Binance price observations…</div>:!plot?<div className="empty-state">No exchange price observations were returned for this trade.</div>:<>
