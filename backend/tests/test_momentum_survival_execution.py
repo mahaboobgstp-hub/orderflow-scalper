@@ -69,33 +69,30 @@ def test_adverse_current_state_is_reported_as_adverse_occupancy_not_transition_r
     assert result["markov_current_state"] == "ADVERSE"
     assert result["markov_adverse_state_probability"] == 1.0
     assert result["markov_adverse_strength"] == 100.0
-    assert result["status"] == "HOLD"
+    assert result["status"] == "EXIT_RECOMMENDED"
+    assert result["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
     assert result["deteriorating_observations"] == 1
 
 
-def test_85_percent_adverse_requires_five_fresh_observations():
+def test_one_confirmed_adverse_observation_exits_without_waiting_for_another_episode():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
-    # Calibrated 10s horizon produces a higher adverse occupancy; persistence still requires five fresh hits.
-    results = [engine.evaluate(position, evidence(10_000 + i * 250), now_ms=10_000 + i * 250) for i in range(5)]
-    assert results[-1]["markov_adverse_strength"] > 85.0
-    assert all(result["status"] == "HOLD" for result in results[:4])
-    assert results[0]["reason"] == "MARKOV_ADVERSE_CONFIRMATION_PENDING"
-    assert results[-1]["status"] == "EXIT_RECOMMENDED"
+    result = engine.evaluate(position, evidence(10_000), now_ms=10_000)
+    assert result["markov_adverse_strength"] > 85.0
+    assert result["status"] == "EXIT_RECOMMENDED"
+    assert result["reason"] == "SINGLE_ADVERSE_STATE_CONFIRMED"
+    assert result["deteriorating_observations"] == 1
 
 
-def test_critical_markov_signal_cannot_bypass_five_hit_persistence():
+def test_critical_markov_signal_exits_on_first_fresh_hit():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
     critical_rates = rates(f_to_a=1.0)
     first = engine.evaluate(position, evidence(10_000, transition_rates=critical_rates), now_ms=10_000)
-    results = [engine.evaluate(position, evidence(10_250 + i * 250, transition_rates=critical_rates), now_ms=10_250 + i * 250) for i in range(5)]
     assert first["markov_adverse_strength"] >= 90.0
-    assert first["status"] == "HOLD"
+    assert first["status"] == "EXIT_RECOMMENDED"
+    assert first["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
     assert first["deteriorating_observations"] == 1
-    assert all(result["status"] == "HOLD" for result in results[:3])
-    assert results[3]["status"] == "EXIT_RECOMMENDED"
-    assert results[3]["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
 
 
 def test_duplicate_and_out_of_order_evidence_do_not_change_persistence():
@@ -107,9 +104,9 @@ def test_duplicate_and_out_of_order_evidence_do_not_change_persistence():
     assert duplicate["reason"] == "DUPLICATE_EVIDENCE_IGNORED"
     assert older["reason"] == "OUT_OF_ORDER_EVIDENCE_IGNORED"
     assert position.deteriorating_observations == 1
-    results = [engine.evaluate(position, evidence(10_250 + i * 250), now_ms=10_250 + i * 250) for i in range(4)]
-    assert all(result["status"] == "HOLD" for result in results[:3])
-    assert results[-1]["status"] == "EXIT_RECOMMENDED"
+    next_hit = engine.evaluate(position, evidence(10_250), now_ms=10_250)
+    assert next_hit["status"] == "EXIT_RECOMMENDED"
+    assert next_hit["deteriorating_observations"] == 1
 
 
 def test_insufficient_and_stale_evidence_hold():
@@ -140,4 +137,16 @@ def test_backend_calibration_defaults_are_fixed_and_expected():
     assert config.markov_exit_probability == 0.85
     assert config.markov_critical_exit_probability == 0.90
     assert config.min_samples_for_exit == 10
-    assert config.persistence_observations == 5
+    assert config.persistence_observations == 1
+    assert config.gradual_adverse_loss_pct == 0.05
+
+
+def test_gradual_adverse_drift_exits_without_a_sharp_adverse_episode():
+    engine = MomentumSurvivalExecutionEngine()
+    position = state()
+    gradual = evidence(10_000, current="NEUTRAL")
+    gradual["position_return_pct"] = -0.08
+    result = engine.evaluate(position, gradual, now_ms=10_000)
+    assert result["status"] == "EXIT_RECOMMENDED"
+    assert result["reason"] == "GRADUAL_ADVERSE_MOMENTUM_DETERIORATION"
+    assert result["gradual_loss_triggered"] is True
