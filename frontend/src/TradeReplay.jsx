@@ -77,7 +77,7 @@ export default function TradeReplay({api, initialEntryOrderId, onOpenDecision}) 
   const [chart,setChart]=useState(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
-  const [windowHours,setWindowHours]=useState("24");
+  const [windowHours,setWindowHours]=useState(initialEntryOrderId?"72":"24");
   const [symbol,setSymbol]=useState("");
   const [zoom,setZoom]=useState(1);
   const [landscape,setLandscape]=useState(false);
