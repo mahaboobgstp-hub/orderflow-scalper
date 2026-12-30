@@ -102,7 +102,7 @@ def _client(request: Request, research_token: str | None, control_token: str | N
 
 
 @router.get("/trades")
-async def replay_trades(request: Request, response: Response | None = None,
+async def replay_trades(request: Request, response: Response,
                         x_control_token: str | None = Header(default=None),
                         x_orderflow_research_token: str | None = Header(default=None),
                         start_ms: int = Query(default=0, ge=0),
@@ -159,7 +159,7 @@ async def replay_trades(request: Request, response: Response | None = None,
 
 
 @router.get("/chart")
-async def replay_chart(request: Request, response: Response | None = None,
+async def replay_chart(request: Request, response: Response,
                        x_control_token: str | None = Header(default=None),
                        x_orderflow_research_token: str | None = Header(default=None),
                        symbol: str = Query(min_length=3, max_length=30),
