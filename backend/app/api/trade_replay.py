@@ -197,7 +197,6 @@ async def replay_trades(request: Request,
             entry = max(entries, key=lambda x: int(x.get("time") or 0), default=None)
             order = by_id.get(str(fill.get("orderId")), {})
             algo_order = algo_by_actual_order_id.get(str(fill.get("orderId")), {})
-            algo_order = algo_by_actual_order_id.get(str(fill.get("orderId")), {})
             exit_classification = _classify_exit_reason(order, algo_order)
             algo_client_id = str(algo_order.get("clientAlgoId") or algo_order.get("clientOrderId") or "")
             rows.append({
@@ -207,9 +206,10 @@ async def replay_trades(request: Request,
                 "exit_price": float(fill.get("price") or 0),
                 "entry_time": int(entry.get("time") or 0) if entry else None,
                 "exit_time": close_time, "quantity": close_qty, "realized_pnl": pnl,
-                "exit_order_type": order.get("type"), "exit_order_id": fill.get("orderId"),\n                "exit_algo_type": algo_order.get("orderType") or algo_order.get("type"),\n                "exit_algo_client_id": algo_client_id or None,
-                "exit_reason": exit_reason, "exit_reason_label": exit_reason_label,
-                "exit_reason_detail": exit_reason_detail, "exit_reason_verified": exit_reason_verified,
+                "exit_order_type": order.get("type"), "exit_order_id": fill.get("orderId"),
+                "exit_algo_type": algo_order.get("orderType") or algo_order.get("type"),
+                "exit_algo_client_id": algo_client_id or None,
+                **exit_classification,
                 "entry_trade_id": entry.get("id") if entry else None,
                 "entry_order_id": str(entry.get("orderId")) if entry and entry.get("orderId") is not None else None,
                 "exit_trade_id": fill.get("id"), "entry_missing": entry is None,
