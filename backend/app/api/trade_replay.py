@@ -248,6 +248,7 @@ async def replay_chart(request: Request,
                        entry_time: int | None = Query(default=None, ge=1),
                        entry_price: float | None = Query(default=None, gt=0),
                        entry_order_id: str | None = Query(default=None, min_length=1, max_length=32),
+                       exit_order_id: str | None = Query(default=None, min_length=1, max_length=32),
                        signed_exp: int | None = Query(default=None, alias="exp"),
                        signed_sig: str | None = Query(default=None, alias="sig")):
     client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
@@ -271,6 +272,20 @@ async def replay_chart(request: Request,
             algo_orders, entry_order_id=entry_order_id, symbol=sym,
             side=side, exit_time=exit_time,
         ) if entry_order_id else []
+        exit_order = {}
+        exit_algo = {}
+        if exit_order_id:
+            closing_orders = await client.get_all_orders(
+                symbol=sym, start_time_ms=max(0, exit_time-120000),
+                end_time_ms=exit_time+120000, limit=1000,
+            )
+            exit_order = next((row for row in closing_orders
+                               if str(row.get("orderId")) == str(exit_order_id)), {})
+            exit_algo = next((row for row in algo_orders
+                              if str(row.get("actualOrderId") or "") == str(exit_order_id)), {})
+        exit_classification = _classify_exit_reason(
+            exit_order, exit_algo, side=side, entry_price=entry_price, exit_price=exit_price,
+        ) if exit_order_id else _classify_exit_reason({})
         mark_price_candles = []
         try:
             raw_mark = await client._public_get("/fapi/v1/markPriceKlines", {
@@ -323,7 +338,7 @@ async def replay_chart(request: Request,
     favorable = [((p["price"]-entry_price)/entry_price*100 if side == "LONG"
                   else (entry_price-p["price"])/entry_price*100) for p in samples] if entry_price else []
     return {"symbol": sym, "side": side, "entry_price": entry_price, "entry_available": bool(entry_time and entry_price),
-            "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,
+            "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,\n            **exit_classification, "exit_order_id": exit_order_id,
             "max_adverse_pct": max(0.0, max(adverse, default=0.0)) if entry_price else None,
             "max_favorable_pct": max(0.0, max(favorable, default=0.0)) if entry_price else None,
             "protective_orders": protective,
