@@ -24,6 +24,7 @@ def evidence(ts=10_000, current="FAVOURABLE", transition_rates=None, samples=20)
         "current_state": current,
         "transition_rates": transition_rates or rates(),
         "consecutive_sample_count": samples,
+        "position_return_pct": 0.20,
     }
 
 
@@ -63,7 +64,7 @@ def test_neutral_state_persistence_and_zero_rate_are_stable():
 def test_adverse_current_state_is_reported_as_adverse_occupancy_not_transition_ratio():
     engine = MomentumSurvivalExecutionEngine()
     result = engine.evaluate(
-        state(), evidence(current="ADVERSE", transition_rates=rates()),
+        state(), {**evidence(current="ADVERSE", transition_rates=rates()), "position_return_pct": -0.20},
         now_ms=10_000,
     )
     assert result["markov_current_state"] == "ADVERSE"
@@ -150,3 +151,37 @@ def test_gradual_adverse_drift_exits_without_a_sharp_adverse_episode():
     assert result["status"] == "EXIT_RECOMMENDED"
     assert result["reason"] == "GRADUAL_ADVERSE_MOMENTUM_DETERIORATION"
     assert result["gradual_loss_triggered"] is True
+
+
+def test_favourable_position_exits_on_exactly_one_confirmed_adverse_episode():
+    engine = MomentumSurvivalExecutionEngine()
+    result = engine.evaluate(
+        state(), evidence(10_000, current="ADVERSE", transition_rates=rates()),
+        now_ms=10_000,
+    )
+    assert result["position_situation"] == "FAVOURABLE"
+    assert result["favourable_single_adverse_episode"] is True
+    assert result["status"] == "EXIT_RECOMMENDED"
+
+
+def test_already_adverse_position_exits_on_deterioration_without_episode_persistence():
+    engine = MomentumSurvivalExecutionEngine()
+    adverse_rates = rates(n_to_a=0.1)
+    result = engine.evaluate(
+        state(), {**evidence(10_000, current="NEUTRAL", transition_rates=adverse_rates),
+                  "position_return_pct": -0.20},
+        now_ms=10_000,
+    )
+    assert result["position_situation"] == "ADVERSE"
+    assert result["already_adverse_deterioration"] is True
+    assert result["status"] == "EXIT_RECOMMENDED"
+    assert result["reason"] == "ADVERSE_POSITION_MOMENTUM_DETERIORATION"
+
+
+def test_position_situation_missing_never_guesses_favourable_or_adverse():
+    payload = evidence()
+    payload.pop("position_return_pct")
+    result = MomentumSurvivalExecutionEngine().evaluate(state(), payload, now_ms=10_000)
+    assert result["status"] == "HOLD"
+    assert result["reason"] == "POSITION_SITUATION_UNAVAILABLE"
+    assert result["position_situation"] == "UNKNOWN"
