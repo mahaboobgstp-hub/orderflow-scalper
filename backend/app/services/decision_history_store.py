@@ -113,3 +113,30 @@ def update_decision_execution(decision_id: str, execution: dict[str, Any]) -> No
         conn.execute("UPDATE decisions SET execution_status=?,entry_order_id=?,payload_json=? WHERE decision_id=?",
                      (execution.get("status"), str(entry_order_id) if entry_order_id else None,
                       json.dumps(payload,separators=(",",":"),ensure_ascii=False,default=str), decision_id))
+
+
+def find_decision_by_entry_order(entry_order_id: str, symbol: str | None = None, side: str | None = None):
+    """Return the decision linked by the exact Binance entry order ID; never guess by symbol/time."""
+    _initialize()
+    if not entry_order_id:
+        return None
+    clauses = ["entry_order_id = ?"]
+    args: list[Any] = [str(entry_order_id)]
+    if symbol:
+        clauses.append("symbol = ?")
+        args.append(symbol.upper())
+    if side:
+        clauses.append("UPPER(COALESCE(side,'')) = ?")
+        args.append(side.upper())
+    args.append(int(time.time() * 1000) - RETENTION_MS)
+    with _lock, _connect() as conn:
+        row = conn.execute(
+            "SELECT decision_id,evaluated_at_ms,symbol,decision,side,score,entry_order_id,payload_json "
+            "FROM decisions WHERE " + " AND ".join(clauses) + " AND evaluated_at_ms >= ? "
+            "ORDER BY evaluated_at_ms DESC LIMIT 1", args
+        ).fetchone()
+    if not row:
+        return None
+    return {"decision_id": row["decision_id"], "evaluated_at_ms": row["evaluated_at_ms"],
+            "symbol": row["symbol"], "decision": row["decision"], "side": row["side"],
+            "score": row["score"], "entry_order_id": row["entry_order_id"]}
