@@ -77,7 +77,7 @@ def _classify_exit_reason(order: dict, algo_order: dict | None = None) -> dict:
         return {"exit_reason": "MOMENTUM_SURVIVAL_MARKET_EXIT", "exit_reason_label": "Momentum Survival exit",
                 "exit_reason_detail": "Matched the closing fill to the Momentum Survival executor's deterministic msv client-order ID.",
                 "exit_reason_verified": True}
-    if order_type == "MARKET" and client_id.startswith(("pstfail_", "protfail_", "protection_fallback_")):
+    if order_type == "MARKET" and client_id.startswith(("pstfail_", "protfail_", "protection_fallback_", "emg")):
         return {"exit_reason": "PROTECTION_FAILURE_FALLBACK", "exit_reason_label": "Protection failure — fallback market close",
                 "exit_reason_detail": "Matched the closing fill to an explicitly tagged protective-order failure fallback client-order ID.",
                 "exit_reason_verified": True}
