@@ -190,6 +190,12 @@ export default function TradeReplay({api}) {
           <div className="replay-legend"><span className="entry">CONTRACT / AGG TRADE</span><span className="exit">EXIT FILL</span><span className="tp">TAKE PROFIT</span><span className="sl">STOP LOSS</span><span className="mark">MARK PRICE TRIGGER EVENT</span></div>
           {!chart.entry_available&&<div className="notice warning">Entry fill could not be reconstructed. Excursion metrics are unavailable.</div>}
           <div className="notice info">The blue line is Binance aggregate-trade (contract) price. Mark Price is supplied separately as 1-minute OHLC context; it is not interpolated into a synthetic tick-by-tick line.</div>
+          <div className="replay-price-levels" style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:"10px",margin:"12px 0"}}>
+            <div className="stat-card"><small>Entry price</small><strong>{fmt(chart.entry_price)}</strong></div>
+            <div className="stat-card"><small>Take profit price</small><strong className="positive">{fmt(plot.tp[0]?.price)}</strong></div>
+            <div className="stat-card"><small>Stop loss price</small><strong className="negative">{fmt(plot.sl[0]?.price)}</strong></div>
+            <div className="stat-card"><small>Exit price</small><strong style={{color:plot.exitColor}}>{fmt(chart.exit_price)}</strong></div>
+          </div>
           <div className="replay-chart-viewport"><div className="replay-chart-zoom" style={{transform:"scale("+zoom+")"}}>
             <svg viewBox="0 0 900 360" role="img" aria-label="Trade price replay with time and price axes, entry, exit, take profit and stop loss levels" preserveAspectRatio="none">
               {plot.yTicks.map((v,i)=><g key={"yt"+i}><line x1="88" x2="870" y1={plot.y(v)} y2={plot.y(v)} stroke="#52647c" opacity=".28"/><text x="80" y={plot.y(v)+4} textAnchor="end" fill="#9aabc1" fontSize="11">{fmt(v,6)}</text></g>)}
