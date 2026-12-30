@@ -35,7 +35,12 @@ const downloadExcelXml = (filename, sheets) => {
   const xml='<?xml version="1.0" encoding="UTF-8"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+sheets.map(s=>excelSheet(s.name,s.rows)).join("")+"</Workbook>";
   const blob=new Blob([xml],{type:"application/vnd.ms-excel;charset=utf-8"});
   const url=URL.createObjectURL(blob), link=document.createElement("a");
-  link.href=url; link.download=filename; document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+  link.href=url; link.download=filename; link.style.display="none";
+  document.body.appendChild(link);
+  link.click();
+  // Android WebView and some mobile browsers need time to hand the blob URL
+  // to their download manager before it is revoked.
+  window.setTimeout(()=>{ link.remove(); URL.revokeObjectURL(url); }, 1500);
 };
 
 
