@@ -80,7 +80,11 @@ export default function TradeReplay({api}) {
   const [windowHours,setWindowHours]=useState("24");
   const [symbol,setSymbol]=useState("");
   const [zoom,setZoom]=useState(1);
-  const [landscape,setLandscape]=useState(false);\n  const [extended,setExtended]=useState(false);\n  const [pan,setPan]=useState({x:0,y:0});\n  const gesture=useRef({distance:0,panX:0,panY:0});\n  const chartViewport=useRef(null);
+  const [landscape,setLandscape]=useState(false);
+  const [extended,setExtended]=useState(false);
+  const [pan,setPan]=useState({x:0,y:0});
+  const gesture=useRef({distance:0,panX:0,panY:0});
+  const chartViewport=useRef(null);
 
   async function loadTrades() {
     setBusy(true); setError(""); setChart(null);
@@ -101,7 +105,8 @@ export default function TradeReplay({api}) {
       if(t.entry_time) q.set("entry_time",String(t.entry_time));
       if(t.entry_price) q.set("entry_price",String(t.entry_price));
       if(t.entry_order_id) q.set("entry_order_id",String(t.entry_order_id));
-      if(t.exit_order_id) q.set("exit_order_id",String(t.exit_order_id));\n      q.set("extended",String(extended));
+      if(t.exit_order_id) q.set("exit_order_id",String(t.exit_order_id));
+      q.set("extended",String(extended));
       setChart(await api("/api/trade-replay/chart?"+q.toString()));
     } catch(e) {setError(e?.message||"Price replay unavailable");}
     finally {setBusy(false);}
