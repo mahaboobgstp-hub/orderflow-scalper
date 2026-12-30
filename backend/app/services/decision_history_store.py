@@ -97,3 +97,19 @@ def store_status():
     return {"storage":"RENDER_EPHEMERAL_SQLITE","retention_hours":72,"decision_count":count,
             "oldest_decision_at_ms":oldest,"durability":"BEST_EFFORT_UNTIL_RENDER_RESTART_OR_REDEPLOY",
             "persistent_disk":False}
+
+def update_decision_execution(decision_id: str, execution: dict[str, Any]) -> None:
+    """Attach the final Stage 4 outcome to the original immutable decision record."""
+    _initialize()
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT payload_json FROM decisions WHERE decision_id=?", (decision_id,)).fetchone()
+        if not row:
+            return
+        payload = json.loads(row["payload_json"])
+        payload["demo_execution"] = dict(execution)
+        entry_order_id = execution.get("entry_order_id") or execution.get("order_id")
+        if entry_order_id:
+            payload["entry_order_id"] = str(entry_order_id)
+        conn.execute("UPDATE decisions SET execution_status=?,entry_order_id=?,payload_json=? WHERE decision_id=?",
+                     (execution.get("status"), str(entry_order_id) if entry_order_id else None,
+                      json.dumps(payload,separators=(",",":"),ensure_ascii=False,default=str), decision_id))
