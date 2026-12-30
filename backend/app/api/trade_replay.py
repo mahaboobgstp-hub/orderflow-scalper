@@ -170,8 +170,7 @@ async def replay_trades(request: Request,
                         start_ms: int = Query(default=0, ge=0),
                         end_ms: int = Query(default=0, ge=0),
                         symbol: str | None = Query(default=None, max_length=30),
-                        extended: bool = Query(default=False),
-                       signed_exp: int | None = Query(default=None, alias="exp"),
+                        signed_exp: int | None = Query(default=None, alias="exp"),
                         signed_sig: str | None = Query(default=None, alias="sig")):
     client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
     now = int(time.time() * 1000)
