@@ -63,7 +63,7 @@ async def test_flow_fill_uses_actual_average_price_and_verifies_both_algo_legs(
 
 
 @pytest.mark.asyncio
-async def test_disabled_executor_still_uses_emergency_close_for_unprotected_fill():
+async def test_disabled_executor_records_operator_opt_out_without_emergency_close():
     class EmergencyStub:
         def __init__(self):
             self.calls = []
@@ -79,8 +79,9 @@ async def test_disabled_executor_still_uses_emergency_close_for_unprotected_fill
         symbol="BTCUSDT", side="BUY", average_fill_price=100,
         filled_quantity=1, trade_id="disabled-order",
     )
-    assert result["status"] == "EMERGENCY_CLOSED"
-    assert emergency.calls[0]["trade_id"] == "disabled-order"
+    assert result["status"] == "DISABLED_BY_OPERATOR"
+    assert result["automatic_fallback_close"] is False
+    assert emergency.calls == []
     assert client.submitted == []
     assert client.verified == []
 
