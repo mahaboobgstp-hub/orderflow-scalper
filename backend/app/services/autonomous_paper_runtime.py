@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 from app.services.signal_to_trade import SignalToTradeEngine
 from app.services.momentum_survival import MomentumSurvivalEngine
-from app.services.decision_history_store import record_decision
+from app.services.decision_history_store import record_decision, update_decision_execution
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,7 @@ class AutonomousPaperRuntime:
         self._last_scan=None; self._last_error=None; self._scan_count=0; self._started_at=None; self._last_scan_time=None; self._scan_started_at=None
         self._decisions=[]; self._last_decisions_by_symbol={}; self._logged_signatures={}; self._decision_record_ids={}; self._signal_record_ids={}; self._session_closed_trade_cursor=0
         self._pending_persistence_by_symbol={}
+        self._decision_audit_tasks_by_id = {}
         self._execution_queue=asyncio.Queue(maxsize=100)
         self._stage4_worker_limit=10
         self._execution_worker_tasks=[]
@@ -580,6 +581,16 @@ class AutonomousPaperRuntime:
                 logger.exception("Stage 4 execution handoff failed for %s", symbol)
             finally:
                 execution_ms = max(0.0, (time.perf_counter_ns() - execution_started_ns) / 1_000_000)
+                decision_id = result.get("decision_id")
+                audit_task = self._decision_audit_tasks_by_id.pop(decision_id, None) if decision_id else None
+                if audit_task is not None:
+                    await asyncio.gather(audit_task, return_exceptions=True)
+                if decision_id:
+                    try:
+                        await asyncio.to_thread(update_decision_execution, decision_id,
+                                                copy.deepcopy(result.get("demo_execution") or {}))
+                    except Exception as audit_exc:
+                        logger.warning("Decision execution audit update failed: %s", type(audit_exc).__name__)
                 state.update({"state": "IDLE", "last_completed_at_ms": int(time.time() * 1000),
                               "last_execution_ms": round(execution_ms, 3)})
                 logger.info(
@@ -1598,6 +1609,7 @@ class AutonomousPaperRuntime:
                                     self._decision_audit_tasks = set()
                                     pending = self._decision_audit_tasks
                                 pending.add(task)
+                                self._decision_audit_tasks_by_id[result["decision_id"]] = task
                                 task.add_done_callback(pending.discard)
                                 task.add_done_callback(lambda done: logger.warning(
                                     "Decision audit write failed: %s", type(done.exception()).__name__
