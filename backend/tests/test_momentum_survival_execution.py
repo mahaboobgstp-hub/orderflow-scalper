@@ -73,29 +73,29 @@ def test_adverse_current_state_is_reported_as_adverse_occupancy_not_transition_r
     assert result["deteriorating_observations"] == 1
 
 
-def test_85_percent_adverse_requires_two_fresh_observations():
+def test_85_percent_adverse_requires_five_fresh_observations():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
-    # With only F->A transitions at 0.379/s, adverse occupancy after 5s is ~85%.
-    first = engine.evaluate(position, evidence(10_000), now_ms=10_000)
-    second = engine.evaluate(position, evidence(10_250), now_ms=10_250)
-    assert 84.0 <= first["markov_adverse_strength"] <= 86.0
-    assert first["status"] == "HOLD"
-    assert first["reason"] == "MARKOV_ADVERSE_CONFIRMATION_PENDING"
-    assert second["status"] == "EXIT_RECOMMENDED"
+    # Calibrated 10s horizon produces a higher adverse occupancy; persistence still requires five fresh hits.
+    results = [engine.evaluate(position, evidence(10_000 + i * 250), now_ms=10_000 + i * 250) for i in range(5)]
+    assert results[-1]["markov_adverse_strength"] > 85.0
+    assert all(result["status"] == "HOLD" for result in results[:4])
+    assert results[0]["reason"] == "MARKOV_ADVERSE_CONFIRMATION_PENDING"
+    assert results[-1]["status"] == "EXIT_RECOMMENDED"
 
 
-def test_critical_markov_signal_cannot_bypass_two_hit_persistence():
+def test_critical_markov_signal_cannot_bypass_five_hit_persistence():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
     critical_rates = rates(f_to_a=1.0)
     first = engine.evaluate(position, evidence(10_000, transition_rates=critical_rates), now_ms=10_000)
-    second = engine.evaluate(position, evidence(10_250, transition_rates=critical_rates), now_ms=10_250)
+    results = [engine.evaluate(position, evidence(10_000 + i * 250, transition_rates=critical_rates), now_ms=10_000 + i * 250) for i in range(5)]
     assert first["markov_adverse_strength"] >= 90.0
     assert first["status"] == "HOLD"
     assert first["deteriorating_observations"] == 1
-    assert second["status"] == "EXIT_RECOMMENDED"
-    assert second["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
+    assert all(result["status"] == "HOLD" for result in results[:4])
+    assert results[-1]["status"] == "EXIT_RECOMMENDED"
+    assert results[-1]["reason"] == "MARKOV_CRITICAL_ADVERSE_STATE"
 
 
 def test_duplicate_and_out_of_order_evidence_do_not_change_persistence():
@@ -130,3 +130,12 @@ def test_configurable_warmup_and_persistence_are_preserved():
     assert results[3]["deteriorating_observations"] == 1
     assert results[4]["deteriorating_observations"] == 2
     assert results[4]["status"] == "HOLD"
+
+
+def test_backend_calibration_defaults_are_fixed_and_expected():
+    config = MomentumSurvivalConfig()
+    assert config.horizon_seconds == 10.0
+    assert config.markov_exit_probability == 0.85
+    assert config.markov_critical_exit_probability == 0.90
+    assert config.min_samples_for_exit == 10
+    assert config.persistence_observations == 5
