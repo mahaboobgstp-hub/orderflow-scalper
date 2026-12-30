@@ -101,6 +101,24 @@ def _client(request: Request, research_token: str | None, control_token: str | N
     return client
 
 
+@router.get("/signed-links")
+async def issue_research_access(
+    request: Request,
+    x_control_token: str | None = Header(default=None),
+):
+    """Return stable read-only endpoint locations; every data request is authenticated by header."""
+    control_auth(x_control_token)
+    base = str(request.base_url).rstrip("/")
+    return {
+        "access_mode": "PERSISTENT_HEADER_AUTHENTICATION",
+        "authentication_header": "x-control-token",
+        "trades_endpoint": f"{base}/api/trade-replay/trades",
+        "chart_endpoint": f"{base}/api/trade-replay/chart",
+        "url_expiry": None,
+        "data_access": "Read-only; each request is authenticated independently.",
+        "note": "Use the endpoint URLs with the existing control token in the x-control-token header. No expiring URL or reusable URL signature is issued."
+    }
+
 @router.get("/trades")
 async def replay_trades(request: Request,
                         x_control_token: str | None = Header(default=None),
