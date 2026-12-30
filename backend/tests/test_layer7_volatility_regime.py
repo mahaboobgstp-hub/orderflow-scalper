@@ -278,3 +278,34 @@ def test_nine_layer_l7_uses_true_range_to_capture_gap_volatility():
     assert layer["available"] is True
     assert layer["data"]["latest_candle_range_pct"] > 9
     assert layer["data"]["volatility_state"] == "HIGH"
+
+
+def test_nine_layer_blocks_entry_on_rapid_two_way_microstructure_reversals():
+    result = NineLayerDecisionEngine().evaluate(
+        "BTCUSDT",
+        {"trade_flow": {"metrics": {"microstructure_volatility": {
+            "state": "BLOCK", "rapid_reversal": True,
+            "window_ms": 2000, "trade_count": 18,
+            "rapid_moves_8bps_within_250ms": 3,
+            "direction_reversals": 4, "range_bps": 31.0,
+        }}}},
+        risk={"allowed": True, "blockers": []},
+    )
+    layer = result["layers"]["volatility_regime"]
+    assert layer["direction"] == "BLOCK"
+    assert layer["data"]["rapid_reversal_no_entry"] is True
+    assert layer["data"]["entry_gate_status"] == "BLOCK"
+    assert result["decision"] == "REJECT"
+    assert result["entry_eligible"] is False
+
+
+def test_nine_layer_does_not_block_when_microstructure_volatility_is_insufficient():
+    result = NineLayerDecisionEngine().evaluate(
+        "BTCUSDT",
+        {"trade_flow": {"metrics": {"microstructure_volatility": {
+            "state": "INSUFFICIENT", "rapid_reversal": False,
+            "window_ms": 2000, "trade_count": 2,
+        }}}},
+        risk={"allowed": True, "blockers": []},
+    )
+    assert result["layers"]["volatility_regime"]["data"]["rapid_reversal_no_entry"] is False
