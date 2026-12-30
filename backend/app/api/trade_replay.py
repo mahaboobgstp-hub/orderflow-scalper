@@ -7,6 +7,7 @@ import os
 import time
 from urllib.parse import urlencode
 from fastapi import APIRouter, Header, HTTPException, Query, Request
+import httpx
 from app.services.operator_control import _auth as control_auth
 
 router = APIRouter(prefix="/api/trade-replay", tags=["trade-replay"])
@@ -282,3 +283,131 @@ async def replay_chart(request: Request,
             "sample_source": "BINANCE_AGG_TRADES_POST_ENTRY",
             "calculation_window_start": calculation_start,
             "truncated": len(samples) >= 1000}
+
+
+@router.get("/diagnostics")
+async def replay_gateway_diagnostics(
+    x_control_token: str | None = Header(default=None),
+):
+    """Run bounded, read-only end-to-end checks using the backend's own control secret."""
+    control_auth(x_control_token)
+    token = os.getenv("CONTROL_API_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(503, "Control token is not configured.")
+
+    # Use the known Render service origin rather than the incoming Host header.
+    base = "https://orderflow-scalper.onrender.com"
+    headers = {"x-control-token": token}
+    results: dict = {
+        "mode": "READ_ONLY",
+        "origin": base,
+        "checks": {},
+        "trade_count": 0,
+        "chart": {"attempted": False},
+    }
+    timeout = httpx.Timeout(25.0, connect=10.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            # Confirm that the public gateway rejects requests without credentials.
+            unauth = await client.get(f"{base}/api/trade-replay/signed-links")
+            results["checks"]["unauthenticated_rejected"] = {
+                "passed": unauth.status_code in (401, 403),
+                "status_code": unauth.status_code,
+            }
+
+            access = await client.get(
+                f"{base}/api/trade-replay/signed-links", headers=headers
+            )
+            results["checks"]["authenticated_gateway"] = {
+                "passed": access.status_code == 200,
+                "status_code": access.status_code,
+            }
+            if access.status_code != 200:
+                results["overall"] = "FAILED"
+                return results
+
+            access_data = access.json()
+            results["access_mode"] = access_data.get("access_mode")
+            trades_url = access_data.get("trades_endpoint")
+            chart_url = access_data.get("chart_endpoint")
+            if not trades_url or not chart_url:
+                results["checks"]["stable_endpoint_urls"] = {"passed": False}
+                results["overall"] = "FAILED"
+                return results
+            results["checks"]["stable_endpoint_urls"] = {"passed": True}
+
+            trades_response = await client.get(trades_url, headers=headers)
+            results["checks"]["trade_history"] = {
+                "passed": trades_response.status_code == 200,
+                "status_code": trades_response.status_code,
+            }
+            if trades_response.status_code != 200:
+                results["overall"] = "FAILED"
+                return results
+
+            payload = trades_response.json()
+            trades = payload.get("trades", []) if isinstance(payload, dict) else []
+            results["trade_count"] = len(trades) if isinstance(trades, list) else 0
+            results["trade_source"] = payload.get("source") if isinstance(payload, dict) else None
+            candidate = next((
+                row for row in trades
+                if isinstance(row, dict)
+                and row.get("symbol") and row.get("side") in ("LONG", "SHORT")
+                and row.get("exit_time") and row.get("exit_price")
+            ), None)
+
+            if candidate is None:
+                results["chart"] = {
+                    "attempted": False,
+                    "reason": "No usable trade record was returned in the default 24-hour window.",
+                }
+                results["overall"] = (
+                    "PASSED_NO_TRADE_FOR_CHART" if results["trade_count"] == 0
+                    else "PARTIAL_NO_CHART_CANDIDATE"
+                )
+                return results
+
+            params = {
+                "symbol": candidate["symbol"],
+                "side": candidate["side"],
+                "exit_time": candidate["exit_time"],
+                "exit_price": candidate["exit_price"],
+            }
+            if candidate.get("entry_time"):
+                params["entry_time"] = candidate["entry_time"]
+            if candidate.get("entry_price"):
+                params["entry_price"] = candidate["entry_price"]
+            if candidate.get("entry_order_id"):
+                params["entry_order_id"] = candidate["entry_order_id"]
+
+            chart_response = await client.get(
+                chart_url, params=params, headers=headers
+            )
+            chart_ok = chart_response.status_code == 200
+            chart_summary = {"attempted": True, "passed": chart_ok,
+                             "status_code": chart_response.status_code}
+            if chart_ok:
+                chart_data = chart_response.json()
+                chart_summary.update({
+                    "symbol": chart_data.get("symbol"),
+                    "side": chart_data.get("side"),
+                    "sample_count": chart_data.get("sample_count", 0),
+                    "mark_price_candle_count": len(chart_data.get("mark_price_candles", [])),
+                    "contract_price_candle_count": len(chart_data.get("contract_price_candles", [])),
+                    "protective_order_count": len(chart_data.get("protective_orders", [])),
+                })
+            results["chart"] = chart_summary
+            results["overall"] = "PASSED" if chart_ok and results["checks"]["unauthenticated_rejected"]["passed"] else "FAILED"
+            return results
+    except httpx.TimeoutException:
+        results["overall"] = "FAILED"
+        results["error"] = "Internal diagnostic request timed out."
+        return results
+    except httpx.RequestError as exc:
+        results["overall"] = "FAILED"
+        results["error"] = f"Internal diagnostic network error: {type(exc).__name__}"
+        return results
+    except Exception as exc:
+        results["overall"] = "FAILED"
+        results["error"] = f"Diagnostic failed: {type(exc).__name__}"
+        return results
