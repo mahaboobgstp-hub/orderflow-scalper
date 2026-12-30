@@ -1,4 +1,5 @@
 import asyncio
+import pytest
 
 from app.execution.independent_flow_engine import IndependentFlowExecutionEngine
 
@@ -27,7 +28,8 @@ class _AsyncClient:
         return _Response()
 
 
-def test_momentum_worker_assessment_is_cached_without_execution_gate(monkeypatch):
+@pytest.mark.asyncio
+async def test_momentum_worker_assessment_is_cached_without_execution_gate(monkeypatch):
     monkeypatch.setenv("MOMENTUM_SURVIVAL_WORKER_URL", "http://momentum-worker")
     monkeypatch.setenv("MOMENTUM_SURVIVAL_WORKER_TOKEN", "x" * 40)
     monkeypatch.setenv("FLOW_MOMENTUM_SURVIVAL_GATE_ENABLED", "false")
@@ -38,10 +40,7 @@ def test_momentum_worker_assessment_is_cached_without_execution_gate(monkeypatch
     assert ("BTCUSDT", "BUY") in engine.momentum_refresh_pending
     assert engine._momentum_cached_assessment("BTCUSDT", "BUY") is None
 
-    async def settle():
-        await asyncio.gather(*list(engine.momentum_refresh_tasks))
-
-    asyncio.run(settle())
+    await asyncio.gather(*list(engine.momentum_refresh_tasks))
     cached = engine._momentum_cached_assessment("BTCUSDT", "BUY")
     assert cached["status"] == "RESEARCH_READY"
     assert cached["predictions"]["10"]["continuation_probability"] == 0.9
