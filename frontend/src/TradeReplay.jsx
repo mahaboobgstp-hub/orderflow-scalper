@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
@@ -81,6 +81,10 @@ export default function TradeReplay({api}) {
   const [symbol,setSymbol]=useState("");
   const [zoom,setZoom]=useState(1);
   const [landscape,setLandscape]=useState(false);
+  const [extended,setExtended]=useState(false);
+  const [pan,setPan]=useState({x:0,y:0});
+  const gesture=useRef({distance:0,panX:0,panY:0});
+  const chartViewport=useRef(null);
 
   async function loadTrades() {
     setBusy(true); setError(""); setChart(null);
@@ -94,7 +98,7 @@ export default function TradeReplay({api}) {
     finally {setBusy(false);}
   }
   async function openReplay(t) {
-    setActiveTrade(t); setChart(null); setError(""); setZoom(1); setLandscape(false); setBusy(true);
+    setActiveTrade(t); setChart(null); setError(""); setZoom(1); setPan({x:0,y:0}); setLandscape(false); setBusy(true);
     try {
       const q=new URLSearchParams({symbol:t.symbol,exit_time:String(t.exit_time),
         exit_price:String(t.exit_price),side:t.side});
@@ -102,6 +106,7 @@ export default function TradeReplay({api}) {
       if(t.entry_price) q.set("entry_price",String(t.entry_price));
       if(t.entry_order_id) q.set("entry_order_id",String(t.entry_order_id));
       if(t.exit_order_id) q.set("exit_order_id",String(t.exit_order_id));
+      q.set("extended",String(extended));
       setChart(await api("/api/trade-replay/chart?"+q.toString()));
     } catch(e) {setError(e?.message||"Price replay unavailable");}
     finally {setBusy(false);}
@@ -114,6 +119,10 @@ export default function TradeReplay({api}) {
     window.addEventListener("keydown",onKey);
     return ()=>window.removeEventListener("keydown",onKey);
   },[activeTrade]);
+  useEffect(()=>{if(!activeTrade)return;const q=new URLSearchParams({symbol:activeTrade.symbol,exit_time:String(activeTrade.exit_time),exit_price:String(activeTrade.exit_price),side:activeTrade.side,extended:String(extended)});if(activeTrade.entry_time)q.set('entry_time',String(activeTrade.entry_time));if(activeTrade.entry_price)q.set('entry_price',String(activeTrade.entry_price));if(activeTrade.entry_order_id)q.set('entry_order_id',String(activeTrade.entry_order_id));if(activeTrade.exit_order_id)q.set('exit_order_id',String(activeTrade.exit_order_id));let cancelled=false;setBusy(true);api('/api/trade-replay/chart?'+q.toString()).then(data=>{if(!cancelled)setChart(data)}).catch(e=>{if(!cancelled)setError(e?.message||'Price replay unavailable')}).finally(()=>{if(!cancelled)setBusy(false)});return()=>{cancelled=true};},[extended]);
+  async function toggleFullscreen(){const el=chartViewport.current;if(!el)return;try{if(!document.fullscreenElement){await el.requestFullscreen?.();await screen.orientation?.lock?.('landscape');setLandscape(true)}else{await document.exitFullscreen?.();screen.orientation?.unlock?.();setLandscape(false)}}catch{setLandscape(v=>!v)}}
+  function handleTouchStart(e){if(e.touches.length===2){const a=e.touches[0],b=e.touches[1];gesture.current.distance=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);gesture.current.panX=pan.x;gesture.current.panY=pan.y;gesture.current.midX=(a.clientX+b.clientX)/2;gesture.current.midY=(a.clientY+b.clientY)/2;}}
+  function handleTouchMove(e){if(e.touches.length===2){e.preventDefault();const a=e.touches[0],b=e.touches[1],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),mx=(a.clientX+b.clientX)/2,my=(a.clientY+b.clientY)/2;if(gesture.current.distance>0)setZoom(z=>Math.max(.75,Math.min(4,z*d/gesture.current.distance)));setPan({x:gesture.current.panX+mx-gesture.current.midX,y:gesture.current.panY+my-gesture.current.midY});gesture.current.distance=d;gesture.current.midX=mx;gesture.current.midY=my;}}
   const plot=useMemo(()=>{
     if(!chart?.points?.length)return null;
     const entryTime=Number(chart.entry_time)||null;
@@ -127,7 +136,7 @@ export default function TradeReplay({api}) {
     (chart.protective_orders||[]).forEach(o=>{if(Number(o.price)>0)prices.push(Number(o.price));});
     const lo=Math.min(...prices),hi=Math.max(...prices),pad=Math.max((hi-lo)*.12,hi*.00015);
     const min=lo-pad,max=hi+pad,range=max-min||1;
-    const first=entryTime||Number(points[0].time),last=exitTime||Number(points[points.length-1].time);
+    const first=chart.extended?Number(points[0].time):(entryTime||Number(points[0].time)),last=chart.extended?Number(points[points.length-1].time):(exitTime||Number(points[points.length-1].time));
     const duration=Math.max(1,last-first);
     const x=t=>92+((Number(t)-first)/duration)*770;
     const y=p=>24+(max-Number(p))/range*250;
@@ -158,7 +167,7 @@ export default function TradeReplay({api}) {
   const adverseEpisodes=useMemo(()=>{
     if(!chart?.points?.length||!chart.entry_price)return null;
     let count=0,adverse=false;
-    for(const p of chart.points){const now=chart.side==="LONG"?p.price<chart.entry_price:p.price>chart.entry_price;
+    for(const p of (chart.trade_points||chart.points)){const now=chart.side==="LONG"?p.price<chart.entry_price:p.price>chart.entry_price;
       if(now&&!adverse)count++; adverse=now;}
     return count;
   },[chart]);
@@ -185,7 +194,7 @@ export default function TradeReplay({api}) {
             <button className="btn" onClick={()=>setZoom(z=>Math.max(.75,Math.round((z-.25)*100)/100))} aria-label="Zoom out">−</button>
             <span className="replay-zoom-label">{Math.round(zoom*100)}%</span>
             <button className="btn" onClick={()=>setZoom(z=>Math.min(3,Math.round((z+.25)*100)/100))} aria-label="Zoom in">+</button>
-            <button className="btn" onClick={()=>setLandscape(v=>!v)}>{landscape?"Portrait view":"Landscape view"}</button><button className="btn" disabled={!chart} onClick={()=>downloadExcelXlsx(activeTrade.symbol+"-"+activeTrade.side+"-replay.xlsx",[{name:"Trade Summary",rows:[["Field","Value"],["Symbol",activeTrade.symbol],["Side",activeTrade.side],["Entry Price",chart?.entry_price],["Exit Price",chart?.exit_price],["Entry Time (ms)",chart?.entry_time],["Exit Time (ms)",chart?.exit_time],["Quantity",activeTrade.quantity],["Realized PnL (USDT)",activeTrade.realized_pnl],["Max Adverse (%)",chart?.max_adverse_pct],["Max Favourable (%)",chart?.max_favorable_pct],["Aggregate Trade Samples",chart?.sample_count],["Replay Truncated",chart?.truncated?"YES":"NO"],["Sample Source",chart?.sample_source],["Exit Reason",chart?.exit_reason_label],["Exit Reason Detail",chart?.exit_reason_detail],["Exit Reason Verified",chart?.exit_reason_verified?"YES":"NO"]]},{name:"Price Observations",rows:[["Time (ms)","Price","Quantity"],...(chart?.points||[]).map(p=>[p.time,p.price,p.quantity])]},{name:"Mark Price 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.mark_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Contract 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.contract_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Protective Orders",rows:[["Type","Price","Trigger Time (ms)","Status","Client Algo ID"],...(chart?.protective_orders||[]).map(o=>[o.type,o.price,o.trigger_time,o.status,o.clientAlgoId||o.client_algo_id])]},{name:"Volatility Snapshots",rows:volatilitySnapshotRows(chart?.points||[])}])}>Download replay Excel</button>
+            <label className="replay-extended-toggle"><input type="checkbox" checked={extended} onChange={e=>setExtended(e.target.checked)}/> Extended graph (±5 seconds)</label><button className="btn replay-fullscreen-btn" onClick={toggleFullscreen} aria-label="Full screen chart">⛶ Full screen</button><button className="btn" disabled={!chart} onClick={()=>downloadExcelXlsx(activeTrade.symbol+"-"+activeTrade.side+"-replay.xlsx",[{name:"Trade Summary",rows:[["Field","Value"],["Symbol",activeTrade.symbol],["Side",activeTrade.side],["Entry Price",chart?.entry_price],["Exit Price",chart?.exit_price],["Entry Time (ms)",chart?.entry_time],["Exit Time (ms)",chart?.exit_time],["Quantity",activeTrade.quantity],["Realized PnL (USDT)",activeTrade.realized_pnl],["Max Adverse (%)",chart?.max_adverse_pct],["Max Favourable (%)",chart?.max_favorable_pct],["Aggregate Trade Samples",chart?.sample_count],["Replay Truncated",chart?.truncated?"YES":"NO"],["Sample Source",chart?.sample_source],["Exit Reason",chart?.exit_reason_label],["Exit Reason Detail",chart?.exit_reason_detail],["Exit Reason Verified",chart?.exit_reason_verified?"YES":"NO"]]},{name:"Price Observations",rows:[["Time (ms)","Price","Quantity"],...(chart?.trade_points||chart?.points||[]).map(p=>[p.time,p.price,p.quantity])]},{name:"Mark Price 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.mark_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Contract 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.contract_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Protective Orders",rows:[["Type","Price","Trigger Time (ms)","Status","Client Algo ID"],...(chart?.protective_orders||[]).map(o=>[o.type,o.price,o.trigger_time,o.status,o.clientAlgoId||o.client_algo_id])]},{name:"Volatility Snapshots",rows:volatilitySnapshotRows(chart?.trade_points||chart?.points||[])}])}>Download replay Excel</button>
             <button className="btn primary" onClick={closeReplay}>Close ✕</button>
           </div>
         </header>
@@ -199,7 +208,7 @@ export default function TradeReplay({api}) {
             <div className="stat-card"><small>Stop loss price</small><strong className="negative">{fmt(plot.sl[0]?.price)}</strong></div>
             <div className="stat-card"><small>Exit price</small><strong style={{color:plot.exitColor}}>{fmt(chart.exit_price)}</strong></div>
           </div>
-          <div className="replay-chart-viewport"><div className="replay-chart-zoom" style={{transform:"scale("+zoom+")"}}>
+          <div className="replay-chart-viewport replay-main-viewport" ref={chartViewport} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={()=>{gesture.current.distance=0;}}><div className="replay-chart-zoom" style={{transform:"translate("+pan.x+"px,"+pan.y+"px) scale("+zoom+")",transformOrigin:"center center"}}>
             <svg viewBox="0 0 900 360" role="img" aria-label="Trade price replay with time and price axes, entry, exit, take profit and stop loss levels" preserveAspectRatio="none">
               {plot.yTicks.map((v,i)=><g key={"yt"+i}><line x1="88" x2="870" y1={plot.y(v)} y2={plot.y(v)} stroke="#52647c" opacity=".28"/><text x="80" y={plot.y(v)+4} textAnchor="end" fill="#9aabc1" fontSize="11">{fmt(v,6)}</text></g>)}
               <line x1="88" x2="88" y1="20" y2="282" stroke="#71839b" opacity=".65"/><line x1="88" x2="870" y1="282" y2="282" stroke="#71839b" opacity=".65"/>
@@ -207,10 +216,10 @@ export default function TradeReplay({api}) {
               {plot.tp.map((o,i)=><g key={"tp"+i}><line x1="88" x2="870" y1={plot.y(o.price)} y2={plot.y(o.price)} stroke="#36c98a" strokeWidth="1.7" strokeDasharray="7 5"/><text x="96" y={Math.max(13,plot.y(o.price)-6)} fill="#36c98a" fontSize="11">TP {fmt(o.price)}</text></g>)}
               {plot.sl.map((o,i)=><g key={"sl"+i}><line x1="88" x2="870" y1={plot.y(o.price)} y2={plot.y(o.price)} stroke="#f16f7b" strokeWidth="1.7" strokeDasharray="7 5"/><text x="96" y={Math.max(13,plot.y(o.price)-6)} fill="#f16f7b" fontSize="11">SL {fmt(o.price)}</text></g>)}
               {plot.triggers.map((o,i)=><g key={"trigger"+i}><line x1={plot.x(o.trigger_time)} x2={plot.x(o.trigger_time)} y1="20" y2="282" stroke="#f6a04d" strokeWidth="1.8" strokeDasharray="4 4"/><circle cx={plot.x(o.trigger_time)} cy={plot.y(o.price)} r="5" fill="#f6a04d" stroke="#fff" strokeWidth="1"/><text x={Math.min(860,Math.max(100,plot.x(o.trigger_time)+5))} y={Math.max(14,plot.y(o.price)-9)} fill="#f6a04d" fontSize="10">{o.type} TRIGGER</text></g>)}
-              {plot.entryY!==null&&<><line x1="88" x2="870" y1={plot.entryY} y2={plot.entryY} stroke="#78aaff" strokeDasharray="3 5" opacity=".8"/><text x="96" y={Math.max(13,plot.entryY-6)} fill="#78aaff" fontSize="11">ENTRY {fmt(chart.entry_price)}</text></>}
+              {plot.entryY!==null&&<><line x1="88" x2="870" y1={plot.entryY} y2={plot.entryY} stroke="#78aaff" strokeDasharray="3 5" opacity=".8"/><text x="96" y={Math.max(13,plot.entryY-6)} fill="#78aaff" fontSize="11">ENTRY {fmt(chart.entry_price)}</text><circle cx={plot.x(chart.entry_time||plot.first)} cy={plot.entryY} r="6" fill="#318bff" stroke="#fff" strokeWidth="1.5"/></>}
               <polyline points={plot.poly} fill="none" stroke="#8dbbff" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>
               <line x1="88" x2="870" y1={plot.exitY} y2={plot.exitY} stroke={plot.exitColor} strokeWidth="2.4" strokeDasharray="8 4"/>
-              <circle cx={plot.x(chart.exit_time||plot.last)} cy={plot.exitY} r="6" fill={plot.exitColor} stroke="#fff" strokeWidth="1"/>
+              <circle cx={plot.x(chart.exit_time||plot.last)} cy={plot.exitY} r="6" fill="#f2c94c" stroke="#fff" strokeWidth="1.5"/>
               <text x="868" y="344" textAnchor="end" fill={plot.exitColor} fontSize="11">EXIT {fmt(chart.exit_price)} · {formatClock(plot.last)}</text>
               <text x="480" y="332" textAnchor="middle" fill="#9aabc1" fontSize="11">ELAPSED TIME FROM ENTRY (milliseconds / seconds)</text><text x="18" y="15" fill="#9aabc1" fontSize="10">PRICE</text>
             </svg></div></div>
