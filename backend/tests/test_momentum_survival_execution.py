@@ -144,7 +144,7 @@ def test_backend_calibration_defaults_are_fixed_and_expected():
 def test_gradual_adverse_drift_exits_without_a_sharp_adverse_episode():
     engine = MomentumSurvivalExecutionEngine()
     position = state()
-    gradual = evidence(10_000, current="NEUTRAL", transition_rates=rates(n_to_a=0.3))
+    gradual = evidence(10_000, current="NEUTRAL", transition_rates=rates(n_to_a=0.1))
     gradual["position_return_pct"] = -0.08
     result = engine.evaluate(position, gradual, now_ms=10_000)
     assert result["status"] == "EXIT_RECOMMENDED"
