@@ -1327,21 +1327,6 @@ class AutonomousPaperRuntime:
         result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Awaiting Demo candidate qualification"}
         result["evaluated_at"] = time.time()
         result["evaluated_at_ms"] = int(result["evaluated_at"] * 1000)
-        # Diagnostic-only snapshot write runs off the event loop. A failed or
-        # delayed audit write must never block or alter Stage 3/Stage 4 decisions.
-        try:
-            task = asyncio.create_task(asyncio.to_thread(record_decision, copy.deepcopy(result)))
-            pending = getattr(self, "_decision_audit_tasks", None)
-            if pending is None:
-                self._decision_audit_tasks = set()
-                pending = self._decision_audit_tasks
-            pending.add(task)
-            task.add_done_callback(pending.discard)
-            task.add_done_callback(lambda done: logger.warning(
-                "Decision audit write failed: %s", type(done.exception()).__name__
-            ) if not done.cancelled() and done.exception() else None)
-        except Exception as audit_exc:
-            logger.warning("Decision audit enqueue failed: %s", type(audit_exc).__name__)
         return result
 
     async def _persist_decision(self, result):
@@ -1601,6 +1586,21 @@ class AutonomousPaperRuntime:
                                 self._enqueue_stage4_execution(candidate, result)
                             else:
                                 result["demo_execution"]={"status":"NOT_ATTEMPTED","reason":"Demo auto-execution is not fully enabled or candidate is not eligible"}
+                            # Capture the completed Stage 3 decision, including the exact
+                            # immutable evidence and candidate qualification result.
+                            try:
+                                task = asyncio.create_task(asyncio.to_thread(record_decision, copy.deepcopy(result)))
+                                pending = getattr(self, "_decision_audit_tasks", None)
+                                if pending is None:
+                                    self._decision_audit_tasks = set()
+                                    pending = self._decision_audit_tasks
+                                pending.add(task)
+                                task.add_done_callback(pending.discard)
+                                task.add_done_callback(lambda done: logger.warning(
+                                    "Decision audit write failed: %s", type(done.exception()).__name__
+                                ) if not done.cancelled() and done.exception() else None)
+                            except Exception as audit_exc:
+                                logger.warning("Decision audit enqueue failed: %s", type(audit_exc).__name__)
                             # Stage 3 publishes immediately; Stage 4 updates this row asynchronously.
                             self._decisions=list(decision_rows)
                     self._stage3_pending_symbols = set(feed_symbols) - set(self._stage3_unique_evaluated_symbols)
