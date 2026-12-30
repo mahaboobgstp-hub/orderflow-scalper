@@ -30,3 +30,27 @@ def test_decision_history_status_reports_ephemeral_retention(tmp_path, monkeypat
     assert status["retention_hours"] == 72
     assert status["persistent_disk"] is False
     assert status["durability"] == "BEST_EFFORT_UNTIL_RENDER_RESTART_OR_REDEPLOY"
+
+
+def test_exact_entry_order_links_to_decision_and_rejects_symbol_only_match(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DB_PATH", str(tmp_path / "decision-link.sqlite3"))
+    monkeypatch.setattr(store, "_initialized", False)
+    now = int(time.time() * 1000)
+    store.record_decision({
+        "decision_id": "decision-linked",
+        "evaluated_at_ms": now,
+        "symbol": "ETHUSDT",
+        "decision": "BUY",
+        "side": "BUY",
+        "score": 91,
+        "demo_execution": {"status": "PROTECTED_DEMO_POSITION"},
+    })
+    store.update_decision_execution("decision-linked", {
+        "status": "PROTECTED_DEMO_POSITION",
+        "execution": {"entry_order_id": "987654321"},
+    })
+    match = store.find_decision_by_entry_order("987654321", symbol="ETHUSDT", side="LONG")
+    assert match is not None
+    assert match["decision_id"] == "decision-linked"
+    assert store.find_decision_by_entry_order("111111111", symbol="ETHUSDT", side="LONG") is None
+    assert store.find_decision_by_entry_order("987654321", symbol="BTCUSDT", side="LONG") is None
