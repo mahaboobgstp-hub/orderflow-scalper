@@ -189,6 +189,15 @@ class IndependentMomentumSurvivalExecutor:
         own_events = [ts for ts, qty, maker in events if now - 5000 <= ts <= now and maker is not long_position]
         ofi = raw_pressure / max(total_depth, 1e-9)
         prices = [p for _, _, p in history]
+        position = self.positions.get(symbol) or {}
+        entry_price = float(position.get("entry_price") or 0.0)
+        current_mid = float(book.get("mid") or 0.0)
+        position_return_pct = (
+            ((current_mid / entry_price) - 1.0) * 100.0
+            if entry_price > 0 and current_mid > 0 and long_position
+            else ((entry_price / current_mid) - 1.0) * 100.0
+            if entry_price > 0 and current_mid > 0 else None
+        )
         impacts = [((prices[i] - prices[i-1]) / prices[i-1]) * 10000 for i in range(1, len(prices))]
         raw_ofi_history = [(-x if not long_position else x) for x in aligned]
         ofi_changes = [raw_ofi_history[i] - raw_ofi_history[i-1] for i in range(1, len(raw_ofi_history))]
@@ -204,6 +213,7 @@ class IndependentMomentumSurvivalExecutor:
             "opposing_market_rate": opposing_market,
             "opposing_limit_add_rate": add_rate,
             "current_state": current_state,
+            "position_return_pct": position_return_pct,
             "transition_rates": transition_rates,
             "transition_counts": transition_counts,
             "state_dwell_seconds": dwell_seconds,
