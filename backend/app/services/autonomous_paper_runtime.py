@@ -870,6 +870,17 @@ class AutonomousPaperRuntime:
                     "status": "NOT_ATTEMPTED",
                     "reason": "Demo auto-execution is not enabled or candidate is not eligible",
                 }
+            try:
+                task = asyncio.create_task(asyncio.to_thread(record_decision, copy.deepcopy(result)))
+                pending = getattr(self, "_decision_audit_tasks", None)
+                if pending is None:
+                    self._decision_audit_tasks = set()
+                    pending = self._decision_audit_tasks
+                pending.add(task)
+                self._decision_audit_tasks_by_id[result["decision_id"]] = task
+                task.add_done_callback(pending.discard)
+            except Exception as audit_exc:
+                logger.warning("Event decision audit enqueue failed: %s", type(audit_exc).__name__)
             self._stage3_evaluated_event_count += 1
             self._stage3_last_event_at = time.time()
             self._queue_decision_persistence([result])
