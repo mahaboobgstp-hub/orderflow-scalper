@@ -3,6 +3,20 @@ import { useEffect, useMemo, useState } from "react";
 const fmt = (v, d=6) => v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v).toFixed(d) : "--";
 const stamp = v => v ? new Date(v).toLocaleString() : "--";
 const pct = v => v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v).toFixed(3)+"%" : "--";
+const xmlEscape = value => String(value ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&apos;");
+const excelCell = value => {
+  if (value === null || value === undefined || value === "") return "<Cell><Data ss:Type=\"String\"></Data></Cell>";
+  if (typeof value === "number" && Number.isFinite(value)) return "<Cell><Data ss:Type=\"Number\">"+value+"</Data></Cell>";
+  return "<Cell><Data ss:Type=\"String\">"+xmlEscape(value)+"</Data></Cell>";
+};
+const excelSheet = (name, rows) => "<Worksheet ss:Name=\""+xmlEscape(name)+"\"><Table>"+rows.map(row=>"<Row>"+row.map(excelCell).join("")+"</Row>").join("")+"</Table></Worksheet>";
+const downloadExcelXml = (filename, sheets) => {
+  const xml='<?xml version="1.0" encoding="UTF-8"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+sheets.map(s=>excelSheet(s.name,s.rows)).join("")+"</Workbook>";
+  const blob=new Blob([xml],{type:"application/vnd.ms-excel;charset=utf-8"});
+  const url=URL.createObjectURL(blob), link=document.createElement("a");
+  link.href=url; link.download=filename; document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+};
+
 
 export default function TradeReplay({api}) {
   const [trades,setTrades]=useState([]);
@@ -95,7 +109,7 @@ export default function TradeReplay({api}) {
   return <div className="page trade-replay-page">
     <div className="page-heading"><div><div className="eyebrow">BINANCE FUTURES DEMO · READ-ONLY ANALYSIS</div><h1>Trade Replay &amp; Charts</h1><p className="subtitle">Reconstruct closed trades from Binance fills and inspect price behaviour around entry and exit.</p></div><span className="status-chip paper">NO EXECUTION ACCESS</span></div>
     <section className="panel">
-      <div className="panel-title"><h2>Trade history</h2><button className="btn primary" disabled={busy} onClick={loadTrades}>{busy?"Loading…":"Refresh history"}</button></div>
+      <div className="panel-title"><h2>Trade history</h2><button className="btn primary" disabled={busy} onClick={loadTrades}>{busy?"Loading…":"Refresh history"}</button><button className="btn" disabled={!trades.length} onClick={()=>downloadExcelXml("orderflow-trade-history.xls",[{name:"Trade History",rows:[["Symbol","Side","Entry Price","Exit Price","Entry Time (ms)","Exit Time (ms)","Quantity","Realized PnL (USDT)","Entry Order ID","Exit Order ID","Entry Missing"],...trades.map(t=>[t.symbol,t.side,t.entry_price,t.exit_price,t.entry_time,t.exit_time,t.quantity,t.realized_pnl,t.entry_order_id,t.exit_order_id,t.entry_missing?"YES":"NO"])]}])}>Download history Excel</button></div>
       <div className="settings-grid">
         <label>History window<select value={windowHours} onChange={e=>setWindowHours(e.target.value)}><option value="6">Last 6 hours</option><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option></select></label>
         <label>Pair filter (optional)<input value={symbol} placeholder="e.g. BTCUSDT" onChange={e=>setSymbol(e.target.value.toUpperCase())}/></label>
@@ -115,7 +129,7 @@ export default function TradeReplay({api}) {
             <button className="btn" onClick={()=>setZoom(z=>Math.max(.75,Math.round((z-.25)*100)/100))} aria-label="Zoom out">−</button>
             <span className="replay-zoom-label">{Math.round(zoom*100)}%</span>
             <button className="btn" onClick={()=>setZoom(z=>Math.min(3,Math.round((z+.25)*100)/100))} aria-label="Zoom in">+</button>
-            <button className="btn" onClick={()=>setLandscape(v=>!v)}>{landscape?"Portrait view":"Landscape view"}</button>
+            <button className="btn" onClick={()=>setLandscape(v=>!v)}>{landscape?"Portrait view":"Landscape view"}</button><button className="btn" disabled={!chart} onClick={()=>downloadExcelXml(activeTrade.symbol+"-"+activeTrade.side+"-replay.xls",[{name:"Trade Summary",rows:[["Field","Value"],["Symbol",activeTrade.symbol],["Side",activeTrade.side],["Entry Price",chart?.entry_price],["Exit Price",chart?.exit_price],["Entry Time (ms)",chart?.entry_time],["Exit Time (ms)",chart?.exit_time],["Quantity",activeTrade.quantity],["Realized PnL (USDT)",activeTrade.realized_pnl],["Max Adverse (%)",chart?.max_adverse_pct],["Max Favourable (%)",chart?.max_favorable_pct],["Aggregate Trade Samples",chart?.sample_count],["Replay Truncated",chart?.truncated?"YES":"NO"],["Sample Source",chart?.sample_source]]},{name:"Price Observations",rows:[["Time (ms)","Price","Quantity"],...(chart?.points||[]).map(p=>[p.time,p.price,p.quantity])]},{name:"Mark Price 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.mark_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Contract 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.contract_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Protective Orders",rows:[["Type","Price","Trigger Time (ms)","Status","Client Algo ID"],...(chart?.protective_orders||[]).map(o=>[o.type,o.price,o.trigger_time,o.status,o.clientAlgoId||o.client_algo_id])] }])}>Download replay Excel</button>
             <button className="btn primary" onClick={closeReplay}>Close ✕</button>
           </div>
         </header>
