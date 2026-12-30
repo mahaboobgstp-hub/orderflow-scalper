@@ -26,14 +26,6 @@ def status(x_control_token: str | None = Header(default=None)):
     _authorize(x_control_token)
     return store_status()
 
-@router.get("/{decision_id}")
-def decision_snapshot(decision_id: str, x_control_token: str | None = Header(default=None)):
-    _authorize(x_control_token)
-    result = get_decision(decision_id)
-    if result is None:
-        raise HTTPException(404, "Decision snapshot not found; it may have expired or been lost during a Render restart/redeploy.")
-    return {"decision": result}
-
 
 @router.get("/by-trade")
 def decision_for_trade(x_control_token: str | None = Header(default=None),
@@ -47,3 +39,11 @@ def decision_for_trade(x_control_token: str | None = Header(default=None),
         raise HTTPException(404, "No retained decision snapshot matches this exact Binance entry order ID.")
     snapshot = get_decision(match["decision_id"])
     return {"decision": snapshot, "link_method": "EXACT_BINANCE_ENTRY_ORDER_ID"}
+
+@router.get("/{decision_id}")
+def decision_snapshot(decision_id: str, x_control_token: str | None = Header(default=None)):
+    _authorize(x_control_token)
+    result = get_decision(decision_id)
+    if result is None:
+        raise HTTPException(404, "Decision snapshot not found; it may have expired or been lost during a Render restart/redeploy.")
+    return {"decision": result}
