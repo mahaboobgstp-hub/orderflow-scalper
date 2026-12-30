@@ -338,7 +338,8 @@ async def replay_chart(request: Request,
     favorable = [((p["price"]-entry_price)/entry_price*100 if side == "LONG"
                   else (entry_price-p["price"])/entry_price*100) for p in samples] if entry_price else []
     return {"symbol": sym, "side": side, "entry_price": entry_price, "entry_available": bool(entry_time and entry_price),
-            "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,\n            **exit_classification, "exit_order_id": exit_order_id,
+            "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,
+            **exit_classification, "exit_order_id": exit_order_id,
             "max_adverse_pct": max(0.0, max(adverse, default=0.0)) if entry_price else None,
             "max_favorable_pct": max(0.0, max(favorable, default=0.0)) if entry_price else None,
             "protective_orders": protective,
