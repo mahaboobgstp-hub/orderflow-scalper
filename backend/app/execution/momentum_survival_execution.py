@@ -68,13 +68,13 @@ def _markov_probability(generator: list[list[float]], initial_state: int,
 
 @dataclass
 class MomentumSurvivalConfig:
-    """Provisional thresholds; calibrate against timestamped Demo outcomes."""
+    """Backend-owned calibration baseline; review against timestamped Demo outcomes."""
     max_event_age_ms: int = 1500
-    persistence_observations: int = 2
-    markov_exit_probability: float = 0.80
+    persistence_observations: int = 5
+    markov_exit_probability: float = 0.85
     markov_critical_exit_probability: float = 0.90
-    min_samples_for_exit: int = 8
-    horizon_seconds: float = 5.0
+    min_samples_for_exit: int = 10
+    horizon_seconds: float = 10.0
     neutral_band: float = 0.05
 
 
