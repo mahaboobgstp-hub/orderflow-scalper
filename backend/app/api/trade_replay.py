@@ -274,7 +274,7 @@ async def replay_chart(request: Request,
         ) if entry_order_id else []
         exit_order = {}
         exit_algo = {}
-        if exit_order_id:
+        if isinstance(exit_order_id, str) and exit_order_id:
             closing_orders = await client.get_all_orders(
                 symbol=sym, start_time_ms=max(0, exit_time-120000),
                 end_time_ms=exit_time+120000, limit=1000,
@@ -285,7 +285,7 @@ async def replay_chart(request: Request,
                               if str(row.get("actualOrderId") or "") == str(exit_order_id)), {})
         exit_classification = _classify_exit_reason(
             exit_order, exit_algo, side=side, entry_price=entry_price, exit_price=exit_price,
-        ) if exit_order_id else _classify_exit_reason({})
+        ) if isinstance(exit_order_id, str) and exit_order_id else _classify_exit_reason({})
         mark_price_candles = []
         try:
             raw_mark = await client._public_get("/fapi/v1/markPriceKlines", {
@@ -339,7 +339,7 @@ async def replay_chart(request: Request,
                   else (entry_price-p["price"])/entry_price*100) for p in samples] if entry_price else []
     return {"symbol": sym, "side": side, "entry_price": entry_price, "entry_available": bool(entry_time and entry_price),
             "exit_price": exit_price, "entry_time": entry_time, "exit_time": exit_time, "points": samples,
-            **exit_classification, "exit_order_id": exit_order_id,
+            **exit_classification, "exit_order_id": exit_order_id if isinstance(exit_order_id, str) else None,
             "max_adverse_pct": max(0.0, max(adverse, default=0.0)) if entry_price else None,
             "max_favorable_pct": max(0.0, max(favorable, default=0.0)) if entry_price else None,
             "protective_orders": protective,
