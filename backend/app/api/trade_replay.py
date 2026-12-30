@@ -250,6 +250,7 @@ async def replay_chart(request: Request,
                        entry_price: float | None = Query(default=None, gt=0),
                        entry_order_id: str | None = Query(default=None, min_length=1, max_length=32),
                        exit_order_id: str | None = Query(default=None, min_length=1, max_length=32),
+                       extended: bool = Query(default=False),
                        signed_exp: int | None = Query(default=None, alias="exp"),
                        signed_sig: str | None = Query(default=None, alias="sig")):
     client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
