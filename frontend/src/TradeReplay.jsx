@@ -10,6 +10,27 @@ const excelCell = value => {
   return "<Cell><Data ss:Type=\"String\">"+xmlEscape(value)+"</Data></Cell>";
 };
 const excelSheet = (name, rows) => "<Worksheet ss:Name=\""+xmlEscape(name)+"\"><Table>"+rows.map(row=>"<Row>"+row.map(excelCell).join("")+"</Row>").join("")+"</Table></Worksheet>";
+const volatilitySnapshotRows = points => {
+  const windows = [1, 3, 5, 10, 15];
+  const sorted = (points || []).filter(p => Number.isFinite(Number(p.time)) && Number.isFinite(Number(p.price)))
+    .map(p => ({ time: Number(p.time), price: Number(p.price) })).sort((a,b) => a.time-b.time);
+  const rows = [["Window (s)","Window End Time (ms)","Window Start Time (ms)","Observed Duration (s)","First Price","Last Price","Low","High","Range (%)","Net Move (%)","Direction","Samples"]];
+  for (let i=0; i<sorted.length; i++) {
+    const end=sorted[i];
+    for (const seconds of windows) {
+      const startMs=end.time-seconds*1000;
+      const slice=sorted.filter(p=>p.time>=startMs && p.time<=end.time);
+      if (slice.length<2) continue;
+      const first=slice[0], last=slice[slice.length-1];
+      const low=Math.min(...slice.map(p=>p.price)), high=Math.max(...slice.map(p=>p.price));
+      const rangePct=first.price ? (high-low)/first.price*100 : null;
+      const netPct=first.price ? (last.price-first.price)/first.price*100 : null;
+      const direction=netPct>0 ? "UP" : netPct<0 ? "DOWN" : "FLAT";
+      rows.push([seconds,end.time,first.time,(last.time-first.time)/1000,first.price,last.price,low,high,rangePct,netPct,direction,slice.length]);
+    }
+  }
+  return rows;
+};
 const downloadExcelXml = (filename, sheets) => {
   const xml='<?xml version="1.0" encoding="UTF-8"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+sheets.map(s=>excelSheet(s.name,s.rows)).join("")+"</Workbook>";
   const blob=new Blob([xml],{type:"application/vnd.ms-excel;charset=utf-8"});
@@ -129,7 +150,7 @@ export default function TradeReplay({api}) {
             <button className="btn" onClick={()=>setZoom(z=>Math.max(.75,Math.round((z-.25)*100)/100))} aria-label="Zoom out">−</button>
             <span className="replay-zoom-label">{Math.round(zoom*100)}%</span>
             <button className="btn" onClick={()=>setZoom(z=>Math.min(3,Math.round((z+.25)*100)/100))} aria-label="Zoom in">+</button>
-            <button className="btn" onClick={()=>setLandscape(v=>!v)}>{landscape?"Portrait view":"Landscape view"}</button><button className="btn" disabled={!chart} onClick={()=>downloadExcelXml(activeTrade.symbol+"-"+activeTrade.side+"-replay.xls",[{name:"Trade Summary",rows:[["Field","Value"],["Symbol",activeTrade.symbol],["Side",activeTrade.side],["Entry Price",chart?.entry_price],["Exit Price",chart?.exit_price],["Entry Time (ms)",chart?.entry_time],["Exit Time (ms)",chart?.exit_time],["Quantity",activeTrade.quantity],["Realized PnL (USDT)",activeTrade.realized_pnl],["Max Adverse (%)",chart?.max_adverse_pct],["Max Favourable (%)",chart?.max_favorable_pct],["Aggregate Trade Samples",chart?.sample_count],["Replay Truncated",chart?.truncated?"YES":"NO"],["Sample Source",chart?.sample_source]]},{name:"Price Observations",rows:[["Time (ms)","Price","Quantity"],...(chart?.points||[]).map(p=>[p.time,p.price,p.quantity])]},{name:"Mark Price 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.mark_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Contract 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.contract_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Protective Orders",rows:[["Type","Price","Trigger Time (ms)","Status","Client Algo ID"],...(chart?.protective_orders||[]).map(o=>[o.type,o.price,o.trigger_time,o.status,o.clientAlgoId||o.client_algo_id])] }])}>Download replay Excel</button>
+            <button className="btn" onClick={()=>setLandscape(v=>!v)}>{landscape?"Portrait view":"Landscape view"}</button><button className="btn" disabled={!chart} onClick={()=>downloadExcelXml(activeTrade.symbol+"-"+activeTrade.side+"-replay.xls",[{name:"Trade Summary",rows:[["Field","Value"],["Symbol",activeTrade.symbol],["Side",activeTrade.side],["Entry Price",chart?.entry_price],["Exit Price",chart?.exit_price],["Entry Time (ms)",chart?.entry_time],["Exit Time (ms)",chart?.exit_time],["Quantity",activeTrade.quantity],["Realized PnL (USDT)",activeTrade.realized_pnl],["Max Adverse (%)",chart?.max_adverse_pct],["Max Favourable (%)",chart?.max_favorable_pct],["Aggregate Trade Samples",chart?.sample_count],["Replay Truncated",chart?.truncated?"YES":"NO"],["Sample Source",chart?.sample_source]]},{name:"Price Observations",rows:[["Time (ms)","Price","Quantity"],...(chart?.points||[]).map(p=>[p.time,p.price,p.quantity])]},{name:"Mark Price 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.mark_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Contract 1m",rows:[["Open Time (ms)","Open","High","Low","Close","Close Time (ms)"],...(chart?.contract_price_candles||[]).map(k=>[k.open_time,k.open,k.high,k.low,k.close,k.close_time])]},{name:"Protective Orders",rows:[["Type","Price","Trigger Time (ms)","Status","Client Algo ID"],...(chart?.protective_orders||[]).map(o=>[o.type,o.price,o.trigger_time,o.status,o.clientAlgoId||o.client_algo_id])]},{name:"Volatility Snapshots",rows:volatilitySnapshotRows(chart?.points||[])}])}>Download replay Excel</button>
             <button className="btn primary" onClick={closeReplay}>Close ✕</button>
           </div>
         </header>
