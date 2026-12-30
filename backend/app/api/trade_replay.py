@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import os
 import time
+from urllib.parse import urlencode
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from app.services.operator_control import _auth as control_auth
 
@@ -65,8 +66,23 @@ def _filter_replay_samples(samples: list[dict], *, entry_time: int | None, exit_
     )
 
 
-def _authorize_replay(research_token: str | None, control_token: str | None) -> None:
-    """Research token grants access only to these read-only replay GET handlers."""
+def _authorize_replay(research_token: str | None, control_token: str | None,
+                      request: Request | None = None, signed_exp: int | None = None,
+                      signed_sig: str | None = None) -> None:
+    """Authorize the read-only replay endpoints with a header token or expiring URL signature."""
+    if isinstance(signed_exp, int) or isinstance(signed_sig, str):
+        secret = os.getenv("CHATGPT_RESEARCH_SIGNING_SECRET", "").strip()
+        now = int(time.time())
+        if (not secret or request is None or signed_exp is None or not signed_sig
+                or signed_exp < now or signed_exp > now + 300):
+            raise HTTPException(401, "Invalid or expired research link.")
+        query = urlencode(sorted((key, value) for key, value in request.query_params.multi_items()
+                                 if key != "sig"))
+        message = f"{request.url.path}?{query}".encode()
+        expected = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signed_sig, expected):
+            raise HTTPException(401, "Invalid or expired research link.")
+        return
     configured = os.getenv("ORDERFLOW_RESEARCH_TOKEN", "").strip()
     if research_token is not None:
         if not configured or not hmac.compare_digest(research_token, configured):
@@ -75,8 +91,9 @@ def _authorize_replay(research_token: str | None, control_token: str | None) -> 
     control_auth(control_token)
 
 
-def _client(request: Request, research_token: str | None, control_token: str | None):
-    _authorize_replay(research_token, control_token)
+def _client(request: Request, research_token: str | None, control_token: str | None,
+            signed_exp: int | None = None, signed_sig: str | None = None):
+    _authorize_replay(research_token, control_token, request, signed_exp, signed_sig)
     service = getattr(request.app.state, "demo_order_service", None)
     client = getattr(service, "client", None)
     if client is None:
@@ -90,8 +107,10 @@ async def replay_trades(request: Request,
                         x_orderflow_research_token: str | None = Header(default=None),
                         start_ms: int = Query(default=0, ge=0),
                         end_ms: int = Query(default=0, ge=0),
-                        symbol: str | None = Query(default=None, max_length=30)):
-    client = _client(request, x_orderflow_research_token, x_control_token)
+                        symbol: str | None = Query(default=None, max_length=30),
+                        signed_exp: int | None = Query(default=None, alias="exp"),
+                        signed_sig: str | None = Query(default=None, alias="sig")):
+    client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
     now = int(time.time() * 1000)
     end_ms = end_ms or now
     start_ms = start_ms or end_ms - 24 * 60 * 60 * 1000
@@ -147,8 +166,10 @@ async def replay_chart(request: Request,
                        side: str = Query(pattern="^(LONG|SHORT)$"),
                        entry_time: int | None = Query(default=None, ge=1),
                        entry_price: float | None = Query(default=None, gt=0),
-                       entry_order_id: str | None = Query(default=None, min_length=1, max_length=32)):
-    client = _client(request, x_orderflow_research_token, x_control_token)
+                       entry_order_id: str | None = Query(default=None, min_length=1, max_length=32),
+                       signed_exp: int | None = Query(default=None, alias="exp"),
+                       signed_sig: str | None = Query(default=None, alias="sig")):
+    client = _client(request, x_orderflow_research_token, x_control_token, signed_exp, signed_sig)
     if entry_time and exit_time <= entry_time:
         raise HTTPException(400, "Exit time must be later than entry time.")
     if entry_time and exit_time - entry_time > 6 * 60 * 60 * 1000:
