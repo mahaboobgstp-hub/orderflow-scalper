@@ -1267,12 +1267,17 @@ class IndependentFlowExecutionEngine:
         flow_entry_quality = None
         flow_entry_quality_blocked = False
         if self.selected_strategy_id == "INDEPENDENT_FLOW" and side in {"BUY", "SELL"}:
+            price_samples = data.get("price_samples_250ms") or []
+            data["_price_sample_count"] = len(price_samples)
             flow_entry_quality = self.entry_quality_predictor.evaluate(
-                data.get("price_samples_250ms") or [], side,
+                price_samples, side,
                 spread_bps=spread_bps,
                 taker_fee_rate=self.flow_taker_fee_rate,
                 now_ms=int(data.get("captured_at_ms") or time.time() * 1000),
             )
+            # Keep the full 5-minute tape out of execution payloads and logs;
+            # only the frozen model output and sample count travel downstream.
+            data.pop("price_samples_250ms", None)
             data["_flow_entry_quality"] = flow_entry_quality
             flow_entry_quality_blocked = flow_entry_quality.get("eligible") is not True
             if flow_entry_quality_blocked:
@@ -1357,7 +1362,7 @@ class IndependentFlowExecutionEngine:
             "input_snapshot": {
                 "price": data.get("price"), "trade_flow_15s": flow,
                 "depth": depth, "spread_bps": spread_bps,
-                "price_sample_count": len(data.get("price_samples_250ms") or []),
+                "price_sample_count": data.get("_price_sample_count", 0),
                 "price_sample_interval_ms": data.get("price_sample_interval_ms"),
                 "strategy_id": self.selected_strategy_id,
             },
