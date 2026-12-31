@@ -94,17 +94,17 @@ class FlowEntryQualityPredictor:
         aligned_flow_share = (signed_flow / gross_flow) * sign if gross_flow > 0 else 0.0
         # A hazard must persist across at least two adjacent 250 ms closes.
         # A single isolated wick is retained in MAE but is not a hazard event.
-        persistent = any(
-            adverse_closes[index] >= 0.0 and adverse_closes[index + 1] >= 0.0
-            and min(adverse_closes[index], adverse_closes[index + 1]) >= 0.0
-            for index in range(len(adverse_closes) - 1)
+        persistent_adverse_bps = max(
+            (min(adverse_closes[index], adverse_closes[index + 1])
+             for index in range(len(adverse_closes) - 1)),
+            default=0.0,
         )
         return {
             "net_return_bps": net_return,
             "favourable_excursion_bps": favourable,
             "adverse_excursion_bps": adverse,
             "aligned_flow_share": aligned_flow_share,
-            "persistent_adverse": 1.0 if persistent else 0.0,
+            "persistent_adverse_bps": max(0.0, persistent_adverse_bps),
         }
 
     def evaluate(
@@ -146,9 +146,9 @@ class FlowEntryQualityPredictor:
             high = self._finite(raw.get("high"))
             low = self._finite(raw.get("low"))
             close = self._finite(raw.get("close"))
-            if timestamp is None or min(x for x in (opened, high, low, close) if x is not None) <= 0:
+            if timestamp is None or any(x is None for x in (opened, high, low, close)):
                 continue
-            if any(x is None for x in (opened, high, low, close)) or low > min(opened, close) or high < max(opened, close):
+            if min(opened, high, low, close) <= 0 or low > min(opened, close) or high < max(opened, close):
                 continue
             normalized.append({
                 "timestamp_ms": int(timestamp),
@@ -240,8 +240,8 @@ class FlowEntryQualityPredictor:
         # A meaningful hazard is a cost-sized adverse excursion that persists
         # across adjacent 250 ms closes. Intrabar one-bucket wicks remain in MAE.
         hazard_threshold_bps = max(cost_bps, 2.0 * spread, 1.0)
-        hazard_events = sum(1 for row in windows if row["persistent_adverse"] >= 1.0
-                            and row["adverse_excursion_bps"] >= hazard_threshold_bps)
+        hazard_events = sum(1 for row in windows
+                            if row["persistent_adverse_bps"] >= hazard_threshold_bps)
         hazard_probability = (hazard_events + 0.5) / (len(windows) + 1.0)
         hazard_rate = -math.log(max(1e-9, 1.0 - min(hazard_probability, 1.0 - 1e-9))) / 5.0
         hazard = {
