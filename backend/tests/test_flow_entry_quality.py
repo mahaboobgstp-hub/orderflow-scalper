@@ -41,6 +41,7 @@ def evaluate(rows):
     return FlowEntryQualityPredictor().evaluate(
         rows, "BUY", spread_bps=2.0, taker_fee_rate=0.001,
         now_ms=rows[-1]["timestamp_ms"] + 250,
+        current_price_observed_at_ms=rows[-1]["timestamp_ms"] + 250,
     )
 
 
@@ -48,7 +49,8 @@ def test_flow_quality_passes_when_five_second_windows_are_directional_and_cost_p
     result = evaluate(samples())
     assert result["eligible"] is True
     assert result["directional_survival"]["status"] == "PASS"
-    assert result["directional_survival"]["probability_net_favourable_after_costs"] >= 0.65
+    assert result["directional_survival"]["probability_directionally_positive"] >= 0.65
+    assert "probability_net_favourable_after_costs" in result["directional_survival"]
     assert result["hazard_entry"]["status"] == "PASS"
     assert result["volatility_filter"]["status"] == "PASS"
 
@@ -76,7 +78,7 @@ def test_flow_quality_blocks_when_p90_adverse_excursion_exceeds_median_favourabl
 def test_flow_quality_blocks_low_five_second_survival_probability():
     result = evaluate(samples(weak_survival=True))
     assert result["directional_survival"]["status"] == "BLOCK"
-    assert result["directional_survival"]["probability_net_favourable_after_costs"] < 0.65
+    assert result["directional_survival"]["probability_directionally_positive"] < 0.65
 
 
 def test_flow_quality_blocks_persistent_pullback_from_favourable_extreme():
@@ -92,3 +94,29 @@ def test_flow_quality_exposes_round_trip_cost_model():
     assert costs["taker_fee_bps_each_side"] == 10.0
     assert costs["observed_spread_bps"] == 2.0
     assert costs["estimated_round_trip_cost_bps"] == 24.0
+
+
+def test_fresh_order_book_timestamp_prevents_quiet_trade_tape_false_staleness():
+    rows = samples()
+    result = FlowEntryQualityPredictor().evaluate(
+        rows, "BUY", spread_bps=2.0, taker_fee_rate=0.001,
+        now_ms=rows[-1]["timestamp_ms"] + 5000,
+        current_price_observed_at_ms=rows[-1]["timestamp_ms"] + 500,
+    )
+    assert result["data_quality"]["latest_market_price_age_ms"] == 500
+    assert result["data_quality"]["latest_trade_tape_age_ms"] == 5000
+    assert result["data_quality"]["market_price_timestamp_source"] == "fresh_order_book_snapshot"
+    assert result["data_quality"]["status"] == "READY"
+
+
+def test_zero_median_favourable_excursion_is_explicitly_blocked_not_infinite_ratio():
+    rows = samples()
+    for row in rows:
+        row["high"] = row["open"]
+        row["low"] = row["open"]
+        row["close"] = row["open"]
+    result = evaluate(rows)
+    assert result["adverse_movement"]["zero_favourable_excursion"] is True
+    assert result["adverse_movement"]["adverse_to_favourable_ratio"] is None
+    assert result["adverse_movement"]["status"] == "BLOCK"
+    assert "NO_FAVOURABLE_EXCURSION" in result["rejection_reasons"]
