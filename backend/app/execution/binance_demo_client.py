@@ -1239,7 +1239,7 @@ class BinanceDemoClient:
             # Binance returns -4046 when the symbol is already in the requested
             # margin mode. This is an idempotent success, not an entry failure.
             # Do not swallow any other exchange error.
-            already_isolated = bool(re.search(r"""['"]code['"]\\s*:\\s*-4046\\b""", str(exc)))
+            already_isolated = bool(re.search(r"""['"]code['"]\s*:\s*-4046\b""", str(exc)))
             if not already_isolated:
                 raise
             result = None
