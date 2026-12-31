@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import math
 import os
@@ -29,6 +30,7 @@ from app.execution.exchange_timer_executor import ExchangeTimerExecutor
 from app.services.decision_history_store import record_decision, update_decision_execution
 from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
 from app.execution.flow_entry_quality import FlowEntryQualityPredictor
+from app.services.flow_entry_audit_store import record_flow_entry_audit
 
 logger = logging.getLogger(__name__)
 
@@ -1187,6 +1189,21 @@ class IndependentFlowExecutionEngine:
             return
         feed = data.get("feed", {})
         if data.get("book_ready") is not True or feed.get("healthy") is not True:
+            feed_audit = {
+                "evaluated_at_ms": int(data.get("captured_at_ms") or time.time() * 1000),
+                "symbol": symbol, "strategy_id": self.selected_strategy_id,
+                "stage": "FEED_REJECTED", "side": None,
+                "rejection_reasons": ["ORDER_BOOK_NOT_READY" if data.get("book_ready") is not True else "MARKET_FEED_UNHEALTHY"],
+                "feed": {"book_ready": data.get("book_ready"), "healthy": feed.get("healthy"),
+                         "status": feed.get("status"), "details": feed},
+                "final_admission": "BLOCKED_BY_MARKET_DATA",
+            }
+            try:
+                await asyncio.to_thread(record_flow_entry_audit, feed_audit)
+            except Exception as audit_exc:
+                logger.warning("FLOW_ENTRY_AUDIT_WRITE_FAILED symbol=%s error=%s",
+                               symbol, type(audit_exc).__name__)
+            logger.info("FLOW_ENTRY_AUDIT %s", json.dumps(feed_audit, separators=(",", ":"), default=str))
             state.update({"feed_status": "SYNCING", "signal": "WAITING",
                           "reason": "Entry scanning paused: waiting for synchronized, fresh Demo order book"})
             if position_row is not None:
@@ -1283,6 +1300,49 @@ class IndependentFlowExecutionEngine:
             if flow_entry_quality_blocked:
                 failed = ", ".join(flow_entry_quality.get("rejection_reasons") or ["QUALITY_DATA_UNAVAILABLE"])
                 reason = "Flow entry quality rejected: " + failed
+        # Diagnostic-only telemetry: capture baseline signal distance and every quality gate.
+        # This write is deliberately isolated from all admission/execution decisions.
+        audit_reasons = []
+        if trade_count < 8: audit_reasons.append("BASELINE_TRADE_COUNT_BELOW_8")
+        if gross <= 0: audit_reasons.append("BASELINE_GROSS_FLOW_NOT_POSITIVE")
+        if delta_share < 0.30 and delta_share > -0.30: audit_reasons.append("BASELINE_DELTA_SHARE_BELOW_ABSOLUTE_30_PERCENT")
+        if imbalance < 0.08 and imbalance > -0.08: audit_reasons.append("BASELINE_DEPTH_IMBALANCE_BELOW_ABSOLUTE_8_PERCENT")
+        if spread_bps > 12: audit_reasons.append("BASELINE_SPREAD_ABOVE_12_BPS")
+        if side is None and not audit_reasons: audit_reasons.append("BASELINE_ALIGNMENT_NOT_MET")
+        if flow_entry_quality:
+            audit_reasons.extend(flow_entry_quality.get("rejection_reasons") or [])
+        audit_payload = {
+            "evaluated_at_ms": int(data.get("captured_at_ms") or time.time() * 1000),
+            "symbol": symbol, "strategy_id": self.selected_strategy_id,
+            "stage": ("QUALITY_GATE_BLOCKED" if flow_entry_quality_blocked else
+                      "QUALITY_GATE_PASSED" if flow_entry_quality else
+                      "BASELINE_REJECTED" if side is None else "BASELINE_CANDIDATE"),
+            "side": side, "reason": reason, "rejection_reasons": audit_reasons,
+            "feed": {"book_ready": data.get("book_ready"), "healthy": feed.get("healthy"),
+                     "status": feed.get("status"), "captured_at_ms": data.get("captured_at_ms")},
+            "baseline": {
+                "trade_count": trade_count, "minimum_trade_count": 8,
+                "gross_flow_usdt": gross, "delta_share": delta_share,
+                "delta_share_buy_threshold": 0.30, "delta_share_sell_threshold": -0.30,
+                "depth_imbalance": imbalance, "imbalance_buy_threshold": 0.08,
+                "imbalance_sell_threshold": -0.08, "spread_bps": spread_bps,
+                "maximum_spread_bps": 12.0,
+                "distance_to_buy_delta_threshold": round(delta_share - 0.30, 8),
+                "distance_to_sell_delta_threshold": round(delta_share + 0.30, 8),
+                "distance_to_buy_imbalance_threshold": round(imbalance - 0.08, 8),
+                "distance_to_sell_imbalance_threshold": round(imbalance + 0.08, 8),
+                "distance_to_spread_limit_bps": round(12.0 - spread_bps, 8),
+            },
+            "quality_gates": flow_entry_quality,
+            "final_admission": "BLOCKED" if flow_entry_quality_blocked else
+                               "PASS" if flow_entry_quality else "NO_DIRECTIONAL_CANDIDATE",
+        }
+        try:
+            await asyncio.to_thread(record_flow_entry_audit, audit_payload)
+        except Exception as audit_exc:
+            logger.warning("FLOW_ENTRY_AUDIT_WRITE_FAILED symbol=%s error=%s",
+                           symbol, type(audit_exc).__name__)
+        logger.info("FLOW_ENTRY_AUDIT %s", json.dumps(audit_payload, separators=(",", ":"), default=str))
         state.update({
             "feed_status": "CONNECTED", "signal": side or "WAITING", "reason": reason,
             "strategy_id": self.selected_strategy_id,
