@@ -23,7 +23,8 @@ const snapshotSheets = d => {
       ["Five-second directional survival",q.directional_survival?.status??"",q.directional_survival?.probability_net_favourable_after_costs??"",q.directional_survival?.threshold_probability??""],
       ["Adverse movement prediction",q.adverse_movement?.status??"",q.adverse_movement?.p90_adverse_excursion_bps??"",q.adverse_movement?.threshold_ratio??""],
       ["Hazard entry prediction",q.hazard_entry?.status??"",q.hazard_entry?.probability_adverse_event_within_5s??"",q.hazard_entry?.threshold_probability??""],
-      ["High-volatility no-entry",q.volatility_filter?.status??"",q.volatility_filter?.current_realized_volatility_5s_bps??"",q.volatility_filter?.baseline_5s?.limit_bps??""],
+      ["High-volatility no-entry · 1s",q.volatility_filter?.status??"",q.volatility_filter?.current_realized_volatility_1s_bps??"",q.volatility_filter?.baseline_1s?.limit_bps??""],
+      ["High-volatility no-entry · 5s",q.volatility_filter?.status??"",q.volatility_filter?.current_realized_volatility_5s_bps??"",q.volatility_filter?.baseline_5s?.limit_bps??""],
       ["Estimated round-trip cost (bps)","",q.cost_model?.estimated_round_trip_cost_bps??"","2 × taker fee + spread + slippage reserve"],
       ["Calibration windows","",q.calibration?.valid_windows??"","Per-symbol rolling five-second windows"]
     ];})()},
@@ -78,15 +79,15 @@ const flowEntryQualityRows = q => {
       actual:pct(directional.probability_net_favourable_after_costs),
       detail:"Net favourable after estimated costs · required ≥ "+pct(directional.threshold_probability)},
     {label:"Adverse movement prediction",status:adverse.status||"UNAVAILABLE",
-      actual:bps(adverse.p90_adverse_excursion_bps),
+      actual:"P90 adverse "+bps(adverse.p90_adverse_excursion_bps)+" / MFE p50 "+bps(adverse.median_favourable_excursion_bps),
       detail:"P90 adverse / median favourable: "+ratio(adverse.adverse_to_favourable_ratio)+" · required ≤ "+ratio(adverse.threshold_ratio)},
     {label:"Hazard entry prediction",status:hazard.status||"UNAVAILABLE",
       actual:pct(hazard.probability_adverse_event_within_5s),
       detail:"Adverse event within 5 seconds · required ≤ "+pct(hazard.threshold_probability)+
         " · estimated event time "+(hazard.estimated_mean_time_to_event_seconds==null?"--":Number(hazard.estimated_mean_time_to_event_seconds).toFixed(1)+" s")},
     {label:"High-volatility no-entry filter",status:volatility.status||"UNAVAILABLE",
-      actual:bps(volatility.current_realized_volatility_5s_bps),
-      detail:"5s realized volatility · dynamic P95 / robust-MAD limit "+bps(volatility.baseline_5s?.limit_bps)}
+      actual:"1s "+bps(volatility.current_realized_volatility_1s_bps)+" / 5s "+bps(volatility.current_realized_volatility_5s_bps),
+      detail:"Dynamic limits · 1s "+bps(volatility.baseline_1s?.limit_bps)+" / 5s "+bps(volatility.baseline_5s?.limit_bps)+" (max of P95 and median + 3 × 1.4826 × MAD)"}
   ];
 };
 
