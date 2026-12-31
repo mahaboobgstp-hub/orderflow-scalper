@@ -440,8 +440,10 @@ class IndependentFlowExecutionEngine:
         elif event_type == "ORDER_TRADE_UPDATE":
             order = event.get("o") if isinstance(event.get("o"), dict) else {}
             logger.info(
-                "FLOW_ORDER_TRADE_UPDATE symbol=%s client_order_id=%s order_id=%s status=%s execution=%s",
-                order.get("s"), order.get("c"), order.get("i"), order.get("X"), order.get("x"),
+                "FLOW_ORDER_TRADE_UPDATE symbol=%s client_order_id=%s order_id=%s side=%s status=%s execution=%s last_fill_qty=%s cumulative_fill_qty=%s average_fill_price=%s position_side=%s",
+                order.get("s"), order.get("c"), order.get("i"), order.get("S"),
+                order.get("X"), order.get("x"), order.get("l"), order.get("z"),
+                order.get("ap"), order.get("ps"),
             )
             # An entry can be acknowledged as NEW and fill later. The original
             # submission coroutine then exits before it can hand the fill to the
@@ -1584,6 +1586,8 @@ class IndependentFlowExecutionEngine:
         })
         if self.no_protective_stops_test:
             raise BinanceDemoError("Paired execution requires exchange protective stops; stop bypass mode blocks entries.")
+        if entry_strategy_id == "INDEPENDENT_FLOW" and not self.percentage_bracket_executor.enabled:
+            raise BinanceDemoError("Independent Flow entry blocked: mandatory exchange SL and TP protection is disabled.")
         notional = self.margin_usdt * self.leverage
         # These pre-entry reads are independent. Run them concurrently to
         # remove avoidable serial REST latency without weakening any checks.
