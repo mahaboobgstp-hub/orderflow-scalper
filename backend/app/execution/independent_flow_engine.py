@@ -1266,7 +1266,7 @@ class IndependentFlowExecutionEngine:
                 return
         flow_entry_quality = None
         flow_entry_quality_blocked = False
-        if self.selected_strategy_id == "INDEPENDENT_FLOW" and side in {"BUY", "SELL"}:
+        if side in {"BUY", "SELL"}:
             price_samples = data.get("price_samples_250ms") or []
             data["_price_sample_count"] = len(price_samples)
             flow_entry_quality = self.entry_quality_predictor.evaluate(
