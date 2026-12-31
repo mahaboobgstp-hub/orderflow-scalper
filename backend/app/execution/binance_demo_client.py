@@ -1208,6 +1208,39 @@ class BinanceDemoClient:
             raise BinanceDemoError("Unexpected Binance Demo V3 position-risk response shape.")
         return result
 
+    async def ensure_isolated_margin(self, *, symbol: str) -> dict:
+        """Require verified ISOLATED margin before any new entry; never switch an active symbol."""
+        sym = self._validate_symbol(symbol)
+        rows = await self.get_position_risk(symbol=sym)
+        matches = [row for row in rows if str(row.get("symbol", "")).upper() == sym]
+        if len(matches) != 1:
+            raise BinanceDemoError(f"Cannot verify a unique Binance margin-mode row for {sym}; entry blocked.")
+        row = matches[0]
+        mode = str(row.get("marginType", "")).strip().upper()
+        if mode == "ISOLATED":
+            return {"symbol": sym, "margin_type": "ISOLATED", "verified": True, "changed": False}
+        if mode != "CROSSED":
+            raise BinanceDemoError(f"Binance margin mode for {sym} is missing or unrecognized; entry blocked.")
+        try:
+            position_amt = float(row.get("positionAmt", 0) or 0)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BinanceDemoError(f"Cannot verify position quantity for {sym}; entry blocked.") from exc
+        if not math.isfinite(position_amt) or position_amt != 0:
+            raise BinanceDemoError(f"{sym} has an active Cross position; refusing to change its margin mode.")
+        open_orders = await self.get_open_orders(symbol=sym)
+        if open_orders:
+            raise BinanceDemoError(f"{sym} has open orders; refusing to change its margin mode.")
+        result = await self._signed_request(
+            "POST", "/fapi/v1/marginType", {"symbol": sym, "marginType": "ISOLATED"}
+        )
+        if not isinstance(result, dict) or str(result.get("code", "")) not in {"", "200"}:
+            raise BinanceDemoError(f"Binance did not acknowledge Isolated margin for {sym}.")
+        verified_rows = await self.get_position_risk(symbol=sym)
+        verified = [item for item in verified_rows if str(item.get("symbol", "")).upper() == sym]
+        if len(verified) != 1 or str(verified[0].get("marginType", "")).strip().upper() != "ISOLATED":
+            raise BinanceDemoError(f"Binance Isolated margin verification failed for {sym}; entry blocked.")
+        return {"symbol": sym, "margin_type": "ISOLATED", "verified": True, "changed": True}
+
     async def get_user_trades(self, *, symbol: str, order_id: str | int | None = None,
                               start_time_ms: int | None = None, end_time_ms: int | None = None,
                               limit: int = 1000, from_id: int | None = None) -> list:
