@@ -15,11 +15,14 @@ class FlowEntryQualityPredictor:
     HORIZON_MS = 5_000
     SAMPLE_INTERVAL_MS = 250
     HISTORY_WINDOW_MS = 300_000
-    MIN_HISTORY_MS = 65_000
-    MIN_VALID_WINDOWS = 12
-    MIN_SURVIVAL_PROBABILITY = 0.65
-    MAX_HAZARD_PROBABILITY = 0.35
-    MAX_ADVERSE_TO_FAVOURABLE_RATIO = 1.0
+    # Opportunity-expansion profile: retain all four checks, but reduce their
+    # selectivity while collecting more Demo observations. These are provisional
+    # admission thresholds, not claims of improved profitability.
+    MIN_HISTORY_MS = 35_000
+    MIN_VALID_WINDOWS = 6
+    MIN_SURVIVAL_PROBABILITY = 0.55
+    MAX_HAZARD_PROBABILITY = 0.55
+    MAX_ADVERSE_TO_FAVOURABLE_RATIO = 1.75
     MAX_SAMPLE_AGE_MS = 1_000
     SLIPPAGE_RESERVE_BPS_PER_SIDE = 1.0
 
@@ -48,12 +51,12 @@ class FlowEntryQualityPredictor:
     def _robust_upper_limit(cls, values: list[float]) -> dict[str, float]:
         center = median(values) if values else 0.0
         mad = median([abs(value - center) for value in values]) if values else 0.0
-        robust = center + 3.0 * 1.4826 * mad
-        p95 = cls._percentile(values, 0.95)
+        robust = center + 5.0 * 1.4826 * mad
+        p95 = cls._percentile(values, 0.99)
         return {
             "median_bps": round(center, 6),
             "mad_bps": round(mad, 6),
-            "p95_bps": round(p95, 6),
+            "p99_bps": round(p95, 6),
             "limit_bps": round(max(p95, robust, 1e-6), 6),
         }
 
@@ -305,7 +308,7 @@ class FlowEntryQualityPredictor:
             "current_realized_volatility_5s_bps": round(current_5s, 6),
             "baseline_1s": limit_1s,
             "baseline_5s": limit_5s,
-            "threshold_method": "max(empirical P95, median + 3 × 1.4826 × MAD)",
+            "threshold_method": "max(empirical P99, median + 5 × 1.4826 × MAD)",
             "formula": "Realized volatility = sqrt(sum(log-return-bps squared))",
         }
 
