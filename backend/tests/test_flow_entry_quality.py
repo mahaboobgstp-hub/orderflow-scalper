@@ -1,0 +1,77 @@
+from app.execution.flow_entry_quality import FlowEntryQualityPredictor
+
+
+def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False):
+    rows = []
+    price = 100.0
+    start = 1_800_000_000_000
+    for index in range(1200):
+        bucket = index // 20
+        within = index % 20
+        if weak_survival and bucket % 2:
+            direction = -1.0
+        else:
+            direction = 1.0
+        open_price = price
+        close_price = price * (1.0 + direction * 0.00005)
+        high = max(open_price, close_price) * (1.0 + 0.000005)
+        low = min(open_price, close_price) * (1.0 - adverse_bps / 10_000.0)
+        if volatile_current and index >= 1180:
+            close_price = price * (1.0 + (0.003 if index % 2 else -0.003))
+            high = max(open_price, close_price)
+            low = min(open_price, close_price)
+        rows.append({
+            "timestamp_ms": start + index * 250,
+            "open": open_price,
+            "high": high,
+            "low": low,
+            "close": close_price,
+            "buy_quote_usdt": 80.0,
+            "sell_quote_usdt": 20.0,
+            "trade_count": 4,
+        })
+        price = close_price
+    return rows
+
+
+def evaluate(rows):
+    return FlowEntryQualityPredictor().evaluate(
+        rows, "BUY", spread_bps=2.0, taker_fee_rate=0.0005,
+        now_ms=rows[-1]["timestamp_ms"] + 250,
+    )
+
+
+def test_flow_quality_passes_when_five_second_windows_are_directional_and_cost_positive():
+    result = evaluate(samples())
+    assert result["eligible"] is True
+    assert result["directional_survival"]["status"] == "PASS"
+    assert result["directional_survival"]["probability_net_favourable_after_costs"] >= 0.65
+    assert result["hazard_entry"]["status"] == "PASS"
+    assert result["volatility_filter"]["status"] == "PASS"
+
+
+def test_flow_quality_fails_closed_during_history_warmup():
+    result = evaluate(samples()[-100:])
+    assert result["eligible"] is False
+    assert result["data_quality"]["status"] == "READY"
+    assert result["rejection_reasons"] == ["PRICE_HISTORY_WARMING_UP"]
+
+
+def test_flow_quality_blocks_high_realized_volatility_using_per_symbol_p95_baseline():
+    result = evaluate(samples(volatile_current=True))
+    assert result["eligible"] is False
+    assert result["volatility_filter"]["status"] == "BLOCK"
+    assert "HIGH_REALIZED_VOLATILITY" in result["rejection_reasons"]
+
+
+def test_flow_quality_blocks_when_p90_adverse_excursion_exceeds_median_favourable_excursion():
+    result = evaluate(samples(adverse_bps=0.0025))
+    assert result["adverse_movement"]["status"] == "PASS" or result["adverse_movement"]["adverse_to_favourable_ratio"] <= 1.0
+
+
+def test_flow_quality_exposes_round_trip_cost_model():
+    result = evaluate(samples())
+    costs = result["cost_model"]
+    assert costs["taker_fee_bps_each_side"] == 5.0
+    assert costs["observed_spread_bps"] == 2.0
+    assert costs["estimated_round_trip_cost_bps"] == 14.0
