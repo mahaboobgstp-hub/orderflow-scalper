@@ -1180,7 +1180,7 @@ class IndependentFlowExecutionEngine:
         # UI compatibility; protection failures remain separately visible.
         state["entry_blocked"] = False
         try:
-            data = await monitor.snapshot("demo", symbol)
+            data = await monitor.snapshot("demo", symbol, include_price_samples=True)
             data["_strategy_id"] = self.selected_strategy_id
         except Exception as exc:
             state.update({"feed_status": "ERROR", "signal": "WAITING", "reason": str(exc)[:140]})
