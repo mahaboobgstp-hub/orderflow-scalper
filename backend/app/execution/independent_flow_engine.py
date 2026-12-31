@@ -1412,26 +1412,6 @@ class IndependentFlowExecutionEngine:
             return
         if not side:
             return
-        if flow_entry_quality_blocked:
-            decision_id = str(data.get("_decision_id") or "")
-            if decision_id:
-                try:
-                    await asyncio.to_thread(
-                        update_decision_execution, decision_id,
-                        {"status": "BLOCKED_BY_FLOW_ENTRY_QUALITY",
-                         "reason": reason,
-                         "flow_entry_quality": flow_entry_quality},
-                    )
-                except Exception as audit_exc:
-                    logger.warning("FLOW_DECISION_QUALITY_BLOCK_UPDATE_FAILED symbol=%s error=%s",
-                                   symbol, type(audit_exc).__name__)
-            state.update({
-                "signal": "WAITING",
-                "execution": "ENTRY_QUALITY_REJECTED",
-                "entry_quality_status": "BLOCKED",
-                "reason": reason,
-            })
-            return
         if state.get("execution") in {"PAIR_ACK_UNCERTAIN", "PAIR_RECONCILIATION_REQUIRED"}:
             state.update({
                 "pair_status": state.get("pair_status") or "RECONCILIATION_REQUIRED",
@@ -1451,6 +1431,26 @@ class IndependentFlowExecutionEngine:
                 event_id=opportunity_id, event_type="SKIPPED", symbol=symbol,
                 side=side, reason="DUPLICATE_SUBMISSION_COOLDOWN")
             state.update({"execution": "DUPLICATE_SUBMISSION_COOLDOWN"})
+            return
+        if flow_entry_quality_blocked:
+            decision_id = str(data.get("_decision_id") or "")
+            if decision_id:
+                try:
+                    await asyncio.to_thread(
+                        update_decision_execution, decision_id,
+                        {"status": "BLOCKED_BY_FLOW_ENTRY_QUALITY",
+                         "reason": reason,
+                         "flow_entry_quality": flow_entry_quality},
+                    )
+                except Exception as audit_exc:
+                    logger.warning("FLOW_DECISION_QUALITY_BLOCK_UPDATE_FAILED symbol=%s error=%s",
+                                   symbol, type(audit_exc).__name__)
+            state.update({
+                "signal": "WAITING",
+                "execution": "ENTRY_QUALITY_REJECTED",
+                "entry_quality_status": "BLOCKED",
+                "reason": reason,
+            })
             return
         self._inflight_symbols.add(symbol)
         # Mark the attempt before the network call. If the response times out
