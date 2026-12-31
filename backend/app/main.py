@@ -2345,7 +2345,23 @@ async def phase6_demo_positions(x_control_token: str | None = Header(default=Non
             except (TypeError, ValueError, OverflowError):
                 continue
             if math.isfinite(amount) and abs(amount) > 1e-12:
-                open_positions.append(row)
+                position = dict(row)
+                try:
+                    orders = await client.get_open_orders(symbol=str(row.get("symbol") or "").upper())
+                    position["protective_orders"] = [
+                        {"type": str(order.get("type") or order.get("orderType") or "").upper(),
+                         "stopPrice": order.get("stopPrice") or order.get("triggerPrice"),
+                         "triggerPrice": order.get("triggerPrice") or order.get("stopPrice"),
+                         "status": order.get("status"),
+                         "closePosition": order.get("closePosition")}
+                        for order in orders
+                        if str(order.get("type") or order.get("orderType") or "").upper() in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}
+                    ]
+                except Exception as protection_error:
+                    logger.warning("Unable to read protective orders for %s: %s", row.get("symbol"), type(protection_error).__name__)
+                    position["protective_orders"] = []
+                    position["protective_orders_error"] = "BINANCE_PROTECTION_LOOKUP_UNAVAILABLE"
+                open_positions.append(position)
         return {
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "account": {
@@ -2524,15 +2540,19 @@ async def manual_close_phase6_position(request: ManualPositionCloseRequest, x_co
             client_order_id=client_id,
         )
         remaining = None
-        for attempt in range(6):
+        for attempt in range(12):
             latest = await client.get_position_risk(symbol=symbol)
             latest_rows = [item for item in latest if str(item.get("symbol") or "").upper() == symbol]
+            if not latest_rows:
+                # Binance may omit flat symbols from positionRisk responses.
+                remaining = 0.0
+                break
             if len(latest_rows) == 1:
                 remaining = float(latest_rows[0].get("positionAmt") or 0)
                 if math.isfinite(remaining) and abs(remaining) <= 1e-12:
                     break
-            if attempt < 5:
-                await asyncio.sleep(0.15)
+            if attempt < 11:
+                await asyncio.sleep(0.25)
         if remaining is None or not math.isfinite(remaining):
             raise HTTPException(status_code=502, detail="Close order was submitted, but remaining Binance position quantity could not be verified.")
         if abs(remaining) > 1e-12:
