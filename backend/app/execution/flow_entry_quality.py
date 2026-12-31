@@ -321,9 +321,13 @@ class FlowEntryQualityPredictor:
 
     @staticmethod
     def _unavailable(base: dict[str, Any], reason: str, quality: dict[str, Any] | None = None) -> dict[str, Any]:
+        quality_payload = dict(quality or {"status": "INSUFFICIENT_DATA"})
+        if quality_payload.get("status") == "READY":
+            quality_payload["status"] = "INSUFFICIENT"
+        quality_payload["reason"] = reason
         return {
             **base,
-            "data_quality": quality or {"status": "INSUFFICIENT_DATA"},
+            "data_quality": quality_payload,
             "directional_survival": {"status": "UNAVAILABLE", "reason": reason},
             "adverse_movement": {"status": "UNAVAILABLE", "reason": reason},
             "hazard_entry": {"status": "UNAVAILABLE", "reason": reason},
