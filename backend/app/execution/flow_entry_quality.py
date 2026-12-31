@@ -123,6 +123,7 @@ class FlowEntryQualityPredictor:
         spread_bps: float,
         taker_fee_rate: float = 0.001,
         now_ms: int | None = None,
+        current_price_observed_at_ms: int | None = None,
     ) -> dict[str, Any]:
         side = str(side or "").upper()
         now = int(now_ms if now_ms is not None else __import__("time").time() * 1000)
@@ -172,7 +173,10 @@ class FlowEntryQualityPredictor:
         if not normalized:
             return self._unavailable(base, "NO_PRICE_SAMPLES")
 
-        age_ms = now - normalized[-1]["timestamp_ms"]
+        # Trade-tape inactivity is not proof that the current order book is stale.
+        observed_at = self._finite(current_price_observed_at_ms)
+        age_ms = now - int(observed_at if observed_at is not None else normalized[-1]["timestamp_ms"])
+        tape_age_ms = now - normalized[-1]["timestamp_ms"]
         observed_span_ms = normalized[-1]["timestamp_ms"] - normalized[0]["timestamp_ms"]
         gaps = sum(
             1 for left, right in zip(normalized, normalized[1:])
@@ -182,7 +186,9 @@ class FlowEntryQualityPredictor:
             "status": "READY",
             "sample_count": len(normalized),
             "observed_span_ms": observed_span_ms,
-            "latest_sample_age_ms": age_ms,
+            "latest_market_price_age_ms": age_ms,
+            "latest_trade_tape_age_ms": tape_age_ms,
+            "market_price_timestamp_source": "fresh_order_book_snapshot" if observed_at is not None else "legacy_tape_fallback",
             "gap_count": gaps,
             "required_history_ms": self.MIN_HISTORY_MS,
             "max_sample_age_ms": self.MAX_SAMPLE_AGE_MS,
@@ -212,17 +218,23 @@ class FlowEntryQualityPredictor:
         # size do not distort the price-movement comparison.
         fee_bps_each_side = fee * 10_000.0
         cost_bps = 2.0 * fee_bps_each_side + spread + 2.0 * self.SLIPPAGE_RESERVE_BPS_PER_SIDE
-        wins = sum(1 for row in windows if row["net_return_bps"] > cost_bps)
-        survival_probability = (wins + 0.5) / (len(windows) + 1.0)
+        directional_wins = sum(1 for row in windows if row["net_return_bps"] > 0.0)
+        cost_wins = sum(1 for row in windows if row["net_return_bps"] > cost_bps)
+        directional_probability = (directional_wins + 0.5) / (len(windows) + 1.0)
+        cost_probability = (cost_wins + 0.5) / (len(windows) + 1.0)
         directional = {
-            "status": "PASS" if survival_probability >= self.MIN_SURVIVAL_PROBABILITY else "BLOCK",
-            "probability_net_favourable_after_costs": round(survival_probability, 6),
-            "successful_windows": wins,
+            "status": "PASS" if directional_probability >= self.MIN_SURVIVAL_PROBABILITY else "BLOCK",
+            "probability_directionally_positive": round(directional_probability, 6),
+            "probability_net_favourable_after_costs": round(cost_probability, 6),
+            "directionally_positive_windows": directional_wins,
+            "cost_positive_windows": cost_wins,
+            "successful_windows": directional_wins,
             "conditioned_windows": len(windows),
             "threshold_probability": self.MIN_SURVIVAL_PROBABILITY,
             "horizon_ms": self.HORIZON_MS,
             "cost_floor_bps": round(cost_bps, 6),
-            "formula": "(net-positive aligned 5s windows + 0.5) / (aligned windows + 1)",
+            "formula": "(side-aligned positive-net-return 5s windows + 0.5) / (aligned windows + 1)",
+            "cost_adjusted_formula": "(net return above round-trip cost + 0.5) / (aligned windows + 1)",
             "prior": "Jeffreys Beta(0.5, 0.5)",
         }
 
@@ -231,18 +243,21 @@ class FlowEntryQualityPredictor:
         favourable_p50 = self._percentile(favourable, 0.50)
         adverse_p50 = self._percentile(adverse, 0.50)
         adverse_p90 = self._percentile(adverse, 0.90)
-        adverse_ratio = adverse_p90 / max(favourable_p50, 1e-9)
+        zero_favourable_excursion = favourable_p50 <= 0.0
+        adverse_ratio = None if zero_favourable_excursion else adverse_p90 / favourable_p50
         adverse_probability = (sum(1 for value in adverse if value >= cost_bps) + 0.5) / (len(adverse) + 1.0)
         adverse_result = {
-            "status": "PASS" if adverse_ratio <= self.MAX_ADVERSE_TO_FAVOURABLE_RATIO else "BLOCK",
+            "status": "BLOCK" if zero_favourable_excursion else
+                      "PASS" if adverse_ratio <= self.MAX_ADVERSE_TO_FAVOURABLE_RATIO else "BLOCK",
             "mean_adverse_excursion_bps": round(sum(adverse) / len(adverse), 6),
             "median_adverse_excursion_bps": round(adverse_p50, 6),
             "p90_adverse_excursion_bps": round(adverse_p90, 6),
             "median_favourable_excursion_bps": round(favourable_p50, 6),
             "probability_adverse_excursion_exceeds_cost": round(adverse_probability, 6),
-            "adverse_to_favourable_ratio": round(adverse_ratio, 6),
+            "adverse_to_favourable_ratio": round(adverse_ratio, 6) if adverse_ratio is not None else None,
+            "zero_favourable_excursion": zero_favourable_excursion,
             "threshold_ratio": self.MAX_ADVERSE_TO_FAVOURABLE_RATIO,
-            "formula": "P90 adverse excursion / median favourable excursion",
+            "formula": "P90 adverse excursion / median favourable excursion; undefined and blocked when median favourable excursion is zero",
         }
 
         # A meaningful hazard is a cost-sized adverse excursion that persists
@@ -298,7 +313,8 @@ class FlowEntryQualityPredictor:
         if directional["status"] != "PASS":
             failures.append("FIVE_SECOND_DIRECTIONAL_SURVIVAL_BELOW_THRESHOLD")
         if adverse_result["status"] != "PASS":
-            failures.append("ADVERSE_P90_EXCEEDS_MEDIAN_FAVOURABLE_EXCURSION")
+            failures.append("NO_FAVOURABLE_EXCURSION" if zero_favourable_excursion
+                            else "ADVERSE_P90_EXCEEDS_MEDIAN_FAVOURABLE_EXCURSION")
         if hazard["status"] != "PASS":
             failures.append("HAZARD_PROBABILITY_ABOVE_THRESHOLD")
         if volatility["status"] != "PASS":
