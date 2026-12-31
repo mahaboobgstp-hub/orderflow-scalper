@@ -169,3 +169,38 @@ async def test_current_flow_protective_algo_prefixes_are_attributed_to_flow(clie
         CurrentFlowAlgoClient(), [], 1699999999999, 1700000000001
     )
     assert report["trades"][0]["Trade Source"] == "FLOW"
+
+
+
+@pytest.mark.parametrize("client_order_id", [
+    "tmr1234567890",
+    "erv1234567890",
+    "msvA1234567890",
+    "emg1234567890",
+    "pstfail_1234567890",
+    "protfail_1234567890",
+    "protection_fallback_1234567890",
+])
+@pytest.mark.asyncio
+async def test_independent_flow_market_exit_fills_are_attributed_to_flow(client_order_id):
+    class IndependentExitClient(AlgoExitAttributionClient):
+        async def get_all_orders(self, *, symbol, **kwargs):
+            return [{
+                "orderId": 777,
+                "clientOrderId": client_order_id,
+                "symbol": symbol,
+                "side": "SELL",
+                "type": "MARKET",
+                "status": "FILLED",
+            }]
+
+        async def get_all_algo_orders(self, *, symbol, **kwargs):
+            return []
+
+    report = await collect_demo_report(
+        IndependentExitClient(), [], 1699999999999, 1700000000001
+    )
+    assert len(report["trades"]) == 1
+    assert report["trades"][0]["Trade Source"] == "FLOW"
+    assert report["trades"][0]["Realized P&L (USDT)"] == pytest.approx(0.5)
+    assert report["trades"][0]["Commission (USDT)"] == pytest.approx(0.01)
