@@ -1,7 +1,7 @@
 from app.execution.flow_entry_quality import FlowEntryQualityPredictor
 
 
-def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False):
+def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False, hazard_reversal=False):
     rows = []
     price = 100.0
     start = 1_800_000_000_000
@@ -9,6 +9,8 @@ def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False):
         bucket = index // 20
         within = index % 20
         if weak_survival and bucket % 2:
+            direction = -1.0
+        elif hazard_reversal and within >= 15:
             direction = -1.0
         else:
             direction = 1.0
@@ -74,6 +76,13 @@ def test_flow_quality_blocks_low_five_second_survival_probability():
     result = evaluate(samples(weak_survival=True))
     assert result["directional_survival"]["status"] == "BLOCK"
     assert result["directional_survival"]["probability_net_favourable_after_costs"] < 0.65
+
+
+def test_flow_quality_blocks_persistent_pullback_from_favourable_extreme():
+    result = evaluate(samples(hazard_reversal=True))
+    assert result["hazard_entry"]["status"] == "BLOCK"
+    assert result["hazard_entry"]["observed_hazard_windows"] >= 12
+    assert result["hazard_entry"]["probability_adverse_event_within_5s"] > 0.35
 
 
 def test_flow_quality_exposes_round_trip_cost_model():
