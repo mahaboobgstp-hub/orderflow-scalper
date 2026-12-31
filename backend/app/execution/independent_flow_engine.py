@@ -1188,6 +1188,21 @@ class IndependentFlowExecutionEngine:
             return
         feed = data.get("feed", {})
         if data.get("book_ready") is not True or feed.get("healthy") is not True:
+            feed_audit = {
+                "evaluated_at_ms": int(data.get("captured_at_ms") or time.time() * 1000),
+                "symbol": symbol, "strategy_id": self.selected_strategy_id,
+                "stage": "FEED_REJECTED", "side": None,
+                "rejection_reasons": ["ORDER_BOOK_NOT_READY" if data.get("book_ready") is not True else "MARKET_FEED_UNHEALTHY"],
+                "feed": {"book_ready": data.get("book_ready"), "healthy": feed.get("healthy"),
+                         "status": feed.get("status"), "details": feed},
+                "final_admission": "BLOCKED_BY_MARKET_DATA",
+            }
+            try:
+                await asyncio.to_thread(record_flow_entry_audit, feed_audit)
+            except Exception as audit_exc:
+                logger.warning("FLOW_ENTRY_AUDIT_WRITE_FAILED symbol=%s error=%s",
+                               symbol, type(audit_exc).__name__)
+            logger.info("FLOW_ENTRY_AUDIT %s", json.dumps(feed_audit, separators=(",", ":"), default=str))
             state.update({"feed_status": "SYNCING", "signal": "WAITING",
                           "reason": "Entry scanning paused: waiting for synchronized, fresh Demo order book"})
             if position_row is not None:
