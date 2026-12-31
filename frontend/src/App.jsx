@@ -89,6 +89,7 @@ export default function App() {
   const [riskStatus, setRiskStatus] = useState(null);
   const [demoStatus, setDemoStatus] = useState(null);
   const [positionPrices, setPositionPrices] = useState({});
+  const [positionTape, setPositionTape] = useState({});
   const [closingSymbols, setClosingSymbols] = useState({});
   const [positionCloseError, setPositionCloseError] = useState("");
   const [dashboardMetrics, setDashboardMetrics] = useState(null);
@@ -481,11 +482,17 @@ export default function App() {
   useEffect(() => {
     const symbols = [...new Set(openPositions.map(p => String(p.symbol || "").toLowerCase()).filter(Boolean))];
     if (!symbols.length) { setPositionPrices({}); return; }
-    const streams = symbols.map(s => s + "@markPrice@1s").join("/");
+    const streams = symbols.flatMap(s => [s + "@markPrice@1s", s + "@aggTrade"]).join("/");
     const socket = new WebSocket("wss://demo-fstream.binance.com/stream?streams=" + streams);
     socket.onmessage = event => {
-      try { const packet=JSON.parse(event.data); const data=packet?.data||packet; const symbol=String(data?.s||"").toUpperCase(); const price=Number(data?.p); if(symbol&&Number.isFinite(price)&&price>0) setPositionPrices(prev=>({...prev,[symbol]:{price,eventTime:Number(data.E||Date.now()),receivedAt:Date.now()}})); }
-      catch { /* Ignore malformed market-data messages. */ }
+      try {
+        const packet=JSON.parse(event.data); const data=packet?.data||packet;
+        const symbol=String(data?.s||"").toUpperCase(); const price=Number(data?.p);
+        if(!symbol||!Number.isFinite(price)||price<=0)return;
+        const stamp=Number(data.E||Date.now());
+        if(String(packet?.stream||"").includes("@markPrice") || data.e==="markPriceUpdate") setPositionPrices(prev=>({...prev,[symbol]:{price,eventTime:stamp,receivedAt:Date.now()}}));
+        else setPositionTape(prev=>({...prev,[symbol]:[...(prev[symbol]||[]),{price,time:stamp}].slice(-90)}));
+      } catch { /* Ignore malformed market-data messages. */ }
     };
     return () => socket.close();
   }, [openPositions.map(p => p.symbol).sort().join(",")]);
@@ -493,7 +500,6 @@ export default function App() {
   async function closePosition(symbol) {
     const normalized=String(symbol||"").toUpperCase();
     if(!normalized||closingSymbols[normalized]) return;
-    if(!window.confirm("Close the entire "+normalized+" position at market on Binance Futures Demo?")) return;
     setClosingSymbols(prev=>({...prev,[normalized]:true})); setPositionCloseError("");
     try {
       const result=await api("/api/phase6-demo/manual-close",{method:"POST",body:JSON.stringify({symbol:normalized})});
@@ -870,7 +876,37 @@ export default function App() {
     return <>{header("Positions","Live Binance Futures Demo positions · WebSocket mark prices")}
       <div className="approved-position-summary"><div><small>Active Positions</small><b>{openPositions.length}</b></div><div><small>Total P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
       <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">▣</span><h2>Active Positions ({openPositions.length})</h2></div><span className="positive">{money(totalPnl)}</span></div>
-        {openPositions.length===0?<div className="empty-state">No open Binance Futures Demo positions.</div>:openPositions.map(p=>{const amount=Number(p.positionAmt||0),mark=Number(positionPrices[p.symbol]?.price??p.markPrice??0),entry=Number(p.entryPrice||0);const pnl=Number.isFinite(amount)&&Number.isFinite(mark)&&Number.isFinite(entry)?(mark-entry)*amount:Number(p.unRealizedProfit||0);const fresh=Date.now()-(positionPrices[p.symbol]?.receivedAt||0)<5000;return <div className="approved-position-card" key={p.position_id||p.symbol}><div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(amount>=0?"long":"short")}>{amount>=0?"LONG":"SHORT"}</span></div><div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Live mark</small><b>{positionPrices[p.symbol]?.price??value(p.markPrice)}</b><small>{fresh?"WS LIVE":"REST / STALE"}</small></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={pnl>=0?"positive":"negative"}>{money(pnl)}</b></div></div><div className="approved-position-head"><small>{positionPrices[p.symbol]?.eventTime?new Date(positionPrices[p.symbol].eventTime).toLocaleTimeString():"Waiting for WebSocket"}</small><button className="btn danger-outline small" onClick={()=>closePosition(p.symbol)} disabled={Boolean(closingSymbols[p.symbol])}>{closingSymbols[p.symbol]?"Closing…":"Close Position"}</button></div></div>})}
+        {openPositions.length===0?<div className="empty-state">No open Binance Futures Demo positions.</div>:openPositions.map(p=>{
+          const amount=Number(p.positionAmt||0),mark=Number(positionPrices[p.symbol]?.price??p.markPrice??0),entry=Number(p.entryPrice||0);
+          const pnl=Number.isFinite(amount)&&Number.isFinite(mark)&&Number.isFinite(entry)?(mark-entry)*amount:Number(p.unRealizedProfit||0);
+          const fresh=Date.now()-(positionPrices[p.symbol]?.receivedAt||0)<5000;
+          const protections=p.protective_orders||[];
+          const tp=protections.find(o=>String(o.type||o.orderType||"").includes("TAKE_PROFIT"));
+          const sl=protections.find(o=>String(o.type||o.orderType||"").includes("STOP")&&!String(o.type||o.orderType||"").includes("TAKE_PROFIT"));
+          const tape=positionTape[p.symbol]||[];
+          const values=tape.map(x=>x.price).concat([mark,entry,Number(tp?.stopPrice||tp?.triggerPrice||0),Number(sl?.stopPrice||sl?.triggerPrice||0)]).filter(x=>Number.isFinite(x)&&x>0);
+          const low=values.length?Math.min(...values):entry,high=values.length?Math.max(...values):entry,span=high-low||Math.max(entry*.001,1e-8);
+          const x=i=>20+(tape.length<2?0:i/(tape.length-1)*560),y=v=>104-(v-low)/span*84;
+          const poly=tape.map((pt,i)=>x(i)+","+y(pt.price)).join(" ");
+          return <div className="approved-position-card" key={p.position_id||p.symbol}>
+            <div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(amount>=0?"long":"short")}>{amount>=0?"LONG":"SHORT"}</span></div>
+            <div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Live mark</small><b>{positionPrices[p.symbol]?.price??value(p.markPrice)}</b><small>{fresh?"WS LIVE":"REST / STALE"}</small></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={pnl>=0?"positive":"negative"}>{money(pnl)}</b></div></div>
+            <div className="approved-position-metrics"><div><small>Take profit</small><b className="positive">{tp?value(tp.stopPrice??tp.triggerPrice):"Not found"}</b></div><div><small>Stop loss</small><b className="negative">{sl?value(sl.stopPrice??sl.triggerPrice):"Not found"}</b></div></div>
+            <div style={{marginTop:14,padding:10,border:"1px solid var(--border,#2a3b50)",borderRadius:12,background:"rgba(5,14,25,.45)"}}>
+              <div className="approved-position-head"><b>Live price chart</b><small>{tape.length} trade ticks · {fresh?"Live mark connected":"Mark price stale"}</small></div>
+              <svg viewBox="0 0 600 125" role="img" aria-label={p.symbol+" live price chart with entry, take profit and stop loss"} style={{display:"block",width:"100%",height:145}}>
+                {[0,1,2,3].map(i=><line key={i} x1="20" x2="580" y1={20+i*28} y2={20+i*28} stroke="#60748c" opacity=".2"/>)}
+                {tp&&<><line x1="20" x2="580" y1={y(Number(tp.stopPrice??tp.triggerPrice))} y2={y(Number(tp.stopPrice??tp.triggerPrice))} stroke="#36c98a" strokeDasharray="6 4"/><text x="24" y={Math.max(12,y(Number(tp.stopPrice??tp.triggerPrice))-4)} fill="#36c98a" fontSize="10">TP</text></>}
+                {sl&&<><line x1="20" x2="580" y1={y(Number(sl.stopPrice??sl.triggerPrice))} y2={y(Number(sl.stopPrice??sl.triggerPrice))} stroke="#f16f7b" strokeDasharray="6 4"/><text x="24" y={Math.max(12,y(Number(sl.stopPrice??sl.triggerPrice))-4)} fill="#f16f7b" fontSize="10">SL</text></>}
+                <line x1="20" x2="580" y1={y(entry)} y2={y(entry)} stroke="#78aaff" strokeDasharray="3 5"/><text x="24" y={Math.max(12,y(entry)-4)} fill="#78aaff" fontSize="10">ENTRY</text>
+                {tape.length>1&&<polyline points={poly} fill="none" stroke="#8dbbff" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round"/>}
+                {Number.isFinite(mark)&&mark>0&&<><circle cx="580" cy={y(mark)} r="4" fill="#fff"/><text x="576" y={Math.max(12,y(mark)-8)} textAnchor="end" fill="#fff" fontSize="10">{mark}</text></>}
+              </svg>
+              <small style={{color:"var(--muted,#94a3b8)"}}>Live Binance aggregate trades · direction updates tick by tick</small>
+            </div>
+            <div className="approved-position-head" style={{marginTop:12}}><small>{positionPrices[p.symbol]?.eventTime?new Date(positionPrices[p.symbol].eventTime).toLocaleTimeString():"Waiting for WebSocket"}</small><button className="btn danger-outline small" onClick={()=>closePosition(p.symbol)} disabled={Boolean(closingSymbols[p.symbol])}>{closingSymbols[p.symbol]?"Closing…":"Close Position"}</button></div>
+          </div>
+        })}
         {positionCloseError&&<div className="notice negative">{positionCloseError}</div>}
       </section>
     </>;
