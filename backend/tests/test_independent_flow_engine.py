@@ -801,7 +801,7 @@ async def test_five_equation_generates_own_direction_and_reuses_shared_entry_pat
     from app.execution.five_equation_engine import StrategyDecision
 
     class Monitor:
-        async def snapshot(self, environment, symbol):
+        async def snapshot(self, environment, symbol, *, include_price_samples=False):
             return {
                 "feed": {"healthy": True}, "book_ready": True,
                 "price": 100.0, "mid_price": 100.0,
@@ -838,6 +838,7 @@ async def test_five_equation_generates_own_direction_and_reuses_shared_entry_pat
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=Persistence())
     engine.monitors["BTCUSDT"] = Monitor()
     engine.selected_strategy_id = "FIVE_EQUATION"
+    engine.entry_quality_predictor = PassPredictor()
     engine.five_equation_features = Features()
     engine.five_equation_engine = Validator()
     submitted = {}
