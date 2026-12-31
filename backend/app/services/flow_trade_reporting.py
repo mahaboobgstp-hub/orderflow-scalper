@@ -12,10 +12,16 @@ from openpyxl.utils import get_column_letter
 
 IST = ZoneInfo("Asia/Kolkata")
 
-# Current Flow brackets use pxsl/pxtp. Legacy Five-Equation brackets used
-# flowxsl/flowxtp; entry orders use flowv1. Keep all these namespaces visible
-# in exchange-derived reporting without classifying unrelated manual orders.
-FLOW_CLIENT_ID_PREFIXES = ("flowv1", "flow", "pxsl", "pxtp")
+# Flow entries use flowv1; protective Algo exits use pxsl/pxtp (and legacy
+# flowxsl/flowxtp). Independent Flow exit executors close positions with
+# deterministic tmr/erv/msv IDs; the emergency protection fallback uses emg
+# and its historical fallback prefixes. These are all exchange-side Flow
+# lifecycle orders, so their userTrade fills must not default to MANUAL.
+FLOW_CLIENT_ID_PREFIXES = (
+    "flowv1", "flow", "pxsl", "pxtp",
+    "tmr", "erv", "msv", "emg",
+    "pstfail_", "protfail_", "protection_fallback_",
+)
 
 
 def _is_flow_client_id(value: object) -> bool:
