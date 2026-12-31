@@ -79,9 +79,9 @@ async def test_disabled_executor_records_operator_opt_out_without_emergency_clos
         symbol="BTCUSDT", side="BUY", average_fill_price=100,
         filled_quantity=1, trade_id="disabled-order",
     )
-    assert result["status"] == "DISABLED_BY_OPERATOR"
-    assert result["automatic_fallback_close"] is False
-    assert emergency.calls == []
+    assert result["status"] == "EMERGENCY_CLOSED"
+    assert result["automatic_fallback_close"] is True
+    assert len(emergency.calls) == 1
     assert client.submitted == []
     assert client.verified == []
 

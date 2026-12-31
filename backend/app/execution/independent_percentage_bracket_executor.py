@@ -177,18 +177,18 @@ class IndependentPercentageBracketExecutor:
             if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR", "EMERGENCY_CLOSED"}:
                 return dict(prior)
             if not self.enabled:
-                # Operator intentionally opted out of exchange SL/TP. This is
-                # not a protection failure and must never invoke emergency close.
+                # Mandatory protection: an unprotected fill is never an acceptable opt-out.
                 result = {
-                    "status": "DISABLED_BY_OPERATOR", "symbol": symbol,
-                    "trade_id": identity, "entry_price": entry,
-                    "filled_quantity": quantity, "sl_verified": False, "tp_verified": False,
-                    "error": None,
-                    "protection_mode": "OPERATOR_DISABLED",
-                    "automatic_fallback_close": False,
+                    "status": "PROTECTION_INCOMPLETE", "symbol": symbol, "trade_id": identity,
+                    "side": side, "entry_price": entry, "filled_quantity": quantity,
+                    "sl_verified": False, "tp_verified": False,
+                    "error": "Mandatory exchange SL/TP protection is disabled.",
+                    "protection_mode": "MANDATORY_PROTECTION_DISABLED",
+                    "automatic_fallback_close": True,
                 }
                 self._results[identity] = result
-                logger.info("INDEPENDENT_FLOW_PROTECTION_DISABLED_BY_OPERATOR symbol=%s trade_id=%s; no SL/TP submitted and no fallback close", symbol, identity)
+                await self._emergency_close(symbol=symbol, side=side, identity=identity, result=result, algo_client_ids=[])
+                logger.critical("INDEPENDENT_FLOW_PROTECTION_DISABLED_ENTRY_FLATTENED symbol=%s trade_id=%s emergency=%s", symbol, identity, result.get("emergency_close"))
                 return dict(result)
 
             stop_pct, target_pct = self.stop_loss_pct, self.take_profit_pct
