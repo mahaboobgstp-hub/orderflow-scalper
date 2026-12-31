@@ -18,13 +18,15 @@ async def test_isolated_margin_already_set_is_accepted(monkeypatch):
 @pytest.mark.asyncio
 async def test_cross_margin_flat_symbol_is_changed_and_acknowledged(monkeypatch):
     client = BinanceDemoClient()
+    state = {"mode": "crossed"}
     async def position_risk(*, symbol=None):
-        return [{"symbol": symbol, "marginType": "crossed", "positionAmt": "0"}]
+        return [{"symbol": symbol, "marginType": state["mode"], "positionAmt": "0"}]
     async def open_orders(*, symbol):
         return []
     calls = []
     async def signed(method, path, params, **kwargs):
         calls.append((method, path, params))
+        state["mode"] = "isolated"
         return {"code": 200, "msg": "success"}
     monkeypatch.setattr(client, "get_position_risk", position_risk)
     monkeypatch.setattr(client, "get_open_orders", open_orders)
