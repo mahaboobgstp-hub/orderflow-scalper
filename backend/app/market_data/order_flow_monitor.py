@@ -156,7 +156,7 @@ class OrderFlowMonitor:
             "imbalance_pct": ((bid_qty - ask_qty) / total * 100) if total else None,
         }
 
-    async def snapshot(self, environment: str, symbol: str) -> dict[str, Any]:
+    async def snapshot(self, environment: str, symbol: str, *, include_price_samples: bool = False) -> dict[str, Any]:
         env = str(environment).lower()
         pair = str(symbol).upper().strip()
         await self.select(env, pair)
@@ -254,9 +254,11 @@ class OrderFlowMonitor:
             "cvd_quantity": cvd, "absorption_watch": absorption,
             "liquidity_wall_changes": wall_changes,
             "recent_trades": recent,
-            "price_samples_250ms": list(self._price_samples.get(env, [])),
-            "price_sample_interval_ms": 250,
-            "price_sample_history_ms": 300000,
+            **({
+                "price_samples_250ms": list(self._price_samples.get(env, [])),
+                "price_sample_interval_ms": 250,
+                "price_sample_history_ms": 300000,
+            } if include_price_samples else {}),
             "trade_window_start_ms": now_ms - 15000,
             "trade_window_end_ms": now_ms,
             "trade_window_retention_ms": 30000,
