@@ -53,7 +53,7 @@ def test_flow_quality_passes_when_five_second_windows_are_directional_and_cost_p
 def test_flow_quality_fails_closed_during_history_warmup():
     result = evaluate(samples()[-100:])
     assert result["eligible"] is False
-    assert result["data_quality"]["status"] == "READY"
+    assert result["data_quality"]["status"] == "INSUFFICIENT"
     assert result["rejection_reasons"] == ["PRICE_HISTORY_WARMING_UP"]
 
 
@@ -65,8 +65,15 @@ def test_flow_quality_blocks_high_realized_volatility_using_per_symbol_p95_basel
 
 
 def test_flow_quality_blocks_when_p90_adverse_excursion_exceeds_median_favourable_excursion():
-    result = evaluate(samples(adverse_bps=0.0025))
-    assert result["adverse_movement"]["status"] == "PASS" or result["adverse_movement"]["adverse_to_favourable_ratio"] <= 1.0
+    result = evaluate(samples(adverse_bps=125.0))
+    assert result["adverse_movement"]["status"] == "BLOCK"
+    assert result["adverse_movement"]["adverse_to_favourable_ratio"] > 1.0
+
+
+def test_flow_quality_blocks_low_five_second_survival_probability():
+    result = evaluate(samples(weak_survival=True))
+    assert result["directional_survival"]["status"] == "BLOCK"
+    assert result["directional_survival"]["probability_net_favourable_after_costs"] < 0.65
 
 
 def test_flow_quality_exposes_round_trip_cost_model():
