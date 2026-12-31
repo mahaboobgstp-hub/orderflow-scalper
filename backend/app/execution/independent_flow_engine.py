@@ -20,7 +20,7 @@ from typing import Any
 
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 from app.market_data.order_flow_monitor import OrderFlowMonitor
-from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop, DEFAULT_TAKER_FEE_RATE
+from app.execution.momentum_exit import MomentumExitState, calculate_emergency_stop
 from app.execution.five_equation_engine import FiveEquationEngine, FiveEquationFeatureBuilder
 from app.execution.binance_user_data_monitor import BinanceDemoUserDataMonitor
 from app.execution.five_equation_research_ledger import FiveEquationResearchLedger
@@ -51,6 +51,14 @@ class IndependentFlowExecutionEngine:
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
         self.entry_quality_predictor = FlowEntryQualityPredictor()
+        try:
+            configured_fee_rate = float(os.getenv("FLOW_TAKER_FEE_RATE", "0.001"))
+        except (TypeError, ValueError, OverflowError):
+            configured_fee_rate = 0.001
+        self.flow_taker_fee_rate = (
+            configured_fee_rate if math.isfinite(configured_fee_rate) and 0.0 <= configured_fee_rate <= 0.01
+            else 0.001
+        )
         self.selected_strategy_id = "INDEPENDENT_FLOW"
         self.owned_positions: dict[str, dict[str, Any]] = {}
         self.metrics_24h = {"identified": 0, "taken": 0, "closed": 0, "active": 0, "window": "24h"}
@@ -1262,7 +1270,7 @@ class IndependentFlowExecutionEngine:
             flow_entry_quality = self.entry_quality_predictor.evaluate(
                 data.get("price_samples_250ms") or [], side,
                 spread_bps=spread_bps,
-                taker_fee_rate=DEFAULT_TAKER_FEE_RATE,
+                taker_fee_rate=self.flow_taker_fee_rate,
                 now_ms=int(data.get("captured_at_ms") or time.time() * 1000),
             )
             data["_flow_entry_quality"] = flow_entry_quality
