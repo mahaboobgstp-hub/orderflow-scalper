@@ -101,7 +101,7 @@ def test_fresh_order_book_timestamp_prevents_quiet_trade_tape_false_staleness():
     result = FlowEntryQualityPredictor().evaluate(
         rows, "BUY", spread_bps=2.0, taker_fee_rate=0.001,
         now_ms=rows[-1]["timestamp_ms"] + 5000,
-        current_price_observed_at_ms=rows[-1]["timestamp_ms"] + 500,
+        current_price_observed_at_ms=rows[-1]["timestamp_ms"] + 4500,
     )
     assert result["data_quality"]["latest_market_price_age_ms"] == 500
     assert result["data_quality"]["latest_trade_tape_age_ms"] == 5000
