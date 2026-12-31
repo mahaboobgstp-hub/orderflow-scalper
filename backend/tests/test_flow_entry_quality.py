@@ -45,11 +45,20 @@ def evaluate(rows):
     )
 
 
+def test_opportunity_profile_keeps_all_four_gates_but_uses_looser_thresholds():
+    predictor = FlowEntryQualityPredictor()
+    assert predictor.MIN_HISTORY_MS == 35_000
+    assert predictor.MIN_VALID_WINDOWS == 6
+    assert predictor.MIN_SURVIVAL_PROBABILITY == 0.55
+    assert predictor.MAX_HAZARD_PROBABILITY == 0.55
+    assert predictor.MAX_ADVERSE_TO_FAVOURABLE_RATIO == 1.75
+
+
 def test_flow_quality_passes_when_five_second_windows_are_directional_and_cost_positive():
     result = evaluate(samples())
     assert result["eligible"] is True
     assert result["directional_survival"]["status"] == "PASS"
-    assert result["directional_survival"]["probability_directionally_positive"] >= 0.65
+    assert result["directional_survival"]["probability_directionally_positive"] >= 0.55
     assert "probability_net_favourable_after_costs" in result["directional_survival"]
     assert result["hazard_entry"]["status"] == "PASS"
     assert result["volatility_filter"]["status"] == "PASS"
@@ -70,22 +79,22 @@ def test_flow_quality_blocks_high_realized_volatility_using_per_symbol_p95_basel
 
 
 def test_flow_quality_blocks_when_p90_adverse_excursion_exceeds_median_favourable_excursion():
-    result = evaluate(samples(adverse_bps=125.0))
+    result = evaluate(samples(adverse_bps=250.0))
     assert result["adverse_movement"]["status"] == "BLOCK"
-    assert result["adverse_movement"]["adverse_to_favourable_ratio"] > 1.0
+    assert result["adverse_movement"]["adverse_to_favourable_ratio"] > 1.75
 
 
 def test_flow_quality_blocks_low_five_second_survival_probability():
     result = evaluate(samples(weak_survival=True))
     assert result["directional_survival"]["status"] == "BLOCK"
-    assert result["directional_survival"]["probability_directionally_positive"] < 0.65
+    assert result["directional_survival"]["probability_directionally_positive"] < 0.55
 
 
 def test_flow_quality_blocks_persistent_pullback_from_favourable_extreme():
     result = evaluate(samples(hazard_reversal=True))
     assert result["hazard_entry"]["status"] == "BLOCK"
     assert result["hazard_entry"]["observed_hazard_windows"] >= 12
-    assert result["hazard_entry"]["probability_adverse_event_within_5s"] > 0.35
+    assert result["hazard_entry"]["probability_adverse_event_within_5s"] > 0.55
 
 
 def test_flow_quality_exposes_round_trip_cost_model():
