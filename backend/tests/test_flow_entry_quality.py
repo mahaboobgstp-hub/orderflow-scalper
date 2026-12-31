@@ -38,7 +38,7 @@ def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False, haz
 
 def evaluate(rows):
     return FlowEntryQualityPredictor().evaluate(
-        rows, "BUY", spread_bps=2.0, taker_fee_rate=0.0005,
+        rows, "BUY", spread_bps=2.0, taker_fee_rate=0.001,
         now_ms=rows[-1]["timestamp_ms"] + 250,
     )
 
@@ -88,6 +88,6 @@ def test_flow_quality_blocks_persistent_pullback_from_favourable_extreme():
 def test_flow_quality_exposes_round_trip_cost_model():
     result = evaluate(samples())
     costs = result["cost_model"]
-    assert costs["taker_fee_bps_each_side"] == 5.0
+    assert costs["taker_fee_bps_each_side"] == 10.0
     assert costs["observed_spread_bps"] == 2.0
-    assert costs["estimated_round_trip_cost_bps"] == 14.0
+    assert costs["estimated_round_trip_cost_bps"] == 24.0
