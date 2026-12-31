@@ -15,7 +15,7 @@ class FlowEntryQualityPredictor:
     HORIZON_MS = 5_000
     SAMPLE_INTERVAL_MS = 250
     HISTORY_WINDOW_MS = 300_000
-    MIN_HISTORY_MS = 60_000
+    MIN_HISTORY_MS = 65_000
     MIN_VALID_WINDOWS = 12
     MIN_SURVIVAL_PROBABILITY = 0.65
     MAX_HAZARD_PROBABILITY = 0.35
@@ -83,11 +83,19 @@ class FlowEntryQualityPredictor:
         if side == "BUY":
             favourable = max(0.0, (max(float(row["high"]) for row in window) - entry) / entry * 10_000.0)
             adverse = max(0.0, (entry - min(float(row["low"]) for row in window)) / entry * 10_000.0)
-            adverse_closes = [(entry - float(row["close"])) / entry * 10_000.0 for row in window]
+            running_peak = entry
+            adverse_closes = []
+            for row in window:
+                running_peak = max(running_peak, float(row["close"]))
+                adverse_closes.append((running_peak - float(row["close"])) / running_peak * 10_000.0)
         else:
             favourable = max(0.0, (entry - min(float(row["low"]) for row in window)) / entry * 10_000.0)
             adverse = max(0.0, (max(float(row["high"]) for row in window) - entry) / entry * 10_000.0)
-            adverse_closes = [(float(row["close"]) - entry) / entry * 10_000.0 for row in window]
+            running_trough = entry
+            adverse_closes = []
+            for row in window:
+                running_trough = min(running_trough, float(row["close"]))
+                adverse_closes.append((float(row["close"]) - running_trough) / running_trough * 10_000.0)
         net_return = sign * (exit_price - entry) / entry * 10_000.0
         gross_flow = sum(float(row.get("buy_quote_usdt", 0.0)) + float(row.get("sell_quote_usdt", 0.0)) for row in window)
         signed_flow = sum(float(row.get("buy_quote_usdt", 0.0)) - float(row.get("sell_quote_usdt", 0.0)) for row in window)
@@ -181,7 +189,7 @@ class FlowEntryQualityPredictor:
         }
         if age_ms < 0 or age_ms > self.MAX_SAMPLE_AGE_MS:
             return self._unavailable(base, "PRICE_SAMPLES_STALE", data_quality)
-        if observed_span_ms < self.MIN_HISTORY_MS or len(normalized) < 240:
+        if observed_span_ms < self.MIN_HISTORY_MS or len(normalized) < 261:
             return self._unavailable(base, "PRICE_HISTORY_WARMING_UP", data_quality)
         # Do not silently bridge a broken feed in the estimator. The monitor
         # explicitly emits carry-forward 250 ms buckets while the stream is live.
