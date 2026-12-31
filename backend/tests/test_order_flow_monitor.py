@@ -33,3 +33,46 @@ def test_depth_metrics_does_not_invent_missing_levels():
     assert metrics["bid_levels"] == 1
     assert metrics["ask_levels"] == 1
     assert metrics["imbalance_pct"] == 0.0
+
+
+
+@pytest.mark.asyncio
+async def test_monitor_builds_bounded_250ms_ohlc_and_aggressor_flow_samples(monkeypatch):
+    from app.market_data import order_flow_monitor as module
+
+    captured = {}
+
+    class FakeStream:
+        def __init__(self, **kwargs):
+            captured["on_trade"] = kwargs["on_trade"]
+
+        async def start(self):
+            return None
+
+        async def get_status(self):
+            return {"healthy": True}
+
+        async def stop(self):
+            return None
+
+    monkeypatch.setattr(module, "BinanceOrderBookStream", FakeStream)
+    monitor = OrderFlowMonitor()
+    await monitor.select("demo", "BTCUSDT")
+
+    on_trade = captured["on_trade"]
+    on_trade({"p": "100.0", "q": "1.0", "T": 1000, "m": False})
+    on_trade({"p": "100.1", "q": "2.0", "T": 1100, "m": True})
+    on_trade({"p": "100.2", "q": "1.0", "T": 1250, "m": False})
+
+    rows = list(monitor._price_samples["demo"])
+    assert len(rows) == 2
+    assert rows[0]["timestamp_ms"] == 1000
+    assert rows[0]["open"] == 100.0
+    assert rows[0]["high"] == 100.1
+    assert rows[0]["low"] == 100.0
+    assert rows[0]["close"] == 100.1
+    assert rows[0]["buy_quote_usdt"] == 100.0
+    assert rows[0]["sell_quote_usdt"] == pytest.approx(200.2)
+    assert rows[0]["trade_count"] == 2
+    assert rows[1]["timestamp_ms"] == 1250
+    assert rows[1]["close"] == 100.2
