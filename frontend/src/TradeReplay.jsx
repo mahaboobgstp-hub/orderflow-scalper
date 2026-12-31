@@ -137,7 +137,8 @@ export default function TradeReplay({api, initialEntryOrderId, onOpenDecision}) 
     finally {setBusy(false);}
   }
   function closeReplay(){setActiveTrade(null);setChart(null);setError("");}
-  useEffect(()=>{void loadTrades();},[]);\n  useEffect(()=>{const timer=window.setInterval(()=>{void loadTrades({silent:true});},30000);return()=>window.clearInterval(timer);},[windowHours,symbol]);
+  useEffect(()=>{void loadTrades();},[]);
+  useEffect(()=>{const timer=window.setInterval(()=>{void loadTrades({silent:true});},30000);return()=>window.clearInterval(timer);},[windowHours,symbol]);
   useEffect(()=>{
     if(!initialEntryOrderId || !trades.length || openedInitialEntry.current===initialEntryOrderId)return;
     const match=trades.find(t=>String(t.entry_order_id||"")===String(initialEntryOrderId));
