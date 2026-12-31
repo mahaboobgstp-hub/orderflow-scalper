@@ -55,7 +55,8 @@ const flowScoreBreakdown = d => {
   ];
   return {buy,sell,gross,delta,count,imbalance,spread,checks};
 };
-\nexport default function DecisionHistory({api, requestedDecisionId, onOpenTradeReplay}) {
+
+export default function DecisionHistory({api, requestedDecisionId, onOpenTradeReplay}) {
   const now = Date.now();
   const [from,setFrom] = useState(localInput(now-72*3600000));
   const [to,setTo] = useState(localInput(now));
