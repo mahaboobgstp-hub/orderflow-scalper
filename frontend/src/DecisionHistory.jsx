@@ -17,7 +17,16 @@ const snapshotSheets = d => {
   const reasons = (d.reasons || []).map((reason, i) => [i+1, safe(reason)]);
   return [
     {name:"Decision",rows:[["Field","Value"],["Decision ID",d.decision_id],["Evaluated at",fmtTime(d.evaluated_at_ms)],["Timestamp (ms)",d.evaluated_at_ms],["Symbol",d.symbol],["Decision",d.decision],["Side",d.side],["Score",d.score],["Exchange",d.exchange],["Price",d.price],["Execution status",d.demo_execution?.status],["Execution reason",d.demo_execution?.reason],["Candidate ID",d.signal_to_trade?.candidate?.candidate_id],["Stage 3 evidence",safe(d.stage3_evidence)],["Market evidence",safe(d.market_evidence)],["Signal-to-trade",safe(d.signal_to_trade)],["Risk",safe(d.risk)],["Configuration",safe(d.config_snapshot)]]},
-    {name:"Nine Layers",rows:[["Layer","Status","Score","Reasons","Evidence"],...layers]},
+    {name:"Flow Evidence",rows:[["Component","Status","Score","Reasons","Evidence"],...layers]},
+    {name:"Flow Entry Quality",rows:(()=>{const q=d.flow_entry_quality||{};return [
+      ["Component","Status","Observed value","Threshold / method"],
+      ["Five-second directional survival",q.directional_survival?.status??"",q.directional_survival?.probability_net_favourable_after_costs??"",q.directional_survival?.threshold_probability??""],
+      ["Adverse movement prediction",q.adverse_movement?.status??"",q.adverse_movement?.p90_adverse_excursion_bps??"",q.adverse_movement?.threshold_ratio??""],
+      ["Hazard entry prediction",q.hazard_entry?.status??"",q.hazard_entry?.probability_adverse_event_within_5s??"",q.hazard_entry?.threshold_probability??""],
+      ["High-volatility no-entry",q.volatility_filter?.status??"",q.volatility_filter?.current_realized_volatility_5s_bps??"",q.volatility_filter?.baseline_5s?.limit_bps??""],
+      ["Estimated round-trip cost (bps)","",q.cost_model?.estimated_round_trip_cost_bps??"","2 × taker fee + spread + slippage reserve"],
+      ["Calibration windows","",q.calibration?.valid_windows??"","Per-symbol rolling five-second windows"]
+    ];})()},
     {name:"Decision Reasons",rows:[["No.","Reason"],...reasons]},
     {name:"Score Calculation",rows:(()=>{const b=flowScoreBreakdown(d);return b?[
       ["Metric","Captured value","Rule / interpretation"],
@@ -54,6 +63,31 @@ const flowScoreBreakdown = d => {
     {label:"Bid/ask spread",actual:Number.isFinite(spread) ? spread.toFixed(2)+" bps" : "--",rule:"≤ 12 bps",pass:Number.isFinite(spread) && spread <= 12}
   ];
   return {buy,sell,gross,delta,count,imbalance,spread,checks};
+};
+
+const flowEntryQualityRows = q => {
+  const directional = q?.directional_survival || {};
+  const adverse = q?.adverse_movement || {};
+  const hazard = q?.hazard_entry || {};
+  const volatility = q?.volatility_filter || {};
+  const pct = value => Number.isFinite(Number(value)) ? (Number(value)*100).toFixed(1)+"%" : "--";
+  const bps = value => Number.isFinite(Number(value)) ? Number(value).toFixed(2)+" bps" : "--";
+  const ratio = value => Number.isFinite(Number(value)) ? Number(value).toFixed(2)+"×" : "--";
+  return [
+    {label:"Five-second directional survival",status:directional.status||"UNAVAILABLE",
+      actual:pct(directional.probability_net_favourable_after_costs),
+      detail:"Net favourable after estimated costs · required ≥ "+pct(directional.threshold_probability)},
+    {label:"Adverse movement prediction",status:adverse.status||"UNAVAILABLE",
+      actual:bps(adverse.p90_adverse_excursion_bps),
+      detail:"P90 adverse / median favourable: "+ratio(adverse.adverse_to_favourable_ratio)+" · required ≤ "+ratio(adverse.threshold_ratio)},
+    {label:"Hazard entry prediction",status:hazard.status||"UNAVAILABLE",
+      actual:pct(hazard.probability_adverse_event_within_5s),
+      detail:"Adverse event within 5 seconds · required ≤ "+pct(hazard.threshold_probability)+
+        " · estimated event time "+(hazard.estimated_mean_time_to_event_seconds==null?"--":Number(hazard.estimated_mean_time_to_event_seconds).toFixed(1)+" s")},
+    {label:"High-volatility no-entry filter",status:volatility.status||"UNAVAILABLE",
+      actual:bps(volatility.current_realized_volatility_5s_bps),
+      detail:"5s realized volatility · dynamic P95 / robust-MAD limit "+bps(volatility.baseline_5s?.limit_bps)}
+  ];
 };
 
 export default function DecisionHistory({api, requestedDecisionId, onOpenTradeReplay}) {
@@ -125,12 +159,12 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
     }
     saveWorkbook("orderflow-decision-history-72h.xlsx",[
       {name:"Decision History",rows:summaryRows},
-      {name:"Nine Layer Evidence",rows:layerRows},
+      {name:"Flow Evidence",rows:layerRows},
       {name:"Decision Reasons",rows:reasonRows}
     ]);
   }
   return <div className="page">
-    <div className="page-heading"><div><div className="eyebrow">LOCAL AUDIT · BINANCE FUTURES DEMO</div><h1>Decision History</h1><p className="subtitle">Original nine-layer decision evidence captured at evaluation time. Rolling 72-hour retention.</p></div><span className="status-chip paper">READ ONLY</span></div>
+    <div className="page-heading"><div><div className="eyebrow">LOCAL AUDIT · BINANCE FUTURES DEMO</div><h1>Decision History</h1><p className="subtitle">Flow entry decision evidence captured at evaluation time. Rolling 72-hour retention.</p></div><span className="status-chip paper">READ ONLY</span></div>
     <section className="panel">
       <div className="panel-title"><h2>History filters</h2><button className="btn primary" onClick={load} disabled={busy}>{busy?"Loading…":"Refresh"}</button><button className="btn" onClick={exportAll} disabled={!rows.length}>Download all decisions Excel</button></div>
       <div className="settings-grid">
@@ -159,6 +193,21 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
             <div><small>Recorded directional score</small><strong>{selected.score??"--"}</strong></div>
             <div><small>Decision side</small><strong>{selected.side||selected.decision}</strong></div>
           </div>
+          {selected.flow_entry_quality && <section className="decision-explain-section">
+            <h3>Flow entry quality predictions</h3>
+            <p className="subtle">All four estimates are frozen at entry evaluation. The model uses a rolling per-symbol 250 ms tape, five-second historical windows and estimated round-trip costs. They are estimates, not guarantees.</p>
+            <div className="decision-check-list">{flowEntryQualityRows(selected.flow_entry_quality).map(item=><div className="decision-check-row" key={item.label}>
+              <span className={item.status==="PASS"?"decision-check-pass":"decision-check-fail"}>{item.status}</span>
+              <b>{item.label}</b><span>{item.actual}</span><small>{item.detail}</small>
+            </div>)}</div>
+            <div className="decision-evidence-summary">
+              <div><b>Estimated round-trip cost</b><span>{selected.flow_entry_quality.cost_model?.estimated_round_trip_cost_bps??"--"} bps</span></div>
+              <div><b>Historical windows</b><span>{selected.flow_entry_quality.calibration?.valid_windows??"--"}</span></div>
+              <div><b>Market history</b><span>{selected.flow_entry_quality.data_quality?.observed_span_ms??"--"} ms</span></div>
+              <div><b>Overall entry gate</b><span>{selected.flow_entry_quality.eligible?"ELIGIBLE":"BLOCKED"}</span></div>
+            </div>
+            {(selected.flow_entry_quality.rejection_reasons||[]).length>0 && <p className="notice warning">Rejected: {selected.flow_entry_quality.rejection_reasons.join(" · ")}</p>}
+          </section>}
           {flowScoreBreakdown(selected) ? <section className="decision-explain-section">
             <h3>How this score was calculated</h3>
             <p className="subtle">Independent Flow uses aggressive executed-trade delta as its directional score. Order-book depth and spread confirm eligibility; they are gates, not weighted score additions.</p>
@@ -176,7 +225,7 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
           </section>}
           {flowScoreBreakdown(selected) && <section className="decision-explain-section">
             <h3>Entry conditions and thresholds</h3>
-            <p className="subtle">All five conditions must pass for the Independent Flow BUY/SELL rule.</p>
+            <p className="subtle">The baseline Flow signal is followed by four independent entry-quality gates.</p>
             <div className="decision-check-list">{flowScoreBreakdown(selected).checks.map(item=><div className="decision-check-row" key={item.label}>
               <span className={item.pass?"decision-check-pass":"decision-check-fail"}>{item.pass?"PASS":"FAIL"}</span><b>{item.label}</b><span>{item.actual}</span><small>Required {item.rule}</small>
             </div>)}</div>
