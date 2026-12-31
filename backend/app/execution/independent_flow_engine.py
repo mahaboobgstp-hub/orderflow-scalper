@@ -1474,6 +1474,10 @@ class IndependentFlowExecutionEngine:
         cost_inputs = None
         funding_events = 0.0
         slippage_bps_per_side = 0.0
+        ensure_isolated = getattr(client, "ensure_isolated_margin", None)
+        if not callable(ensure_isolated):
+            raise BinanceDemoError("Isolated-margin verification is unavailable; Flow entry blocked.")
+        await ensure_isolated(symbol=symbol)
         if not isinstance(five_decision, dict):
             # Flow no longer calculates or stages any SL/TP bracket. Percentage
             # distances are owned exclusively by the independent fill executor.

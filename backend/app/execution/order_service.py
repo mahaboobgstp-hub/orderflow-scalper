@@ -913,6 +913,12 @@ class DemoOrderService:
             raise OrderRejected("Idempotent order key already exists; reconcile its persisted state instead of resubmitting.")
 
         try:
+            # Margin mode is verified and enforced before leverage or entry submission.
+            # Unknown state, active Cross positions, or open orders fail closed.
+            ensure_isolated = getattr(self.client, "ensure_isolated_margin", None)
+            if not callable(ensure_isolated):
+                raise OrderRejected("Isolated-margin verification is unavailable; entry blocked.")
+            await asyncio.wait_for(ensure_isolated(symbol=sym), timeout=timeout_seconds)
             # Leverage configuration is not an order submission. A timeout here
             # is a safe pre-submission rejection and may release this reservation.
             leverage_ack = await asyncio.wait_for(

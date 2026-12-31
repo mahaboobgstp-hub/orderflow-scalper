@@ -16,6 +16,10 @@ async def test_confirmed_flow_fill_is_handed_to_independent_executor_without_led
         async def get_leverage_bracket_for_notional(self, **kwargs):
             return {"max_leverage": 20}
 
+        async def ensure_isolated_margin(self, *, symbol):
+            calls.append("isolated")
+            return {"symbol": symbol, "margin_type": "ISOLATED", "verified": True}
+
         async def set_leverage(self, **kwargs):
             calls.append("leverage")
 
