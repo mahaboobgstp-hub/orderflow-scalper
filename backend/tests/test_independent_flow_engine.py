@@ -404,6 +404,9 @@ async def test_flow_fill_handoff_submits_and_verifies_both_percentage_algo_legs_
         async def verify_protective_algo_order(self, **kwargs):
             calls.append("verify_" + kwargs["expected_type"])
             return {"orderId": "stop-1" if kwargs["expected_type"] == "STOP_MARKET" else "tp-1", "status": "NEW", "verified": True}
+        async def get_position_risk(self, *, symbol):
+            return [{"symbol": symbol, "positionAmt": "0.5"}]
+
         async def place_market_order(self, **kwargs):
             calls.append("entry_submit")
             return {"orderId": "entry-1", "status": "FILLED", "executedQty": "0.5", "avgPrice": "100"}
