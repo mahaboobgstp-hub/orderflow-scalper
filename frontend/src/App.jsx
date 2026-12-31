@@ -69,7 +69,8 @@ class FlowTabErrorBoundary extends Component {
 }
 
 export default function App() {
-  const [page, setPage] = useState("dashboard");\n  const [chartsMounted, setChartsMounted] = useState(false);
+  const [page, setPage] = useState("dashboard");
+  const [chartsMounted, setChartsMounted] = useState(false);
   const [replayEntryOrderId, setReplayEntryOrderId] = useState(null);
   const [decisionReturnId, setDecisionReturnId] = useState(null);
   const [apiBase, setApiBase] = useState(localStorage.getItem("ofs_api") || "");
