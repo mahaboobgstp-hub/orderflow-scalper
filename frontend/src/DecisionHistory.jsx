@@ -202,9 +202,9 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
               <b>{item.label}</b><span>{item.actual}</span><small>{item.detail}</small>
             </div>)}</div>
             <div className="decision-evidence-summary">
+              <div><b>Taker fee each side</b><span>{selected.flow_entry_quality.cost_model?.taker_fee_bps_each_side??"--"} bps</span></div>
               <div><b>Estimated round-trip cost</b><span>{selected.flow_entry_quality.cost_model?.estimated_round_trip_cost_bps??"--"} bps</span></div>
-              <div><b>Historical windows</b><span>{selected.flow_entry_quality.calibration?.valid_windows??"--"}</span></div>
-              <div><b>Market history</b><span>{selected.flow_entry_quality.data_quality?.observed_span_ms??"--"} ms</span></div>
+              <div><b>History / windows</b><span>{selected.flow_entry_quality.data_quality?.sample_count??"--"} samples · {selected.flow_entry_quality.calibration?.valid_windows??"--"} windows</span></div>
               <div><b>Overall entry gate</b><span>{selected.flow_entry_quality.eligible?"ELIGIBLE":"BLOCKED"}</span></div>
             </div>
             {(selected.flow_entry_quality.rejection_reasons||[]).length>0 && <p className="notice warning">Rejected: {selected.flow_entry_quality.rejection_reasons.join(" · ")}</p>}
