@@ -121,7 +121,7 @@ class FlowEntryQualityPredictor:
         side: str,
         *,
         spread_bps: float,
-        taker_fee_rate: float = 0.0005,
+        taker_fee_rate: float = 0.001,
         now_ms: int | None = None,
     ) -> dict[str, Any]:
         side = str(side or "").upper()
@@ -309,6 +309,7 @@ class FlowEntryQualityPredictor:
             "cost_model": {
                 "taker_fee_rate_each_side": fee,
                 "taker_fee_bps_each_side": round(fee_bps_each_side, 6),
+                "fee_assumption": "Configured per-side taker fee; conservative default is 0.10% (FLOW_TAKER_FEE_RATE)",
                 "observed_spread_bps": round(spread, 6),
                 "slippage_reserve_bps_each_side": self.SLIPPAGE_RESERVE_BPS_PER_SIDE,
                 "estimated_round_trip_cost_bps": round(cost_bps, 6),
