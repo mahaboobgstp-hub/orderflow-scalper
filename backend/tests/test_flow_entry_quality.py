@@ -15,7 +15,8 @@ def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False, haz
         else:
             direction = 1.0
         open_price = price
-        close_price = price * (1.0 + direction * 0.00005)
+        step = 0.0001 if hazard_reversal and within >= 15 else 0.00005
+        close_price = price * (1.0 + direction * step)
         high = max(open_price, close_price) * (1.0 + 0.000005)
         low = min(open_price, close_price) * (1.0 - adverse_bps / 10_000.0)
         if volatile_current and index >= 1180:
