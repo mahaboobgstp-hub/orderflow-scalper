@@ -23,6 +23,9 @@ async def test_confirmed_flow_fill_is_handed_to_independent_executor_without_led
         async def set_leverage(self, **kwargs):
             calls.append("leverage")
 
+        async def get_position_risk(self, *, symbol):
+            return [{"symbol": symbol, "positionAmt": "0.5"}]
+
         async def place_market_order(self, **kwargs):
             calls.append("entry")
             return {"orderId": "entry-1", "status": "FILLED",
