@@ -22,6 +22,10 @@ class FakeDemoClient:
         self.events.append("position_mode")
         return {"dualSidePosition": self.dual_side}
 
+    async def ensure_isolated_margin(self, *, symbol):
+        self.events.append("ensure_isolated_margin")
+        return {"symbol": symbol, "margin_type": "ISOLATED", "verified": True}
+
     async def get_position_risk(self, **kwargs):
         self.events.append("position_risk")
         if self.position_amount is None:
