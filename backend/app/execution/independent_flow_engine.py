@@ -28,6 +28,7 @@ from app.execution.five_equation_execution_ledger import FiveEquationExecutionLe
 from app.execution.exchange_timer_executor import ExchangeTimerExecutor
 from app.services.decision_history_store import record_decision, update_decision_execution
 from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+from app.execution.flow_entry_quality import FlowEntryQualityPredictor
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class IndependentFlowExecutionEngine:
         self.research_trade_ids: dict[str, str] = {}
         self.five_equation_engine = FiveEquationEngine()
         self.five_equation_features = FiveEquationFeatureBuilder()
+        self.entry_quality_predictor = FlowEntryQualityPredictor()
         self.selected_strategy_id = "INDEPENDENT_FLOW"
         self.owned_positions: dict[str, dict[str, Any]] = {}
         self.metrics_24h = {"identified": 0, "taken": 0, "closed": 0, "active": 0, "window": "24h"}
@@ -1254,6 +1256,20 @@ class IndependentFlowExecutionEngine:
                     timestamp_ms=int(data.get("captured_at_ms") or time.time() * 1000), status="WAIT")
                 state.update({"signal": "WAITING", "reason": "FIVE_EQUATION_FEATURE_ERROR: " + str(exc)[:120]})
                 return
+        flow_entry_quality = None
+        flow_entry_quality_blocked = False
+        if self.selected_strategy_id == "INDEPENDENT_FLOW" and side in {"BUY", "SELL"}:
+            flow_entry_quality = self.entry_quality_predictor.evaluate(
+                data.get("price_samples_250ms") or [], side,
+                spread_bps=spread_bps,
+                taker_fee_rate=DEFAULT_TAKER_FEE_RATE,
+                now_ms=int(data.get("captured_at_ms") or time.time() * 1000),
+            )
+            data["_flow_entry_quality"] = flow_entry_quality
+            flow_entry_quality_blocked = flow_entry_quality.get("eligible") is not True
+            if flow_entry_quality_blocked:
+                failed = ", ".join(flow_entry_quality.get("rejection_reasons") or ["QUALITY_DATA_UNAVAILABLE"])
+                reason = "Flow entry quality rejected: " + failed
         state.update({
             "feed_status": "CONNECTED", "signal": side or "WAITING", "reason": reason,
             "strategy_id": self.selected_strategy_id,
@@ -1265,6 +1281,12 @@ class IndependentFlowExecutionEngine:
             "absorption": data.get("absorption_watch"), "cvd": data.get("cvd_quantity"),
             "liquidity_wall_changes": data.get("liquidity_wall_changes", [])[:4],
             "last_update_ms": data.get("captured_at_ms"),
+            "flow_entry_quality": flow_entry_quality,
+            "entry_quality_status": (
+                "BLOCKED" if flow_entry_quality_blocked else
+                "PASS" if flow_entry_quality and flow_entry_quality.get("eligible") is True else
+                "NOT_EVALUATED"
+            ),
         })
         # Persist only actionable directional decisions. HOLD/REJECT and other
         # non-entry outcomes are intentionally omitted to keep the audit useful.
@@ -1300,14 +1322,41 @@ class IndependentFlowExecutionEngine:
                 },
                 **({"five_equation": {"status": "EVALUATED", "data": strategy_decision.to_dict()}}
                    if strategy_decision else {}),
+                **({
+                    "five_second_directional_survival": {
+                        "status": flow_entry_quality["directional_survival"].get("status"),
+                        "score": flow_entry_quality["directional_survival"].get("probability_net_favourable_after_costs"),
+                        "data": flow_entry_quality["directional_survival"],
+                    },
+                    "adverse_movement_prediction": {
+                        "status": flow_entry_quality["adverse_movement"].get("status"),
+                        "score": flow_entry_quality["adverse_movement"].get("adverse_to_favourable_ratio"),
+                        "data": flow_entry_quality["adverse_movement"],
+                    },
+                    "hazard_entry_prediction": {
+                        "status": flow_entry_quality["hazard_entry"].get("status"),
+                        "score": flow_entry_quality["hazard_entry"].get("probability_adverse_event_within_5s"),
+                        "data": flow_entry_quality["hazard_entry"],
+                    },
+                    "high_volatility_no_entry": {
+                        "status": flow_entry_quality["volatility_filter"].get("status"),
+                        "score": flow_entry_quality["volatility_filter"].get("current_realized_volatility_5s_bps"),
+                        "data": flow_entry_quality["volatility_filter"],
+                    },
+                } if flow_entry_quality else {}),
             },
+            "flow_entry_quality": flow_entry_quality,
             "input_snapshot": {
                 "price": data.get("price"), "trade_flow_15s": flow,
                 "depth": depth, "spread_bps": spread_bps,
+                "price_sample_count": len(data.get("price_samples_250ms") or []),
+                "price_sample_interval_ms": data.get("price_sample_interval_ms"),
                 "strategy_id": self.selected_strategy_id,
             },
-            "demo_execution": {"status": "PENDING" if side else "NOT_ATTEMPTED",
-                               "reason": "Awaiting entry outcome" if side else reason},
+            "demo_execution": {
+                "status": "BLOCKED_BY_FLOW_ENTRY_QUALITY" if flow_entry_quality_blocked else "PENDING" if side else "NOT_ATTEMPTED",
+                "reason": reason if flow_entry_quality_blocked else "Awaiting entry outcome" if side else reason,
+            },
         }
         try:
             await asyncio.to_thread(record_decision, decision_snapshot)
@@ -1315,7 +1364,7 @@ class IndependentFlowExecutionEngine:
         except Exception as audit_exc:
             logger.warning("FLOW_DECISION_AUDIT_WRITE_FAILED symbol=%s error=%s",
                            symbol, type(audit_exc).__name__)
-        if side:
+        if side and not flow_entry_quality_blocked:
             self._schedule_momentum_refresh(symbol, side)
             cached_assessment = self._momentum_cached_assessment(symbol, side)
             state.update({
@@ -1349,6 +1398,26 @@ class IndependentFlowExecutionEngine:
                               "reason": "Signal identified, but this pair already has an open position."})
             return
         if not side:
+            return
+        if flow_entry_quality_blocked:
+            decision_id = str(data.get("_decision_id") or "")
+            if decision_id:
+                try:
+                    await asyncio.to_thread(
+                        update_decision_execution, decision_id,
+                        {"status": "BLOCKED_BY_FLOW_ENTRY_QUALITY",
+                         "reason": reason,
+                         "flow_entry_quality": flow_entry_quality},
+                    )
+                except Exception as audit_exc:
+                    logger.warning("FLOW_DECISION_QUALITY_BLOCK_UPDATE_FAILED symbol=%s error=%s",
+                                   symbol, type(audit_exc).__name__)
+            state.update({
+                "signal": "WAITING",
+                "execution": "ENTRY_QUALITY_REJECTED",
+                "entry_quality_status": "BLOCKED",
+                "reason": reason,
+            })
             return
         if state.get("execution") in {"PAIR_ACK_UNCERTAIN", "PAIR_RECONCILIATION_REQUIRED"}:
             state.update({
