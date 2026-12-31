@@ -56,6 +56,7 @@ class FlowEntryQualityPredictor:
         return {
             "median_bps": round(center, 6),
             "mad_bps": round(mad, 6),
+            "p95_bps": round(self._percentile(values, 0.95), 6),
             "p99_bps": round(p95, 6),
             "limit_bps": round(max(p95, robust, 1e-6), 6),
         }
