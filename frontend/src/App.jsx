@@ -88,6 +88,9 @@ export default function App() {
   const [persistenceStatus, setPersistenceStatus] = useState(null);
   const [riskStatus, setRiskStatus] = useState(null);
   const [demoStatus, setDemoStatus] = useState(null);
+  const [positionPrices, setPositionPrices] = useState({});
+  const [closingSymbols, setClosingSymbols] = useState({});
+  const [positionCloseError, setPositionCloseError] = useState("");
   const [dashboardMetrics, setDashboardMetrics] = useState(null);
   const [control, setControl] = useState(null);
   const [events, setEvents] = useState([]);
@@ -468,13 +471,37 @@ export default function App() {
   }
 
   const openPositions = demoAccount?.positions || [];
-  const closed = history?.closed_trades || [];
-  const totalPnl = Number(demoAccount?.realized_pnl || 0) + Number(demoAccount?.unrealized_pnl || 0);
+  const totalPnl = openPositions.reduce((sum, p) => { const amount=Number(p.positionAmt||0), entry=Number(p.entryPrice||0), mark=Number(positionPrices[p.symbol]?.price ?? p.markPrice ?? 0); const pnl=Number.isFinite(amount)&&Number.isFinite(entry)&&Number.isFinite(mark)?(mark-entry)*amount:Number(p.unRealizedProfit||0); return sum+(Number.isFinite(pnl)?pnl:0); }, 0);
   const engineLabel = control?.engine_state || "UNKNOWN";
   const demoStreamRows = Object.values(marketObs?.primary_binance_demo_stream?.symbol_status || {});
   const isLiveFeed = demoStreamRows.some(x=>x.connected && x.synchronized && !x.stale && x.book_valid);
   const opportunities = scanner?.markets || scanner?.coins || scanner?.results || scanner?.data || [];
   const displayEvents = useMemo(()=>events.slice(0,60),[events]);
+
+  useEffect(() => {
+    const symbols = [...new Set(openPositions.map(p => String(p.symbol || "").toLowerCase()).filter(Boolean))];
+    if (!symbols.length) { setPositionPrices({}); return; }
+    const streams = symbols.map(s => s + "@markPrice@1s").join("/");
+    const socket = new WebSocket("wss://demo-fstream.binance.com/stream?streams=" + streams);
+    socket.onmessage = event => {
+      try { const packet=JSON.parse(event.data); const data=packet?.data||packet; const symbol=String(data?.s||"").toUpperCase(); const price=Number(data?.p); if(symbol&&Number.isFinite(price)&&price>0) setPositionPrices(prev=>({...prev,[symbol]:{price,eventTime:Number(data.E||Date.now()),receivedAt:Date.now()}})); }
+      catch { /* Ignore malformed market-data messages. */ }
+    };
+    return () => socket.close();
+  }, [openPositions.map(p => p.symbol).sort().join(",")]);
+
+  async function closePosition(symbol) {
+    const normalized=String(symbol||"").toUpperCase();
+    if(!normalized||closingSymbols[normalized]) return;
+    if(!window.confirm("Close the entire "+normalized+" position at market on Binance Futures Demo?")) return;
+    setClosingSymbols(prev=>({...prev,[normalized]:true})); setPositionCloseError("");
+    try {
+      const result=await api("/api/phase6-demo/manual-close",{method:"POST",body:JSON.stringify({symbol:normalized})});
+      if(result?.status!=="CLOSED"&&result?.status!=="ALREADY_FLAT") throw new Error(result?.message||"Binance has not confirmed full closure.");
+      await refreshPositions(); setNotice(normalized+": Binance confirmed position closure.");
+    } catch(error) { setPositionCloseError(normalized+": "+(error?.message||"Close request failed")); }
+    finally { setClosingSymbols(prev=>({...prev,[normalized]:false})); }
+  }
 
   function header(title, subtitle) {
     return <div className="page-heading"><div><p className="eyebrow">ORDERFLOW SCALPER · OPERATOR CONSOLE</p><h1>{title}</h1><p className="subtitle">{subtitle}</p></div><div className="live-badge"><span className={connected?"dot green":"dot red"}/>{connected?(controlAuthStatus==="VALID"?"API + CONTROL AUTHENTICATED":controlAuthStatus==="INVALID"?"API REACHABLE · CONTROL TOKEN INVALID":controlAuthStatus==="NOT_CONFIGURED"?"API REACHABLE · CONTROL TOKEN NOT CONFIGURED":"API REACHABLE · CONTROL AUTH UNVERIFIED"):"API OFFLINE"}</div></div>;
@@ -840,12 +867,12 @@ export default function App() {
     </>;
   }
   function renderPositions() {
-    return <>{header("Positions","Open Binance Futures Demo positions and closed trades")}
+    return <>{header("Positions","Live Binance Futures Demo positions · WebSocket mark prices")}
       <div className="approved-position-summary"><div><small>Active Positions</small><b>{openPositions.length}</b></div><div><small>Total P&amp;L</small><b className={totalPnl>=0?"positive":"negative"}>{money(totalPnl)}</b></div><button className="btn small secondary" onClick={refreshAll}>Refresh</button></div>
       <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">▣</span><h2>Active Positions ({openPositions.length})</h2></div><span className="positive">{money(totalPnl)}</span></div>
-        {openPositions.length===0?<div className="empty-state">No open Binance Futures Demo positions.</div>:openPositions.map(p=><div className="approved-position-card" key={p.position_id||p.symbol}><div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(Number(p.positionAmt)>=0?"long":"short")}>{Number(p.positionAmt)>=0?"LONG":"SHORT"}</span></div><div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Mark</small><b>{value(p.markPrice)}</b></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={Number(p.unRealizedProfit)>=0?"positive":"negative"}>{money(p.unRealizedProfit)}</b></div></div></div>)}
-      </section>
-      <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">◷</span><h2>Closed Trade History</h2></div></div>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="approved-stage-row" key={t.idempotency_key||i}><div className="approved-stage-copy"><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Closed {timeText(t.closed_ms)}</small></div><div className="approved-stage-meta"><strong className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</strong><small>Exit {value(t.exit_price)}</small></div></div>)}</section>
+        {openPositions.length===0?<div className="empty-state">No open Binance Futures Demo positions.</div>:openPositions.map(p=>{const amount=Number(p.positionAmt||0),mark=Number(positionPrices[p.symbol]?.price??p.markPrice??0),entry=Number(p.entryPrice||0);const pnl=Number.isFinite(amount)&&Number.isFinite(mark)&&Number.isFinite(entry)?(mark-entry)*amount:Number(p.unRealizedProfit||0);const fresh=Date.now()-(positionPrices[p.symbol]?.receivedAt||0)<5000;return <div className="approved-position-card" key={p.position_id||p.symbol}><div className="approved-position-head"><div><b>{p.symbol}</b><small>Entry {value(p.entryPrice)} · Size {value(p.positionAmt)}</small></div><span className={"side-pill "+(amount>=0?"long":"short")}>{amount>=0?"LONG":"SHORT"}</span></div><div className="approved-position-metrics"><div><small>Entry</small><b>{value(p.entryPrice)}</b></div><div><small>Live mark</small><b>{positionPrices[p.symbol]?.price??value(p.markPrice)}</b><small>{fresh?"WS LIVE":"REST / STALE"}</small></div><div><small>Leverage</small><b>{value(p.leverage)}x</b></div><div><small>Unrealized P&amp;L</small><b className={pnl>=0?"positive":"negative"}>{money(pnl)}</b></div></div><div className="approved-position-head"><small>{positionPrices[p.symbol]?.eventTime?new Date(positionPrices[p.symbol].eventTime).toLocaleTimeString():"Waiting for WebSocket"}</small><button className="btn danger-outline small" onClick={()=>closePosition(p.symbol)} disabled={Boolean(closingSymbols[p.symbol])}>{closingSymbols[p.symbol]?"Closing…":"Close Position"}</button></div></div>})}
+        {positionCloseError&&<div className="notice negative">{positionCloseError}</div>}
+      </section>      <section className="approved-panel"><div className="approved-panel-heading"><div><span className="approved-section-icon">◷</span><h2>Closed Trade History</h2></div></div>{closed.length===0?<div className="empty-state">No closed trades recorded.</div>:closed.slice().reverse().map((t,i)=><div className="approved-stage-row" key={t.idempotency_key||i}><div className="approved-stage-copy"><b>{t.symbol} · {String(t.side).toUpperCase()}</b><small>Closed {timeText(t.closed_ms)}</small></div><div className="approved-stage-meta"><strong className={Number(t.net_pnl)>=0?"positive":"negative"}>{money(t.net_pnl)}</strong><small>Exit {value(t.exit_price)}</small></div></div>)}</section>
     </>;
   }
   function renderWatchlist() {
