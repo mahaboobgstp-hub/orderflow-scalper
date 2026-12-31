@@ -71,17 +71,41 @@ async def test_cross_margin_with_open_orders_is_never_switched(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_flat_symbol_omitted_from_position_risk_requires_clean_orders_and_ack(monkeypatch):
+async def test_flat_symbol_omitted_from_position_risk_accepts_binance_already_set(monkeypatch):
     client = BinanceDemoClient()
     async def position_risk(*, symbol=None):
         return []
     async def open_orders(*, symbol):
         return []
     async def signed(method, path, params, **kwargs):
-        return {"code": 200, "msg": "success"}
+        raise BinanceDemoError(
+            "Binance Demo API error for /fapi/v1/marginType (400): "
+            "{'code': -4046, 'msg': 'No need to change margin type.'}"
+        )
     monkeypatch.setattr(client, "get_position_risk", position_risk)
     monkeypatch.setattr(client, "get_open_orders", open_orders)
     monkeypatch.setattr(client, "_signed_request", signed)
     result = await client.ensure_isolated_margin(symbol="BTCUSDT")
     assert result["verified"] is True
-    assert result["verification_source"] == "BINANCE_MARGIN_TYPE_ACK"
+    assert result["margin_type"] == "ISOLATED"
+    assert result["changed"] is False
+    assert result["verification_source"] == "BINANCE_MARGIN_TYPE_ALREADY_SET"
+
+
+@pytest.mark.asyncio
+async def test_unrelated_margin_mode_error_still_blocks_entry(monkeypatch):
+    client = BinanceDemoClient()
+    async def position_risk(*, symbol=None):
+        return []
+    async def open_orders(*, symbol):
+        return []
+    async def signed(method, path, params, **kwargs):
+        raise BinanceDemoError(
+            "Binance Demo API error for /fapi/v1/marginType (400): "
+            "{'code': -4047, 'msg': 'Margin type cannot be changed.'}"
+        )
+    monkeypatch.setattr(client, "get_position_risk", position_risk)
+    monkeypatch.setattr(client, "get_open_orders", open_orders)
+    monkeypatch.setattr(client, "_signed_request", signed)
+    with pytest.raises(BinanceDemoError, match="-4047"):
+        await client.ensure_isolated_margin(symbol="BTCUSDT")
