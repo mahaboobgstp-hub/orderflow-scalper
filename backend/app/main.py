@@ -1039,6 +1039,9 @@ class Phase6DemoCloseRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
     close_client_order_id: str | None = Field(default=None, min_length=1, max_length=36)
 
+class ManualPositionCloseRequest(BaseModel):
+    symbol: str = Field(min_length=3, max_length=20, pattern=r"^[A-Z0-9]{3,20}$")
+
 class DemoRiskKillSwitchRequest(BaseModel):
     active:bool
     reason:str=Field(default="OPERATOR_DEMO_RISK_HALT",max_length=160)
@@ -2343,14 +2346,6 @@ async def phase6_demo_positions(x_control_token: str | None = Header(default=Non
                 continue
             if math.isfinite(amount) and abs(amount) > 1e-12:
                 open_positions.append(row)
-        try:
-            closed_trades = await database.select(
-                "execution_risk_closed_trades",
-                columns="idempotency_key,symbol,net_pnl,closed_ms",
-                limit=50, order="closed_ms.desc"
-            )
-        except Exception:
-            closed_trades = []
         return {
             "mode": "BINANCE_FUTURES_DEMO_ONLY",
             "account": {
@@ -2361,7 +2356,6 @@ async def phase6_demo_positions(x_control_token: str | None = Header(default=Non
             },
             "positions": open_positions,
             "position_count": len(open_positions),
-            "closed_trades": closed_trades or [],
             "live_execution_enabled": False,
             "observed_at_ms": int(time.time() * 1000),
         }
@@ -2500,6 +2494,57 @@ async def close_phase6_demo_position(request: Phase6DemoCloseRequest, x_control_
         except Exception:
             pass
         raise HTTPException(status_code=503,detail="Protected Demo close failed; durable safety halt requested.") from exc
+
+@app.post("/api/phase6-demo/manual-close")
+async def manual_close_phase6_position(request: ManualPositionCloseRequest, x_control_token: str | None = Header(default=None)):
+    """Operator-initiated, symbol-scoped reduce-only close with exchange confirmation."""
+    control_auth(x_control_token)
+    symbol = request.symbol.upper()
+    client = app.state.demo_order_service.client
+    try:
+        rows = await client.get_position_risk(symbol=symbol)
+        matches = [row for row in rows if str(row.get("symbol") or "").upper() == symbol]
+        if len(matches) != 1:
+            raise HTTPException(status_code=409, detail="Binance did not return exactly one authoritative position row.")
+        row = matches[0]
+        amount = float(row.get("positionAmt") or 0)
+        if not math.isfinite(amount):
+            raise HTTPException(status_code=502, detail="Binance returned an invalid position quantity.")
+        if abs(amount) <= 1e-12:
+            return {"status": "ALREADY_FLAT", "symbol": symbol, "verified_at_ms": int(time.time() * 1000)}
+        if str(row.get("positionSide") or "BOTH").upper() != "BOTH":
+            raise HTTPException(status_code=423, detail="Hedge-mode position detected; manual close fails closed to prevent closing the wrong side.")
+        close_side = "SELL" if amount > 0 else "BUY"
+        client_id = "ui_close_" + hashlib.sha256((symbol + str(time.time_ns())).encode()).hexdigest()[:20]
+        order = await client.close_position_market_order(
+            symbol=symbol,
+            position_side="LONG" if amount > 0 else "SHORT",
+            side=close_side,
+            quantity=abs(amount),
+            client_order_id=client_id,
+        )
+        remaining = None
+        for attempt in range(6):
+            latest = await client.get_position_risk(symbol=symbol)
+            latest_rows = [item for item in latest if str(item.get("symbol") or "").upper() == symbol]
+            if len(latest_rows) == 1:
+                remaining = float(latest_rows[0].get("positionAmt") or 0)
+                if math.isfinite(remaining) and abs(remaining) <= 1e-12:
+                    break
+            if attempt < 5:
+                await asyncio.sleep(0.15)
+        if remaining is None or not math.isfinite(remaining):
+            raise HTTPException(status_code=502, detail="Close order was submitted, but remaining Binance position quantity could not be verified.")
+        if abs(remaining) > 1e-12:
+            return {"status": "PARTIALLY_CLOSED", "symbol": symbol, "remaining_quantity": remaining, "order": order}
+        return {"status": "CLOSED", "symbol": symbol, "order": order, "remaining_quantity": remaining, "verified_at_ms": int(time.time() * 1000)}
+    except HTTPException:
+        raise
+    except (BinanceDemoError, ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Manual Binance Demo position close failed for %s", symbol)
+        raise HTTPException(status_code=502, detail="Binance manual close failed; exchange state must be checked before retrying.") from exc
 
 @app.get("/api/demo/risk-ledger/status")
 async def demo_risk_ledger_status(x_control_token: str | None = Header(default=None)):
