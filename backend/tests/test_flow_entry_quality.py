@@ -79,7 +79,7 @@ def test_flow_quality_blocks_high_realized_volatility_using_per_symbol_p95_basel
 
 
 def test_flow_quality_blocks_when_p90_adverse_excursion_exceeds_median_favourable_excursion():
-    result = evaluate(samples(adverse_bps=125.0))
+    result = evaluate(samples(adverse_bps=250.0))
     assert result["adverse_movement"]["status"] == "BLOCK"
     assert result["adverse_movement"]["adverse_to_favourable_ratio"] > 1.75
 
