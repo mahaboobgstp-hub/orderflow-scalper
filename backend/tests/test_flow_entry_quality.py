@@ -112,9 +112,7 @@ def test_fresh_order_book_timestamp_prevents_quiet_trade_tape_false_staleness():
 def test_zero_median_favourable_excursion_is_explicitly_blocked_not_infinite_ratio():
     rows = samples()
     for row in rows:
-        row["high"] = row["open"]
-        row["low"] = row["open"]
-        row["close"] = row["open"]
+        row["open"] = row["high"] = row["low"] = row["close"] = 100.0
     result = evaluate(rows)
     assert result["adverse_movement"]["zero_favourable_excursion"] is True
     assert result["adverse_movement"]["adverse_to_favourable_ratio"] is None
