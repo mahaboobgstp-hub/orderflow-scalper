@@ -801,7 +801,7 @@ async def test_five_equation_generates_own_direction_and_reuses_shared_entry_pat
     from app.execution.five_equation_engine import StrategyDecision
 
     class Monitor:
-        async def snapshot(self, environment, symbol):
+        async def snapshot(self, environment, symbol, *, include_price_samples=False):
             return {
                 "feed": {"healthy": True}, "book_ready": True,
                 "price": 100.0, "mid_price": 100.0,
@@ -835,9 +835,35 @@ async def test_five_equation_generates_own_direction_and_reuses_shared_entry_pat
                 reason="TEST_CONFIRMED", observed_at_ms=10000,
             )
 
+    class PassPredictor:
+        def evaluate(self, samples, side, **kwargs):
+            return {
+                "model": "TEST_PASS",
+                "side": side,
+                "eligible": True,
+                "rejection_reasons": [],
+                "directional_survival": {
+                    "status": "PASS",
+                    "probability_net_favourable_after_costs": 0.9,
+                },
+                "adverse_movement": {
+                    "status": "PASS",
+                    "adverse_to_favourable_ratio": 0.5,
+                },
+                "hazard_entry": {
+                    "status": "PASS",
+                    "probability_adverse_event_within_5s": 0.1,
+                },
+                "volatility_filter": {
+                    "status": "PASS",
+                    "current_realized_volatility_5s_bps": 2.0,
+                },
+            }
+
     engine = IndependentFlowExecutionEngine(DummyClient(), DummyOrderService(), persistence=Persistence())
     engine.monitors["BTCUSDT"] = Monitor()
     engine.selected_strategy_id = "FIVE_EQUATION"
+    engine.entry_quality_predictor = PassPredictor()
     engine.five_equation_features = Features()
     engine.five_equation_engine = Validator()
     submitted = {}

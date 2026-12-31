@@ -29,6 +29,9 @@ class OrderFlowMonitor:
         self._lock = asyncio.Lock()
         self._symbols: dict[str, str] = {}
         self._previous_books: dict[str, dict[str, float]] = {}
+        # A compact 250 ms OHLC/flow tape supports Flow's five-second entry
+        # predictors without retaining an unbounded raw aggTrade stream.
+        self._price_samples: dict[str, deque] = {}
 
     async def select(self, environment: str, symbol: str) -> dict[str, Any]:
         env = str(environment).lower()
@@ -45,6 +48,7 @@ class OrderFlowMonitor:
                 await current.stop()
             # Time-bounded rolling tape: do not truncate busy symbols by event count.
             tape = deque()
+            samples = deque(maxlen=1200)
             cfg = ENVIRONMENTS[env]
 
             def on_trade(event):
@@ -56,11 +60,50 @@ class OrderFlowMonitor:
                         return
                     # Binance aggTrade m=true means buyer was maker, hence seller taker.
                     aggressor = "SELL" if event.get("m") is True else "BUY"
+                    quote = price * qty
                     tape.append({
-                        "price": price, "quantity": qty, "quote_quantity": price * qty,
+                        "price": price, "quantity": qty, "quote_quantity": quote,
                         "aggressor": aggressor, "timestamp_ms": timestamp,
                         "trade_id": event.get("a"),
                     })
+                    bucket_ms = timestamp // 250 * 250
+                    if not samples:
+                        samples.append({
+                            "timestamp_ms": bucket_ms, "open": price, "high": price,
+                            "low": price, "close": price,
+                            "buy_quote_usdt": quote if aggressor == "BUY" else 0.0,
+                            "sell_quote_usdt": quote if aggressor == "SELL" else 0.0,
+                            "trade_count": 1,
+                        })
+                    elif bucket_ms == samples[-1]["timestamp_ms"]:
+                        row = samples[-1]
+                        row["high"] = max(float(row["high"]), price)
+                        row["low"] = min(float(row["low"]), price)
+                        row["close"] = price
+                        row["buy_quote_usdt"] += quote if aggressor == "BUY" else 0.0
+                        row["sell_quote_usdt"] += quote if aggressor == "SELL" else 0.0
+                        row["trade_count"] += 1
+                    elif bucket_ms > samples[-1]["timestamp_ms"]:
+                        prior_price = float(samples[-1]["close"])
+                        missing = (bucket_ms - samples[-1]["timestamp_ms"]) // 250 - 1
+                        if missing > samples.maxlen:
+                            samples.clear()
+                        else:
+                            for offset in range(1, int(missing) + 1):
+                                carry = prior_price
+                                samples.append({
+                                    "timestamp_ms": samples[-1]["timestamp_ms"] + 250,
+                                    "open": carry, "high": carry, "low": carry, "close": carry,
+                                    "buy_quote_usdt": 0.0, "sell_quote_usdt": 0.0,
+                                    "trade_count": 0,
+                                })
+                        samples.append({
+                            "timestamp_ms": bucket_ms, "open": price, "high": price,
+                            "low": price, "close": price,
+                            "buy_quote_usdt": quote if aggressor == "BUY" else 0.0,
+                            "sell_quote_usdt": quote if aggressor == "SELL" else 0.0,
+                            "trade_count": 1,
+                        })
                     cutoff_ms = timestamp - 30000
                     while tape and int(tape[0].get("timestamp_ms") or 0) < cutoff_ms:
                         tape.popleft()
@@ -77,6 +120,7 @@ class OrderFlowMonitor:
                 max_book_levels=1000,
             )
             self._trades[env] = tape
+            self._price_samples[env] = samples
             self._streams[env] = stream
             self._symbols[env] = pair
             await stream.start()
@@ -112,7 +156,7 @@ class OrderFlowMonitor:
             "imbalance_pct": ((bid_qty - ask_qty) / total * 100) if total else None,
         }
 
-    async def snapshot(self, environment: str, symbol: str) -> dict[str, Any]:
+    async def snapshot(self, environment: str, symbol: str, *, include_price_samples: bool = False) -> dict[str, Any]:
         env = str(environment).lower()
         pair = str(symbol).upper().strip()
         await self.select(env, pair)
@@ -210,6 +254,11 @@ class OrderFlowMonitor:
             "cvd_quantity": cvd, "absorption_watch": absorption,
             "liquidity_wall_changes": wall_changes,
             "recent_trades": recent,
+            **({
+                "price_samples_250ms": list(self._price_samples.get(env, [])),
+                "price_sample_interval_ms": 250,
+                "price_sample_history_ms": 300000,
+            } if include_price_samples else {}),
             "trade_window_start_ms": now_ms - 15000,
             "trade_window_end_ms": now_ms,
             "trade_window_retention_ms": 30000,
@@ -227,3 +276,4 @@ class OrderFlowMonitor:
         self._trades.clear()
         self._symbols.clear()
         self._previous_books.clear()
+        self._price_samples.clear()

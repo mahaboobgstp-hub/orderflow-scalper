@@ -14,7 +14,7 @@ class DummyOrderService:
 
 
 class HealthyMonitor:
-    async def snapshot(self, environment, symbol):
+    async def snapshot(self, environment, symbol, *, include_price_samples=False):
         return {
             "symbol": symbol,
             "book_ready": True,
