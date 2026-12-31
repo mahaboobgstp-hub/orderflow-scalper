@@ -197,6 +197,7 @@ export default function DecisionHistory({api, requestedDecisionId, onOpenTradeRe
             <button className="btn" onClick={()=>setSelected(null)}>Close</button>
           </footer>
         </section>
-      </div>}<p className="subtle">Storage: {status?.storage||"Render ephemeral SQLite"} · {status?.decision_count??rows.length} records · 72-hour rolling cleanup. Render restarts or redeployments can erase this history; no paid disk or external database is used.</p>
+      </div>}</section>
+    <p className="subtle">Storage: {status?.storage||"Render ephemeral SQLite"} · {status?.decision_count??rows.length} records · 72-hour rolling cleanup. Render restarts or redeployments can erase this history; no paid disk or external database is used.</p>
   </div>;
 }
