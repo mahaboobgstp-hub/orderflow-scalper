@@ -1586,7 +1586,7 @@ class IndependentFlowExecutionEngine:
         })
         if self.no_protective_stops_test:
             raise BinanceDemoError("Paired execution requires exchange protective stops; stop bypass mode blocks entries.")
-        if entry_strategy_id == "INDEPENDENT_FLOW" and not self.percentage_bracket_executor.enabled:
+        if entry_strategy_id == "INDEPENDENT_FLOW" and not getattr(self.percentage_bracket_executor, "enabled", True):
             raise BinanceDemoError("Independent Flow entry blocked: mandatory exchange SL and TP protection is disabled.")
         notional = self.margin_usdt * self.leverage
         # These pre-entry reads are independent. Run them concurrently to
