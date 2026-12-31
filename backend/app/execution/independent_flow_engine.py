@@ -1774,9 +1774,41 @@ class IndependentFlowExecutionEngine:
         try:
             if not math.isfinite(executed_quantity) or executed_quantity <= 0:
                 raise ValueError("invalid executed quantity")
-        except (TypeError, ValueError, OverflowError) as exc:
-            self.exit_states[symbol] = staged_state
-            raise BinanceDemoError("Binance confirmed an entry status but returned no valid executed quantity; staged stop retained.") from exc
+            # Verify every confirmed fill against Binance's authoritative net position.
+            position_rows = await client.get_position_risk(symbol=symbol)
+            actual_position = next((row for row in position_rows if str(row.get("symbol") or "").upper() == symbol), None)
+            actual_amount = float((actual_position or {}).get("positionAmt") or 0)
+            if not math.isfinite(actual_amount) or actual_amount == 0 or (actual_amount > 0) != (side == "BUY"):
+                raise BinanceDemoError(f"FLOW_DIRECTION_MISMATCH: requested={side}, Binance positionAmt={actual_amount}")
+            authoritative_quantity = abs(actual_amount)
+            tolerance = max(1e-10, executed_quantity * 1e-6)
+            if abs(authoritative_quantity - executed_quantity) > tolerance:
+                raise BinanceDemoError(f"FLOW_FILL_QUANTITY_MISMATCH: order={executed_quantity}, Binance position={authoritative_quantity}")
+            executed_quantity = authoritative_quantity
+            self.symbol_state[symbol].update({
+                "requested_entry_side": side, "binance_order_side": str(response.get("side") or side).upper(),
+                "binance_position_amount": actual_amount, "binance_direction_verified": True,
+                "binance_fill_quantity_verified": True, "direction_verification_source": "BINANCE_POSITION_RISK",
+            })
+            logger.info("FLOW_ENTRY_DIRECTION_VERIFIED symbol=%s requested_side=%s response_side=%s position_amt=%s filled_quantity=%s order_id=%s", symbol, side, response.get("side"), actual_amount, executed_quantity, response.get("orderId") or entry_client_id)
+        except (TypeError, ValueError, OverflowError, BinanceDemoError) as exc:
+            self.symbol_state[symbol].update({
+                "execution": "FILLED_DIRECTION_UNVERIFIED", "pair_status": "DIRECTION_OR_QUANTITY_MISMATCH",
+                "protection_status": "PROTECTION_INCOMPLETE", "binance_direction_verified": False,
+                "entry_blocked": True, "reason": str(exc)[:220],
+            })
+            try:
+                emergency = await self.percentage_bracket_executor.emergency_controller.close_unprotected_position(
+                    symbol=symbol, side=side, trade_id=str(response.get("orderId") or entry_client_id),
+                )
+            except Exception as close_error:
+                emergency = {"status": "CLOSE_OUTCOME_UNKNOWN", "confirmed_flat": False, "error": type(close_error).__name__}
+            self.symbol_state[symbol].update({
+                "emergency_close_status": emergency.get("status"),
+                "emergency_close_pending": emergency.get("confirmed_flat") is not True,
+                "exit_verified": emergency.get("confirmed_flat") is True,
+            })
+            raise BinanceDemoError("Binance fill direction/quantity could not be verified; entry rejected and emergency flatten attempted.") from exc
         try:
             entry_price = float(response.get("avgPrice") or 0)
         except (TypeError, ValueError, OverflowError):
