@@ -18,7 +18,17 @@ const snapshotSheets = d => {
   return [
     {name:"Decision",rows:[["Field","Value"],["Decision ID",d.decision_id],["Evaluated at",fmtTime(d.evaluated_at_ms)],["Timestamp (ms)",d.evaluated_at_ms],["Symbol",d.symbol],["Decision",d.decision],["Side",d.side],["Score",d.score],["Exchange",d.exchange],["Price",d.price],["Execution status",d.demo_execution?.status],["Execution reason",d.demo_execution?.reason],["Candidate ID",d.signal_to_trade?.candidate?.candidate_id],["Stage 3 evidence",safe(d.stage3_evidence)],["Market evidence",safe(d.market_evidence)],["Signal-to-trade",safe(d.signal_to_trade)],["Risk",safe(d.risk)],["Configuration",safe(d.config_snapshot)]]},
     {name:"Nine Layers",rows:[["Layer","Status","Score","Reasons","Evidence"],...layers]},
-    {name:"Decision Reasons",rows:[["No.","Reason"],...reasons]}
+    {name:"Decision Reasons",rows:[["No.","Reason"],...reasons]},
+    {name:"Score Calculation",rows:(()=>{const b=flowScoreBreakdown(d);return b?[
+      ["Metric","Captured value","Rule / interpretation"],
+      ["Scoring model","Independent Flow","Directional score is aggressive-trade delta; depth and spread are gates, not weighted additions"],
+      ["Aggressive BUY USDT",b.buy,"Input"],
+      ["Aggressive SELL USDT",b.sell,"Input"],
+      ["Total aggressive USDT",b.gross,"BUY + SELL"],
+      ["Delta share",b.delta,"(BUY - SELL) / total"],
+      ["Calculated score",b.delta*100,"Delta share × 100"],
+      ...b.checks.map(x=>[x.label,x.actual,"Required "+x.rule+" · "+(x.pass?"PASS":"FAIL")])
+    ]:[["Metric","Value"],["Recorded score",d.score],["Calculation","Not reconstructable from captured inputs; no formula inferred"]];})()}
   ];
 };
 
