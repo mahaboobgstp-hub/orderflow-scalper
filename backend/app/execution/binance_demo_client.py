@@ -1230,10 +1230,22 @@ class BinanceDemoClient:
         open_orders = await self.get_open_orders(symbol=sym)
         if open_orders:
             raise BinanceDemoError(f"{sym} has open orders; refusing to change its margin mode.")
-        result = await self._signed_request(
-            "POST", "/fapi/v1/marginType", {"symbol": sym, "marginType": "ISOLATED"}
-        )
-        if not isinstance(result, dict) or str(result.get("code", "")) not in {"", "200"}:
+        already_isolated = False
+        try:
+            result = await self._signed_request(
+                "POST", "/fapi/v1/marginType", {"symbol": sym, "marginType": "ISOLATED"}
+            )
+        except BinanceDemoError as exc:
+            # Binance returns -4046 when the symbol is already in the requested
+            # margin mode. This is an idempotent success, not an entry failure.
+            # Do not swallow any other exchange error.
+            already_isolated = bool(re.search(r"""['"]code['"]\\s*:\\s*-4046\\b""", str(exc)))
+            if not already_isolated:
+                raise
+            result = None
+        if not already_isolated and (
+            not isinstance(result, dict) or str(result.get("code", "")) not in {"", "200"}
+        ):
             raise BinanceDemoError(f"Binance did not acknowledge Isolated margin for {sym}.")
         verified_rows = await self.get_position_risk(symbol=sym)
         verified = [item for item in verified_rows if str(item.get("symbol", "")).upper() == sym]
@@ -1241,11 +1253,17 @@ class BinanceDemoClient:
             raise BinanceDemoError(f"Binance Isolated margin verification is ambiguous for {sym}; entry blocked.")
         if verified and str(verified[0].get("marginType", "")).strip().upper() != "ISOLATED":
             raise BinanceDemoError(f"Binance Isolated margin verification failed for {sym}; entry blocked.")
-        # A successful marginType mutation acknowledgement is authoritative when
-        # Binance omits flat symbols from positionRisk; if a row is returned,
-        # it must independently confirm ISOLATED.
+        # Binance -4046 explicitly means no change is needed because the
+        # requested ISOLATED mode is already active. When flat symbols are
+        # omitted from positionRisk, this exchange response is authoritative.
+        verification_source = (
+            "POSITION_RISK" if verified else
+            "BINANCE_MARGIN_TYPE_ALREADY_SET" if already_isolated else
+            "BINANCE_MARGIN_TYPE_ACK"
+        )
         return {"symbol": sym, "margin_type": "ISOLATED", "verified": True,
-                "changed": True, "verification_source": "POSITION_RISK" if verified else "BINANCE_MARGIN_TYPE_ACK"}
+                "changed": False if already_isolated else True,
+                "verification_source": verification_source}
 
     async def get_user_trades(self, *, symbol: str, order_id: str | int | None = None,
                               start_time_ms: int | None = None, end_time_ms: int | None = None,
