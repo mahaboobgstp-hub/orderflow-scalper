@@ -87,16 +87,40 @@ export default function TradeReplay({api, initialEntryOrderId, onOpenDecision}) 
   const chartViewport=useRef(null);
   const openedInitialEntry=useRef(null);
 
-  async function loadTrades() {
-    setBusy(true); setError(""); setChart(null);
+  const tradesRequestInFlight = useRef(false);
+  const loadedQueryKey = useRef("");
+  const tradeKey = t => String(t?.id || [t?.symbol,t?.entry_order_id,t?.exit_order_id,t?.exit_time].join(":"));
+  async function loadTrades({silent=false}={}) {
+    const queryKey=String(windowHours)+"|"+String(symbol||"").trim().toUpperCase();
+    if(tradesRequestInFlight.current) return;
+    // Background updates only poll the currently loaded filter. Changing a
+    // filter never silently replaces the user's visible history.
+    if(silent && loadedQueryKey.current!==queryKey) return;
+    tradesRequestInFlight.current=true;
+    if(!silent){setBusy(true);setError("");}
     try {
       const end=Date.now(), start=end-Number(windowHours)*3600000;
       const q=new URLSearchParams({start_ms:String(start),end_ms:String(end)});
       if(symbol.trim()) q.set("symbol",symbol.trim().toUpperCase());
       const data=await api("/api/trade-replay/trades?"+q.toString());
-      setTrades((data.trades||[]).map((t,i)=>({...t,_rowKey:t.id+":"+i})));
-    } catch(e) {setError(e?.message||"Trade history unavailable");setTrades([]);}
-    finally {setBusy(false);}
+      const incoming=(data.trades||[]).map(t=>({...t,_rowKey:tradeKey(t)}));
+      if(silent){
+        setTrades(previous=>{
+          const byKey=new Map();
+          for(const trade of incoming) byKey.set(tradeKey(trade),{...trade,_rowKey:tradeKey(trade)});
+          for(const trade of previous) if(!byKey.has(tradeKey(trade))) byKey.set(tradeKey(trade),trade);
+          return [...byKey.values()].sort((a,b)=>Number(b.exit_time||0)-Number(a.exit_time||0));
+        });
+      } else {
+        setTrades(incoming);
+      }
+      loadedQueryKey.current=queryKey;
+    } catch(e) {
+      if(!silent) setError(e?.message||"Trade history unavailable");
+    } finally {
+      tradesRequestInFlight.current=false;
+      if(!silent) setBusy(false);
+    }
   }
   async function openReplay(t) {
     setActiveTrade(t); setChart(null); setError(""); setZoom(1); setPan({x:0,y:0}); setLandscape(false); setBusy(true);
@@ -114,6 +138,7 @@ export default function TradeReplay({api, initialEntryOrderId, onOpenDecision}) 
   }
   function closeReplay(){setActiveTrade(null);setChart(null);setError("");}
   useEffect(()=>{void loadTrades();},[]);
+  useEffect(()=>{const timer=window.setInterval(()=>{void loadTrades({silent:true});},30000);return()=>window.clearInterval(timer);},[windowHours,symbol]);
   useEffect(()=>{
     if(!initialEntryOrderId || !trades.length || openedInitialEntry.current===initialEntryOrderId)return;
     const match=trades.find(t=>String(t.entry_order_id||"")===String(initialEntryOrderId));
