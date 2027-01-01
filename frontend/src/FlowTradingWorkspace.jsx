@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
+import EngineNotification from "./engineNotification.js";
 import OrderFlowMonitor from "./OrderFlowMonitor.jsx";
 
 const card = { background:"#111827", border:"1px solid #263244", borderRadius:12, padding:12, minWidth:0 };
@@ -30,6 +31,7 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
   const platformCapitalRequestId = useRef(0);
   const [strategyId,setStrategyId] = useState("INDEPENDENT_FLOW");
   const [status,setStatus] = useState(null);
+  const notificationStartedRef = useRef(false);
   const [healthSnapshot,setHealthSnapshot] = useState({flow:null,exits:null,momentum:null,checkedAt:0,error:""});
   const [renderRuntime,setRenderRuntime] = useState({data:null,checkedAt:0,lastSuccessAt:0,failures:0,error:""});
   const [supabaseHealth,setSupabaseHealth] = useState({data:null,checkedAt:0,failures:0,error:""});
@@ -87,6 +89,22 @@ export default function FlowTradingWorkspace({ apiBase="", controlToken="" }) {
     if(!response.ok) throw new Error(body.detail||"Flow engine request failed ("+response.status+")");
     return body;
   },[base,headers]);
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !base || !controlToken || !status) return;
+    if (status.running === true && !notificationStartedRef.current) {
+      notificationStartedRef.current = true;
+      EngineNotification.startMonitoring({ apiBase: base, controlToken }).catch((error) => {
+        notificationStartedRef.current = false;
+        console.warn("Could not start Android engine notification service", error);
+      });
+    } else if (status.running === false && notificationStartedRef.current) {
+      notificationStartedRef.current = false;
+      EngineNotification.stopMonitoring().catch((error) => {
+        console.warn("Could not stop Android engine notification service", error);
+      });
+    }
+  }, [base, controlToken, status]);
+
   const [scorecardHours,setScorecardHours] = useState(1);
   const [scorecards,setScorecards] = useState(()=>{
     try{return JSON.parse(localStorage.getItem("flow-scorecards-v1:1")||"null");}catch{return null;}
