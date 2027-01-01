@@ -1,4 +1,4 @@
-"""Authenticated one-shot Binance Demo protection compatibility audit control."""
+"""Authenticated resumable Binance Demo protection compatibility audit control."""
 from __future__ import annotations
 
 import asyncio
@@ -18,71 +18,72 @@ router = APIRouter(prefix="/api/protection-audit", tags=["protection-audit"])
 logger = logging.getLogger(__name__)
 _lock = asyncio.Lock()
 _task: asyncio.Task | None = None
-_state: dict[str, Any] = {
-    "status": "IDLE",
-    "started_at_utc": None,
-    "completed_at_utc": None,
-    "summary": None,
-    "error": None,
-    "report": None,
-}
+_state: dict[str, Any] = {"status": "IDLE", "started_at_utc": None, "completed_at_utc": None, "summary": None, "error": None, "report": None, "current_symbol": None}
 
+def _output_path() -> Path:
+    return Path(os.getenv("PROTECTION_AUDIT_OUTPUT", "binance_bulk_protection_audit.json"))
+
+def _write_checkpoint(report: dict[str, Any]) -> None:
+    output = _output_path()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_suffix(output.suffix + ".tmp")
+    temporary.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(temporary, output)
+
+def _load_checkpoint() -> dict[str, Any] | None:
+    try:
+        value = json.loads(_output_path().read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
 
 async def _run() -> None:
     global _state
-    _state.update(status="RUNNING", started_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                  completed_at_utc=None, summary=None, error=None, report=None)
+    previous = _load_checkpoint()
+    _state.update(status="RUNNING", started_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), completed_at_utc=None, error=None, current_symbol=None, report=previous, summary=(previous or {}).get("summary"))
+    async def checkpoint(report: dict[str, Any]) -> None:
+        _write_checkpoint(report)
+        _state.update(report=report, summary=report.get("summary"), current_symbol=report.get("current_symbol"), status="RUNNING")
     try:
-        report = await run_audit()
-        output = Path(os.getenv("PROTECTION_AUDIT_OUTPUT", "binance_bulk_protection_audit.json"))
-        output.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
-        _state.update(status="COMPLETED", completed_at_utc=report.get("completed_at_utc"),
-                      summary=report.get("summary"), report=report)
+        report = await run_audit(resume_report=previous, progress_callback=checkpoint)
+        _write_checkpoint(report)
+        _state.update(status="COMPLETED", completed_at_utc=report.get("completed_at_utc"), summary=report.get("summary"), report=report, current_symbol=None)
     except Exception as exc:
         logger.exception("Authenticated bulk protection audit failed")
-        _state.update(status="FAILED", completed_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                      error=f"{type(exc).__name__}: {str(exc)[:500]}")
-    finally:
-        async with _lock:
-            pass
-
+        current = _state.get("report") or {}
+        current["status"] = "FAILED"
+        current["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
+        try:
+            _write_checkpoint(current)
+        except OSError:
+            logger.exception("Could not persist failed protection audit checkpoint")
+        _state.update(status="FAILED", completed_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), error=current["error"], report=current, summary=current.get("summary"))
 
 @router.post("/start")
 async def start_protection_audit(x_control_token: str | None = Header(default=None)):
-    """Start a single protection-only scan. Existing account credentials stay server-side."""
     control_auth(x_control_token)
     global _task
     async with _lock:
         if _task is not None and not _task.done():
             return {"status": "RUNNING", "message": "A bulk protection audit is already running."}
         _task = asyncio.create_task(_run(), name="binance-bulk-protection-audit")
-    return {
-        "status": "STARTED",
-        "scope": "BINANCE_USDM_FUTURES_DEMO",
-        "market_entries_submitted": 0,
-        "message": "Audit started. Poll GET /api/protection-audit/status for progress.",
-    }
-
+    return {"status": "STARTED", "scope": "BINANCE_USDM_FUTURES_DEMO", "market_entries_submitted": 0, "message": "Audit started/resumed. Poll GET /api/protection-audit/status for live progress."}
 
 @router.get("/status")
 async def protection_audit_status(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
-    report = _state.get("report")
-    return {
-        "status": _state["status"],
-        "started_at_utc": _state["started_at_utc"],
-        "completed_at_utc": _state["completed_at_utc"],
-        "summary": _state["summary"],
-        "error": _state["error"],
-        "universe_count": report.get("universe_count") if report else None,
-        "symbols_processed": len(report.get("symbols", [])) if report else 0,
-        "market_entries_submitted": 0,
-    }
-
+    report = _state.get("report") or {}
+    summary = _state.get("summary") or report.get("summary") or {}
+    universe = report.get("universe_count")
+    completed = summary.get("completed", 0)
+    return {"status": _state["status"], "started_at_utc": _state["started_at_utc"], "completed_at_utc": _state["completed_at_utc"], "summary": summary, "error": _state["error"], "universe_count": universe, "symbols_processed": completed, "remaining": max(0, universe - completed) if isinstance(universe, int) else None, "current_symbol": _state.get("current_symbol"), "symbols": report.get("symbols", []), "market_entries_submitted": 0}
 
 @router.get("/report")
 async def protection_audit_report(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
-    if _state["status"] != "COMPLETED" or not isinstance(_state.get("report"), dict):
-        raise HTTPException(409, "A completed audit report is not available.")
-    return _state["report"]
+    report = _state.get("report")
+    if not isinstance(report, dict):
+        report = _load_checkpoint()
+    if not isinstance(report, dict):
+        raise HTTPException(409, "No protection audit checkpoint is available.")
+    return report
