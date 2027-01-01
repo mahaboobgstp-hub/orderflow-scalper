@@ -44,13 +44,19 @@ public class EngineNotificationService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_STOP_LOCAL.equals(action)) {
+            clearStoredCredentials();
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (intent != null) {
-            apiBase = intent.getStringExtra(EXTRA_API_BASE) == null ? apiBase : intent.getStringExtra(EXTRA_API_BASE);
-            token = intent.getStringExtra(EXTRA_TOKEN) == null ? token : intent.getStringExtra(EXTRA_TOKEN);
+        if (intent != null && intent.hasExtra(EXTRA_API_BASE) && intent.hasExtra(EXTRA_TOKEN)) {
+            apiBase = intent.getStringExtra(EXTRA_API_BASE);
+            token = intent.getStringExtra(EXTRA_TOKEN);
+            getSharedPreferences("engine_notification", MODE_PRIVATE).edit()
+                .putString(EXTRA_API_BASE, apiBase).putString(EXTRA_TOKEN, token).apply();
+        } else {
+            apiBase = getSharedPreferences("engine_notification", MODE_PRIVATE).getString(EXTRA_API_BASE, apiBase);
+            token = getSharedPreferences("engine_notification", MODE_PRIVATE).getString(EXTRA_TOKEN, token);
         }
         if (apiBase.isEmpty() || token.isEmpty()) {
             stopSelf();
@@ -67,6 +73,7 @@ public class EngineNotificationService extends Service {
             JSONObject status = request("GET", "/api/independent-flow/status");
             boolean running = status.optBoolean("running", false);
             if (!running) {
+                clearStoredCredentials();
                 stopForeground(true);
                 stopSelf();
                 return;
@@ -91,6 +98,7 @@ public class EngineNotificationService extends Service {
         if (manager != null) manager.notify(NOTIFICATION_ID, notification("Stopping backend engine…", false));
         try {
             request("POST", "/api/independent-flow/stop");
+            clearStoredCredentials();
             stopForeground(true);
             stopSelf();
         } catch (Exception error) {
@@ -99,6 +107,12 @@ public class EngineNotificationService extends Service {
                 notification("Stop failed — open OrderFlow to retry", true));
             scheduler.schedule(this::pollEngine, 15, java.util.concurrent.TimeUnit.SECONDS);
         }
+    }
+
+    private void clearStoredCredentials() {
+        getSharedPreferences("engine_notification", MODE_PRIVATE).edit().clear().apply();
+        apiBase = "";
+        token = "";
     }
 
     private JSONObject request(String method, String path) throws Exception {
