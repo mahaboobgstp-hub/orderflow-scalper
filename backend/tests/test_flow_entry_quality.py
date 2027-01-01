@@ -52,27 +52,27 @@ def test_opportunity_profile_keeps_all_four_gates_but_uses_looser_thresholds():
     assert predictor.MIN_SURVIVAL_PROBABILITY == 0.55
     assert predictor.MAX_HAZARD_PROBABILITY == 0.55
     assert predictor.MAX_ADVERSE_TO_FAVOURABLE_RATIO == 1.75
+    assert predictor.COST_ADJUSTED_PROFITABILITY_ENABLED is False
 
 
-def test_flow_quality_passes_only_when_net_survival_clears_cost_threshold():
+def test_flow_quality_passes_when_gross_directional_survival_clears_threshold():
     result = evaluate(samples(move_bps=40.0))
     assert result["eligible"] is True
     assert result["directional_survival"]["status"] == "PASS"
     assert result["directional_survival"]["probability_directionally_positive"] >= 0.55
-    assert result["directional_survival"]["probability_net_favourable_after_costs"] >= 0.55
-    assert result["directional_survival"]["admission_probability"] == "probability_net_favourable_after_costs"
+    assert result["directional_survival"]["admission_probability"] == "probability_directionally_positive"
+    assert result["directional_survival"]["cost_adjusted_profitability_enabled"] is False
     assert result["hazard_entry"]["status"] == "PASS"
     assert result["volatility_filter"]["status"] == "PASS"
 
 
-def test_flow_quality_blocks_directional_survival_when_after_cost_probability_is_below_threshold():
+def test_flow_quality_does_not_block_directional_survival_for_costs_alone():
     result = evaluate(samples(move_bps=0.1))
     directional = result["directional_survival"]
     assert directional["probability_directionally_positive"] >= 0.55
     assert directional["probability_net_favourable_after_costs"] < 0.55
-    assert directional["status"] == "BLOCK"
-    assert result["eligible"] is False
-    assert "FIVE_SECOND_DIRECTIONAL_SURVIVAL_BELOW_THRESHOLD" in result["rejection_reasons"]
+    assert directional["status"] == "PASS"
+    assert "FIVE_SECOND_DIRECTIONAL_SURVIVAL_BELOW_THRESHOLD" not in result["rejection_reasons"]
 
 
 def test_flow_quality_fails_closed_during_history_warmup():
