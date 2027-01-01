@@ -1,6 +1,5 @@
-
 {
-  "appId": "com.orderflowscalper.app",
+  "appId": "com.orderflowscalper.remote",
   "appName": "OrderFlow Scalper",
   "webDir": "dist",
   "bundledWebRuntime": false
