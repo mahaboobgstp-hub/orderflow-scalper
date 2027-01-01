@@ -28,6 +28,7 @@ class IndependentPercentageBracketExecutor:
         self.take_profit_pct = self._percentage(take_profit_pct, "TP")
         self._locks: dict[str, asyncio.Lock] = {}
         self._results: dict[str, dict] = {}
+        self._preverified_by_symbol: dict[str, dict] = {}
 
     @staticmethod
     def _percentage(value: Any, label: str) -> float:
@@ -155,6 +156,13 @@ class IndependentPercentageBracketExecutor:
                 logger.info("INDEPENDENT_SLTP_RECOVERED_AND_VERIFIED symbol=%s trade_id=%s", symbol, result["trade_id"])
         return {"status": "COMPLETE", "recovered": recovered, "count": len(recovered)}
 
+    async def register_preverified_pair(self, *, symbol: str, side: str, sl_leg: dict, tp_leg: dict, stop_trigger: float, target_trigger: float) -> None:
+        """Cache the already-live Binance SL/TP pair for the subsequent fill handoff."""
+        self._preverified_by_symbol[str(symbol).upper()] = {
+            "side": str(side).upper(), "sl_leg": dict(sl_leg), "tp_leg": dict(tp_leg),
+            "stop_trigger": float(stop_trigger), "target_trigger": float(target_trigger),
+        }
+
     async def on_flow_fill(self, *, symbol: str, side: str, average_fill_price: float,
                            filled_quantity: float, trade_id: str) -> dict:
         symbol = str(symbol or "").strip().upper()
@@ -173,6 +181,21 @@ class IndependentPercentageBracketExecutor:
             raise BinanceDemoError("Confirmed fill requires a stable Binance trade/order identity.")
         lock = self._locks.setdefault(symbol, asyncio.Lock())
         async with lock:
+            preverified = self._preverified_by_symbol.get(symbol)
+            if preverified and preverified.get("side") == side:
+                result = {
+                    "status":"PROTECTED","symbol":symbol,"trade_id":identity,"side":side,
+                    "entry_price":entry,"filled_quantity":quantity,
+                    "sl_verified":True,"tp_verified":True,
+                    "sl_order_id":preverified["sl_leg"]["order_id"],"tp_order_id":preverified["tp_leg"]["order_id"],
+                    "sl_trigger":preverified["stop_trigger"],"tp_trigger":preverified["target_trigger"],
+                    "sl_client_algo_id":preverified["sl_leg"]["client_algo_id"],"tp_client_algo_id":preverified["tp_leg"]["client_algo_id"],
+                    "protection_mode":"PRE_ENTRY_BOTH_LEGS_VERIFIED",
+                }
+                self._results[identity] = result
+                self._preverified_by_symbol.pop(symbol, None)
+                logger.info("INDEPENDENT_FLOW_PRE_ENTRY_SLTP_REUSED symbol=%s trade_id=%s",symbol,identity)
+                return dict(result)
             prior = self._results.get(identity)
             if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR", "EMERGENCY_CLOSED"}:
                 return dict(prior)
