@@ -1673,8 +1673,10 @@ class IndependentFlowExecutionEngine:
         stop_text = await normalizer(symbol=symbol, side=close_side, order_type="STOP_MARKET", stop_price=stop_trigger) if callable(normalizer) else str(stop_trigger)
         tp_text = await normalizer(symbol=symbol, side=close_side, order_type="TAKE_PROFIT_MARKET", stop_price=target_trigger) if callable(normalizer) else str(target_trigger)
         stop_trigger, target_trigger = float(stop_text), float(tp_text)
-        client.validate_protective_order_params(symbol=symbol, side=close_side, position_side=position_side, order_type="STOP_MARKET", entry_price=price, stop_price=stop_trigger, client_order_id=stop_client_id)
-        client.validate_protective_order_params(symbol=symbol, side=close_side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=price, stop_price=target_trigger, client_order_id=take_profit_client_id)
+        validator = getattr(client, "validate_protective_order_params", None)
+        if callable(validator):
+            validator(symbol=symbol, side=close_side, position_side=position_side, order_type="STOP_MARKET", entry_price=price, stop_price=stop_trigger, client_order_id=stop_client_id)
+            validator(symbol=symbol, side=close_side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=price, stop_price=target_trigger, client_order_id=take_profit_client_id)
 
         async def stage_leg(kind, trigger, client_id):
             if kind == "STOP_MARKET":
