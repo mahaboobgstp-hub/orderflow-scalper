@@ -1752,10 +1752,24 @@ class IndependentFlowExecutionEngine:
 
         entry_status = str(response.get("status", "")).upper()
         if entry_status not in {"FILLED", "PARTIALLY_FILLED"}:
-            # No conditional order is staged before entry anymore. A definitive
-            # non-fill therefore requires no Algo cancellation or cleanup.
-            staged_state.protection_status = "NOT_SUBMITTED_ENTRY_NOT_FILLED"
-            raise BinanceDemoError(f"Entry was not filled ({entry_status or 'UNKNOWN'}); no SL/TP Algo orders were submitted.")
+            # Both protections were staged before entry. Remove them only after
+            # Binance definitively confirms that the entry did not fill.
+            cleanup_errors = []
+            for client_id in (stop_client_id, take_profit_client_id):
+                try:
+                    await client.cancel_algo_order(symbol=symbol, client_algo_id=client_id)
+                except Exception as cancel_error:
+                    cleanup_errors.append(f"{client_id}:{type(cancel_error).__name__}")
+            try:
+                open_algos = await client.get_open_algo_orders(symbol=symbol)
+                remaining = [x for x in open_algos if str(x.get("clientOrderId") or x.get("clientAlgoId") or "") in {stop_client_id,take_profit_client_id}]
+            except Exception as reconcile_error:
+                remaining = ["UNKNOWN"]
+                cleanup_errors.append(f"reconcile:{type(reconcile_error).__name__}")
+            self.percentage_bracket_executor._preverified_by_symbol.pop(symbol, None)
+            staged_state.protection_status = "ENTRY_NOT_FILLED_PROTECTIONS_CLEANED" if not remaining and not cleanup_errors else "PROTECTION_CLEANUP_UNCERTAIN"
+            self.symbol_state[symbol].update({"pair_status":staged_state.protection_status,"entry_blocked":bool(remaining or cleanup_errors),"protection_status":staged_state.protection_status})
+            raise BinanceDemoError(f"Entry was not filled ({entry_status or 'UNKNOWN'}); staged SL/TP cleanup {'verified' if not remaining and not cleanup_errors else 'uncertain; symbol blocked'}.")
 
         if entry_status == "PARTIALLY_FILLED":
             # Do not leave the unfilled remainder working outside the paired
