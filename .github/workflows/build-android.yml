@@ -49,6 +49,10 @@ jobs:
         working-directory: frontend
         run: npx cap add android
 
+      - name: Install native engine notification service
+        working-directory: frontend
+        run: node scripts/install-android-engine-notification.mjs
+
       - name: Generate OBT launcher icons
         working-directory: frontend
         run: |
