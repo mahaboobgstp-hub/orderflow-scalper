@@ -1620,8 +1620,6 @@ class IndependentFlowExecutionEngine:
             strategy_id=entry_strategy_id,
         )
         staged_state.samples.append((now_ms, price))
-        # Flow does not preflight or stage any protective order before entry.
-        # Five-Equation retains its existing model-owned preflight.
         tick = Decimal(str(filters.get("price_tick", 0)))
         if tick <= 0:
             raise BinanceDemoError("Valid Binance price tick is unavailable for paired protection.")
@@ -1636,75 +1634,94 @@ class IndependentFlowExecutionEngine:
         if not callable(ensure_isolated):
             raise BinanceDemoError("Isolated-margin verification is unavailable; Flow entry blocked.")
         await ensure_isolated(symbol=symbol)
-        if not isinstance(five_decision, dict):
-            # Flow no longer calculates or stages any SL/TP bracket. Percentage
-            # distances are owned exclusively by the independent fill executor.
-            await client.set_leverage(symbol=symbol, leverage=self.leverage)
+        await client.set_leverage(symbol=symbol, leverage=self.leverage)
+
+        # Both closePosition conditional legs must be live on Binance BEFORE
+        # the market entry is submitted. A local preflight is not confirmation.
         if isinstance(five_decision, dict):
-            await client.set_leverage(symbol=symbol, leverage=self.leverage)
-            # Five-Equation owns BOTH protective distances. Rebase its own
-            # equation-derived distances to the indicative entry, then round
-            # conservatively to the symbol tick. No Flow bracket is consulted.
             reference = float(five_decision.get("reference_price") or 0)
             projected_target = float(five_decision.get("take_profit_price") or 0)
             projected_stop = float(five_decision.get("stop_loss_price") or 0)
-            if reference <= 0 or projected_target <= 0 or projected_stop <= 0:
+            if min(reference, projected_target, projected_stop) <= 0:
                 raise BinanceDemoError("Five-Equation returned an incomplete TP/SL plan; entry refused.")
-            tp_bps = abs(projected_target - reference) / reference * 10000.0
-            sl_bps = abs(reference - projected_stop) / reference * 10000.0
-            # Use the model's own TP/SL distances without a commission,
-            # funding, slippage, or round-trip-cost floor. The market may offer
-            # less than estimated costs; that is recorded in realized P&L.
-            if tp_bps <= 0 or sl_bps <= 0 or not math.isfinite(tp_bps + sl_bps):
+            tp_bps = abs(projected_target-reference)/reference*10000.0
+            sl_bps = abs(reference-projected_stop)/reference*10000.0
+            if tp_bps <= 0 or sl_bps <= 0 or not math.isfinite(tp_bps+sl_bps):
                 raise BinanceDemoError("Five-Equation returned invalid TP/SL distances; entry refused.")
-            tp_raw = Decimal(str(price)) * (Decimal("1") + Decimal(str(tp_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") - Decimal(str(tp_bps)) / Decimal("10000"))
-            sl_raw = Decimal(str(price)) * (Decimal("1") - Decimal(str(sl_bps)) / Decimal("10000") if side == "BUY" else Decimal("1") + Decimal(str(sl_bps)) / Decimal("10000"))
-            tp_rounding = ROUND_UP if side == "BUY" else ROUND_DOWN
-            sl_rounding = ROUND_DOWN if side == "BUY" else ROUND_UP
-            target_trigger = float((tp_raw / tick).to_integral_value(rounding=tp_rounding) * tick)
-            stop_trigger = float((sl_raw / tick).to_integral_value(rounding=sl_rounding) * tick)
-            five_decision["take_profit_price"] = target_trigger
-            five_decision["stop_loss_price"] = stop_trigger
-            five_decision["execution_tp_source"] = "FIVE_EQUATION_MODEL"
-            five_decision["execution_sl_source"] = "FIVE_EQUATION_MODEL"
+            target_raw = price*(1+tp_bps/10000 if side=="BUY" else 1-tp_bps/10000)
+            stop_raw = price*(1-sl_bps/10000 if side=="BUY" else 1+sl_bps/10000)
+            target_trigger = float((Decimal(str(target_raw))/tick).to_integral_value(rounding=ROUND_UP if side=="BUY" else ROUND_DOWN)*tick)
+            stop_trigger = float((Decimal(str(stop_raw))/tick).to_integral_value(rounding=ROUND_DOWN if side=="BUY" else ROUND_UP)*tick)
+            five_decision["take_profit_price"], five_decision["stop_loss_price"] = target_trigger, stop_trigger
+            five_decision["execution_tp_source"] = five_decision["execution_sl_source"] = "FIVE_EQUATION_MODEL"
             data["_five_equation_decision"] = five_decision
         else:
-            # Flow has no bracket calculations, price targets, or protective IDs.
-            stop_trigger = None
-            target_trigger = None
+            stop_pct = float(self.percentage_bracket_executor.stop_loss_pct)
+            target_pct = float(self.percentage_bracket_executor.take_profit_pct)
+            if not (math.isfinite(stop_pct) and math.isfinite(target_pct) and stop_pct>0 and target_pct>0):
+                raise BinanceDemoError("Mandatory SL/TP percentages are invalid; entry refused.")
+            stop_trigger = price*(1-stop_pct/100 if side=="BUY" else 1+stop_pct/100)
+            target_trigger = price*(1+target_pct/100 if side=="BUY" else 1-target_pct/100)
+            stop_trigger = float((Decimal(str(stop_trigger))/tick).to_integral_value(rounding=ROUND_DOWN if side=="BUY" else ROUND_UP)*tick)
+            target_trigger = float((Decimal(str(target_trigger))/tick).to_integral_value(rounding=ROUND_UP if side=="BUY" else ROUND_DOWN)*tick)
+
         close_side = "SELL" if side == "BUY" else "BUY"
         position_side = "LONG" if side == "BUY" else "SHORT"
-        stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}" if isinstance(five_decision, dict) else None
-        take_profit_client_id = f"flowxtp{symbol[:8]}{now_ms % 1000000000}" if isinstance(five_decision, dict) else None
-        if isinstance(five_decision, dict):
-            client.validate_protective_order_params(
-                symbol=symbol, side=close_side, position_side=position_side,
-                order_type="STOP_MARKET", entry_price=price,
-                stop_price=stop_trigger, client_order_id=stop_client_id,
-            )
-            client.validate_protective_order_params(
-                symbol=symbol, side=close_side, position_side=position_side,
-                order_type="TAKE_PROFIT_MARKET", entry_price=price,
-                stop_price=target_trigger, client_order_id=take_profit_client_id,
-            )
-        if isinstance(five_decision, dict):
-            staged_state.protective_trigger = stop_trigger
-            staged_state.pending_client_algo_id = stop_client_id
-            staged_state.take_profit_trigger = target_trigger
-            staged_state.pending_take_profit_client_algo_id = take_profit_client_id
+        stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}"
+        take_profit_client_id = f"flowxtp{symbol[:8]}{now_ms % 1000000000}"
+        stop_text = await client.normalize_protective_trigger(symbol=symbol, side=close_side, order_type="STOP_MARKET", stop_price=stop_trigger)
+        tp_text = await client.normalize_protective_trigger(symbol=symbol, side=close_side, order_type="TAKE_PROFIT_MARKET", stop_price=target_trigger)
+        stop_trigger, target_trigger = float(stop_text), float(tp_text)
+        client.validate_protective_order_params(symbol=symbol, side=close_side, position_side=position_side, order_type="STOP_MARKET", entry_price=price, stop_price=stop_trigger, client_order_id=stop_client_id)
+        client.validate_protective_order_params(symbol=symbol, side=close_side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=price, stop_price=target_trigger, client_order_id=take_profit_client_id)
+
+        async def stage_leg(kind, trigger, client_id):
+            if kind == "STOP_MARKET":
+                ack = await client.place_stop_loss(symbol=symbol, side=close_side, position_side=position_side, entry_price=price, stop_price=trigger, client_order_id=client_id)
+            else:
+                ack = await client.place_take_profit(symbol=symbol, side=close_side, position_side=position_side, entry_price=price, stop_price=trigger, client_order_id=client_id)
+            verified = await client.verify_protective_algo_order(symbol=symbol, algo_id=ack.get("algoId") or ack.get("orderId"), client_algo_id=client_id, expected_side=close_side, expected_type=kind, expected_trigger=trigger)
+            return {"order_id": str(verified.get("orderId") or ack.get("algoId") or ""), "client_algo_id": client_id, "trigger": trigger}
+
+        legs = await asyncio.gather(
+            stage_leg("STOP_MARKET", stop_trigger, stop_client_id),
+            stage_leg("TAKE_PROFIT_MARKET", target_trigger, take_profit_client_id),
+            return_exceptions=True,
+        )
+        if any(isinstance(x, Exception) for x in legs):
+            cleanup_errors = []
+            for client_id in (stop_client_id, take_profit_client_id):
+                try:
+                    await client.cancel_algo_order(symbol=symbol, client_algo_id=client_id)
+                except Exception as cancel_error:
+                    cleanup_errors.append(f"{client_id}:{type(cancel_error).__name__}")
+            try:
+                open_algos = await client.get_open_algo_orders(symbol=symbol)
+                remaining = [x for x in open_algos if str(x.get("clientOrderId") or "") in {stop_client_id,take_profit_client_id}]
+            except Exception as reconcile_error:
+                remaining = ["UNKNOWN"]
+                cleanup_errors.append(f"reconcile:{type(reconcile_error).__name__}")
+            self.symbol_state[symbol].update({"execution":"ENTRY_REJECTED_PROTECTION_STAGE_FAILED","pair_status":"PRE_ENTRY_SLTP_FAILED","protection_status":"PROTECTION_INCOMPLETE","protective_stop_verified":False,"take_profit_verified":False,"entry_blocked":bool(remaining or cleanup_errors),"reason":"Both SL and TP must verify before entry; staged leg failure. "+("Cleanup unresolved." if remaining or cleanup_errors else "Staged orders cancelled and verified absent.")})
+            raise BinanceDemoError("Entry rejected: Binance did not verify both pre-entry SL and TP orders.")
+        sl_leg, tp_leg = legs
+        staged_state.protective_trigger, staged_state.take_profit_trigger = stop_trigger, target_trigger
+        staged_state.pending_client_algo_id, staged_state.pending_take_profit_client_algo_id = stop_client_id, take_profit_client_id
+        staged_state.protection_status = "PRE_ENTRY_BOTH_LEGS_VERIFIED"
+        await self.percentage_bracket_executor.register_preverified_pair(
+            symbol=symbol, side=side, sl_leg=sl_leg, tp_leg=tp_leg,
+            stop_trigger=stop_trigger, target_trigger=target_trigger,
+        )
         self.symbol_state[symbol].update({
-            "pair_status": ("FIVE_EQUATION_BRACKET_PREFLIGHT_VERIFIED" if isinstance(five_decision, dict) else "FLOW_ENTRY_READY_INDEPENDENT_SLTP_POST_FILL"),
-            "protective_stop_preflight_verified": bool(isinstance(five_decision, dict)),
-            "take_profit_preflight_verified": bool(isinstance(five_decision, dict)),
-            "calculated_tp_distance_pct": (round(abs(target_trigger - price) / price * 100.0, 6) if isinstance(five_decision, dict) else None),
-            "calculated_sl_distance_pct": (abs(stop_trigger - price) / price * 100.0 if isinstance(five_decision, dict) else None),
-            "strategy_decision": five_decision,
-            "entry_momentum_strength": None,
-            "strategy_id": entry_strategy_id,
-            "take_profit_source": "FIVE_EQUATION_MODEL" if isinstance(five_decision, dict) else "INDEPENDENT_PERCENTAGE_EXECUTOR_AFTER_FILL",
-            "stop_loss_source": "FIVE_EQUATION_MODEL" if isinstance(five_decision, dict) else "INDEPENDENT_PERCENTAGE_EXECUTOR_AFTER_FILL",
-            "five_equation_evidence": five_decision.get("model_evidence") if isinstance(five_decision, dict) else None,
-            "price_awareness_cost_inputs": None,
+            "pair_status":"PRE_ENTRY_SLTP_BOTH_VERIFIED",
+            "protection_status":"PRE_ENTRY_BOTH_LEGS_VERIFIED",
+            "protective_stop_verified":True,"take_profit_verified":True,
+            "calculated_tp_distance_pct":round(abs(target_trigger-price)/price*100,6),
+            "calculated_sl_distance_pct":round(abs(stop_trigger-price)/price*100,6),
+            "strategy_decision":five_decision,
+            "take_profit_source":"FIVE_EQUATION_MODEL" if isinstance(five_decision,dict) else "INDEPENDENT_PERCENTAGE_EXECUTOR",
+            "stop_loss_source":"FIVE_EQUATION_MODEL" if isinstance(five_decision,dict) else "INDEPENDENT_PERCENTAGE_EXECUTOR",
+            "five_equation_evidence":five_decision.get("model_evidence") if isinstance(five_decision,dict) else None,
+            "price_awareness_cost_inputs":None,
         })
 
         entry_submission_started_ns = time.perf_counter_ns()
