@@ -148,10 +148,10 @@ async def run_audit():
                         symbol=symbol, side=side, order_type="TAKE_PROFIT_MARKET",
                         stop_price=float(mark * tp_factor)))
                     sl_result = await _probe_one(client, symbol, side, "STOP_MARKET",
-                                                 mark, sl, quantity, f"S{int(time.time())%100000}")
+                                                 mark, sl, quantity, f"{side[0]}S{int(time.time())%100000}")
                     await asyncio.sleep(REQUEST_DELAY_SECONDS)
                     tp_result = await _probe_one(client, symbol, side, "TAKE_PROFIT_MARKET",
-                                                 mark, tp, quantity, f"T{int(time.time())%100000}")
+                                                 mark, tp, quantity, f"{side[0]}T{int(time.time())%100000}")
                     await asyncio.sleep(REQUEST_DELAY_SECONDS)
                     result["directions"][side] = {"stop_loss": sl_result, "take_profit": tp_result}
                     all_passed = all_passed and sl_result["accepted"] and tp_result["accepted"]
