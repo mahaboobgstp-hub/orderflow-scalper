@@ -77,16 +77,23 @@ async def _probe_one(client, symbol, side, order_type, entry, trigger, quantity,
         return {"accepted": False, "algo_id": None, "client_algo_id": client_id,
                 "error": f"{type(exc).__name__}: {str(exc)[:350]}"}
     finally:
-        if accepted:
-            try:
+        # Even a verification exception can occur after Binance accepted the POST.
+        # Always inspect the authoritative open list by clientAlgoId and clean up
+        # any matching order; never assume a raised placement call means no order exists.
+        try:
+            live = await client.get_open_algo_orders(symbol=symbol)
+            matches = [x for x in live if str(x.get("clientOrderId") or "") == client_id]
+            if len(matches) > 1:
+                raise BinanceDemoError("Duplicate probe clientAlgoId found in openAlgoOrders.")
+            if matches:
                 await client.cancel_algo_order(symbol=symbol, client_algo_id=client_id)
-                live = await client.get_open_algo_orders(symbol=symbol)
-                if any(str(x.get("clientOrderId") or "") == client_id for x in live):
-                    raise BinanceDemoError("Probe remains in openAlgoOrders after cancellation.")
-            except Exception as exc:
-                raise BinanceDemoError(
-                    f"CRITICAL CLEANUP FAILURE for {symbol}/{client_id}: {type(exc).__name__}: {str(exc)[:250]}"
-                ) from exc
+            remaining = await client.get_open_algo_orders(symbol=symbol)
+            if any(str(x.get("clientOrderId") or "") == client_id for x in remaining):
+                raise BinanceDemoError("Probe remains in openAlgoOrders after cancellation.")
+        except Exception as exc:
+            raise BinanceDemoError(
+                f"CRITICAL CLEANUP FAILURE for {symbol}/{client_id}: {type(exc).__name__}: {str(exc)[:250]}"
+            ) from exc
 
 
 async def run_audit():
