@@ -5,6 +5,13 @@ const root = process.cwd();
 const android = path.join(root, "android");
 const manifestPath = path.join(android, "app/src/main/AndroidManifest.xml");
 const activityPath = path.join(android, "app/src/main/java/com/orderflowscalper/remote/MainActivity.java");
+const sourceDir = path.join(root, "android-native");
+const packageDir = path.join(android, "app/src/main/java/com/orderflowscalper/remote");
+fs.mkdirSync(packageDir, { recursive: true });
+for (const name of ["EngineNotificationPlugin.java", "EngineNotificationService.java"]) {
+  fs.copyFileSync(path.join(sourceDir, name), path.join(packageDir, name));
+}
+
 const manifest = fs.readFileSync(manifestPath, "utf8");
 let next = manifest;
 if (!next.includes("android.permission.FOREGROUND_SERVICE")) {
