@@ -24,3 +24,48 @@ jobs:
       - name: Build Vite frontend
         working-directory: frontend
         run: npm run build
+
+      - name: Set up Java for Android notification APK
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'Android backend engine notification')
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install Android SDK packages
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'Android backend engine notification')
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - name: Generate Android project
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'Android backend engine notification')
+        working-directory: frontend
+        run: npx cap add android
+      - name: Install native engine notification service
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'Android backend engine notification')
+        working-directory: frontend
+        run: node scripts/install-android-engine-notification.mjs
+      - name: Generate Android launcher icons
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'Android backend engine notification')
+        working-directory: frontend
+        run: |
+          npm install --no-save @capacitor/assets
+          npx capacitor-assets generate --android
+      - name: Sync Android project
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'Android backend engine notification')
+        working-directory: frontend
+        run: npx cap sync android
+      - name: Build Android APK
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'Android backend engine notification')
+        working-directory: frontend/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - name: Upload Android notification APK
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'Android backend engine notification')
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrderFlow-Scalper-Android-Notification-APK
+          path: frontend/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
