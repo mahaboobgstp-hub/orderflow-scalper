@@ -1102,6 +1102,78 @@ class BinanceDemoClient:
             raise BinanceDemoError("Binance Demo did not acknowledge the protective Algo order ID.")
         return self._normalize_algo_order(result)
 
+    async def place_pre_entry_protection_probe_order(
+        self, *, symbol: str, side: str, order_type: str, entry_price: float,
+        stop_price: float, quantity: float, client_algo_id: str,
+    ) -> dict:
+        """Probe Binance's documented quantity+reduceOnly Algo contract while flat.
+
+        This method is diagnostic only: it never submits an entry. Any accepted
+        probe order must be cancelled and independently confirmed absent.
+        """
+        sym = self._validate_symbol(symbol)
+        direction = str(side or "").strip().upper()
+        kind = str(order_type or "").strip().upper()
+        if direction not in {"BUY", "SELL"} or kind not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
+            raise BinanceDemoError("Invalid pre-entry protection probe side or type.")
+        try:
+            qty = Decimal(str(quantity))
+            entry = Decimal(str(entry_price))
+            trigger = Decimal(str(stop_price))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise BinanceDemoError("Pre-entry protection probe values must be valid decimals.") from exc
+        if not all(x.is_finite() and x > 0 for x in (qty, entry, trigger)):
+            raise BinanceDemoError("Pre-entry protection probe quantity and prices must be positive and finite.")
+        mode = await self.get_position_mode(force_refresh=True)
+        if bool(mode.get("dualSidePosition")):
+            raise BinanceDemoError("Pre-entry reduce-only Algo probe requires One-way position mode.")
+        positions = await self.get_position_risk(symbol=sym)
+        open_position = next((row for row in positions if str(row.get("symbol") or "").upper() == sym
+                               and abs(float(row.get("positionAmt") or 0)) > 0), None)
+        if open_position:
+            raise BinanceDemoError("Protection compatibility probe requires a flat symbol; no probe order submitted.")
+        mark = await self.get_mark_price(sym)
+        if kind == "STOP_MARKET":
+            trigger_valid = trigger < mark if direction == "SELL" else trigger > mark
+        else:
+            trigger_valid = trigger > mark if direction == "SELL" else trigger < mark
+        if not trigger_valid:
+            raise BinanceDemoError(
+                f"Probe {kind} trigger {format(trigger, 'f')} is already crossed against MARK_PRICE {format(mark, 'f')}."
+            )
+        client_id = self._validate_client_order_id(client_algo_id)
+        params = {
+            "algoType": "CONDITIONAL", "symbol": sym, "side": direction,
+            "type": kind, "quantity": format(qty.normalize(), "f"),
+            "reduceOnly": "true", "triggerPrice": format(trigger.normalize(), "f"),
+            "workingType": "MARK_PRICE", "clientAlgoId": client_id,
+        }
+        ack = await self._signed_request("POST", "/fapi/v1/algoOrder", params)
+        if not isinstance(ack, dict) or ack.get("algoId") is None:
+            raise BinanceDemoError("Binance did not acknowledge the reduce-only pre-entry probe Algo ID.")
+        rows = await self.get_open_algo_orders(symbol=sym)
+        matches = [row for row in rows if str(row.get("clientOrderId") or "") == client_id]
+        if len(matches) != 1:
+            raise BinanceDemoError("Accepted probe order was not uniquely visible in Binance openAlgoOrders.")
+        row = matches[0]
+        checks = {
+            "symbol": str(row.get("symbol") or "").upper() == sym,
+            "side": str(row.get("side") or "").upper() == direction,
+            "type": str(row.get("type") or "").upper() == kind,
+            "status": str(row.get("status") or "").upper() in {"NEW", "ACTIVE", "WORKING"},
+            "reduce_only": str(row.get("reduceOnly") or "").lower() in {"true", "1"},
+            "close_position_false": str(row.get("closePosition") or "").lower() not in {"true", "1"},
+            "quantity": math.isclose(float(row.get("quantity") or row.get("origQty") or 0), float(qty), rel_tol=1e-9, abs_tol=1e-12),
+            "trigger": math.isclose(float(row.get("stopPrice") or 0), float(trigger), rel_tol=1e-9, abs_tol=1e-12),
+        }
+        if not all(checks.values()):
+            raise BinanceDemoError("Binance pre-entry probe verification failed: " + ",".join(k for k,v in checks.items() if not v))
+        logger.warning(
+            "FLOW_PRE_ENTRY_REDUCE_ONLY_PROBE_ACCEPTED symbol=%s type=%s client_algo_id=%s quantity=%s trigger=%s",
+            sym, kind, client_id, format(qty, "f"), format(trigger, "f"),
+        )
+        return row
+
     async def place_stop_loss(self, *, symbol: str, side: str, position_side: str, entry_price: float, stop_price: float, client_order_id: str, prevalidated_trigger_text: str | None = None) -> dict:
         return await self.place_protective_order(symbol=symbol, side=side, position_side=position_side, order_type="STOP_MARKET", entry_price=entry_price, stop_price=stop_price, client_order_id=client_order_id, prevalidated_trigger_text=prevalidated_trigger_text)
 
