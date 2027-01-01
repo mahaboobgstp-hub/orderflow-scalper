@@ -380,7 +380,7 @@ async def test_no_protective_stop_mode_fails_closed_without_software_exit(monkey
 
 
 @pytest.mark.asyncio
-async def test_flow_fill_handoff_submits_and_verifies_both_percentage_algo_legs_after_entry():
+async def test_flow_fill_handoff_stages_and_verifies_both_percentage_algo_legs_before_entry():
     calls = []
 
     class PairClient(DummyClient):
@@ -424,12 +424,14 @@ async def test_flow_fill_handoff_submits_and_verifies_both_percentage_algo_legs_
          "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
         opportunity_id="BTCUSDT:BUY:pair-test",
     )
-    assert calls.index("entry_submit") < calls.index("validate_STOP_MARKET")
-    assert calls.index("entry_submit") < calls.index("validate_TAKE_PROFIT_MARKET")
-    assert calls.index("entry_submit") < calls.index("stop_submit")
-    assert calls.index("entry_submit") < calls.index("tp_submit")
+    assert calls.index("validate_STOP_MARKET") < calls.index("entry_submit")
+    assert calls.index("validate_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
+    assert calls.index("stop_submit") < calls.index("entry_submit")
+    assert calls.index("tp_submit") < calls.index("entry_submit")
     assert calls.index("verify_STOP_MARKET") > calls.index("stop_submit")
+    assert calls.index("verify_STOP_MARKET") < calls.index("entry_submit")
     assert calls.index("verify_TAKE_PROFIT_MARKET") > calls.index("tp_submit")
+    assert calls.index("verify_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
     assert engine.symbol_state["BTCUSDT"]["protection_status"] == "PROTECTED"
     assert engine.symbol_state["BTCUSDT"]["sl_tp_executor_result"]["entry_price"] == 100.0
     assert engine.symbol_state["BTCUSDT"]["sl_tp_executor_result"]["stop_loss_price"] == pytest.approx(99.75)
