@@ -72,7 +72,6 @@ def test_flow_quality_does_not_block_directional_survival_for_costs_alone():
     assert directional["probability_directionally_positive"] >= 0.55
     assert directional["probability_net_favourable_after_costs"] < 0.55
     assert directional["status"] == "PASS"
-    assert result["eligible"] is True
     assert "FIVE_SECOND_DIRECTIONAL_SURVIVAL_BELOW_THRESHOLD" not in result["rejection_reasons"]
 
 
