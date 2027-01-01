@@ -2513,8 +2513,9 @@ async def close_phase6_demo_position(request: Phase6DemoCloseRequest, x_control_
 
 @app.post("/api/phase6-demo/manual-close")
 async def manual_close_phase6_position(request: ManualPositionCloseRequest, x_control_token: str | None = Header(default=None)):
-    """Operator-initiated, symbol-scoped reduce-only close with exchange confirmation."""
+    """Fast operator close; report Binance's actual fill, not a later mark price."""
     control_auth(x_control_token)
+    request_received_ms = int(time.time() * 1000)
     symbol = request.symbol.upper()
     client = app.state.demo_order_service.client
     try:
@@ -2532,6 +2533,7 @@ async def manual_close_phase6_position(request: ManualPositionCloseRequest, x_co
             raise HTTPException(status_code=423, detail="Hedge-mode position detected; manual close fails closed to prevent closing the wrong side.")
         close_side = "SELL" if amount > 0 else "BUY"
         client_id = "ui_close_" + hashlib.sha256((symbol + str(time.time_ns())).encode()).hexdigest()[:20]
+        submit_started_ms = int(time.time() * 1000)
         order = await client.close_position_market_order(
             symbol=symbol,
             position_side="LONG" if amount > 0 else "SHORT",
@@ -2539,12 +2541,36 @@ async def manual_close_phase6_position(request: ManualPositionCloseRequest, x_co
             quantity=abs(amount),
             client_order_id=client_id,
         )
+        response_received_ms = int(time.time() * 1000)
+        executed_qty = float(order.get("executedQty") or 0)
+        avg_price = float(order.get("avgPrice") or 0)
+        order_status = str(order.get("status") or "").upper()
+        fill_complete = (
+            order_status == "FILLED"
+            and math.isfinite(executed_qty)
+            and executed_qty >= abs(amount) - max(1e-12, abs(amount) * 1e-8)
+            and math.isfinite(avg_price)
+            and avg_price > 0
+        )
+        # Binance RESULT response is authoritative for a fully filled MARKET order.
+        # Avoid 250ms polling loops (up to 3 seconds) on the common full-fill path.
+        if fill_complete:
+            return {
+                "status": "CLOSED", "symbol": symbol, "side": close_side,
+                "order": order, "remaining_quantity": 0.0,
+                "exit_fill_price": avg_price, "exit_filled_quantity": executed_qty,
+                "exit_fill_time_ms": int(order.get("updateTime") or response_received_ms),
+                "close_requested_at_ms": request_received_ms,
+                "close_submitted_at_ms": submit_started_ms,
+                "close_acknowledged_at_ms": response_received_ms,
+                "close_ack_latency_ms": max(0, response_received_ms - request_received_ms),
+                "price_source": "BINANCE_ACTUAL_MARKET_ORDER_FILL",
+            }
         remaining = None
         for attempt in range(12):
             latest = await client.get_position_risk(symbol=symbol)
             latest_rows = [item for item in latest if str(item.get("symbol") or "").upper() == symbol]
             if not latest_rows:
-                # Binance may omit flat symbols from positionRisk responses.
                 remaining = 0.0
                 break
             if len(latest_rows) == 1:
@@ -2557,7 +2583,19 @@ async def manual_close_phase6_position(request: ManualPositionCloseRequest, x_co
             raise HTTPException(status_code=502, detail="Close order was submitted, but remaining Binance position quantity could not be verified.")
         if abs(remaining) > 1e-12:
             return {"status": "PARTIALLY_CLOSED", "symbol": symbol, "remaining_quantity": remaining, "order": order}
-        return {"status": "CLOSED", "symbol": symbol, "order": order, "remaining_quantity": remaining, "verified_at_ms": int(time.time() * 1000)}
+        return {
+            "status": "CLOSED", "symbol": symbol, "order": order,
+            "remaining_quantity": remaining,
+            "exit_fill_price": avg_price if math.isfinite(avg_price) and avg_price > 0 else None,
+            "exit_filled_quantity": executed_qty,
+            "exit_fill_time_ms": int(order.get("updateTime") or response_received_ms),
+            "close_requested_at_ms": request_received_ms,
+            "close_submitted_at_ms": submit_started_ms,
+            "close_acknowledged_at_ms": response_received_ms,
+            "close_ack_latency_ms": max(0, response_received_ms - request_received_ms),
+            "price_source": "BINANCE_ACTUAL_MARKET_ORDER_FILL" if avg_price > 0 else "FILL_PRICE_UNAVAILABLE",
+            "verified_at_ms": int(time.time() * 1000),
+        }
     except HTTPException:
         raise
     except (BinanceDemoError, ValueError, TypeError, OverflowError) as exc:
