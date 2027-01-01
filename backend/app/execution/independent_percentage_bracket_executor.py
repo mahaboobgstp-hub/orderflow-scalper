@@ -189,6 +189,7 @@ class IndependentPercentageBracketExecutor:
                     "sl_verified":True,"tp_verified":True,
                     "sl_order_id":preverified["sl_leg"]["order_id"],"tp_order_id":preverified["tp_leg"]["order_id"],
                     "sl_trigger":preverified["stop_trigger"],"tp_trigger":preverified["target_trigger"],
+                    "stop_loss_price":preverified["stop_trigger"],"take_profit_price":preverified["target_trigger"],
                     "sl_client_algo_id":preverified["sl_leg"]["client_algo_id"],"tp_client_algo_id":preverified["tp_leg"]["client_algo_id"],
                     "protection_mode":"PRE_ENTRY_BOTH_LEGS_VERIFIED",
                 }
