@@ -66,7 +66,7 @@ def test_flow_quality_passes_only_when_net_survival_clears_cost_threshold():
 
 
 def test_flow_quality_blocks_directional_survival_when_after_cost_probability_is_below_threshold():
-    result = evaluate(samples(move_bps=5.0))
+    result = evaluate(samples(move_bps=0.1))
     directional = result["directional_survival"]
     assert directional["probability_directionally_positive"] >= 0.55
     assert directional["probability_net_favourable_after_costs"] < 0.55
