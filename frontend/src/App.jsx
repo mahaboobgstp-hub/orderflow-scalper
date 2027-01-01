@@ -504,7 +504,10 @@ export default function App() {
     try {
       const result=await api("/api/phase6-demo/manual-close",{method:"POST",body:JSON.stringify({symbol:normalized})});
       if(result?.status!=="CLOSED"&&result?.status!=="ALREADY_FLAT") throw new Error(result?.message||"Binance has not confirmed full closure.");
-      await refreshPositions(); setNotice(normalized+": Binance confirmed position closure.");
+      await refreshPositions();
+      const fill=Number(result?.exit_fill_price);
+      const latency=Number(result?.close_ack_latency_ms);
+      setNotice(normalized+": Binance confirmed closure"+(Number.isFinite(fill)&&fill>0?" · actual exit fill "+fill:"")+(Number.isFinite(latency)?" · acknowledgement "+latency+" ms":"")+". The chart must use this exchange fill, not subsequent mark prices.");
     } catch(error) { setPositionCloseError(normalized+": "+(error?.message||"Close request failed")); }
     finally { setClosingSymbols(prev=>({...prev,[normalized]:false})); }
   }
