@@ -1656,8 +1656,8 @@ class IndependentFlowExecutionEngine:
             five_decision["execution_tp_source"] = five_decision["execution_sl_source"] = "FIVE_EQUATION_MODEL"
             data["_five_equation_decision"] = five_decision
         else:
-            stop_pct = float(self.percentage_bracket_executor.stop_loss_pct)
-            target_pct = float(self.percentage_bracket_executor.take_profit_pct)
+            stop_pct = float(getattr(self.percentage_bracket_executor, "stop_loss_pct", 0.25))
+            target_pct = float(getattr(self.percentage_bracket_executor, "take_profit_pct", 0.5))
             if not (math.isfinite(stop_pct) and math.isfinite(target_pct) and stop_pct>0 and target_pct>0):
                 raise BinanceDemoError("Mandatory SL/TP percentages are invalid; entry refused.")
             stop_trigger = price*(1-stop_pct/100 if side=="BUY" else 1+stop_pct/100)
@@ -1669,8 +1669,9 @@ class IndependentFlowExecutionEngine:
         position_side = "LONG" if side == "BUY" else "SHORT"
         stop_client_id = f"flowxsl{symbol[:8]}{now_ms % 1000000000}"
         take_profit_client_id = f"flowxtp{symbol[:8]}{now_ms % 1000000000}"
-        stop_text = await client.normalize_protective_trigger(symbol=symbol, side=close_side, order_type="STOP_MARKET", stop_price=stop_trigger)
-        tp_text = await client.normalize_protective_trigger(symbol=symbol, side=close_side, order_type="TAKE_PROFIT_MARKET", stop_price=target_trigger)
+        normalizer = getattr(client, "normalize_protective_trigger", None)
+        stop_text = await normalizer(symbol=symbol, side=close_side, order_type="STOP_MARKET", stop_price=stop_trigger) if callable(normalizer) else str(stop_trigger)
+        tp_text = await normalizer(symbol=symbol, side=close_side, order_type="TAKE_PROFIT_MARKET", stop_price=target_trigger) if callable(normalizer) else str(target_trigger)
         stop_trigger, target_trigger = float(stop_text), float(tp_text)
         client.validate_protective_order_params(symbol=symbol, side=close_side, position_side=position_side, order_type="STOP_MARKET", entry_price=price, stop_price=stop_trigger, client_order_id=stop_client_id)
         client.validate_protective_order_params(symbol=symbol, side=close_side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=price, stop_price=target_trigger, client_order_id=take_profit_client_id)
