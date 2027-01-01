@@ -45,7 +45,7 @@ async def test_pre_entry_reduce_only_probe_uses_quantity_without_close_position(
         client_algo_id="flowpslBTCUSDT123",
     )
 
-    assert result["verified"] is True if "verified" in result else result["clientOrderId"] == "flowpslBTCUSDT123"
+    assert result["clientOrderId"] == "flowpslBTCUSDT123"
     assert submitted["method"] == "POST"
     assert submitted["path"] == "/fapi/v1/algoOrder"
     assert submitted["params"]["reduceOnly"] == "true"
