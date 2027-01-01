@@ -9,6 +9,7 @@ from app.config import settings
 from app.api.independent_exits import router as independent_exits_router
 from app.api.market_alerts import router as market_alerts_router
 from app.api.trade_replay import router as trade_replay_router
+from app.api.protection_audit import router as protection_audit_router
 from app.api.decision_history import router as decision_history_router
 from app.database.supabase_client import database
 from app.database.repository import repository
@@ -2957,6 +2958,7 @@ app.include_router(pressure_scalper_router)
 app.include_router(independent_exits_router)
 app.include_router(market_alerts_router)
 app.include_router(trade_replay_router)
+app.include_router(protection_audit_router)
 app.include_router(decision_history_router)
 
 # Read-only container resource telemetry for the Flow control panel.
