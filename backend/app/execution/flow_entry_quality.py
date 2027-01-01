@@ -227,7 +227,7 @@ class FlowEntryQualityPredictor:
         directional_probability = (directional_wins + 0.5) / (len(windows) + 1.0)
         cost_probability = (cost_wins + 0.5) / (len(windows) + 1.0)
         directional = {
-            "status": "PASS" if directional_probability >= self.MIN_SURVIVAL_PROBABILITY else "BLOCK",
+            "status": "PASS" if cost_probability >= self.MIN_SURVIVAL_PROBABILITY else "BLOCK",
             "probability_directionally_positive": round(directional_probability, 6),
             "probability_net_favourable_after_costs": round(cost_probability, 6),
             "directionally_positive_windows": directional_wins,
@@ -238,6 +238,7 @@ class FlowEntryQualityPredictor:
             "horizon_ms": self.HORIZON_MS,
             "cost_floor_bps": round(cost_bps, 6),
             "formula": "(side-aligned positive-net-return 5s windows + 0.5) / (aligned windows + 1)",
+            "admission_probability": "probability_net_favourable_after_costs",
             "cost_adjusted_formula": "(net return above round-trip cost + 0.5) / (aligned windows + 1)",
             "prior": "Jeffreys Beta(0.5, 0.5)",
         }

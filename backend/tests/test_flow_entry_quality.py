@@ -1,7 +1,7 @@
 from app.execution.flow_entry_quality import FlowEntryQualityPredictor
 
 
-def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False, hazard_reversal=False):
+def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False, hazard_reversal=False, move_bps=5.0):
     rows = []
     price = 100.0
     start = 1_800_000_000_000
@@ -15,7 +15,7 @@ def samples(*, adverse_bps=0.0, volatile_current=False, weak_survival=False, haz
         else:
             direction = 1.0
         open_price = price
-        step = 0.001 if hazard_reversal and within >= 15 else 0.0005
+        step = 0.001 if hazard_reversal and within >= 15 else move_bps / 10_000.0
         close_price = price * (1.0 + direction * step)
         high = max(open_price, close_price) * (1.0 + 0.000005)
         low = min(open_price, close_price) * (1.0 - adverse_bps / 10_000.0)
@@ -54,14 +54,25 @@ def test_opportunity_profile_keeps_all_four_gates_but_uses_looser_thresholds():
     assert predictor.MAX_ADVERSE_TO_FAVOURABLE_RATIO == 1.75
 
 
-def test_flow_quality_passes_when_five_second_windows_are_directional_and_cost_positive():
-    result = evaluate(samples())
+def test_flow_quality_passes_only_when_net_survival_clears_cost_threshold():
+    result = evaluate(samples(move_bps=40.0))
     assert result["eligible"] is True
     assert result["directional_survival"]["status"] == "PASS"
     assert result["directional_survival"]["probability_directionally_positive"] >= 0.55
-    assert "probability_net_favourable_after_costs" in result["directional_survival"]
+    assert result["directional_survival"]["probability_net_favourable_after_costs"] >= 0.55
+    assert result["directional_survival"]["admission_probability"] == "probability_net_favourable_after_costs"
     assert result["hazard_entry"]["status"] == "PASS"
     assert result["volatility_filter"]["status"] == "PASS"
+
+
+def test_flow_quality_blocks_directional_survival_when_after_cost_probability_is_below_threshold():
+    result = evaluate(samples(move_bps=0.1))
+    directional = result["directional_survival"]
+    assert directional["probability_directionally_positive"] >= 0.55
+    assert directional["probability_net_favourable_after_costs"] < 0.55
+    assert directional["status"] == "BLOCK"
+    assert result["eligible"] is False
+    assert "FIVE_SECOND_DIRECTIONAL_SURVIVAL_BELOW_THRESHOLD" in result["rejection_reasons"]
 
 
 def test_flow_quality_fails_closed_during_history_warmup():
