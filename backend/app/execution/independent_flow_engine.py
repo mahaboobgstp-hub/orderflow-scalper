@@ -1691,7 +1691,7 @@ class IndependentFlowExecutionEngine:
             validator(symbol=symbol, side=close_side, position_side=position_side, order_type="STOP_MARKET", entry_price=price, stop_price=stop_trigger, client_order_id=stop_client_id)
             validator(symbol=symbol, side=close_side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=price, stop_price=target_trigger, client_order_id=take_profit_client_id)
 
-        if self.pre_entry_protection_probe_only and entry_strategy_id == "INDEPENDENT_FLOW":
+        if self.pre_entry_protection_probe_only:
             # This mode tests only whether Binance accepts quantity+reduceOnly
             # conditional Algo orders while flat. It deliberately never enters.
             self._pre_entry_probed_symbols.add(symbol)
@@ -1710,18 +1710,21 @@ class IndependentFlowExecutionEngine:
                 submit_probe("TAKE_PROFIT_MARKET", target_trigger, probe_tp_id),
                 return_exceptions=True,
             )
-            cleanup_errors = []
+            cancel_errors = []
             for client_id in (probe_sl_id, probe_tp_id):
                 try:
                     await client.cancel_algo_order(symbol=symbol, client_algo_id=client_id)
                 except Exception as exc:
-                    cleanup_errors.append(f"{client_id}:{type(exc).__name__}:{str(exc)[:100]}")
+                    cancel_errors.append(f"{client_id}:{type(exc).__name__}:{str(exc)[:100]}")
+            cleanup_errors = []
             try:
                 live = await client.get_open_algo_orders(symbol=symbol)
                 remaining = [
                     row for row in live
                     if str(row.get("clientOrderId") or row.get("clientAlgoId") or "") in {probe_sl_id, probe_tp_id}
                 ]
+                if remaining:
+                    cleanup_errors.extend(f"still_open:{row.get('clientOrderId') or row.get('clientAlgoId')}" for row in remaining)
             except Exception as exc:
                 remaining = ["UNKNOWN"]
                 cleanup_errors.append(f"openAlgoOrders:{type(exc).__name__}:{str(exc)[:100]}")
