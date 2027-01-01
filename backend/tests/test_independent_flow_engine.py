@@ -380,7 +380,7 @@ async def test_no_protective_stop_mode_fails_closed_without_software_exit(monkey
 
 
 @pytest.mark.asyncio
-async def test_flow_fill_handoff_submits_and_verifies_both_percentage_algo_legs_after_entry():
+async def test_flow_fill_handoff_stages_and_verifies_both_percentage_algo_legs_before_entry():
     calls = []
 
     class PairClient(DummyClient):
@@ -424,12 +424,14 @@ async def test_flow_fill_handoff_submits_and_verifies_both_percentage_algo_legs_
          "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
         opportunity_id="BTCUSDT:BUY:pair-test",
     )
-    assert calls.index("entry_submit") < calls.index("validate_STOP_MARKET")
-    assert calls.index("entry_submit") < calls.index("validate_TAKE_PROFIT_MARKET")
-    assert calls.index("entry_submit") < calls.index("stop_submit")
-    assert calls.index("entry_submit") < calls.index("tp_submit")
+    assert calls.index("validate_STOP_MARKET") < calls.index("entry_submit")
+    assert calls.index("validate_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
+    assert calls.index("stop_submit") < calls.index("entry_submit")
+    assert calls.index("tp_submit") < calls.index("entry_submit")
     assert calls.index("verify_STOP_MARKET") > calls.index("stop_submit")
+    assert calls.index("verify_STOP_MARKET") < calls.index("entry_submit")
     assert calls.index("verify_TAKE_PROFIT_MARKET") > calls.index("tp_submit")
+    assert calls.index("verify_TAKE_PROFIT_MARKET") < calls.index("entry_submit")
     assert engine.symbol_state["BTCUSDT"]["protection_status"] == "PROTECTED"
     assert engine.symbol_state["BTCUSDT"]["sl_tp_executor_result"]["entry_price"] == 100.0
     assert engine.symbol_state["BTCUSDT"]["sl_tp_executor_result"]["stop_loss_price"] == pytest.approx(99.75)
@@ -437,7 +439,7 @@ async def test_flow_fill_handoff_submits_and_verifies_both_percentage_algo_legs_
 
 
 @pytest.mark.asyncio
-async def test_rejected_flow_entry_submits_no_algo_orders():
+async def test_rejected_flow_entry_cleans_up_pre_staged_algo_orders():
     calls = []
 
     class PairClient(DummyClient):
@@ -447,12 +449,27 @@ async def test_rejected_flow_entry_submits_no_algo_orders():
             return {"max_leverage": 20}
         async def set_leverage(self, **kwargs):
             pass
+        async def normalize_protective_trigger(self, **kwargs):
+            return str(kwargs["stop_price"])
+        def validate_protective_order_params(self, **kwargs):
+            return kwargs
+        async def place_stop_loss(self, **kwargs):
+            calls.append("stop_submit")
+            return {"algoId": "sl-pre"}
+        async def place_take_profit(self, **kwargs):
+            calls.append("tp_submit")
+            return {"algoId": "tp-pre"}
+        async def verify_protective_algo_order(self, **kwargs):
+            calls.append("verify_" + kwargs["expected_type"])
+            return {"orderId": "sl-pre" if kwargs["expected_type"] == "STOP_MARKET" else "tp-pre", "status": "NEW", "verified": True}
+        async def cancel_algo_order(self, **kwargs):
+            calls.append("cancel")
+            return {"status": "CANCELED"}
+        async def get_open_algo_orders(self, **kwargs):
+            return []
         async def place_market_order(self, **kwargs):
             calls.append("entry_submit")
             return {"orderId": "entry-2", "status": "REJECTED", "executedQty": "0"}
-        async def cancel_algo_order(self, **kwargs):
-            calls.append("unexpected_cancel")
-            raise AssertionError("No protection is staged before a confirmed fill.")
 
     class Filters:
         async def get_symbol_filters(self, symbol):
@@ -469,7 +486,9 @@ async def test_rejected_flow_entry_submits_no_algo_orders():
              "depth": {"10": {"imbalance_pct": 12}}, "spread_bps": 2},
             opportunity_id="BTCUSDT:BUY:pair-reject",
         )
-    assert calls == ["entry_submit"]
+    assert calls.index("stop_submit") < calls.index("entry_submit")
+    assert calls.index("tp_submit") < calls.index("entry_submit")
+    assert calls.count("cancel") == 2
     assert "BTCUSDT" not in engine.owned_positions
 
 @pytest.mark.asyncio
