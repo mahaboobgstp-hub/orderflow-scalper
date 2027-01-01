@@ -23,6 +23,24 @@ async def test_confirmed_flow_fill_is_handed_to_independent_executor_without_led
         async def set_leverage(self, **kwargs):
             calls.append("leverage")
 
+        async def normalize_protective_trigger(self, **kwargs):
+            return str(kwargs["stop_price"])
+
+        def validate_protective_order_params(self, **kwargs):
+            return kwargs
+
+        async def place_stop_loss(self, **kwargs):
+            calls.append("stage_sl")
+            return {"algoId":"sl-pre"}
+
+        async def place_take_profit(self, **kwargs):
+            calls.append("stage_tp")
+            return {"algoId":"tp-pre"}
+
+        async def verify_protective_algo_order(self, **kwargs):
+            calls.append("verify_"+kwargs["expected_type"])
+            return {"orderId":"sl-pre" if kwargs["expected_type"]=="STOP_MARKET" else "tp-pre","status":"NEW","verified":True}
+
         async def get_position_risk(self, *, symbol):
             return [{"symbol": symbol, "positionAmt": "0.5"}]
 
@@ -39,6 +57,10 @@ async def test_confirmed_flow_fill_is_handed_to_independent_executor_without_led
     class BracketExecutor:
         def __init__(self):
             self.fill = None
+
+        async def register_preverified_pair(self, **kwargs):
+            calls.append("pair_registered")
+            self.pair = kwargs
 
         async def on_flow_fill(self, **kwargs):
             calls.append("independent_executor")
