@@ -96,85 +96,94 @@ async def _probe_one(client, symbol, side, order_type, entry, trigger, quantity,
             ) from exc
 
 
-async def run_audit():
+async def run_audit(resume_report=None, progress_callback=None):
+    """Run protection-only probes, publishing a checkpoint after every symbol."""
     client = BinanceDemoClient()
+    previous = resume_report if isinstance(resume_report, dict) else {}
+    rows = {str(x.get("symbol", "")).upper(): x for x in previous.get("symbols", []) if isinstance(x, dict) and x.get("symbol")}
     report = {
         "exchange": "BINANCE_USDM_FUTURES_DEMO",
-        "started_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "probe_only": True,
-        "market_entries_submitted": 0,
+        "started_at_utc": previous.get("started_at_utc") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "probe_only": True, "market_entries_submitted": 0,
         "probe_notional_cap_usdt": str(MAX_PROBE_NOTIONAL_USDT),
-        "symbols": [],
+        "universe_count": previous.get("universe_count", 0),
+        "universe_symbols": previous.get("universe_symbols", []),
+        "symbols": list(rows.values()), "status": "RUNNING",
     }
+    def summary():
+        values = list(rows.values())
+        return {
+            "completed": sum(x.get("status") in {"PASS", "FAIL", "FAIL_OR_UNTESTABLE", "SKIPPED_OPEN_POSITION", "SKIPPED_EXISTING_ORDERS"} for x in values),
+            "passed": sum(x.get("status") == "PASS" for x in values),
+            "failed_or_untestable": sum(x.get("status") in {"FAIL", "FAIL_OR_UNTESTABLE"} for x in values),
+            "skipped_positions": sum(x.get("status") == "SKIPPED_OPEN_POSITION" for x in values),
+            "skipped_orders": sum(x.get("status") == "SKIPPED_EXISTING_ORDERS" for x in values),
+        }
+    async def publish(current=None):
+        report["symbols"] = list(rows.values())
+        report["summary"] = summary()
+        report["current_symbol"] = current
+        report["remaining"] = max(0, report.get("universe_count", 0) - report["summary"]["completed"])
+        if progress_callback:
+            await progress_callback(json.loads(json.dumps(report)))
     try:
         mode = await client.get_position_mode(force_refresh=True)
         if mode.get("dualSidePosition") is not False:
             raise BinanceDemoError("Bulk audit requires One-way position mode; no orders submitted.")
         exchange_info = await client.get_exchange_info()
-        symbols = [
-            item for item in exchange_info.get("symbols", [])
-            if isinstance(item, dict) and item.get("status") == "TRADING"
-            and item.get("contractType") == "PERPETUAL" and item.get("quoteAsset") == "USDT"
-        ]
+        symbols = [x for x in exchange_info.get("symbols", []) if isinstance(x, dict) and x.get("status") == "TRADING" and x.get("contractType") == "PERPETUAL" and x.get("quoteAsset") == "USDT"]
         report["universe_count"] = len(symbols)
+        report["universe_symbols"] = [str(x.get("symbol", "")).upper() for x in symbols]
+        await publish()
         for info in symbols:
             symbol = str(info.get("symbol") or "").upper()
-            result = {"symbol": symbol, "status": "NOT_TESTED", "directions": {}}
+            prior = rows.get(symbol)
+            if prior and prior.get("status") == "PASS":
+                continue
+            result = {"symbol": symbol, "status": "IN_PROGRESS", "directions": {}}
+            rows[symbol] = result
+            await publish(symbol)
             try:
                 positions = await client.get_position_risk(symbol=symbol)
                 if any(abs(float(p.get("positionAmt") or 0)) > 0 for p in positions):
                     result.update(status="SKIPPED_OPEN_POSITION", reason="Existing position; untouched.")
-                    report["symbols"].append(result)
-                    continue
-                existing = await client.get_open_orders(symbol=symbol)
-                if existing:
-                    result.update(status="SKIPPED_EXISTING_ORDERS", reason="Existing standard/Algo orders; untouched.")
-                    report["symbols"].append(result)
-                    continue
-                mark = await client.get_mark_price(symbol)
-                quantity, notional = _probe_quantity(info, mark)
-                result.update(mark_price=str(mark), probe_quantity=str(quantity),
-                              estimated_notional_usdt=str(notional))
-                all_passed = True
-                # Test both close sides: SELL closes a hypothetical long; BUY closes a hypothetical short.
-                for side, sl_factor, tp_factor in (
-                    ("SELL", Decimal("1") - TRIGGER_SL_PCT / 100, Decimal("1") + TRIGGER_TP_PCT / 100),
-                    ("BUY", Decimal("1") + TRIGGER_SL_PCT / 100, Decimal("1") - TRIGGER_TP_PCT / 100),
-                ):
-                    sl = Decimal(await client.normalize_protective_trigger(
-                        symbol=symbol, side=side, order_type="STOP_MARKET",
-                        stop_price=float(mark * sl_factor)))
-                    tp = Decimal(await client.normalize_protective_trigger(
-                        symbol=symbol, side=side, order_type="TAKE_PROFIT_MARKET",
-                        stop_price=float(mark * tp_factor)))
-                    sl_result = await _probe_one(client, symbol, side, "STOP_MARKET",
-                                                 mark, sl, quantity, f"{side[0]}S{int(time.time())%100000}")
-                    await asyncio.sleep(REQUEST_DELAY_SECONDS)
-                    tp_result = await _probe_one(client, symbol, side, "TAKE_PROFIT_MARKET",
-                                                 mark, tp, quantity, f"{side[0]}T{int(time.time())%100000}")
-                    await asyncio.sleep(REQUEST_DELAY_SECONDS)
-                    result["directions"][side] = {"stop_loss": sl_result, "take_profit": tp_result}
-                    all_passed = all_passed and sl_result["accepted"] and tp_result["accepted"]
-                result["status"] = "PASS" if all_passed else "FAIL"
+                else:
+                    existing = await client.get_open_orders(symbol=symbol)
+                    if existing:
+                        result.update(status="SKIPPED_EXISTING_ORDERS", reason="Existing standard/Algo orders; untouched.")
+                    else:
+                        mark = await client.get_mark_price(symbol)
+                        quantity, notional = _probe_quantity(info, mark)
+                        result.update(mark_price=str(mark), probe_quantity=str(quantity), estimated_notional_usdt=str(notional))
+                        all_passed = True
+                        for side, sl_factor, tp_factor in (("SELL", Decimal("1") - TRIGGER_SL_PCT / 100, Decimal("1") + TRIGGER_TP_PCT / 100), ("BUY", Decimal("1") + TRIGGER_SL_PCT / 100, Decimal("1") - TRIGGER_TP_PCT / 100)):
+                            sl = Decimal(await client.normalize_protective_trigger(symbol=symbol, side=side, order_type="STOP_MARKET", stop_price=float(mark * sl_factor)))
+                            tp = Decimal(await client.normalize_protective_trigger(symbol=symbol, side=side, order_type="TAKE_PROFIT_MARKET", stop_price=float(mark * tp_factor)))
+                            sl_result = await _probe_one(client, symbol, side, "STOP_MARKET", mark, sl, quantity, f"{side[0]}S{int(time.time()*1000)%1000000}")
+                            await asyncio.sleep(REQUEST_DELAY_SECONDS)
+                            tp_result = await _probe_one(client, symbol, side, "TAKE_PROFIT_MARKET", mark, tp, quantity, f"{side[0]}T{int(time.time()*1000)%1000000}")
+                            await asyncio.sleep(REQUEST_DELAY_SECONDS)
+                            result["directions"][side] = {"stop_loss": sl_result, "take_profit": tp_result}
+                            all_passed = all_passed and sl_result["accepted"] and tp_result["accepted"]
+                        result["status"] = "PASS" if all_passed else "FAIL"
             except Exception as exc:
                 result.update(status="FAIL_OR_UNTESTABLE", reason=f"{type(exc).__name__}: {str(exc)[:400]}")
-                # A cleanup failure is critical: stop the universe scan immediately.
+                rows[symbol] = result
+                await publish(symbol)
                 if "CRITICAL CLEANUP FAILURE" in str(exc):
-                    report["symbols"].append(result)
+                    report["status"] = "FAILED"
+                    report["error"] = result["reason"]
+                    await publish(symbol)
                     raise
-            report["symbols"].append(result)
+            rows[symbol] = result
+            await publish(None)
             await asyncio.sleep(REQUEST_DELAY_SECONDS)
+        report["status"] = "COMPLETED"
         report["completed_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        report["summary"] = {
-            "passed": sum(x["status"] == "PASS" for x in report["symbols"]),
-            "failed_or_untestable": sum(x["status"] == "FAIL_OR_UNTESTABLE" for x in report["symbols"]),
-            "skipped_positions": sum(x["status"] == "SKIPPED_OPEN_POSITION" for x in report["symbols"]),
-            "skipped_orders": sum(x["status"] == "SKIPPED_EXISTING_ORDERS" for x in report["symbols"]),
-        }
+        await publish(None)
         return report
     finally:
         await client.aclose()
-
 
 async def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
