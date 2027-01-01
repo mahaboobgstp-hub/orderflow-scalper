@@ -106,6 +106,10 @@ class IndependentFlowExecutionEngine:
         self.positions_closed_today = 0
         # Deliberate research switch. Default preserves normal protective-stop behaviour.
         self.no_protective_stops_test = os.getenv("INDEPENDENT_FLOW_NO_PROTECTIVE_STOPS", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # Safe first-run compatibility gate: probe Binance pre-entry reduce-only
+        # conditional orders, cancel them, and NEVER submit an entry in this mode.
+        self.pre_entry_protection_probe_only = os.getenv("FLOW_PRE_ENTRY_PROTECTION_PROBE_ONLY", "true").strip().lower() in {"1", "true", "yes", "on"}
+        self._pre_entry_probed_symbols: set[str] = set()
         # The worker is queried only by detached refresh tasks. The trading loop
         # consumes a short-lived cache and never waits for research HTTP.
         self.momentum_worker_url = os.getenv("MOMENTUM_SURVIVAL_WORKER_URL", "").rstrip("/")
@@ -1578,6 +1582,15 @@ class IndependentFlowExecutionEngine:
         """
         client = self.client
         entry_strategy_id = str(data.get("_strategy_id") or self.selected_strategy_id)
+        if self.pre_entry_protection_probe_only and symbol in self._pre_entry_probed_symbols:
+            self.symbol_state[symbol].update({
+                "execution": "PROTECTION_COMPATIBILITY_PROBE_COMPLETE",
+                "pair_status": "ENTRY_DISABLED_PROBE_ONLY",
+                "protection_status": "PROBE_COMPLETE_ENTRY_DISABLED",
+                "entry_blocked": True,
+                "reason": "One compatibility probe has already run for this symbol; probe-only mode never submits entries.",
+            })
+            raise BinanceDemoError("Protection compatibility probe already completed for this symbol; entry remains disabled.")
         self.symbol_state.setdefault(symbol, {}).update({
             "execution": "PAIR_PREPARING",
             "pair_status": "PREPARING_PROTECTIVE_LEG",
@@ -1677,6 +1690,75 @@ class IndependentFlowExecutionEngine:
         if callable(validator):
             validator(symbol=symbol, side=close_side, position_side=position_side, order_type="STOP_MARKET", entry_price=price, stop_price=stop_trigger, client_order_id=stop_client_id)
             validator(symbol=symbol, side=close_side, position_side=position_side, order_type="TAKE_PROFIT_MARKET", entry_price=price, stop_price=target_trigger, client_order_id=take_profit_client_id)
+
+        if self.pre_entry_protection_probe_only and entry_strategy_id == "INDEPENDENT_FLOW":
+            # This mode tests only whether Binance accepts quantity+reduceOnly
+            # conditional Algo orders while flat. It deliberately never enters.
+            self._pre_entry_probed_symbols.add(symbol)
+            probe_sl_id = f"flowpsl{symbol[:8]}{now_ms % 1000000000}"
+            probe_tp_id = f"flowptp{symbol[:8]}{now_ms % 1000000000}"
+
+            async def submit_probe(kind, trigger, client_id):
+                return await client.place_pre_entry_protection_probe_order(
+                    symbol=symbol, side=close_side, order_type=kind,
+                    entry_price=price, stop_price=trigger, quantity=float(quantity),
+                    client_algo_id=client_id,
+                )
+
+            outcomes = await asyncio.gather(
+                submit_probe("STOP_MARKET", stop_trigger, probe_sl_id),
+                submit_probe("TAKE_PROFIT_MARKET", target_trigger, probe_tp_id),
+                return_exceptions=True,
+            )
+            cleanup_errors = []
+            for client_id in (probe_sl_id, probe_tp_id):
+                try:
+                    await client.cancel_algo_order(symbol=symbol, client_algo_id=client_id)
+                except Exception as exc:
+                    cleanup_errors.append(f"{client_id}:{type(exc).__name__}:{str(exc)[:100]}")
+            try:
+                live = await client.get_open_algo_orders(symbol=symbol)
+                remaining = [
+                    row for row in live
+                    if str(row.get("clientOrderId") or row.get("clientAlgoId") or "") in {probe_sl_id, probe_tp_id}
+                ]
+            except Exception as exc:
+                remaining = ["UNKNOWN"]
+                cleanup_errors.append(f"openAlgoOrders:{type(exc).__name__}:{str(exc)[:100]}")
+            accepted = [not isinstance(item, Exception) for item in outcomes]
+            errors = [
+                f"{kind}:{type(item).__name__}:{str(item)[:180]}"
+                for kind, item in zip(("SL", "TP"), outcomes)
+                if isinstance(item, Exception)
+            ]
+            clean = not remaining and not cleanup_errors
+            passed = all(accepted) and clean
+            self.symbol_state[symbol].update({
+                "execution": "PROTECTION_COMPATIBILITY_PROBE_PASSED" if passed else "PROTECTION_COMPATIBILITY_PROBE_FAILED",
+                "pair_status": "PROBE_ORDERS_ACCEPTED_AND_CANCELLED" if passed else "PROBE_REJECTED_OR_CLEANUP_UNCERTAIN",
+                "protection_status": "PROBE_COMPLETE_ENTRY_DISABLED",
+                "protective_stop_verified": False,
+                "take_profit_verified": False,
+                "entry_blocked": True,
+                "protection_probe_sl_accepted": accepted[0],
+                "protection_probe_tp_accepted": accepted[1],
+                "protection_probe_cleanup_verified": clean,
+                "protection_probe_errors": errors + cleanup_errors,
+                "reason": (
+                    "Both reduce-only pre-entry Algo legs were accepted, verified and cancelled. "
+                    "This was a compatibility probe only; no entry was submitted."
+                    if passed else
+                    "Pre-entry reduce-only Algo compatibility or cleanup failed. No entry was submitted."
+                ),
+            })
+            logger.warning(
+                "FLOW_PRE_ENTRY_PROTECTION_PROBE_RESULT symbol=%s sl_accepted=%s tp_accepted=%s cleanup_verified=%s passed=%s errors=%s",
+                symbol, accepted[0], accepted[1], clean, passed, errors + cleanup_errors,
+            )
+            raise BinanceDemoError(
+                "Protection compatibility probe completed; entry intentionally disabled. "
+                + ("Both legs accepted and cleanup verified." if passed else "At least one leg was rejected or cleanup is uncertain.")
+            )
 
         async def stage_leg(kind, trigger, client_id):
             if kind == "STOP_MARKET":
