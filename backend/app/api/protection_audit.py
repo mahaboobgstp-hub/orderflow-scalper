@@ -68,14 +68,13 @@ async def start_protection_audit(x_control_token: str | None = Header(default=No
 async def protection_audit_status(x_control_token: str | None = Header(default=None)):
     control_auth(x_control_token)
     report = _state.get("report")
+    completed = (_state.get("summary") or {}).get("completed", 0)
     return {
-        "status": _state["status"],
-        "started_at_utc": _state["started_at_utc"],
-        "completed_at_utc": _state["completed_at_utc"],
-        "summary": _state["summary"],
-        "error": _state["error"],
-        "universe_count": report.get("universe_count") if report else None,
-        "symbols_processed": len(report.get("symbols", [])) if report else 0,
+        "status": _state["status"], "started_at_utc": _state["started_at_utc"],
+        "completed_at_utc": _state["completed_at_utc"], "summary": _state["summary"],
+        "error": _state["error"], "universe_count": report.get("universe_count") if report else None,
+        "symbols_processed": completed, "remaining": max(0, (report.get("universe_count") or 0) - completed) if report else None,
+        "current_symbol": _state.get("current_symbol"), "symbols": report.get("symbols", []) if report else [],
         "market_entries_submitted": 0,
     }
 
