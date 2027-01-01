@@ -108,7 +108,7 @@ class IndependentFlowExecutionEngine:
         self.no_protective_stops_test = os.getenv("INDEPENDENT_FLOW_NO_PROTECTIVE_STOPS", "false").strip().lower() in {"1", "true", "yes", "on"}
         # Safe first-run compatibility gate: probe Binance pre-entry reduce-only
         # conditional orders, cancel them, and NEVER submit an entry in this mode.
-        self.pre_entry_protection_probe_only = os.getenv("FLOW_PRE_ENTRY_PROTECTION_PROBE_ONLY", "true").strip().lower() in {"1", "true", "yes", "on"}
+        self.pre_entry_protection_probe_only = os.getenv("FLOW_PRE_ENTRY_PROTECTION_PROBE_ONLY", "false").strip().lower() in {"1", "true", "yes", "on"}
         self._pre_entry_probed_symbols: set[str] = set()
         # The worker is queried only by detached refresh tasks. The trading loop
         # consumes a short-lived cache and never waits for research HTTP.
