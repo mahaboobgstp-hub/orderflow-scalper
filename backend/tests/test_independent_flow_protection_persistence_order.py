@@ -94,6 +94,7 @@ async def test_confirmed_flow_fill_is_handed_to_independent_executor_without_led
     assert executor.fill == {
         "symbol": "BTCUSDT", "side": "BUY", "average_fill_price": 101.25,
         "filled_quantity": 0.5, "trade_id": "entry-1",
+        "pair_id": executor.pair["pair_id"],
     }
     assert engine.symbol_state["BTCUSDT"]["protection_status"] == "PROTECTED"
     assert engine.symbol_state["BTCUSDT"]["protective_stop_verified"] is True
