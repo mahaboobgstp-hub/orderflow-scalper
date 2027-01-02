@@ -138,3 +138,31 @@ def test_zero_median_favourable_excursion_is_explicitly_blocked_not_infinite_rat
     assert result["adverse_movement"]["adverse_to_favourable_ratio"] is None
     assert result["adverse_movement"]["status"] == "BLOCK"
     assert "NO_FAVOURABLE_EXCURSION" in result["rejection_reasons"]
+
+
+def test_five_second_quality_gate_is_enabled_by_default(monkeypatch):
+    from app.execution.flow_entry_quality import flow_five_second_quality_gate_enabled
+    monkeypatch.delenv("FLOW_FIVE_SECOND_QUALITY_GATE_ENABLED", raising=False)
+    assert flow_five_second_quality_gate_enabled() is True
+
+
+@pytest.mark.parametrize("value", ["0", "false", "no", "off", "disabled"])
+def test_five_second_quality_gate_can_be_temporarily_disabled(value, monkeypatch):
+    from app.execution.flow_entry_quality import flow_five_second_quality_gate_enabled
+    monkeypatch.setenv("FLOW_FIVE_SECOND_QUALITY_GATE_ENABLED", value)
+    assert flow_five_second_quality_gate_enabled() is False
+
+
+def test_five_second_quality_gate_can_be_reenabled(value="true", monkeypatch=None):
+    # Kept as a direct explicit test of the production re-enable setting.
+    from app.execution.flow_entry_quality import flow_five_second_quality_gate_enabled
+    import os
+    previous = os.environ.get("FLOW_FIVE_SECOND_QUALITY_GATE_ENABLED")
+    try:
+        os.environ["FLOW_FIVE_SECOND_QUALITY_GATE_ENABLED"] = value
+        assert flow_five_second_quality_gate_enabled() is True
+    finally:
+        if previous is None:
+            os.environ.pop("FLOW_FIVE_SECOND_QUALITY_GATE_ENABLED", None)
+        else:
+            os.environ["FLOW_FIVE_SECOND_QUALITY_GATE_ENABLED"] = previous
