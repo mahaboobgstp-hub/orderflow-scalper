@@ -488,3 +488,58 @@ async def test_late_private_stream_fill_reuses_exact_pre_staged_entry_pair():
     assert calls[0]["pair_id"] == "flowv1-entry-attempt-123"
     assert calls[0]["trade_id"] == "98765"
     assert engine.symbol_state["BTCUSDT"]["protection_status"] == "PROTECTED"
+
+
+@pytest.mark.asyncio
+async def test_triggered_stop_cancels_and_verifies_only_its_recorded_take_profit_sibling():
+    from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+
+    class Client:
+        def __init__(self):
+            self.cancelled = []
+        async def cancel_algo_order(self, *, symbol, client_algo_id):
+            self.cancelled.append((symbol, client_algo_id))
+            return {"status": "CANCELED"}
+        async def get_open_algo_orders(self, *, symbol):
+            return []
+
+    client = Client()
+    executor = IndependentPercentageBracketExecutor(client)
+    executor._results["entry-1"] = {
+        "symbol": "BTCUSDT", "sl_client_algo_id": "flowxsl-entry1",
+        "tp_client_algo_id": "flowxtp-entry1", "status": "PROTECTED",
+    }
+
+    result = await executor.on_algo_event(
+        symbol="BTCUSDT", client_algo_id="flowxsl-entry1", status="TRIGGERED",
+    )
+
+    assert client.cancelled == [("BTCUSDT", "flowxtp-entry1")]
+    assert result["sibling_cancel_verified"] is True
+    assert result["triggered_protection_leg"] == "SL"
+    assert result["status"] == "EXIT_RECONCILIATION_REQUIRED"
+
+
+@pytest.mark.asyncio
+async def test_triggered_protection_keeps_symbol_locked_when_sibling_remains_open():
+    from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+
+    class Client:
+        async def cancel_algo_order(self, *, symbol, client_algo_id):
+            return {"status": "CANCEL_REQUESTED"}
+        async def get_open_algo_orders(self, *, symbol):
+            return [{"clientAlgoId": "flowxtp-entry1", "symbol": symbol}]
+
+    executor = IndependentPercentageBracketExecutor(Client())
+    executor._results["entry-1"] = {
+        "symbol": "BTCUSDT", "sl_client_algo_id": "flowxsl-entry1",
+        "tp_client_algo_id": "flowxtp-entry1", "status": "PROTECTED",
+    }
+
+    result = await executor.on_algo_event(
+        symbol="BTCUSDT", client_algo_id="flowxsl-entry1", status="FINISHED",
+    )
+
+    assert result["sibling_cancel_verified"] is False
+    assert result["status"] == "EXIT_RECONCILIATION_REQUIRED"
+    assert "remains open" in result["error"]
