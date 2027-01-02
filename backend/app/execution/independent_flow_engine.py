@@ -1872,7 +1872,7 @@ class IndependentFlowExecutionEngine:
             except Exception as reconcile_error:
                 remaining = ["UNKNOWN"]
                 cleanup_errors.append(f"reconcile:{type(reconcile_error).__name__}")
-            self.percentage_bracket_executor._preverified_by_symbol.pop(symbol, None)
+            self.percentage_bracket_executor._preverified_by_entry.pop(entry_client_id, None)
             staged_state.protection_status = "ENTRY_NOT_FILLED_PROTECTIONS_CLEANED" if not remaining and not cleanup_errors else "PROTECTION_CLEANUP_UNCERTAIN"
             self.symbol_state[symbol].update({"pair_status":staged_state.protection_status,"entry_blocked":bool(remaining or cleanup_errors),"protection_status":staged_state.protection_status})
             raise BinanceDemoError(f"Entry was not filled ({entry_status or 'UNKNOWN'}); staged SL/TP cleanup {'verified' if not remaining and not cleanup_errors else 'uncertain; symbol blocked'}.")
