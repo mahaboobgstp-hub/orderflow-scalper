@@ -183,6 +183,9 @@ class IndependentPercentageBracketExecutor:
             raise BinanceDemoError("Confirmed fill requires a stable Binance trade/order identity.")
         lock = self._locks.setdefault(symbol, asyncio.Lock())
         async with lock:
+            # Resolve the closing side before either protection path. The
+            # pre-staged reduce-only path also needs it for post-fill checks.
+            close_side = "SELL" if side == "BUY" else "BUY"
             preverified = self._preverified_by_symbol.get(symbol)
             if preverified and preverified.get("side") == side:
                 sl_id = preverified["sl_leg"]["client_algo_id"]
