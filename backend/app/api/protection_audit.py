@@ -13,6 +13,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 
 from app.services.operator_control import _auth as control_auth
 from scripts.binance_bulk_protection_audit import run_audit
+from scripts.binance_entry_protection_relationship_audit import run_relationship_audit
 
 router = APIRouter(prefix="/api/protection-audit", tags=["protection-audit"])
 logger = logging.getLogger(__name__)
@@ -93,6 +94,26 @@ async def check_single_symbol_protection(symbol: str = Query(..., min_length=5, 
             raise HTTPException(409, "Another protection audit/check is already running. Wait for it to finish.")
         _task = asyncio.create_task(_run_single_symbol(normalized), name=f"protection-check-{normalized}")
     return {"status":"STARTED","scope":"SINGLE_SYMBOL","symbol":normalized,"market_entries_submitted":0}
+
+@router.get("/relationship")
+async def entry_protection_relationship_audit(
+    symbol: str | None = Query(default=None, min_length=5, max_length=30),
+    history_hours: int = Query(default=24, ge=1, le=168),
+    x_control_token: str | None = Header(default=None),
+):
+    """Read-only exchange audit of Flow entry IDs against SL/TP Algo IDs."""
+    control_auth(x_control_token)
+    normalized = symbol.strip().upper() if symbol else None
+    if normalized and (not normalized.isalnum() or not normalized.endswith("USDT")):
+        raise HTTPException(422, "Enter a valid USDT perpetual symbol, for example MAGMAUSDT.")
+    try:
+        return await run_relationship_audit(symbol_filter=normalized, history_hours=history_hours)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Read-only entry/protection relationship audit failed")
+        raise HTTPException(502, f"Binance Demo relationship audit failed: {type(exc).__name__}: {str(exc)[:250]}") from exc
+
 
 @router.get("/status")
 async def protection_audit_status(x_control_token: str | None = Header(default=None)):
