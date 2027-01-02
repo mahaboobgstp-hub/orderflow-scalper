@@ -28,7 +28,7 @@ class IndependentPercentageBracketExecutor:
         self.take_profit_pct = self._percentage(take_profit_pct, "TP")
         self._locks: dict[str, asyncio.Lock] = {}
         self._results: dict[str, dict] = {}
-        self._preverified_by_symbol: dict[str, dict] = {}
+        self._preverified_by_entry: dict[str, dict] = {}
 
     @staticmethod
     def _percentage(value: Any, label: str) -> float:
@@ -171,7 +171,7 @@ class IndependentPercentageBracketExecutor:
         normalized_symbol = str(symbol or "").strip().upper()
         if not identity or not normalized_symbol:
             raise BinanceDemoError("Preverified protection pair requires symbol and entry-attempt identity.")
-        self._preverified_by_symbol[identity] = {
+        self._preverified_by_entry[identity] = {
             "pair_id": identity, "symbol": normalized_symbol, "side": str(side).upper(),
             "sl_leg": dict(sl_leg), "tp_leg": dict(tp_leg),
             "stop_trigger": float(stop_trigger), "target_trigger": float(target_trigger),
@@ -199,7 +199,7 @@ class IndependentPercentageBracketExecutor:
             # pre-staged reduce-only path also needs it for post-fill checks.
             close_side = "SELL" if side == "BUY" else "BUY"
             pair_identity = str(pair_id or "").strip()
-            preverified = self._preverified_by_symbol.get(pair_identity) if pair_identity else None
+            preverified = self._preverified_by_entry.get(pair_identity) if pair_identity else None
             if preverified and preverified.get("symbol") == symbol and preverified.get("side") == side:
                 sl_id = preverified["sl_leg"]["client_algo_id"]
                 tp_id = preverified["tp_leg"]["client_algo_id"]
@@ -233,13 +233,13 @@ class IndependentPercentageBracketExecutor:
                         "tp_order_id":preverified["tp_leg"]["order_id"],
                     })
                     self._results[identity] = result
-                    self._preverified_by_symbol.pop(pair_identity, None)
+                    self._preverified_by_entry.pop(pair_identity, None)
                     logger.info("INDEPENDENT_FLOW_PRE_ENTRY_REDUCE_ONLY_SLTP_REVERIFIED symbol=%s trade_id=%s quantity=%s",symbol,identity,quantity)
                     return dict(result)
                 except Exception as verify_error:
                     result["error"] = f"Post-fill reduce-only bracket verification failed: {type(verify_error).__name__}: {str(verify_error)[:180]}"
                     self._results[identity] = result
-                    self._preverified_by_symbol.pop(pair_identity, None)
+                    self._preverified_by_entry.pop(pair_identity, None)
                     await self._emergency_close(
                         symbol=symbol, side=side, identity=identity, result=result,
                         algo_client_ids=[sl_id, tp_id],
