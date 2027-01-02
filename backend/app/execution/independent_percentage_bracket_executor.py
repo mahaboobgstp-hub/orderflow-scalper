@@ -139,6 +139,8 @@ class IndependentPercentageBracketExecutor:
                         symbol=symbol, algo_id=order_id, client_algo_id=client_id,
                         expected_side=close_side, expected_type=kind,
                         expected_trigger=trigger,
+                        expected_reduce_only=str(row.get("reduceOnly", "")).lower() in {"true", "1"},
+                        expected_quantity=quantity if str(row.get("reduceOnly", "")).lower() in {"true", "1"} else None,
                     )
                     result[leg_key + "_verified"] = True
                     result[leg_key + "_order_id"] = str(verified.get("orderId") or order_id or "")
