@@ -49,6 +49,7 @@ async def test_late_filled_flow_entry_is_handed_to_protection_executor():
         "average_fill_price": 3.313,
         "filled_quantity": 608.3,
         "trade_id": "232887480",
+        "pair_id": "flowv1BANANAUS568272207",
     }
     assert engine.symbol_state["BANANAUSDT"]["protection_status"] == "PROTECTED"
     assert engine.symbol_state["BANANAUSDT"]["entry_blocked"] is False

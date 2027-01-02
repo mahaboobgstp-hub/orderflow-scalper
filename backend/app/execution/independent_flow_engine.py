@@ -485,6 +485,10 @@ class IndependentFlowExecutionEngine:
                     bracket_result = await self.percentage_bracket_executor.on_flow_fill(
                         symbol=symbol, side=side, average_fill_price=average_fill_price,
                         filled_quantity=filled_quantity, trade_id=order_id,
+                        # The original entry attempt owns the pre-staged SL/TP pair.
+                        # Late private-stream fills must adopt that exact pair rather
+                        # than silently falling through to a second pxsl/pxtp bracket.
+                        pair_id=client_order_id,
                     )
                     state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
                     state.update({
@@ -554,11 +558,44 @@ class IndependentFlowExecutionEngine:
             payload.get("o") or payload.get("orderType"),
             payload.get("tp") or payload.get("sp") or payload.get("triggerPrice") or payload.get("trigger_price"),
         )
-        # Binance owns conditional-order execution and sibling expiry. The event
-        # is telemetry only: no snapshot re-verification, retry, replacement,
-        # cancellation, or software close is initiated here. A trigger event
-        # bypasses only the position-flat grace so the exchange position can be
-        # classified promptly; this refresh never reads or modifies Algo orders.
+        # Backend owns the OCO relationship because Binance does not link these
+        # two conditional orders atomically. Cancel and verify only the sibling
+        # recorded against this exact entry attempt.
+        if event_status in {"TRIGGERED", "FINISHED"}:
+            try:
+                recovered_exit = self.exit_states.get(symbol)
+                recovered_sibling_id = None
+                recovered_triggered_leg = None
+                if recovered_exit is not None and algo_id:
+                    sl_exchange_id = str(getattr(recovered_exit, "protective_order_id", "") or "")
+                    tp_exchange_id = str(getattr(recovered_exit, "take_profit_order_id", "") or "")
+                    if algo_id == sl_exchange_id:
+                        recovered_sibling_id = tp_exchange_id or None
+                        recovered_triggered_leg = "SL"
+                    elif algo_id == tp_exchange_id:
+                        recovered_sibling_id = sl_exchange_id or None
+                        recovered_triggered_leg = "TP"
+                lifecycle = await self.percentage_bracket_executor.on_algo_event(
+                    symbol=symbol, client_algo_id=client_algo_id, status=event_status,
+                    sibling_algo_id=recovered_sibling_id,
+                    triggered_leg_hint=recovered_triggered_leg,
+                )
+                if lifecycle.get("status") == "EXIT_RECONCILIATION_REQUIRED":
+                    state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
+                    state.update({
+                        "entry_blocked": True,
+                        "protection_status": "EXIT_RECONCILIATION_REQUIRED",
+                        "sibling_cancel_verified": lifecycle.get("sibling_cancel_verified") is True,
+                        "protection_exit_lifecycle": lifecycle,
+                    })
+            except Exception:
+                logger.exception("Backend protection sibling lifecycle failed symbol=%s client_algo_id=%s",
+                                 symbol, client_algo_id)
+                state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
+                state.update({"entry_blocked": True,
+                              "protection_status": "EXIT_RECONCILIATION_REQUIRED"})
+        # Position reconciliation below remains authoritative before the symbol
+        # can be unlocked after a protection trigger.
         if event_status in {"TRIGGERING", "TRIGGERED"}:
             self._flat_since_monotonic[symbol] = time.monotonic() - 1.5
         if event_status in {"TRIGGERING", "TRIGGERED", "FINISHED", "EXPIRED", "CANCELED", "CANCELLED"}:
@@ -566,6 +603,7 @@ class IndependentFlowExecutionEngine:
                 await self.reconcile_exchange_positions(source="algo_lifecycle_event")
             except Exception:
                 logger.exception("Flow position-only refresh after Binance Algo event failed symbol=%s", symbol)
+
 
     async def _on_private_stream_disconnect(self):
         # The 500 ms REST reconciliation loop remains the fallback while the

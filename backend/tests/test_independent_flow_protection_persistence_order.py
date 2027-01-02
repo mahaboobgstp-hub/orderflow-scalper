@@ -457,3 +457,135 @@ async def test_exchange_recovery_accepts_unprotected_flow_position_only_when_ope
     assert result["blocked_positions"] == []
     assert engine.exit_states["HOMEUSDT"].protection_status == "DISABLED_BY_OPERATOR"
     assert engine.owned_positions["HOMEUSDT"]["protection_mode"] == "OPERATOR_DISABLED"
+
+
+@pytest.mark.asyncio
+async def test_late_private_stream_fill_reuses_exact_pre_staged_entry_pair():
+    calls = []
+
+    class Client:
+        async def get_position_risk(self, *, symbol):
+            return [{"symbol": symbol, "positionAmt": "0.5", "entryPrice": "101.25"}]
+
+    class BracketExecutor:
+        enabled = True
+        async def on_flow_fill(self, **kwargs):
+            calls.append(kwargs)
+            return {"status": "PROTECTED", "sl_verified": True, "tp_verified": True}
+
+    engine = IndependentFlowExecutionEngine(Client(), object(),
+                                            percentage_bracket_executor=BracketExecutor())
+    engine.symbol_state["BTCUSDT"] = {"strategy_id": "INDEPENDENT_FLOW"}
+
+    await engine._on_private_order_event({
+        "e": "ORDER_TRADE_UPDATE",
+        "o": {"s": "BTCUSDT", "c": "flowv1-entry-attempt-123", "i": 98765,
+              "S": "BUY", "X": "FILLED", "x": "TRADE",
+              "z": "0.5", "ap": "101.25"},
+    })
+
+    assert len(calls) == 1
+    assert calls[0]["pair_id"] == "flowv1-entry-attempt-123"
+    assert calls[0]["trade_id"] == "98765"
+    assert engine.symbol_state["BTCUSDT"]["protection_status"] == "PROTECTED"
+
+
+@pytest.mark.asyncio
+async def test_triggered_stop_cancels_and_verifies_only_its_recorded_take_profit_sibling():
+    from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+
+    class Client:
+        def __init__(self):
+            self.cancelled = []
+        async def cancel_algo_order(self, *, symbol, client_algo_id):
+            self.cancelled.append((symbol, client_algo_id))
+            return {"status": "CANCELED"}
+        async def get_open_algo_orders(self, *, symbol):
+            return []
+
+    client = Client()
+    executor = IndependentPercentageBracketExecutor(client)
+    executor._results["entry-1"] = {
+        "symbol": "BTCUSDT", "sl_client_algo_id": "flowxsl-entry1",
+        "tp_client_algo_id": "flowxtp-entry1", "status": "PROTECTED",
+    }
+
+    result = await executor.on_algo_event(
+        symbol="BTCUSDT", client_algo_id="flowxsl-entry1", status="TRIGGERED",
+    )
+
+    assert client.cancelled == [("BTCUSDT", "flowxtp-entry1")]
+    assert result["sibling_cancel_verified"] is True
+    assert result["triggered_protection_leg"] == "SL"
+    assert result["status"] == "EXIT_RECONCILIATION_REQUIRED"
+
+
+@pytest.mark.asyncio
+async def test_triggered_protection_keeps_symbol_locked_when_sibling_remains_open():
+    from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+
+    class Client:
+        async def cancel_algo_order(self, *, symbol, client_algo_id):
+            return {"status": "CANCEL_REQUESTED"}
+        async def get_open_algo_orders(self, *, symbol):
+            return [{"clientAlgoId": "flowxtp-entry1", "symbol": symbol}]
+
+    executor = IndependentPercentageBracketExecutor(Client())
+    executor._results["entry-1"] = {
+        "symbol": "BTCUSDT", "sl_client_algo_id": "flowxsl-entry1",
+        "tp_client_algo_id": "flowxtp-entry1", "status": "PROTECTED",
+    }
+
+    result = await executor.on_algo_event(
+        symbol="BTCUSDT", client_algo_id="flowxsl-entry1", status="FINISHED",
+    )
+
+    assert result["sibling_cancel_verified"] is False
+    assert result["status"] == "EXIT_RECONCILIATION_REQUIRED"
+    assert "remains open" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_recovered_protection_event_cancels_exact_sibling_after_executor_restart():
+    from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+
+    class Client:
+        def __init__(self):
+            self.cancelled = []
+        async def cancel_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
+            self.cancelled.append((symbol, str(algo_id), client_algo_id))
+        async def get_open_algo_orders(self, *, symbol):
+            return []
+
+    client = Client()
+    executor = IndependentPercentageBracketExecutor(client)
+    # No in-memory _results: simulate a fresh backend process.
+    result = await executor.on_algo_event(
+        symbol="ETHUSDT", client_algo_id="flowxslETHUSDT123",
+        status="TRIGGERED", sibling_algo_id="998877",
+        triggered_leg_hint="SL",
+    )
+    assert client.cancelled == [("ETHUSDT", "998877", None)]
+    assert result["sibling_cancel_verified"] is True
+    assert result["recovered_after_restart"] is True
+
+
+@pytest.mark.asyncio
+async def test_recovered_protection_sibling_still_open_keeps_exit_unresolved():
+    from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+
+    class Client:
+        async def cancel_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
+            return {"status": "CANCEL_REQUESTED"}
+        async def get_open_algo_orders(self, *, symbol):
+            return [{"algoId": 998877, "symbol": symbol}]
+
+    executor = IndependentPercentageBracketExecutor(Client())
+    result = await executor.on_algo_event(
+        symbol="ETHUSDT", client_algo_id="flowxslETHUSDT123",
+        status="FINISHED", sibling_algo_id="998877",
+        triggered_leg_hint="SL",
+    )
+    assert result["sibling_cancel_verified"] is False
+    assert result["recovered_after_restart"] is True
+    assert result["status"] == "EXIT_RECONCILIATION_REQUIRED"

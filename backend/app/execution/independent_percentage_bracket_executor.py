@@ -68,6 +68,100 @@ class IndependentPercentageBracketExecutor:
         result["status"] = "EMERGENCY_CLOSED" if emergency.get("confirmed_flat") is True else "PROTECTION_INCOMPLETE"
         return result
 
+    async def on_algo_event(self, *, symbol: str, client_algo_id: str, status: str,
+                            sibling_algo_id: str | int | None = None,
+                            triggered_leg_hint: str | None = None) -> dict:
+        """Cancel and verify the sibling after one owned protective leg executes.
+
+        Binance conditional orders are not an OCO pair. This backend operation is
+        deliberately idempotent: it acts only on a clientAlgoId already recorded
+        in an owned protection result and never cancels unrelated symbol orders.
+        """
+        symbol = str(symbol or "").strip().upper()
+        client_algo_id = str(client_algo_id or "").strip()
+        event_status = str(status or "").strip().upper()
+        if not symbol or not client_algo_id:
+            return {"status": "IGNORED", "reason": "Missing symbol or clientAlgoId."}
+        if event_status not in {"TRIGGERED", "FINISHED"}:
+            return {"status": "NO_ACTION", "event_status": event_status}
+        for result in reversed(list(self._results.values())):
+            if str(result.get("symbol") or "").upper() != symbol:
+                continue
+            sl_id = str(result.get("sl_client_algo_id") or "")
+            tp_id = str(result.get("tp_client_algo_id") or "")
+            if client_algo_id == sl_id:
+                sibling_id, triggered_leg = tp_id, "SL"
+            elif client_algo_id == tp_id:
+                sibling_id, triggered_leg = sl_id, "TP"
+            else:
+                continue
+            if not sibling_id:
+                result.update({"status": "EXIT_RECONCILIATION_REQUIRED",
+                               "sibling_cancel_verified": False,
+                               "error": "Triggered protection has no recorded sibling identity."})
+                return dict(result)
+            try:
+                await self.client.cancel_algo_order(symbol=symbol, client_algo_id=sibling_id)
+                open_rows = await self.client.get_open_algo_orders(symbol=symbol)
+                still_open = any(
+                    str(row.get("clientAlgoId") or row.get("clientOrderId") or "") == sibling_id
+                    for row in open_rows
+                )
+                if still_open:
+                    raise BinanceDemoError("Sibling Algo order remains open after cancellation.")
+                result.update({
+                    "status": "EXIT_RECONCILIATION_REQUIRED",
+                    "triggered_protection_leg": triggered_leg,
+                    "sibling_cancel_verified": True,
+                    "sibling_cancelled_client_algo_id": sibling_id,
+                    "exit_event_status": event_status,
+                })
+                logger.warning(
+                    "PROTECTION_SIBLING_CANCEL_VERIFIED symbol=%s triggered_leg=%s triggered_client_algo_id=%s sibling_client_algo_id=%s",
+                    symbol, triggered_leg, client_algo_id, sibling_id,
+                )
+                return dict(result)
+            except Exception as exc:
+                result.update({
+                    "status": "EXIT_RECONCILIATION_REQUIRED",
+                    "triggered_protection_leg": triggered_leg,
+                    "sibling_cancel_verified": False,
+                    "error": f"Sibling cancellation/verification failed: {type(exc).__name__}: {str(exc)[:180]}",
+                })
+                logger.critical("PROTECTION_SIBLING_CANCEL_UNVERIFIED symbol=%s sibling_client_algo_id=%s",
+                                symbol, sibling_id)
+                return dict(result)
+        # After a backend restart, in-memory _results may be empty. The Flow
+        # engine can supply the sibling exchange Algo ID from its Binance-rebuilt
+        # exit state; this fallback still cancels only that exact owned order.
+        if sibling_algo_id is not None and triggered_leg_hint in {"SL", "TP"}:
+            try:
+                await self.client.cancel_algo_order(symbol=symbol, algo_id=sibling_algo_id)
+                open_rows = await self.client.get_open_algo_orders(symbol=symbol)
+                still_open = any(
+                    str(row.get("orderId") or row.get("algoId") or "") == str(sibling_algo_id)
+                    for row in open_rows
+                )
+                if still_open:
+                    raise BinanceDemoError("Recovered sibling Algo order remains open after cancellation.")
+                return {
+                    "status": "EXIT_RECONCILIATION_REQUIRED", "symbol": symbol,
+                    "triggered_protection_leg": triggered_leg_hint,
+                    "sibling_algo_id": str(sibling_algo_id),
+                    "sibling_cancel_verified": True,
+                    "recovered_after_restart": True,
+                }
+            except Exception as exc:
+                return {
+                    "status": "EXIT_RECONCILIATION_REQUIRED", "symbol": symbol,
+                    "triggered_protection_leg": triggered_leg_hint,
+                    "sibling_algo_id": str(sibling_algo_id),
+                    "sibling_cancel_verified": False,
+                    "recovered_after_restart": True,
+                    "error": f"Recovered sibling cancellation/verification failed: {type(exc).__name__}: {str(exc)[:180]}",
+                }
+        return {"status": "UNMATCHED_EVENT", "symbol": symbol, "client_algo_id": client_algo_id}
+
     def status(self) -> dict:
         return {
             "enabled": self.enabled,
