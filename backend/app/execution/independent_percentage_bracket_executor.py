@@ -68,7 +68,9 @@ class IndependentPercentageBracketExecutor:
         result["status"] = "EMERGENCY_CLOSED" if emergency.get("confirmed_flat") is True else "PROTECTION_INCOMPLETE"
         return result
 
-    async def on_algo_event(self, *, symbol: str, client_algo_id: str, status: str) -> dict:
+    async def on_algo_event(self, *, symbol: str, client_algo_id: str, status: str,
+                            sibling_algo_id: str | int | None = None,
+                            triggered_leg_hint: str | None = None) -> dict:
         """Cancel and verify the sibling after one owned protective leg executes.
 
         Binance conditional orders are not an OCO pair. This backend operation is
@@ -129,6 +131,35 @@ class IndependentPercentageBracketExecutor:
                 logger.critical("PROTECTION_SIBLING_CANCEL_UNVERIFIED symbol=%s sibling_client_algo_id=%s",
                                 symbol, sibling_id)
                 return dict(result)
+        # After a backend restart, in-memory _results may be empty. The Flow
+        # engine can supply the sibling exchange Algo ID from its Binance-rebuilt
+        # exit state; this fallback still cancels only that exact owned order.
+        if sibling_algo_id is not None and triggered_leg_hint in {"SL", "TP"}:
+            try:
+                await self.client.cancel_algo_order(symbol=symbol, algo_id=sibling_algo_id)
+                open_rows = await self.client.get_open_algo_orders(symbol=symbol)
+                still_open = any(
+                    str(row.get("orderId") or row.get("algoId") or "") == str(sibling_algo_id)
+                    for row in open_rows
+                )
+                if still_open:
+                    raise BinanceDemoError("Recovered sibling Algo order remains open after cancellation.")
+                return {
+                    "status": "EXIT_RECONCILIATION_REQUIRED", "symbol": symbol,
+                    "triggered_protection_leg": triggered_leg_hint,
+                    "sibling_algo_id": str(sibling_algo_id),
+                    "sibling_cancel_verified": True,
+                    "recovered_after_restart": True,
+                }
+            except Exception as exc:
+                return {
+                    "status": "EXIT_RECONCILIATION_REQUIRED", "symbol": symbol,
+                    "triggered_protection_leg": triggered_leg_hint,
+                    "sibling_algo_id": str(sibling_algo_id),
+                    "sibling_cancel_verified": False,
+                    "recovered_after_restart": True,
+                    "error": f"Recovered sibling cancellation/verification failed: {type(exc).__name__}: {str(exc)[:180]}",
+                }
         return {"status": "UNMATCHED_EVENT", "symbol": symbol, "client_algo_id": client_algo_id}
 
     def status(self) -> dict:
