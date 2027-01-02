@@ -543,3 +543,49 @@ async def test_triggered_protection_keeps_symbol_locked_when_sibling_remains_ope
     assert result["sibling_cancel_verified"] is False
     assert result["status"] == "EXIT_RECONCILIATION_REQUIRED"
     assert "remains open" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_recovered_protection_event_cancels_exact_sibling_after_executor_restart():
+    from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+
+    class Client:
+        def __init__(self):
+            self.cancelled = []
+        async def cancel_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
+            self.cancelled.append((symbol, str(algo_id), client_algo_id))
+        async def get_open_algo_orders(self, *, symbol):
+            return []
+
+    client = Client()
+    executor = IndependentPercentageBracketExecutor(client)
+    # No in-memory _results: simulate a fresh backend process.
+    result = await executor.on_algo_event(
+        symbol="ETHUSDT", client_algo_id="flowxslETHUSDT123",
+        status="TRIGGERED", sibling_algo_id="998877",
+        triggered_leg_hint="SL",
+    )
+    assert client.cancelled == [("ETHUSDT", "998877", None)]
+    assert result["sibling_cancel_verified"] is True
+    assert result["recovered_after_restart"] is True
+
+
+@pytest.mark.asyncio
+async def test_recovered_protection_sibling_still_open_keeps_exit_unresolved():
+    from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
+
+    class Client:
+        async def cancel_algo_order(self, *, symbol, algo_id=None, client_algo_id=None):
+            return {"status": "CANCEL_REQUESTED"}
+        async def get_open_algo_orders(self, *, symbol):
+            return [{"algoId": 998877, "symbol": symbol}]
+
+    executor = IndependentPercentageBracketExecutor(Client())
+    result = await executor.on_algo_event(
+        symbol="ETHUSDT", client_algo_id="flowxslETHUSDT123",
+        status="FINISHED", sibling_algo_id="998877",
+        triggered_leg_hint="SL",
+    )
+    assert result["sibling_cancel_verified"] is False
+    assert result["recovered_after_restart"] is True
+    assert result["status"] == "EXIT_RECONCILIATION_REQUIRED"
