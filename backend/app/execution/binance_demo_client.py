@@ -618,7 +618,9 @@ class BinanceDemoClient:
     async def verify_protective_algo_order(self, *, symbol: str, algo_id: str | int | None = None,
                                            client_algo_id: str | None = None,
                                            expected_side: str, expected_type: str,
-                                           expected_trigger: float) -> dict:
+                                           expected_trigger: float,
+                                           expected_reduce_only: bool = False,
+                                           expected_quantity: float | None = None) -> dict:
         """Independently verify an Algo order, falling back to its clientAlgoId.
 
         Binance Demo may reject an algoId lookup even when the acknowledged
@@ -679,7 +681,18 @@ class BinanceDemoClient:
             "symbol": str(row.get("symbol", "")).upper() == sym,
             "side": str(row.get("side", "")).upper() == str(expected_side).upper(),
             "type": str(row.get("type", "")).upper() == str(expected_type).upper(),
-            "close_position": str(row.get("closePosition", "")).lower() in {"true", "1"},
+            "protection_mode": (
+                str(row.get("reduceOnly", "")).lower() in {"true", "1"}
+                and str(row.get("closePosition", "")).lower() not in {"true", "1"}
+                if expected_reduce_only else
+                str(row.get("closePosition", "")).lower() in {"true", "1"}
+            ),
+            "quantity": (
+                expected_quantity is None or math.isclose(
+                    float(row.get("quantity") or row.get("origQty") or 0),
+                    float(expected_quantity), rel_tol=1e-9, abs_tol=1e-12
+                )
+            ),
             "trigger_price": math.isfinite(actual_trigger) and math.isclose(actual_trigger, expected, rel_tol=1e-9, abs_tol=1e-10),
             "status": status in {"NEW", "ACTIVE", "WORKING"},
         }
