@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Query
 
 from app.services.operator_control import _auth as control_auth
 from scripts.binance_bulk_protection_audit import run_audit
@@ -68,6 +68,31 @@ async def start_protection_audit(x_control_token: str | None = Header(default=No
             return {"status": "RUNNING", "message": "A bulk protection audit is already running."}
         _task = asyncio.create_task(_run(), name="binance-bulk-protection-audit")
     return {"status": "STARTED", "scope": "BINANCE_USDM_FUTURES_DEMO", "market_entries_submitted": 0, "message": "Audit started/resumed. Poll GET /api/protection-audit/status for live progress."}
+
+async def _run_single_symbol(symbol: str) -> None:
+    global _state
+    _state.update(status="RUNNING", started_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), completed_at_utc=None, error=None, current_symbol=symbol, report={"scope":"SINGLE_SYMBOL","symbol":symbol,"symbols":[],"summary":None})
+    try:
+        report = await run_audit(symbol_filter=symbol)
+        report["scope"] = "SINGLE_SYMBOL"
+        _state.update(status="COMPLETED", completed_at_utc=report.get("completed_at_utc"), summary=report.get("summary"), report=report, current_symbol=None, error=None)
+    except Exception as exc:
+        logger.exception("Single-symbol protection check failed for %s", symbol)
+        _state.update(status="FAILED", completed_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), error=f"{type(exc).__name__}: {str(exc)[:500]}", current_symbol=None)
+        _state["report"] = {"scope":"SINGLE_SYMBOL","symbol":symbol,"status":"FAILED","error":_state["error"],"symbols":[]}
+
+@router.post("/check")
+async def check_single_symbol_protection(symbol: str = Query(..., min_length=5, max_length=30), x_control_token: str | None = Header(default=None)):
+    control_auth(x_control_token)
+    normalized = symbol.strip().upper()
+    if not normalized.isalnum() or not normalized.endswith("USDT"):
+        raise HTTPException(422, "Enter a valid USDT perpetual symbol, for example BTCUSDT.")
+    global _task
+    async with _lock:
+        if _task is not None and not _task.done():
+            raise HTTPException(409, "Another protection audit/check is already running. Wait for it to finish.")
+        _task = asyncio.create_task(_run_single_symbol(normalized), name=f"protection-check-{normalized}")
+    return {"status":"STARTED","scope":"SINGLE_SYMBOL","symbol":normalized,"market_entries_submitted":0}
 
 @router.get("/status")
 async def protection_audit_status(x_control_token: str | None = Header(default=None)):
