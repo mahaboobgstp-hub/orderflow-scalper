@@ -35,6 +35,42 @@ from app.services.flow_entry_audit_store import record_flow_entry_audit
 logger = logging.getLogger(__name__)
 
 
+def _flow_quality_decision_layers(quality: dict[str, Any] | None) -> dict[str, Any]:
+    """Return detailed quality layers only when the predictor actually ran.
+
+    Demo lifecycle bypass intentionally supplies a compact marker object. It
+    must not be treated as a fully evaluated predictor result by decision
+    snapshot serialization.
+    """
+    if not isinstance(quality, dict):
+        return {}
+    required = ("directional_survival", "adverse_movement", "hazard_entry", "volatility_filter")
+    if not all(isinstance(quality.get(key), dict) for key in required):
+        return {}
+    return {
+        "five_second_directional_survival": {
+            "status": quality["directional_survival"].get("status"),
+            "score": quality["directional_survival"].get("probability_net_favourable_after_costs"),
+            "data": quality["directional_survival"],
+        },
+        "adverse_movement_prediction": {
+            "status": quality["adverse_movement"].get("status"),
+            "score": quality["adverse_movement"].get("adverse_to_favourable_ratio"),
+            "data": quality["adverse_movement"],
+        },
+        "hazard_entry_prediction": {
+            "status": quality["hazard_entry"].get("status"),
+            "score": quality["hazard_entry"].get("probability_adverse_event_within_5s"),
+            "data": quality["hazard_entry"],
+        },
+        "high_volatility_no_entry": {
+            "status": quality["volatility_filter"].get("status"),
+            "score": quality["volatility_filter"].get("current_realized_volatility_5s_bps"),
+            "data": quality["volatility_filter"],
+        },
+    }
+
+
 class _FlowPositionFlatDuringProtectionRecovery(Exception):
     """Binance reports the managed position is flat; do not retry protection repair."""
 
@@ -1481,28 +1517,7 @@ class IndependentFlowExecutionEngine:
                 },
                 **({"five_equation": {"status": "EVALUATED", "data": strategy_decision.to_dict()}}
                    if strategy_decision else {}),
-                **({
-                    "five_second_directional_survival": {
-                        "status": flow_entry_quality["directional_survival"].get("status"),
-                        "score": flow_entry_quality["directional_survival"].get("probability_net_favourable_after_costs"),
-                        "data": flow_entry_quality["directional_survival"],
-                    },
-                    "adverse_movement_prediction": {
-                        "status": flow_entry_quality["adverse_movement"].get("status"),
-                        "score": flow_entry_quality["adverse_movement"].get("adverse_to_favourable_ratio"),
-                        "data": flow_entry_quality["adverse_movement"],
-                    },
-                    "hazard_entry_prediction": {
-                        "status": flow_entry_quality["hazard_entry"].get("status"),
-                        "score": flow_entry_quality["hazard_entry"].get("probability_adverse_event_within_5s"),
-                        "data": flow_entry_quality["hazard_entry"],
-                    },
-                    "high_volatility_no_entry": {
-                        "status": flow_entry_quality["volatility_filter"].get("status"),
-                        "score": flow_entry_quality["volatility_filter"].get("current_realized_volatility_5s_bps"),
-                        "data": flow_entry_quality["volatility_filter"],
-                    },
-                } if flow_entry_quality else {}),
+                **_flow_quality_decision_layers(flow_entry_quality),
             },
             "flow_entry_quality": flow_entry_quality,
             "input_snapshot": {
