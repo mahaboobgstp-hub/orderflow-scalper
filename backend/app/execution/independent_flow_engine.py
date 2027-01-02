@@ -688,7 +688,14 @@ class IndependentFlowExecutionEngine:
                 matches = [
                     item for item in legs[leg]
                     if str(item.get("side") or "").upper() == close_side
-                    and str(item.get("closePosition", "")).lower() in {"true", "1"}
+                    and (
+                        str(item.get("closePosition", "")).lower() in {"true", "1"}
+                        or str(item.get("reduceOnly", "")).lower() in {"true", "1"}
+                    )
+                    and (
+                        str(item.get("reduceOnly", "")).lower() not in {"true", "1"}
+                        or math.isclose(float(item.get("quantity") or item.get("origQty") or 0), abs(amount), rel_tol=1e-9, abs_tol=1e-12)
+                    )
                     and str(item.get("status") or "").upper() in {"NEW", "ACCEPTED", "WORKING"}
                 ]
                 if len(matches) == 1:
