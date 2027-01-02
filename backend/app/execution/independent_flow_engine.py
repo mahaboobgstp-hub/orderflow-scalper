@@ -563,8 +563,22 @@ class IndependentFlowExecutionEngine:
         # recorded against this exact entry attempt.
         if event_status in {"TRIGGERED", "FINISHED"}:
             try:
+                recovered_exit = self.exit_states.get(symbol)
+                recovered_sibling_id = None
+                recovered_triggered_leg = None
+                if recovered_exit is not None and algo_id:
+                    sl_exchange_id = str(getattr(recovered_exit, "protective_order_id", "") or "")
+                    tp_exchange_id = str(getattr(recovered_exit, "take_profit_order_id", "") or "")
+                    if algo_id == sl_exchange_id:
+                        recovered_sibling_id = tp_exchange_id or None
+                        recovered_triggered_leg = "SL"
+                    elif algo_id == tp_exchange_id:
+                        recovered_sibling_id = sl_exchange_id or None
+                        recovered_triggered_leg = "TP"
                 lifecycle = await self.percentage_bracket_executor.on_algo_event(
                     symbol=symbol, client_algo_id=client_algo_id, status=event_status,
+                    sibling_algo_id=recovered_sibling_id,
+                    triggered_leg_hint=recovered_triggered_leg,
                 )
                 if lifecycle.get("status") == "EXIT_RECONCILIATION_REQUIRED":
                     state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
