@@ -158,15 +158,27 @@ class IndependentPercentageBracketExecutor:
                 logger.info("INDEPENDENT_SLTP_RECOVERED_AND_VERIFIED symbol=%s trade_id=%s", symbol, result["trade_id"])
         return {"status": "COMPLETE", "recovered": recovered, "count": len(recovered)}
 
-    async def register_preverified_pair(self, *, symbol: str, side: str, sl_leg: dict, tp_leg: dict, stop_trigger: float, target_trigger: float) -> None:
-        """Cache the already-live Binance SL/TP pair for the subsequent fill handoff."""
-        self._preverified_by_symbol[str(symbol).upper()] = {
-            "side": str(side).upper(), "sl_leg": dict(sl_leg), "tp_leg": dict(tp_leg),
+    async def register_preverified_pair(self, *, symbol: str, side: str, pair_id: str,
+                                        sl_leg: dict, tp_leg: dict,
+                                        stop_trigger: float, target_trigger: float) -> None:
+        """Register a verified SL/TP pair against one unique entry-attempt identity.
+
+        Symbol alone is deliberately not an ownership key: a later opportunity on
+        the same symbol must never inherit stale protective orders from an earlier
+        rejected or acknowledgement-uncertain entry.
+        """
+        identity = str(pair_id or "").strip()
+        normalized_symbol = str(symbol or "").strip().upper()
+        if not identity or not normalized_symbol:
+            raise BinanceDemoError("Preverified protection pair requires symbol and entry-attempt identity.")
+        self._preverified_by_symbol[identity] = {
+            "pair_id": identity, "symbol": normalized_symbol, "side": str(side).upper(),
+            "sl_leg": dict(sl_leg), "tp_leg": dict(tp_leg),
             "stop_trigger": float(stop_trigger), "target_trigger": float(target_trigger),
         }
 
     async def on_flow_fill(self, *, symbol: str, side: str, average_fill_price: float,
-                           filled_quantity: float, trade_id: str) -> dict:
+                           filled_quantity: float, trade_id: str, pair_id: str | None = None) -> dict:
         symbol = str(symbol or "").strip().upper()
         side = str(side or "").strip().upper()
         try:
@@ -186,8 +198,9 @@ class IndependentPercentageBracketExecutor:
             # Resolve the closing side before either protection path. The
             # pre-staged reduce-only path also needs it for post-fill checks.
             close_side = "SELL" if side == "BUY" else "BUY"
-            preverified = self._preverified_by_symbol.get(symbol)
-            if preverified and preverified.get("side") == side:
+            pair_identity = str(pair_id or "").strip()
+            preverified = self._preverified_by_symbol.get(pair_identity) if pair_identity else None
+            if preverified and preverified.get("symbol") == symbol and preverified.get("side") == side:
                 sl_id = preverified["sl_leg"]["client_algo_id"]
                 tp_id = preverified["tp_leg"]["client_algo_id"]
                 result = {
@@ -220,13 +233,13 @@ class IndependentPercentageBracketExecutor:
                         "tp_order_id":preverified["tp_leg"]["order_id"],
                     })
                     self._results[identity] = result
-                    self._preverified_by_symbol.pop(symbol, None)
+                    self._preverified_by_symbol.pop(pair_identity, None)
                     logger.info("INDEPENDENT_FLOW_PRE_ENTRY_REDUCE_ONLY_SLTP_REVERIFIED symbol=%s trade_id=%s quantity=%s",symbol,identity,quantity)
                     return dict(result)
                 except Exception as verify_error:
                     result["error"] = f"Post-fill reduce-only bracket verification failed: {type(verify_error).__name__}: {str(verify_error)[:180]}"
                     self._results[identity] = result
-                    self._preverified_by_symbol.pop(symbol, None)
+                    self._preverified_by_symbol.pop(pair_identity, None)
                     await self._emergency_close(
                         symbol=symbol, side=side, identity=identity, result=result,
                         algo_client_ids=[sl_id, tp_id],
