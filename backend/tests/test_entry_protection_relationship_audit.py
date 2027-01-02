@@ -1,20 +1,20 @@
+import asyncio
+
+from scripts import binance_entry_protection_relationship_audit as audit
 from scripts.binance_entry_protection_relationship_audit import _flow_identity
 
 
 def test_flow_entry_and_protection_ids_share_attempt_suffix():
-    assert _flow_identity("flowv1MAGMAUSDT123456789", "MAGMAUSDT") == ("ENTRY", "123456789")
-    assert _flow_identity("flowxslMAGMAUSDT123456789", "MAGMAUSDT") == ("SL", "123456789")
-    assert _flow_identity("flowxtpMAGMAUSDT123456789", "MAGMAUSDT") == ("TP", "123456789")
+    # Flow client IDs intentionally use the first eight symbol characters.
+    assert _flow_identity("flowv1MAGMAUSD123456789", "MAGMAUSDT") == ("ENTRY", "123456789")
+    assert _flow_identity("flowxslMAGMAUSD123456789", "MAGMAUSDT") == ("SL", "123456789")
+    assert _flow_identity("flowxtpMAGMAUSD123456789", "MAGMAUSDT") == ("TP", "123456789")
 
 
 def test_unrelated_or_malformed_ids_are_not_linked():
     assert _flow_identity("manual-order-123", "MAGMAUSDT") is None
     assert _flow_identity("flowxslBTCUSDT123456789", "MAGMAUSDT") is None
-    assert _flow_identity("flowv1MAGMAUSDTnotdigits", "MAGMAUSDT") is None
-
-import asyncio
-
-from scripts import binance_entry_protection_relationship_audit as audit
+    assert _flow_identity("flowv1MAGMAUSDnotdigits", "MAGMAUSDT") is None
 
 
 def test_single_orphan_magma_protection_is_reported_without_mutation(monkeypatch):
@@ -26,7 +26,7 @@ def test_single_orphan_magma_protection_is_reported_without_mutation(monkeypatch
 
         async def get_open_orders(self, symbol):
             return [{
-                "symbol": "MAGMAUSDT", "clientOrderId": "flowxslMAGMAUSDT123456789",
+                "symbol": "MAGMAUSDT", "clientOrderId": "flowxslMAGMAUSD123456789",
                 "side": "SELL", "type": "STOP_MARKET", "status": "NEW",
                 "algoId": 77, "isAlgoOrder": True,
             }]
@@ -36,7 +36,7 @@ def test_single_orphan_magma_protection_is_reported_without_mutation(monkeypatch
 
         async def get_all_algo_orders(self, **kwargs):
             return [{
-                "symbol": "MAGMAUSDT", "clientOrderId": "flowxslMAGMAUSDT123456789",
+                "symbol": "MAGMAUSDT", "clientOrderId": "flowxslMAGMAUSD123456789",
                 "side": "SELL", "type": "STOP_MARKET", "status": "NEW", "algoId": 77,
             }]
 
