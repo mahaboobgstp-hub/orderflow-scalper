@@ -1,4 +1,12 @@
 
+"""Flow-only entry-quality predictors built from 250 ms market observations.
+
+The four estimates are empirical, side-conditioned diagnostics over a rolling
+five-minute tape. They are not guarantees. Entry is fail-closed until the
+symbol has a fresh, sufficiently populated baseline.
+"""
+from __future__ import annotations
+
 def flow_five_second_quality_gate_enabled() -> bool:
     """Return whether the Flow five-second quality admission gate is enabled."""
     import os
@@ -7,13 +15,6 @@ def flow_five_second_quality_gate_enabled() -> bool:
     }
 
 
-"""Flow-only entry-quality predictors built from 250 ms market observations.
-
-The four estimates are empirical, side-conditioned diagnostics over a rolling
-five-minute tape. They are not guarantees. Entry is fail-closed until the
-symbol has a fresh, sufficiently populated baseline.
-"""
-from __future__ import annotations
 
 import math
 from statistics import median
