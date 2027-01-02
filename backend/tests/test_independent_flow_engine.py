@@ -395,6 +395,10 @@ async def test_flow_fill_handoff_stages_and_verifies_both_percentage_algo_legs_b
         def validate_protective_order_params(self, **kwargs):
             calls.append("validate_" + kwargs["order_type"])
             return kwargs
+        async def place_pre_entry_protection_probe_order(self, **kwargs):
+            calls.append("stop_submit" if kwargs["order_type"] == "STOP_MARKET" else "tp_submit")
+            return {"orderId": "stop-1" if kwargs["order_type"] == "STOP_MARKET" else "tp-1",
+                    "clientOrderId": kwargs["client_algo_id"]}
         async def place_stop_loss(self, **kwargs):
             calls.append("stop_submit")
             return {"orderId": "stop-1", "clientOrderId": kwargs["client_order_id"]}
@@ -453,6 +457,10 @@ async def test_rejected_flow_entry_cleans_up_pre_staged_algo_orders():
             return str(kwargs["stop_price"])
         def validate_protective_order_params(self, **kwargs):
             return kwargs
+        async def place_pre_entry_protection_probe_order(self, **kwargs):
+            calls.append("stop_submit" if kwargs["order_type"] == "STOP_MARKET" else "tp_submit")
+            return {"orderId": "sl-pre" if kwargs["order_type"] == "STOP_MARKET" else "tp-pre",
+                    "clientOrderId": kwargs["client_algo_id"]}
         async def place_stop_loss(self, **kwargs):
             calls.append("stop_submit")
             return {"algoId": "sl-pre"}
