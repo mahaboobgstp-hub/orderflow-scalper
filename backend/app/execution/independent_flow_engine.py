@@ -29,7 +29,7 @@ from app.execution.five_equation_execution_ledger import FiveEquationExecutionLe
 from app.execution.exchange_timer_executor import ExchangeTimerExecutor
 from app.services.decision_history_store import record_decision, update_decision_execution
 from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
-from app.execution.flow_entry_quality import FlowEntryQualityPredictor
+from app.execution.flow_entry_quality import FlowEntryQualityPredictor, flow_five_second_quality_gate_enabled
 from app.services.flow_entry_audit_store import record_flow_entry_audit
 
 logger = logging.getLogger(__name__)
@@ -1334,9 +1334,7 @@ class IndependentFlowExecutionEngine:
                 return
         flow_entry_quality = None
         flow_entry_quality_blocked = False
-        flow_five_second_quality_enabled = os.getenv(
-            "FLOW_FIVE_SECOND_QUALITY_GATE_ENABLED", "true"
-        ).strip().lower() not in {"0", "false", "no", "off", "disabled"}
+        flow_five_second_quality_enabled = flow_five_second_quality_gate_enabled()
         if self.selected_strategy_id == "INDEPENDENT_FLOW":
             if flow_five_second_quality_enabled:
                 price_samples = data.get("price_samples_250ms") or []
