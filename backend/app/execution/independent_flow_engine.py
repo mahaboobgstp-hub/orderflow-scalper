@@ -1813,7 +1813,8 @@ class IndependentFlowExecutionEngine:
         staged_state.pending_client_algo_id, staged_state.pending_take_profit_client_algo_id = stop_client_id, take_profit_client_id
         staged_state.protection_status = "PRE_ENTRY_BOTH_LEGS_VERIFIED"
         await self.percentage_bracket_executor.register_preverified_pair(
-            symbol=symbol, side=side, sl_leg=sl_leg, tp_leg=tp_leg,
+            symbol=symbol, side=side, pair_id=entry_client_id,
+            sl_leg=sl_leg, tp_leg=tp_leg,
             stop_trigger=stop_trigger, target_trigger=target_trigger,
         )
         self.symbol_state[symbol].update({
@@ -2117,6 +2118,7 @@ class IndependentFlowExecutionEngine:
                 bracket_result = await self.percentage_bracket_executor.on_flow_fill(
                     symbol=symbol, side=side, average_fill_price=entry_price,
                     filled_quantity=executed_quantity, trade_id=provisional_id,
+                    pair_id=entry_client_id,
                 )
             except Exception as handoff_error:
                 if not self.percentage_bracket_executor.enabled:
