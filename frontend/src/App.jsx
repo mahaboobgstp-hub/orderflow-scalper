@@ -89,7 +89,10 @@ export default function App() {
   const [riskStatus, setRiskStatus] = useState(null);
   const [demoStatus, setDemoStatus] = useState(null);
   const [protectionAudit, setProtectionAudit] = useState(null);
-  const [protectionAuditBusy, setProtectionAuditBusy] = useState(false);\n  const [protectionCheckSymbol, setProtectionCheckSymbol] = useState("BTCUSDT");\n  const [protectionCheckBusy, setProtectionCheckBusy] = useState(false);\n  const [protectionCheckResult, setProtectionCheckResult] = useState([]);
+  const [protectionAuditBusy, setProtectionAuditBusy] = useState(false);
+  const [protectionCheckSymbol, setProtectionCheckSymbol] = useState("BTCUSDT");
+  const [protectionCheckBusy, setProtectionCheckBusy] = useState(false);
+  const [protectionCheckResult, setProtectionCheckResult] = useState([]);
   const [positionPrices, setPositionPrices] = useState({});
   const [positionTape, setPositionTape] = useState({});
   const [closingSymbols, setClosingSymbols] = useState({});
