@@ -457,3 +457,34 @@ async def test_exchange_recovery_accepts_unprotected_flow_position_only_when_ope
     assert result["blocked_positions"] == []
     assert engine.exit_states["HOMEUSDT"].protection_status == "DISABLED_BY_OPERATOR"
     assert engine.owned_positions["HOMEUSDT"]["protection_mode"] == "OPERATOR_DISABLED"
+
+
+@pytest.mark.asyncio
+async def test_late_private_stream_fill_reuses_exact_pre_staged_entry_pair():
+    calls = []
+
+    class Client:
+        async def get_position_risk(self, *, symbol):
+            return [{"symbol": symbol, "positionAmt": "0.5", "entryPrice": "101.25"}]
+
+    class BracketExecutor:
+        enabled = True
+        async def on_flow_fill(self, **kwargs):
+            calls.append(kwargs)
+            return {"status": "PROTECTED", "sl_verified": True, "tp_verified": True}
+
+    engine = IndependentFlowExecutionEngine(Client(), object(),
+                                            percentage_bracket_executor=BracketExecutor())
+    engine.symbol_state["BTCUSDT"] = {"strategy_id": "INDEPENDENT_FLOW"}
+
+    await engine._on_private_order_event({
+        "e": "ORDER_TRADE_UPDATE",
+        "o": {"s": "BTCUSDT", "c": "flowv1-entry-attempt-123", "i": 98765,
+              "S": "BUY", "X": "FILLED", "x": "TRADE",
+              "z": "0.5", "ap": "101.25"},
+    })
+
+    assert len(calls) == 1
+    assert calls[0]["pair_id"] == "flowv1-entry-attempt-123"
+    assert calls[0]["trade_id"] == "98765"
+    assert engine.symbol_state["BTCUSDT"]["protection_status"] == "PROTECTED"
