@@ -15,7 +15,7 @@ from pathlib import Path
 from app.execution.binance_demo_client import BinanceDemoClient, BinanceDemoError
 
 logger = logging.getLogger("binance_bulk_protection_audit")
-MAX_PROBE_NOTIONAL_USDT = Decimal(os.getenv("PROTECTION_AUDIT_MAX_NOTIONAL_USDT", "50"))
+MAX_PROBE_NOTIONAL_USDT = Decimal(os.getenv("PROTECTION_AUDIT_MAX_NOTIONAL_USDT", "100"))
 TRIGGER_SL_PCT = Decimal(os.getenv("PROTECTION_AUDIT_SL_PCT", "0.3"))
 TRIGGER_TP_PCT = Decimal(os.getenv("PROTECTION_AUDIT_TP_PCT", "0.5"))
 REQUEST_DELAY_SECONDS = max(0.25, float(os.getenv("PROTECTION_AUDIT_DELAY_SECONDS", "0.35")))
