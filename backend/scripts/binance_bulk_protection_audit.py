@@ -137,6 +137,7 @@ async def run_audit(resume_report=None, progress_callback=None, symbol_filter=No
             symbols = [x for x in symbols if str(x.get("symbol", "")).upper() == wanted]
             if not symbols:
                 raise BinanceDemoError(f"Symbol {wanted} is not an eligible TRADING USDT PERPETUAL contract.")
+        report["universe_count"] = len(symbols)
         report["universe_symbols"] = [str(x.get("symbol", "")).upper() for x in symbols]
         await publish()
         for info in symbols:
