@@ -688,7 +688,14 @@ class IndependentFlowExecutionEngine:
                 matches = [
                     item for item in legs[leg]
                     if str(item.get("side") or "").upper() == close_side
-                    and str(item.get("closePosition", "")).lower() in {"true", "1"}
+                    and (
+                        str(item.get("closePosition", "")).lower() in {"true", "1"}
+                        or str(item.get("reduceOnly", "")).lower() in {"true", "1"}
+                    )
+                    and (
+                        str(item.get("reduceOnly", "")).lower() not in {"true", "1"}
+                        or math.isclose(float(item.get("quantity") or item.get("origQty") or 0), abs(amount), rel_tol=1e-9, abs_tol=1e-12)
+                    )
                     and str(item.get("status") or "").upper() in {"NEW", "ACCEPTED", "WORKING"}
                 ]
                 if len(matches) == 1:
@@ -1572,13 +1579,13 @@ class IndependentFlowExecutionEngine:
             self._inflight_symbols.discard(symbol)
 
     async def _submit_entry(self, symbol: str, side: str, data: dict[str, Any], *, opportunity_id: str):
-        """Submit a linked protection+entry pair with compensating cleanup.
+        """Submit a linked reduce-only protection+entry pair with compensating cleanup.
 
-        Binance does not provide an atomic multi-order transaction. We therefore
-        stage and verify a closePosition STOP_MARKET first, submit the entry only
-        after that acknowledgement, and reconcile/cancel the pair by stable IDs.
-        The staged closePosition order cannot create reverse exposure when no
-        position exists; if it triggers before the entry, it is re-armed after fill.
+        Binance does not provide an atomic multi-order transaction. Stage exact-
+        quantity reduce-only conditional legs while flat, verify both on the
+        exchange, then submit the entry. Reduce-only prevents reverse exposure.
+        After fill, independently verify that both staged legs remain active and
+        match the authoritative filled quantity; otherwise emergency-close.
         """
         client = self.client
         entry_strategy_id = str(data.get("_strategy_id") or self.selected_strategy_id)
@@ -1649,7 +1656,7 @@ class IndependentFlowExecutionEngine:
         await ensure_isolated(symbol=symbol)
         await client.set_leverage(symbol=symbol, leverage=self.leverage)
 
-        # Both closePosition conditional legs must be live on Binance BEFORE
+        # Both quantity+reduceOnly conditional legs must be live on Binance BEFORE
         # the market entry is submitted. A local preflight is not confirmation.
         if isinstance(five_decision, dict):
             reference = float(five_decision.get("reference_price") or 0)
@@ -1764,12 +1771,22 @@ class IndependentFlowExecutionEngine:
             )
 
         async def stage_leg(kind, trigger, client_id):
-            if kind == "STOP_MARKET":
-                ack = await client.place_stop_loss(symbol=symbol, side=close_side, position_side=position_side, entry_price=price, stop_price=trigger, client_order_id=client_id)
-            else:
-                ack = await client.place_take_profit(symbol=symbol, side=close_side, position_side=position_side, entry_price=price, stop_price=trigger, client_order_id=client_id)
-            verified = await client.verify_protective_algo_order(symbol=symbol, algo_id=ack.get("algoId") or ack.get("orderId"), client_algo_id=client_id, expected_side=close_side, expected_type=kind, expected_trigger=trigger)
-            return {"order_id": str(verified.get("orderId") or ack.get("algoId") or ""), "client_algo_id": client_id, "trigger": trigger}
+            # Use the exact quantity+reduceOnly contract already validated by
+            # the manual Demo compatibility probe. closePosition=true is rejected
+            # by Binance while flat (-4509), so it cannot protect a staged entry.
+            ack = await client.place_pre_entry_protection_probe_order(
+                symbol=symbol, side=close_side, order_type=kind,
+                entry_price=price, stop_price=trigger, quantity=float(quantity),
+                client_algo_id=client_id,
+            )
+            verified = await client.verify_protective_algo_order(
+                symbol=symbol, algo_id=ack.get("orderId") or ack.get("algoId"),
+                client_algo_id=client_id, expected_side=close_side,
+                expected_type=kind, expected_trigger=trigger,
+                expected_reduce_only=True, expected_quantity=float(quantity),
+            )
+            return {"order_id": str(verified.get("orderId") or ack.get("orderId") or ack.get("algoId") or ""),
+                    "client_algo_id": client_id, "trigger": trigger}
 
         legs = await asyncio.gather(
             stage_leg("STOP_MARKET", stop_trigger, stop_client_id),

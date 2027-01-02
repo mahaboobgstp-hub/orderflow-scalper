@@ -139,6 +139,8 @@ class IndependentPercentageBracketExecutor:
                         symbol=symbol, algo_id=order_id, client_algo_id=client_id,
                         expected_side=close_side, expected_type=kind,
                         expected_trigger=trigger,
+                        expected_reduce_only=str(row.get("reduceOnly", "")).lower() in {"true", "1"},
+                        expected_quantity=quantity if str(row.get("reduceOnly", "")).lower() in {"true", "1"} else None,
                     )
                     result[leg_key + "_verified"] = True
                     result[leg_key + "_order_id"] = str(verified.get("orderId") or order_id or "")
@@ -181,22 +183,56 @@ class IndependentPercentageBracketExecutor:
             raise BinanceDemoError("Confirmed fill requires a stable Binance trade/order identity.")
         lock = self._locks.setdefault(symbol, asyncio.Lock())
         async with lock:
+            # Resolve the closing side before either protection path. The
+            # pre-staged reduce-only path also needs it for post-fill checks.
+            close_side = "SELL" if side == "BUY" else "BUY"
             preverified = self._preverified_by_symbol.get(symbol)
             if preverified and preverified.get("side") == side:
+                sl_id = preverified["sl_leg"]["client_algo_id"]
+                tp_id = preverified["tp_leg"]["client_algo_id"]
                 result = {
-                    "status":"PROTECTED","symbol":symbol,"trade_id":identity,"side":side,
+                    "status":"PROTECTION_INCOMPLETE","symbol":symbol,"trade_id":identity,"side":side,
                     "entry_price":entry,"filled_quantity":quantity,
-                    "sl_verified":True,"tp_verified":True,
-                    "sl_order_id":preverified["sl_leg"]["order_id"],"tp_order_id":preverified["tp_leg"]["order_id"],
+                    "sl_verified":False,"tp_verified":False,
                     "sl_trigger":preverified["stop_trigger"],"tp_trigger":preverified["target_trigger"],
                     "stop_loss_price":preverified["stop_trigger"],"take_profit_price":preverified["target_trigger"],
-                    "sl_client_algo_id":preverified["sl_leg"]["client_algo_id"],"tp_client_algo_id":preverified["tp_leg"]["client_algo_id"],
-                    "protection_mode":"PRE_ENTRY_BOTH_LEGS_VERIFIED",
+                    "sl_client_algo_id":sl_id,"tp_client_algo_id":tp_id,
+                    "protection_mode":"PRE_ENTRY_QUANTITY_REDUCE_ONLY_REVERIFIED_AFTER_FILL",
                 }
-                self._results[identity] = result
-                self._preverified_by_symbol.pop(symbol, None)
-                logger.info("INDEPENDENT_FLOW_PRE_ENTRY_SLTP_REUSED symbol=%s trade_id=%s",symbol,identity)
-                return dict(result)
+                try:
+                    # Never trust only the pre-entry acknowledgement. Confirm
+                    # both exact-quantity reduce-only legs still exist after fill.
+                    await asyncio.gather(
+                        self.client.verify_protective_algo_order(
+                            symbol=symbol, client_algo_id=sl_id, expected_side=close_side,
+                            expected_type="STOP_MARKET", expected_trigger=preverified["stop_trigger"],
+                            expected_reduce_only=True, expected_quantity=quantity,
+                        ),
+                        self.client.verify_protective_algo_order(
+                            symbol=symbol, client_algo_id=tp_id, expected_side=close_side,
+                            expected_type="TAKE_PROFIT_MARKET", expected_trigger=preverified["target_trigger"],
+                            expected_reduce_only=True, expected_quantity=quantity,
+                        ),
+                    )
+                    result.update({
+                        "status":"PROTECTED","sl_verified":True,"tp_verified":True,
+                        "sl_order_id":preverified["sl_leg"]["order_id"],
+                        "tp_order_id":preverified["tp_leg"]["order_id"],
+                    })
+                    self._results[identity] = result
+                    self._preverified_by_symbol.pop(symbol, None)
+                    logger.info("INDEPENDENT_FLOW_PRE_ENTRY_REDUCE_ONLY_SLTP_REVERIFIED symbol=%s trade_id=%s quantity=%s",symbol,identity,quantity)
+                    return dict(result)
+                except Exception as verify_error:
+                    result["error"] = f"Post-fill reduce-only bracket verification failed: {type(verify_error).__name__}: {str(verify_error)[:180]}"
+                    self._results[identity] = result
+                    self._preverified_by_symbol.pop(symbol, None)
+                    await self._emergency_close(
+                        symbol=symbol, side=side, identity=identity, result=result,
+                        algo_client_ids=[sl_id, tp_id],
+                    )
+                    logger.critical("INDEPENDENT_FLOW_POST_FILL_PROTECTION_REVERIFY_FAILED symbol=%s trade_id=%s result=%s",symbol,identity,result)
+                    return dict(result)
             prior = self._results.get(identity)
             if prior and prior.get("status") in {"PROTECTED", "PROTECTION_INCOMPLETE", "DISABLED_BY_OPERATOR", "EMERGENCY_CLOSED"}:
                 return dict(prior)
