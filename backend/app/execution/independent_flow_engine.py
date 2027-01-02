@@ -29,7 +29,7 @@ from app.execution.five_equation_execution_ledger import FiveEquationExecutionLe
 from app.execution.exchange_timer_executor import ExchangeTimerExecutor
 from app.services.decision_history_store import record_decision, update_decision_execution
 from app.execution.independent_percentage_bracket_executor import IndependentPercentageBracketExecutor
-from app.execution.flow_entry_quality import FlowEntryQualityPredictor
+from app.execution.flow_entry_quality import FlowEntryQualityPredictor, flow_five_second_quality_gate_enabled
 from app.services.flow_entry_audit_store import record_flow_entry_audit
 
 logger = logging.getLogger(__name__)
@@ -1334,32 +1334,48 @@ class IndependentFlowExecutionEngine:
                 return
         flow_entry_quality = None
         flow_entry_quality_blocked = False
+        flow_five_second_quality_enabled = flow_five_second_quality_gate_enabled()
         if self.selected_strategy_id == "INDEPENDENT_FLOW":
-            price_samples = data.get("price_samples_250ms") or []
-            data["_price_sample_count"] = len(price_samples)
-            evaluation_ms = int(data.get("captured_at_ms") or time.time() * 1000)
-            # Evaluate both directional hypotheses concurrently from the same
-            # immutable market snapshot. Baseline admission selects the matching
-            # side only after both independent quality paths have completed.
-            buy_task = asyncio.to_thread(
-                self.entry_quality_predictor.evaluate, price_samples, "BUY",
-                spread_bps=spread_bps, taker_fee_rate=self.flow_taker_fee_rate,
-                now_ms=evaluation_ms, current_price_observed_at_ms=evaluation_ms,
-            )
-            sell_task = asyncio.to_thread(
-                self.entry_quality_predictor.evaluate, price_samples, "SELL",
-                spread_bps=spread_bps, taker_fee_rate=self.flow_taker_fee_rate,
-                now_ms=evaluation_ms, current_price_observed_at_ms=evaluation_ms,
-            )
-            buy_quality, sell_quality = await asyncio.gather(buy_task, sell_task)
-            data["_flow_entry_quality_candidates"] = {"BUY": buy_quality, "SELL": sell_quality}
-            if side in {"BUY", "SELL"}:
-                flow_entry_quality = buy_quality if side == "BUY" else sell_quality
-                data["_flow_entry_quality"] = flow_entry_quality
-                flow_entry_quality_blocked = flow_entry_quality.get("eligible") is not True
-                if flow_entry_quality_blocked:
-                    failed = ", ".join(flow_entry_quality.get("rejection_reasons") or ["QUALITY_DATA_UNAVAILABLE"])
-                    reason = "Flow entry quality rejected: " + failed
+            if flow_five_second_quality_enabled:
+                price_samples = data.get("price_samples_250ms") or []
+                data["_price_sample_count"] = len(price_samples)
+                evaluation_ms = int(data.get("captured_at_ms") or time.time() * 1000)
+                # Evaluate both directional hypotheses concurrently from the same
+                # immutable market snapshot. Baseline admission selects the matching
+                # side only after both independent quality paths have completed.
+                buy_task = asyncio.to_thread(
+                    self.entry_quality_predictor.evaluate, price_samples, "BUY",
+                    spread_bps=spread_bps, taker_fee_rate=self.flow_taker_fee_rate,
+                    now_ms=evaluation_ms, current_price_observed_at_ms=evaluation_ms,
+                )
+                sell_task = asyncio.to_thread(
+                    self.entry_quality_predictor.evaluate, price_samples, "SELL",
+                    spread_bps=spread_bps, taker_fee_rate=self.flow_taker_fee_rate,
+                    now_ms=evaluation_ms, current_price_observed_at_ms=evaluation_ms,
+                )
+                buy_quality, sell_quality = await asyncio.gather(buy_task, sell_task)
+                data["_flow_entry_quality_candidates"] = {"BUY": buy_quality, "SELL": sell_quality}
+                if side in {"BUY", "SELL"}:
+                    flow_entry_quality = buy_quality if side == "BUY" else sell_quality
+                    data["_flow_entry_quality"] = flow_entry_quality
+                    flow_entry_quality_blocked = flow_entry_quality.get("eligible") is not True
+                    if flow_entry_quality_blocked:
+                        failed = ", ".join(flow_entry_quality.get("rejection_reasons") or ["QUALITY_DATA_UNAVAILABLE"])
+                        reason = "Flow entry quality rejected: " + failed
+            else:
+                # Temporary Demo lifecycle-test bypass. This disables only the
+                # five-second statistical quality admission gate. Baseline order
+                # flow alignment, feed health, risk limits, isolated margin,
+                # pre-entry SL/TP verification and all fail-closed protection
+                # controls remain mandatory.
+                data["_flow_entry_quality_gate_mode"] = "TEMPORARILY_DISABLED_FOR_DEMO_LIFECYCLE_TEST"
+                flow_entry_quality = {
+                    "model": "FLOW_ENTRY_QUALITY_V1",
+                    "eligible": True,
+                    "status": "BYPASSED",
+                    "rejection_reasons": [],
+                    "bypass_reason": "FLOW_FIVE_SECOND_QUALITY_GATE_DISABLED_FOR_DEMO_TEST",
+                }
             # Keep the full 5-minute tape out of execution payloads and logs;
             # only frozen model outputs and sample count travel downstream.
             data.pop("price_samples_250ms", None)
@@ -1378,8 +1394,15 @@ class IndependentFlowExecutionEngine:
             "evaluated_at_ms": int(data.get("captured_at_ms") or time.time() * 1000),
             "symbol": symbol, "strategy_id": self.selected_strategy_id,
             "stage": ("QUALITY_GATE_BLOCKED" if flow_entry_quality_blocked else
+                      "QUALITY_GATE_BYPASSED_FOR_DEMO_TEST" if (
+                          self.selected_strategy_id == "INDEPENDENT_FLOW" and
+                          not flow_five_second_quality_enabled and side in {"BUY", "SELL"}
+                      ) else
                       "QUALITY_GATE_PASSED" if flow_entry_quality else
                       "BASELINE_REJECTED" if side is None else "BASELINE_CANDIDATE"),
+            "quality_gate_enabled": flow_five_second_quality_enabled,
+            "quality_gate_mode": ("FIVE_SECOND_QUALITY_ENABLED" if flow_five_second_quality_enabled
+                                  else "DEMO_TEST_BYPASS"),
             "side": side, "reason": reason, "rejection_reasons": audit_reasons,
             "feed": {"book_ready": data.get("book_ready"), "healthy": feed.get("healthy"),
                      "status": feed.get("status"), "captured_at_ms": data.get("captured_at_ms")},
