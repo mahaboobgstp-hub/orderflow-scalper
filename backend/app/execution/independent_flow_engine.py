@@ -485,6 +485,10 @@ class IndependentFlowExecutionEngine:
                     bracket_result = await self.percentage_bracket_executor.on_flow_fill(
                         symbol=symbol, side=side, average_fill_price=average_fill_price,
                         filled_quantity=filled_quantity, trade_id=order_id,
+                        # The original entry attempt owns the pre-staged SL/TP pair.
+                        # Late private-stream fills must adopt that exact pair rather
+                        # than silently falling through to a second pxsl/pxtp bracket.
+                        pair_id=client_order_id,
                     )
                     state = self.symbol_state.setdefault(symbol, {"symbol": symbol})
                     state.update({
