@@ -29,6 +29,11 @@ async def test_confirmed_flow_fill_is_handed_to_independent_executor_without_led
         def validate_protective_order_params(self, **kwargs):
             return kwargs
 
+        async def place_pre_entry_protection_probe_order(self, **kwargs):
+            calls.append("stage_sl" if kwargs["order_type"] == "STOP_MARKET" else "stage_tp")
+            return {"orderId": "sl-pre" if kwargs["order_type"] == "STOP_MARKET" else "tp-pre",
+                    "clientOrderId": kwargs["client_algo_id"]}
+
         async def place_stop_loss(self, **kwargs):
             calls.append("stage_sl")
             return {"algoId":"sl-pre"}
