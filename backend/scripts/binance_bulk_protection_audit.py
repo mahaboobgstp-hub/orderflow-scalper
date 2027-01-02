@@ -96,7 +96,7 @@ async def _probe_one(client, symbol, side, order_type, entry, trigger, quantity,
             ) from exc
 
 
-async def run_audit(resume_report=None, progress_callback=None):
+async def run_audit(resume_report=None, progress_callback=None, symbol_filter=None):
     """Run protection-only probes, publishing a checkpoint after every symbol."""
     client = BinanceDemoClient()
     previous = resume_report if isinstance(resume_report, dict) else {}
@@ -132,7 +132,7 @@ async def run_audit(resume_report=None, progress_callback=None):
             raise BinanceDemoError("Bulk audit requires One-way position mode; no orders submitted.")
         exchange_info = await client.get_exchange_info()
         symbols = [x for x in exchange_info.get("symbols", []) if isinstance(x, dict) and x.get("status") == "TRADING" and x.get("contractType") == "PERPETUAL" and x.get("quoteAsset") == "USDT"]
-        report["universe_count"] = len(symbols)
+        if symbol_filter:\n            wanted = str(symbol_filter).strip().upper()\n            symbols = [x for x in symbols if str(x.get("symbol", "")).upper() == wanted]\n            if not symbols:\n                raise BinanceDemoError(f"Symbol {wanted} is not an eligible TRADING USDT PERPETUAL contract.")\n        report["universe_count"] = len(symbols)
         report["universe_symbols"] = [str(x.get("symbol", "")).upper() for x in symbols]
         await publish()
         for info in symbols:
